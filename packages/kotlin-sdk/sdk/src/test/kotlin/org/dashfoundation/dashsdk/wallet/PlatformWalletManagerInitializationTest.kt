@@ -10,6 +10,7 @@ class PlatformWalletManagerInitializationTest {
     @Test
     fun shouldReturnValidatedNativeStateWithoutRunningCleanup() {
         val cleanup = mutableListOf<String>()
+        var activated = 0
 
         val initialized = initializePlatformWalletNativeManager(
             nativeCreate = { 11L },
@@ -20,6 +21,7 @@ class PlatformWalletManagerInitializationTest {
             nativePersistenceCapabilitiesVersion = { 1 },
             nativePersistenceCapabilitiesBits = { 0xbdL },
             nativeDestroy = { cleanup += "destroy" },
+            activatePendingOperationStore = { activated += 1 },
             retirePendingOperationStore = { cleanup += "store" },
             cancelScope = { cleanup += "scope" },
             closeMnemonicResolver = { cleanup += "resolver" },
@@ -27,6 +29,7 @@ class PlatformWalletManagerInitializationTest {
             closePersistenceHandler = { cleanup += "persistence" },
         )
 
+        assertEquals(1, activated)
         assertEquals(11L, initialized.bundle)
         assertEquals(22L, initialized.managerHandle)
         assertEquals(1, initialized.persistenceCapabilities.version)
@@ -49,6 +52,7 @@ class PlatformWalletManagerInitializationTest {
                     nativePersistenceCapabilitiesVersion = { error("must not run") },
                     nativePersistenceCapabilitiesBits = { error("must not run") },
                     nativeDestroy = { cleanup += "destroy" },
+                    activatePendingOperationStore = { error("must not run") },
                     retirePendingOperationStore = { cleanup += "store" },
                     cancelScope = { cleanup += "scope" },
                     closeMnemonicResolver = { cleanup += "resolver" },
@@ -76,6 +80,7 @@ class PlatformWalletManagerInitializationTest {
                     nativePersistenceCapabilitiesVersion = { error("must not run") },
                     nativePersistenceCapabilitiesBits = { error("must not run") },
                     nativeDestroy = { cleanup += "destroy:$it" },
+                    activatePendingOperationStore = { error("must not run") },
                     retirePendingOperationStore = { cleanup += "store" },
                     cancelScope = { cleanup += "scope" },
                     closeMnemonicResolver = { cleanup += "resolver" },
@@ -107,6 +112,7 @@ class PlatformWalletManagerInitializationTest {
                     cleanup += "destroy"
                     throw destroyFailure
                 },
+                activatePendingOperationStore = { error("must not run") },
                 retirePendingOperationStore = { cleanup += "store" },
                 cancelScope = { cleanup += "scope" },
                 closeMnemonicResolver = { cleanup += "resolver" },
@@ -118,6 +124,34 @@ class PlatformWalletManagerInitializationTest {
         assertSame(initializationFailure, thrown)
         assertEquals(listOf(destroyFailure), thrown.suppressed.toList())
         assertEquals(listOf("scope", "destroy", "store", "resolver", "signer", "persistence"), cleanup)
+    }
+
+    @Test
+    fun shouldReleaseWhatWasCreatedWhenThePendingOperationStoreCannotStart() {
+        val activationFailure = TestInitializationException("store")
+        val cleanup = mutableListOf<String>()
+
+        val thrown = assertThrows(TestInitializationException::class.java) {
+            initializePlatformWalletNativeManager(
+                nativeCreate = { 11L },
+                nativeManagerHandle = { 22L },
+                nativePersistenceCapabilitiesVersion = { 1 },
+                nativePersistenceCapabilitiesBits = { 0xbdL },
+                nativeDestroy = { cleanup += "destroy:$it" },
+                activatePendingOperationStore = { throw activationFailure },
+                retirePendingOperationStore = { cleanup += "store" },
+                cancelScope = { cleanup += "scope" },
+                closeMnemonicResolver = { cleanup += "resolver" },
+                closeSigner = { cleanup += "signer" },
+                closePersistenceHandler = { cleanup += "persistence" },
+            )
+        }
+
+        assertSame(activationFailure, thrown)
+        assertEquals(
+            listOf("scope", "destroy:11", "store", "resolver", "signer", "persistence"),
+            cleanup,
+        )
     }
 
     private class TestInitializationException(message: String) : RuntimeException(message)

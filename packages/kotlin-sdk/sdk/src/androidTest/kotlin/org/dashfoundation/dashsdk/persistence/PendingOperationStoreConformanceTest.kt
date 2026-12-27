@@ -15,7 +15,6 @@ import org.dashfoundation.dashsdk.ffi.PendingOperationStoreCheckNative
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.AssumptionViolatedException
 import org.junit.Before
@@ -78,6 +77,19 @@ class PendingOperationStoreConformanceTest {
         }
     }
 
+    /**
+     * The failure Rust's check ends with. Not `assertThrows`: that would turn
+     * the skip of a library without the test hook into a failed test.
+     */
+    private fun failureOfCheck(store: PendingOperationRowStore): DashSDKException {
+        try {
+            check(store)
+        } catch (e: DashSDKException) {
+            return e
+        }
+        throw AssertionError("Rust's check passed on a store that cannot answer")
+    }
+
     @Test
     fun shouldPassRustsCheckOfAHostStoreOnAnOnDiskDatabase() {
         val store = PendingOperationRowStore(open(), Network.TESTNET)
@@ -99,7 +111,7 @@ class PendingOperationStoreConformanceTest {
         store.activate()
         store.retire()
 
-        val failure = assertThrows(DashSDKException::class.java) { check(store) }
+        val failure = failureOfCheck(store)
 
         assertEquals(ERROR_PENDING_OPERATION_STORE, failure.code)
         assertTrue(failure.message.orEmpty(), failure.message.orEmpty().contains("java.lang.IllegalStateException"))
@@ -111,7 +123,7 @@ class PendingOperationStoreConformanceTest {
         val store = PendingOperationRowStore(open(faults), Network.TESTNET)
         store.activate()
         try {
-            val failure = assertThrows(DashSDKException::class.java) { check(store) }
+            val failure = failureOfCheck(store)
 
             assertEquals(ERROR_PENDING_OPERATION_STORE, failure.code)
             val message = failure.message.orEmpty()

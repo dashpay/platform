@@ -189,6 +189,7 @@ internal fun initializePlatformWalletNativeManager(
     nativePersistenceCapabilitiesVersion: (Long) -> Int,
     nativePersistenceCapabilitiesBits: (Long) -> Long,
     nativeDestroy: (Long) -> Unit,
+    activatePendingOperationStore: () -> Unit,
     retirePendingOperationStore: () -> Unit,
     cancelScope: () -> Unit,
     closeMnemonicResolver: () -> Unit,
@@ -203,13 +204,22 @@ internal fun initializePlatformWalletNativeManager(
         val managerHandle = nativeManagerHandle(bundle)
         check(managerHandle != 0L) { "nativeManagerHandle returned a zero manager handle" }
 
+        val persistenceCapabilities = PlatformWalletPersistenceCapabilities(
+            version = nativePersistenceCapabilitiesVersion(bundle),
+            bits = nativePersistenceCapabilitiesBits(bundle),
+        )
+
+        // Last, and only once the manager exists: a manager that was refused
+        // (a second one on this SDK) never gets here, so it cannot take the
+        // rows from the live one. Here and not after this function, because
+        // a database that cannot be opened fails it, and what was created
+        // above is then released below.
+        activatePendingOperationStore()
+
         return PlatformWalletNativeInitialization(
             bundle = bundle,
             managerHandle = managerHandle,
-            persistenceCapabilities = PlatformWalletPersistenceCapabilities(
-                version = nativePersistenceCapabilitiesVersion(bundle),
-                bits = nativePersistenceCapabilitiesBits(bundle),
-            ),
+            persistenceCapabilities = persistenceCapabilities,
         )
     } catch (initializationFailure: Throwable) {
         fun cleanup(action: () -> Unit) {
@@ -1324,18 +1334,13 @@ class PlatformWalletManager(
             WalletManagerNative::nativePersistenceCapabilitiesVersion,
         nativePersistenceCapabilitiesBits = WalletManagerNative::nativePersistenceCapabilitiesBits,
         nativeDestroy = WalletManagerNative::nativeDestroy,
+        activatePendingOperationStore = pendingOperationStore::activate,
         retirePendingOperationStore = pendingOperationStore::retire,
         cancelScope = scope::cancel,
         closeMnemonicResolver = mnemonicResolver::close,
         closeSigner = signer::close,
         closePersistenceHandler = persistenceHandler::close,
     )
-
-    init {
-        // Only now: a manager that was refused (a second one on this SDK)
-        // never gets here, so it cannot take the rows from the live one.
-        pendingOperationStore.activate()
-    }
 
     private val bundleRef: AtomicLong = AtomicLong(nativeInitialization.bundle)
 
