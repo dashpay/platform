@@ -11,7 +11,7 @@ pub(super) fn static_cost(transition: &StateTransition, size: usize, costs: &Ord
     let own = match transition {
         StateTransition::Batch(batch) => part(batch.transitions_len(), costs.batch_member),
         StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_) => {
-            costs.contract.into()
+            u64::from(costs.contract) + part(size.div_ceil(1024), costs.contract_kilobyte)
         }
         _ => 0,
     };
@@ -50,7 +50,31 @@ mod tests {
     use super::*;
     use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
     use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
-    use dpp::version::PlatformVersion;
+    use dpp::state_transition::data_contract_create_transition::{
+        DataContractCreateTransition, DataContractCreateTransitionV0,
+    };
+    use dpp::tests::fixtures::get_dashpay_contract_fixture;
+    use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
+
+    /// One of 98 kB at the limit of its roles took 69 ms.
+    #[test]
+    fn should_count_each_kilobyte_of_a_contract() {
+        let costs = PlatformVersion::latest().consensus.ordering;
+        let costs = costs.expect("orders").costs;
+        let version = PlatformVersion::latest();
+        let contract = get_dashpay_contract_fixture(None, 1, version.protocol_version);
+        let contract = contract.data_contract_owned();
+        let create = DataContractCreateTransitionV0 {
+            data_contract: contract.try_into_platform_versioned(version).unwrap(),
+            identity_nonce: 1,
+            user_fee_increase: 0,
+            signature_public_key_id: 0,
+            signature: Default::default(),
+        };
+        let create = DataContractCreateTransition::V0(create).into();
+        assert!(static_cost(&create, 98 * 1024, &costs) > 69_000);
+        assert!(static_cost(&create, 1024, &costs) < 25_000);
+    }
 
     #[test]
     fn should_count_each_signature_for_an_address() {

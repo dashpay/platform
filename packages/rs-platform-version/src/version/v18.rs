@@ -79,6 +79,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
                 signature: 100,
                 batch_member: 1_500,
                 contract: 20_000,
+                contract_kilobyte: 550,
                 bundle: 10_000,
                 bundle_action: 2_000,
             },

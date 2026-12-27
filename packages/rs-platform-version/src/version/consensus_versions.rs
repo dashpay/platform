@@ -69,6 +69,8 @@ pub struct OrderCosts {
     pub batch_member: u32,
     /// A transition that registers or changes a contract.
     pub contract: u32,
+    /// Each kilobyte of such a one, on top of the above. Its rules may take long to compile.
+    pub contract_kilobyte: u32,
     /// Each shielded bundle, whose proof has to be verified.
     pub bundle: u32,
     /// Each action of a shielded bundle.
