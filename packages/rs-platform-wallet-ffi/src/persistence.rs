@@ -1226,8 +1226,9 @@ pub struct PersistenceCallbacksExtension {
     /// never puts a known amount back to unknown, moves a resume height only
     /// up, and keeps the lowest start of a gap; the whole contract is in
     /// `changeset/incoming_credits.rs`. Wired together with the load + free
-    /// pair below, the changeset begin/end pair and the identities callback:
-    /// with any of them missing the host is not handed incoming credits.
+    /// pair below, the changeset begin/end pair, the identities callback and the
+    /// wallet-list load pair: with any of them missing the host is not handed
+    /// incoming credits.
     pub on_persist_incoming_credits_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
