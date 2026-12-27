@@ -311,14 +311,12 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         val w = wallet ?: return
         val m = manager ?: return
         rowErrors = rowErrors - hex
-        looks.sending(container.contactRequestLooks, scope, coordinator, keyOf(hex), request) {
-            coordinator.startThenSync(
-                key = keyOf(hex),
-                request = request,
-                scope = container.applicationScope,
-                manager = m,
-            ) { run(w, m) }
-        }
+        coordinator.startThenSync(
+            key = keyOf(hex),
+            request = request,
+            scope = container.applicationScope,
+            manager = m,
+        ) { run(w, m) }
     }
 
     // Replies the way [accept] says, as the user agreed. The route is read again

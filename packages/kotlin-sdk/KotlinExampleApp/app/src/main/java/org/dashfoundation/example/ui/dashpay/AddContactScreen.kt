@@ -269,16 +269,13 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         val w = wallet ?: return
         val m = manager ?: return
         val hex = contactId.toHex()
-        val key = Key(identityIdHex, hex)
-        val hasStarted = looks.sending(container.contactRequestLooks, scope, coordinator, key, request) {
-            coordinator.startThenSync(
-                key = key,
-                request = request,
-                scope = container.applicationScope,
-                manager = m,
-                onSent = { dpnsLabel?.let { metaStore.setDpnsHint(it, network, idBytes, contactId) } },
-            ) { run(w, m) }
-        }
+        val hasStarted = coordinator.startThenSync(
+            key = Key(identityIdHex, hex),
+            request = request,
+            scope = container.applicationScope,
+            manager = m,
+            onSent = { dpnsLabel?.let { metaStore.setDpnsHint(it, network, idBytes, contactId) } },
+        ) { run(w, m) }
         // Another page sends to them already: the form says that it runs, and
         // does not take that one for its own.
         if (!hasStarted) return
