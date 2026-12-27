@@ -5717,6 +5717,7 @@ struct HookedCrypto {
     before_receiving_xpub: Option<Hook>,
     before_scan: Option<Hook>,
     before_page_scan: Option<Hook>,
+    before_contact_info_open: Option<Hook>,
     /// Every `contactInfo` privateData plaintext it was asked to seal, in order.
     sealed: Mutex<Vec<Vec<u8>>>,
     /// Does not give the keys of the Core accounts kept per contact.
@@ -5730,6 +5731,7 @@ impl HookedCrypto {
             before_receiving_xpub: None,
             before_scan: None,
             before_page_scan: None,
+            before_contact_info_open: None,
             sealed: Mutex::default(),
             withholds_contact_accounts: AtomicBool::new(false),
         }
@@ -5822,6 +5824,9 @@ impl ContactCryptoProvider for HookedCrypto {
         enc_to_user_id: &[u8; 32],
         private_data_blob: &[u8],
     ) -> WalletResult<super::super::contact_requests::ContactInfoOpened> {
+        if let Some(hook) = &self.before_contact_info_open {
+            hook().await;
+        }
         self.inner
             .contact_info_open(
                 root_path,
@@ -11278,13 +11283,50 @@ async fn save_contact_info_for_bob(
     Vec<Vec<u8>>,
     (Option<String>, Option<String>, bool),
 ) {
+    let (_manager, alice_wallet) = alice_with_contact_info_for_bob(stored_plaintext).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let bob = identity(BOB_PHRASE, BOB);
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+
+    // The mock answers no broadcast, so a save that seals ends in an error.
+    let result = alice_wallet
+        .identity()
+        .dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &bob.id(),
+            Some("Bob".to_string()),
+            Some("met at the conference".to_string()),
+            false,
+            &signer(ALICE_PHRASE, &alice),
+            &alice_crypto,
+        )
+        .await;
+
+    let sealed = alice_crypto.sealed.lock().expect("sealed").clone();
+    (result, sealed, bob_held_by(&alice_wallet).await)
+}
+
+/// The alias, note and hidden flag Alice's wallet holds for Bob.
+async fn bob_held_by(alice_wallet: &PlatformWallet) -> (Option<String>, Option<String>, bool) {
+    managed(alice_wallet, ALICE, |managed| {
+        let bob = &managed.dashpay().established_contacts()[&Identifier::from(BOB)];
+        (bob.alias.clone(), bob.note.clone(), bob.is_hidden)
+    })
+    .await
+}
+
+/// Alice's wallet as [`save_contact_info_for_bob`] describes it, before the save.
+async fn alice_with_contact_info_for_bob(
+    stored_plaintext: Option<Vec<u8>>,
+) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
     use dash_sdk::query_types::Documents;
 
     let alice = identity(ALICE_PHRASE, ALICE);
     let bob = identity(BOB_PHRASE, BOB);
     let carol = identity(CAROL_PHRASE, CAROL);
     let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
-    let (_manager, alice_wallet) =
+    let (manager, alice_wallet) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob, &carol], vec![]).await;
     {
         let iw = alice_wallet.identity();
@@ -11366,11 +11408,29 @@ async fn save_contact_info_for_bob(
         )
         .await
         .expect("the contactInfo read");
+    (manager, alice_wallet)
+}
 
-    // The mock answers no broadcast, so a save that seals ends in an error.
-    let result = alice_wallet
-        .identity()
-        .dashpay()
+/// An identity with no HD slot in the wallet (watch-only) cannot publish: the save stores the
+/// edit locally, seals nothing, and says it skipped the document.
+#[tokio::test]
+async fn should_store_a_watch_only_contact_info_save_locally() {
+    let (_manager, alice_wallet) = alice_with_contact_info_for_bob(None).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let bob = identity(BOB_PHRASE, BOB);
+    {
+        let iw = alice_wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        wm.info_mut(&alice_wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .expect("alice")
+            .identity_index = None;
+    }
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+
+    let outcome = alice_wallet
+        .test_dashpay()
         .set_contact_info_with_external_signer(
             &alice.id(),
             &bob.id(),
@@ -11382,13 +11442,69 @@ async fn save_contact_info_for_bob(
         )
         .await;
 
-    let sealed = alice_crypto.sealed.lock().expect("sealed").clone();
-    let local = managed(&alice_wallet, ALICE, |managed| {
-        let bob = &managed.dashpay().established_contacts()[&bob.id()];
-        (bob.alias.clone(), bob.note.clone(), bob.is_hidden)
-    })
-    .await;
-    (result, sealed, local)
+    assert_matches!(outcome, Ok(ContactInfoPublishOutcome::SkippedWatchOnly));
+    assert!(alice_crypto.sealed.lock().expect("sealed").is_empty());
+    assert_eq!(
+        bob_held_by(&alice_wallet).await,
+        (
+            Some("Bob".to_string()),
+            Some("met at the conference".to_string()),
+            false
+        )
+    );
+}
+
+/// A save that started first and is still reading the stored document holds back a later
+/// one: the later edit is stored after it, so the wallet ends with the later edit, the one
+/// Platform takes last.
+#[tokio::test]
+async fn should_store_overlapping_contact_info_saves_in_the_order_they_started() {
+    let (_manager, alice_wallet) =
+        alice_with_contact_info_for_bob(Some(stored_contact_info(vec![3]))).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let bob = identity(BOB_PHRASE, BOB);
+    let alice_signer = signer(ALICE_PHRASE, &alice);
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut first_crypto = HookedCrypto::new(ALICE_PHRASE);
+    first_crypto.before_contact_info_open =
+        Some(pause_on_call(1, Arc::clone(&reached), Arc::clone(&release)));
+    let second_crypto = HookedCrypto::new(ALICE_PHRASE);
+    let (alice_id, bob_id) = (alice.id(), bob.id());
+    let view = alice_wallet.test_dashpay();
+    let save = |note: &str, crypto| {
+        view.set_contact_info_with_external_signer(
+            &alice_id,
+            &bob_id,
+            Some("Bob".to_string()),
+            Some(note.to_string()),
+            false,
+            &alice_signer,
+            crypto,
+        )
+    };
+
+    let first = save("first", &first_crypto);
+    let second = async {
+        reached.notified().await;
+        let second = save("second", &second_crypto);
+        tokio::pin!(second);
+        // The first save is paused before it stores anything: the second must wait for it.
+        let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut second).await;
+        assert!(
+            early.is_err(),
+            "the second save ran while the first held its turn"
+        );
+        assert!(second_crypto.sealed.lock().expect("sealed").is_empty());
+        release.notify_one();
+        second.await
+    };
+    let (_, _) = tokio::join!(first, second);
+
+    assert_eq!(
+        bob_held_by(&alice_wallet).await,
+        (Some("Bob".to_string()), Some("second".to_string()), false)
+    );
 }
 
 /// [`save_contact_info_for_bob`], returning the one privateData it sealed, decoded.

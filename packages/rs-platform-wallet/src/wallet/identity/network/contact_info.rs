@@ -431,10 +431,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// or update) the corresponding `contactInfo` document on Platform. An update keeps the
     /// `acceptedAccounts` the existing document lists; a new document lists none.
     ///
-    /// A save that publishes stores the edit locally only once the document to write is known:
-    /// one refused before that (the kept accounts take the payload past the contract's cap, no
-    /// signing key, the existing documents cannot be read) changes nothing locally. A failure
-    /// after it (sealing, signing, broadcast) keeps the local edit.
+    /// Saves run one at a time per wallet. A save that publishes stores the edit locally only
+    /// once the document to write is known: one refused before that (the kept accounts take the
+    /// payload past the contract's cap, no signing key, the existing documents cannot be read)
+    /// changes nothing locally. A failure after it (sealing, signing, broadcast) keeps the local
+    /// edit.
     ///
     /// DIP-15 privacy rule: with fewer than two established contacts the document write is skipped
     /// (a single contactInfo would be trivially linkable to the pair's contactRequest); the local
@@ -473,6 +474,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let mut plaintext = encode_private_data_bounded(&metadata)?;
 
         let dashpay_contract = super::dashpay_contract()?;
+
+        // Held to the end: an overlapping save would read the documents and the contact before
+        // this one stores and publishes, then store or publish over it.
+        let _turn = self.operations.contact_info_save_turn.lock().await;
 
         let (established_count, identity_index, root_key_id) = {
             let info = self.core.ledger().read().await?;
