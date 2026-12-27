@@ -88,32 +88,34 @@ impl ShieldedProposals {
     /// Take the transfer of `id` to send it, with what signs it. The id is looked up before
     /// `signing_material` is asked for: only a proposal found here is known not to be sent, whatever
     /// else is wrong with the call.
+    ///
+    /// An entry leaves the book only when it goes out to be sent, and the book is locked until that
+    /// is decided, `signing_material` included: a second confirmation of the same id must not find it
+    /// missing, and read as sent, while nothing was attempted.
     pub(crate) fn take<K, E: ToString>(
         &self,
         id: &str,
         signing_material: impl FnOnce() -> Result<K, E>,
     ) -> Result<(ProposedTransfer, K), ShieldedProposalRefusal> {
-        let taken = self.entries().remove(id);
-        match taken {
+        let mut entries = self.entries();
+        match entries.get(id) {
             Some(Entry::Waiting(transfer)) => match signing_material() {
-                Ok(material) => Ok((transfer, material)),
-                Err(error) => {
-                    self.put(id, Entry::Waiting(transfer));
-                    Err(ShieldedProposalRefusal {
-                        reason: error.to_string(),
-                        delivery: refused_before_submission_payment_class().0,
-                        proposal_stands: true,
-                    })
+                Ok(material) => {
+                    let transfer = transfer.clone();
+                    entries.remove(id);
+                    Ok((transfer, material))
                 }
+                Err(error) => Err(ShieldedProposalRefusal {
+                    reason: error.to_string(),
+                    delivery: refused_before_submission_payment_class().0,
+                    proposal_stands: true,
+                }),
             },
-            Some(Entry::Refused(reason)) => {
-                self.put(id, Entry::Refused(reason.clone()));
-                Err(ShieldedProposalRefusal {
-                    reason,
-                    delivery: PaymentDelivery::NotSent,
-                    proposal_stands: false,
-                })
-            }
+            Some(Entry::Refused(reason)) => Err(ShieldedProposalRefusal {
+                reason: reason.clone(),
+                delivery: PaymentDelivery::NotSent,
+                proposal_stands: false,
+            }),
             None => {
                 let (delivery, proposal_stands) = proposal_confirmation_failure_payment_class();
                 Err(ShieldedProposalRefusal {
