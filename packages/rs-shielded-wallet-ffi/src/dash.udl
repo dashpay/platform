@@ -11,7 +11,8 @@
 [Error]
 interface DashError {
   Internal(string reason);
-  NotSent(string reason);
+  // `retryable`: the wallet's answer to whether the same call can still go through.
+  NotSent(string reason, boolean retryable);
   MaybeSent(string reason);
 };
 

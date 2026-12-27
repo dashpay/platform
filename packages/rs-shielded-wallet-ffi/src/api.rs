@@ -39,7 +39,7 @@ pub enum DashError {
     #[error("{reason}")]
     Internal { reason: String },
     #[error("{reason}")]
-    NotSent { reason: String },
+    NotSent { reason: String, retryable: bool },
     #[error("{reason}")]
     MaybeSent { reason: String },
 }
@@ -48,7 +48,7 @@ impl From<SessionError> for DashError {
     fn from(error: SessionError) -> Self {
         match error {
             SessionError::Failed(reason) => Self::Internal { reason },
-            SessionError::NotSent(reason) => Self::NotSent { reason },
+            SessionError::NotSent { reason, retryable } => Self::NotSent { reason, retryable },
             SessionError::MaybeSent(reason) => Self::MaybeSent { reason },
         }
     }
@@ -100,7 +100,7 @@ fn spend<T: Send + 'static>(
     run(
         |runtime| runtime.spawn(future),
         spend_refused,
-        |reason| delivery_error(panicked_payment_class().0, reason),
+        |reason| delivery_error(panicked_payment_class(), reason),
     )
 }
 

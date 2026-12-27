@@ -45,7 +45,10 @@ pub enum SessionError {
     /// The call failed. For a call that moves no value there is nothing more to say.
     Failed(String),
     /// The spend failed and nothing was sent: the same spend may be tried again.
-    NotSent(String),
+    ///
+    /// `retryable` is the wallet's answer to whether the same call can still go through. A proposal
+    /// that is not needs a new one.
+    NotSent { reason: String, retryable: bool },
     /// The spend may have been sent and may still execute: wait for it to appear in the
     /// history, and do not send it a second time.
     MaybeSent(String),
@@ -66,9 +69,15 @@ impl From<&str> for SessionError {
 pub type SessionResult<T> = Result<T, SessionError>;
 
 /// `message` in the class `delivery` names.
-pub fn delivery_error(delivery: PaymentDelivery, message: String) -> SessionError {
+pub fn delivery_error(
+    (delivery, retryable): (PaymentDelivery, bool),
+    message: String,
+) -> SessionError {
     match delivery {
-        PaymentDelivery::NotSent => SessionError::NotSent(message),
+        PaymentDelivery::NotSent => SessionError::NotSent {
+            reason: message,
+            retryable,
+        },
         PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => {
             SessionError::MaybeSent(message)
         }
@@ -78,14 +87,16 @@ pub fn delivery_error(delivery: PaymentDelivery, message: String) -> SessionErro
 /// A failed spend, in the class the wallet gives its error.
 fn spend_error(what: &str, error: PlatformWalletError) -> SessionError {
     let message = format!("{what} failed: {error}");
-    delivery_error(error.payment_delivery(), message)
+    delivery_error((error.payment_delivery(), error.is_retryable()), message)
 }
 
 /// A spend refused before the wallet was asked for it: text that does not parse, or an alias that
 /// is not open.
 pub fn spend_refused(reason: impl ToString) -> SessionError {
-    let (delivery, _) = refused_before_submission_payment_class();
-    delivery_error(delivery, reason.to_string())
+    delivery_error(
+        refused_before_submission_payment_class(),
+        reason.to_string(),
+    )
 }
 
 type Manager = PlatformWalletManager<SqlitePersister>;
@@ -770,8 +781,7 @@ fn new_proposal_id() -> Result<String, String> {
 /// Send a proposed transfer. It runs with the notes and fee the proposal quoted, or is refused
 /// before anything is sent when the wallet's notes changed since.
 ///
-/// `txid` is the id [`poll`] lists the transfer under. It is empty when the wallet could make no
-/// history entry for it; the transfer is sent either way.
+/// `txid` is the id [`poll`] lists the transfer under.
 pub async fn create_transfer(
     alias: String,
     proposal_id: String,
@@ -796,15 +806,14 @@ pub async fn create_transfer(
         .await;
     match sent {
         Ok(activity_id) => Ok(Spend {
-            txid: activity_id.map(hex::encode).unwrap_or_default(),
+            txid: hex::encode(activity_id),
             amount_credits: proposal.amount.to_string(),
             fee_credits: proposal.fee.to_string(),
             to_address: proposal.to_address,
         }),
         Err(error) => {
-            let retryable = error.is_retryable();
             let error = spend_error("shielded transfer", error);
-            if let Some(quote) = quote_after(&error, retryable, proposal) {
+            if let Some(quote) = quote_after(&error, proposal) {
                 lock(&session.proposals).insert(proposal_id, quote);
             }
             Err(error)
@@ -815,7 +824,10 @@ pub async fn create_transfer(
 /// Take the proposal `id` to send it.
 fn take_proposal(quotes: &mut HashMap<String, Quote>, id: &str) -> SessionResult<Proposal> {
     if let Some(Quote::Refused(reason)) = quotes.get(id) {
-        return Err(SessionError::NotSent(reason.clone()));
+        return Err(SessionError::NotSent {
+            reason: reason.clone(),
+            retryable: false,
+        });
     }
     match quotes.remove(id) {
         Some(Quote::Waiting(proposal)) => Ok(proposal),
@@ -824,12 +836,13 @@ fn take_proposal(quotes: &mut HashMap<String, Quote>, id: &str) -> SessionResult
 }
 
 /// What the id of a transfer that failed with `error` stands for from now on. Nothing once the
-/// transfer may have been sent. Otherwise the wallet decides, by `retryable`, whether the same
-/// transfer can still go through.
-fn quote_after(error: &SessionError, retryable: bool, proposal: Proposal) -> Option<Quote> {
+/// transfer may have been sent. Otherwise the wallet's `retryable` decides.
+fn quote_after(error: &SessionError, proposal: Proposal) -> Option<Quote> {
     match error {
-        SessionError::NotSent(_) if retryable => Some(Quote::Waiting(proposal)),
-        SessionError::NotSent(reason) => Some(Quote::Refused(reason.clone())),
+        SessionError::NotSent {
+            retryable: true, ..
+        } => Some(Quote::Waiting(proposal)),
+        SessionError::NotSent { reason, .. } => Some(Quote::Refused(reason.clone())),
         SessionError::MaybeSent(_) | SessionError::Failed(_) => None,
     }
 }

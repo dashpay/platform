@@ -190,9 +190,22 @@ pub(super) struct ProvedSpend {
     pub(super) proof: StateTransitionProofResult,
     pub(super) metadata: ResponseMetadata,
     pub(super) execution: Option<ExecutionAmounts>,
-    /// The [`ShieldedActivityEntry::id`] of the history row this spend was recorded under. `None`
-    /// when no row was made for it: none of its outputs could be read back with the wallet's keys.
-    pub(super) activity_id: Option<[u8; 32]>,
+    /// The [`ShieldedActivityEntry::id`] of the history row this spend was recorded under.
+    pub(super) activity_id: [u8; 32],
+}
+
+/// The id of the activity row that keys a spend's record. A spend without one is refused before
+/// it is broadcast.
+fn recorded_activity_id(
+    activity_id: Option<[u8; 32]>,
+    operation: &'static str,
+) -> WalletResult<[u8; 32]> {
+    activity_id.ok_or_else(|| {
+        PlatformWalletError::ShieldedBuildError(format!(
+            "{operation}: no activity entry keys the record of this spend, so it is not \
+             broadcast"
+        ))
+    })
 }
 
 /// `tip`, for a shielded transfer that pays a tip, is staged with the record
@@ -214,6 +227,8 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     wait: SpendResultWait,
     tip: Option<&TipStage>,
 ) -> Result<ProvedSpend, SpendFailure> {
+    let activity_id =
+        recorded_activity_id(pending_entry.as_ref().map(|entry| entry.id), operation)?;
     let (proof, metadata) = save_spend_then_broadcast(
         store,
         persister,
@@ -241,7 +256,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
         proof,
         metadata,
         execution,
-        activity_id: pending_entry.as_ref().map(|entry| entry.id),
+        activity_id,
     })
 }
 
@@ -459,12 +474,7 @@ pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
 ) -> WalletResult<tokio::sync::RwLockWriteGuard<'a, S>> {
     use dpp::serialization::PlatformSerializable;
 
-    let activity_id = activity_id.ok_or_else(|| {
-        PlatformWalletError::ShieldedBuildError(format!(
-            "{operation}: no activity entry keys the record of this spend, so it is not \
-             broadcast"
-        ))
-    })?;
+    let activity_id = recorded_activity_id(activity_id, operation)?;
     let st_bytes = state_transition.serialize_to_bytes().map_err(|e| {
         PlatformWalletError::ShieldedBuildError(format!(
             "{operation}: the transition does not serialize for its record, so it is not \

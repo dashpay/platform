@@ -158,8 +158,7 @@ impl PlatformWallet {
     /// anything is reserved or built.
     ///
     /// Returns the id of the transfer's history entry
-    /// ([`ShieldedActivityEntry::id`](super::super::shielded::ShieldedActivityEntry::id)), or `None`
-    /// when the wallet could make no entry for it. The transfer is sent either way.
+    /// ([`ShieldedActivityEntry::id`](super::super::shielded::ShieldedActivityEntry::id)).
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_transfer_to_with_plan<P: dpp::shielded::builder::OrchardProver>(
         &self,
@@ -171,7 +170,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<Option<[u8; 32]>> {
+    ) -> WalletResult<[u8; 32]> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.shielded_transfer_once_claimed(
@@ -207,7 +206,7 @@ impl PlatformWallet {
         expected_plan: Option<&[u8; 32]>,
         once_claimed: C,
         tip: Option<&TipStage>,
-    ) -> WalletResult<Option<[u8; 32]>>
+    ) -> WalletResult<[u8; 32]>
     where
         P: OrchardProver,
         C: FnOnce() -> CFut,

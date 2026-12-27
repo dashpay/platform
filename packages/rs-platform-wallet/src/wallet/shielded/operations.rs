@@ -2622,7 +2622,7 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     expected_plan: Option<&[u8; 32]>,
     once_claimed: C,
     tip: Option<&TipStage>,
-) -> WalletResult<Option<[u8; 32]>>
+) -> WalletResult<[u8; 32]>
 where
     S: ShieldedStore,
     P: OrchardProver,

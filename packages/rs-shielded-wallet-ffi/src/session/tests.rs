@@ -259,26 +259,26 @@ fn should_give_a_waiting_proposal_out_only_once() {
 
 #[test]
 fn should_keep_a_proposal_only_while_the_wallet_would_still_send_it() {
-    let not_sent = SessionError::NotSent("the notes changed".into());
+    let not_sent = |retryable| SessionError::NotSent {
+        reason: "the notes changed".into(),
+        retryable,
+    };
     assert!(matches!(
-        quote_after(&not_sent, true, proposal(7)),
+        quote_after(&not_sent(true), proposal(7)),
         Some(Quote::Waiting(_))
     ));
-    let refused = quote_after(&not_sent, false, proposal(7)).expect("an answer to keep");
+    let refused = quote_after(&not_sent(false), proposal(7)).expect("an answer to keep");
     let mut quotes = HashMap::from([("p".to_string(), refused)]);
     // However often it is asked, it was not sent.
     for _ in 0..2 {
-        assert_eq!(
-            take_proposal(&mut quotes, "p").err(),
-            Some(not_sent.clone())
-        );
+        assert_eq!(take_proposal(&mut quotes, "p").err(), Some(not_sent(false)));
     }
 }
 
 #[test]
 fn should_forget_a_proposal_that_may_have_been_sent() {
     let maybe_sent = SessionError::MaybeSent("no answer".into());
-    assert!(quote_after(&maybe_sent, true, proposal(7)).is_none());
+    assert!(quote_after(&maybe_sent, proposal(7)).is_none());
 }
 
 #[test]

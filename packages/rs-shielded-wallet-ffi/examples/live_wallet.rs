@@ -97,6 +97,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                 spend.txid,
                 spend.fee_credits
             );
+            // What a host relies on to find the payment again: the id names this very transfer.
+            let listed = poll(alias())?.transactions.into_iter().find(|entry| {
+                entry.txid == spend.txid
+                    && entry.value == *amount
+                    && entry.to_address.as_ref() == Some(&shielded)
+            });
+            if listed.is_none() {
+                return Err(format!("the history does not list transfer {}", spend.txid).into());
+            }
             true
         }
         [kind, amount] if kind == "unshield" => {
