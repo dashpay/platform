@@ -3720,13 +3720,9 @@ extension ManagedPlatformWallet {
         return ContactRequest(handle: requestHandle)
     }
 
-    /// Build a DIP-15 auto-accept QR URI (`dash:?du=<username>&dapk=<key_blob>`)
-    /// for `ownerIdentityId`, valid for 1 hour. The QR's `du` is the owner's DPNS
-    /// name; pass the locally-cached `username` when known, or an empty string to
-    /// have Rust resolve it on-chain (needed for imported/restored identities
-    /// whose name isn't cached locally). The returned URI is rendered as a QR; a
-    /// scanner sends a contact request the owner auto-accepts. All
-    /// derivation/encoding/resolution happens Rust-side.
+    /// The text of the contact code that
+    /// `showContactCode(ownerIdentityId:username:)` shows, without its kind, its
+    /// expiry and whether it was recorded: use that one to show a code.
     public func buildAutoAcceptQR(
         ownerIdentityId: Identifier,
         username: String
@@ -3761,9 +3757,14 @@ extension ManagedPlatformWallet {
         }.value
     }
 
-    /// Send a contact request from a scanned DIP-15 auto-accept QR
-    /// (`dash:?du=<username>&dapk=<key_blob>`): resolve the username, decode the
-    /// handed key, sign the proof, and broadcast — so the owner auto-accepts it.
+    /// Send a public contact request to the owner of `uri`, the text of a scanned
+    /// contact code (`dash:?du=<username>&dapk=<key>`), where the route names
+    /// DashPay's older types (`ContactRequestRoute.classical`). Rust reads the code,
+    /// looks its username up and asks the route again. A request that has to go
+    /// another way is refused as `.invalidParameter`, with nothing sent:
+    /// `PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned text
+    /// sends the one through a key exchange. `ContactRequest.hasContactCodeProof()`
+    /// says whether the request carries the proof that it came from the code.
     public func sendContactRequestFromQR(
         senderIdentityId: Identifier,
         uri: String,
