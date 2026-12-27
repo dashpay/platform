@@ -10,12 +10,7 @@ use dpp::validation::SimpleConsensusValidationResult;
 /// A key whose expiry is at or before the time of the block that adds it could never sign, and
 /// would still take its id and, for a unique key type, its public key hash for good. The usual
 /// way to get there is an expiry given in seconds instead of milliseconds, so it is refused.
-///
-/// Check tx calls this for every generation ([`validate_added_keys_not_expired_for_check_tx`]):
-/// a key found expired here stays so in every later block.
-///
-/// [`validate_added_keys_not_expired_for_check_tx`]: crate::execution::validation::state_transition::check_tx_verification::v0::validate_added_keys_not_expired_for_check_tx
-pub(in crate::execution::validation::state_transition) fn validate_identity_public_keys_limits_v0(
+pub(super) fn validate_identity_public_keys_limits_v0(
     identity_public_keys_with_witness: &[IdentityPublicKeyInCreation],
     block_info: &BlockInfo,
 ) -> SimpleConsensusValidationResult {

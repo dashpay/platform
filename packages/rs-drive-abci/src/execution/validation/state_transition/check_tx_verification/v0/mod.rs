@@ -17,7 +17,7 @@ use crate::execution::validation::state_transition::transformer::StateTransition
 use crate::execution::validation::state_transition::shield_from_asset_lock::StateTransitionShieldFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::shield_from_identity::StateTransitionShieldFromIdentityTransitionActionTransformer;
 use crate::platform_types::platform::PlatformRef;
-use crate::execution::validation::state_transition::common::validate_identity_public_keys_limits::v0::validate_identity_public_keys_limits_v0;
+use crate::execution::validation::state_transition::common::validate_identity_public_keys_limits::validate_identity_public_keys_not_expired;
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
@@ -331,30 +331,6 @@ pub(super) fn validate_added_keys_contract_bounds_for_check_tx<C>(
     )
 }
 
-/// Refuses a transition that adds a key already expired at the last block's time. A block refuses
-/// it too, and charges the payer for it: the asset lock, the input addresses or the identity.
-///
-/// Block time only moves forward, so no later block could accept the key. The bound a temporary
-/// classical key's expiry has the other way is left to the block for that reason: the time of the
-/// block that takes the key may admit an expiry the last block's time does not.
-///
-/// Reads the transition alone, so it runs before anything that costs work, on the first check and
-/// on a recheck: a key may expire while its transition waits. Mempool admission only, block
-/// execution never runs it.
-pub(in crate::execution::validation::state_transition) fn validate_added_keys_not_expired_for_check_tx<
-    C,
->(
-    state_transition: &StateTransition,
-    platform: &PlatformRef<C>,
-) -> SimpleConsensusValidationResult {
-    validate_identity_public_keys_limits_v0(
-        state_transition
-            .public_keys_in_creation_field()
-            .unwrap_or_default(),
-        platform.state.last_block_info(),
-    )
-}
-
 /// Changes the state transition to the execution event.
 /// As this is for check tx it normally does not need to be versioned.
 /// We keep the version here just in case for a future radical change.
@@ -393,7 +369,13 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
     mut state_transition_execution_context: StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
-    let result = validate_added_keys_not_expired_for_check_tx(state_transition, platform);
+    // A block refuses an expired key too, but charges the payer for it. First, as it reads the
+    // transition alone, and on a recheck too: a key may expire while its transition waits.
+    let result = validate_identity_public_keys_not_expired(
+        state_transition.public_keys_in_creation(),
+        platform.state.last_block_info(),
+        platform_version,
+    )?;
     if !result.is_valid() {
         return Ok(ConsensusValidationResult::new_with_errors(result.errors));
     }
