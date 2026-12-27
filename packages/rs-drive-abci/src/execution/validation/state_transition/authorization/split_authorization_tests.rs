@@ -83,6 +83,8 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::public_key_in_creation::accessors::{
     IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
 };
+use dpp::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::split_form::{
     slot_message, split_signed_part, AddressSlot, DecodedStateTransition, RawStateTransition,
@@ -748,7 +750,22 @@ async fn should_require_possession_before_committing_an_update_or_charging_a_wro
 }
 
 async fn create(seed: u64, ty: KeyType) -> StateTransition {
+    create_expiring_at(seed, ty, None).await
+}
+
+/// [`create`], whose key 1 expires at `expires_at`.
+async fn create_expiring_at(seed: u64, ty: KeyType, expires_at: Option<u64>) -> StateTransition {
     let mut st = identity_create_with_keys(seed, ty).await;
+    if expires_at.is_some() {
+        let StateTransition::IdentityCreate(create) = &mut st else {
+            unreachable!()
+        };
+        let key = &mut create.public_keys_mut()[1];
+        let IdentityPublicKeyInCreation::V0(v0) = key.clone() else {
+            unreachable!()
+        };
+        *key = IdentityPublicKeyInCreationV1::from_v0_with_limits(v0, None, expires_at).into();
+    }
     let (identity, signer) = identity_with_keys(seed + 1, ty);
     let message = split_signed_part(&st, VERSION).unwrap();
     let StateTransition::IdentityCreate(create) = &mut st else {

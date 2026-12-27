@@ -1,6 +1,6 @@
 use super::v0::{
     next_block_info, recheck_asset_lock, reserve_unvalidated_state_work,
-    validate_added_keys_contract_bounds_for_check_tx,
+    validate_added_keys_contract_bounds_for_check_tx, validate_added_keys_not_expired_for_check_tx,
     validate_public_key_hashes_not_in_state_for_check_tx,
 };
 use super::CheckTxExecutionEvent;
@@ -164,6 +164,10 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
     let st = execution_input.state_transition();
+    let result = validate_added_keys_not_expired_for_check_tx(st, platform);
+    if !result.is_valid() {
+        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+    }
     let last = platform.state.last_block_info();
     let next = next_block_info(last);
     let checked = validate_before_proofs(
