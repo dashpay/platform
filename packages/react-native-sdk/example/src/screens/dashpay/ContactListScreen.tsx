@@ -12,8 +12,9 @@
  * syncs stored. A list is called empty only once a read went to the end: until
  * then its top says how far the requests were read.
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  contactRequestsFromCode,
   dashPayContactRequests,
   privateContactReadiness,
   privatePaymentsRestoreFailure,
@@ -21,11 +22,13 @@ import {
 import { Action } from '../../components/Action';
 import { Button, Section, TextField } from '../../components/fields';
 import { useNavigation } from '../../navigation/Navigator';
+import { useScreenShown } from '../../navigation/ScreenView';
 import { useSession } from '../../session';
 import { Flow } from '../wallet/parts';
 import { Message, RequestLines } from './ContactRequestParts';
 import {
   contactRequestReads,
+  fromCodeOfIdentity,
   readStateControl,
   readStateOf,
   readStateTestId,
@@ -35,6 +38,7 @@ import {
 } from './contactRequestReads';
 import {
   ContactRow,
+  fromCodeFirst,
   groupContactRequests,
   matchesSearch,
   shortId,
@@ -53,15 +57,25 @@ function contactItem(contact: ContactRow): RowItem {
   };
 }
 
+/** The mark of a request that came from a contact code this identity showed. It waits for a tap like any other. */
+const FROM_YOUR_CODE = {
+  testID: 'dashpay.request.fromCode',
+  text: 'From your code',
+};
+
 export function ContactListScreen() {
   const { managerId, walletId, identityId } = useSession();
   const navigation = useNavigation();
   const reads = useContactRequestReads();
   const rows = rowsOfIdentity(reads, managerId, walletId, identityId);
   const read = readStateOf(reads, managerId, walletId, identityId);
+  const fromCode = fromCodeOfIdentity(reads, managerId, walletId, identityId);
   const [search, setSearch] = useState('');
 
-  const all = useMemo(() => groupContactRequests(rows ?? []), [rows]);
+  const all = useMemo(() => {
+    const grouped = groupContactRequests(rows ?? []);
+    return { ...grouped, incoming: fromCodeFirst(grouped.incoming, fromCode) };
+  }, [rows, fromCode]);
   const groups = useMemo(() => {
     const keep = (list: ContactRow[]) =>
       list.filter(contact => matchesSearch(contact, search));
@@ -72,6 +86,20 @@ export function ContactListScreen() {
       outgoing: keep(all.outgoing),
     };
   }, [all, search]);
+
+  // Whenever the list is shown again: the wallet makes the answer anew each time.
+  const isShown = useScreenShown();
+  useEffect(() => {
+    const loaded = rowsOfIdentity(
+      contactRequestReads.current(),
+      managerId,
+      walletId,
+      identityId,
+    );
+    if (isShown && loaded !== null) {
+      contactRequestReads.loadFromCode(managerId, walletId, identityId);
+    }
+  }, [isShown, managerId, walletId, identityId]);
 
   const isListEmpty = (rows ?? []).length === 0;
   const readText = readStateText(read, isListEmpty);
@@ -164,7 +192,12 @@ export function ContactListScreen() {
         <Rows
           testID="incoming-requests"
           title="Incoming requests"
-          rows={groups.incoming.map(contactItem)}
+          rows={groups.incoming.map(contact => ({
+            ...contactItem(contact),
+            mark: fromCode.has(contact.contactIdentityId.toLowerCase())
+              ? FROM_YOUR_CODE
+              : undefined,
+          }))}
           empty={emptyText(all.incoming, 'No pending requests from others.')}
           onPress={index => openRequest(groups.incoming[index], 'incoming')}
         />
@@ -176,6 +209,20 @@ export function ContactListScreen() {
           onPress={index => openRequest(groups.outgoing[index], 'outgoing')}
         />
       </Action>
+
+      <Action
+        call="contactRequestsFromCode"
+        note="Uses managerId, walletId and identityId. The senders of the pending requests that came from a contact code this identity showed on this device: they stand first under Incoming requests. Refresh asks this too."
+        run={() => contactRequestsFromCode(managerId, walletId, identityId)}
+        onSuccess={value =>
+          contactRequestReads.setFromCode(
+            managerId,
+            walletId,
+            identityId,
+            Array.isArray(value) ? value : [],
+          )
+        }
+      />
 
       <Section
         title="Private requests"

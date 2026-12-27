@@ -1,35 +1,220 @@
 /**
- * DashPay > Add contact from a QR link: send a contact request to the owner
- * of an "Add me" link, who accepts it automatically. The link is pasted, as
- * in SwiftExampleApp's "Add via QR" sheet; KotlinExampleApp scans it with
- * the camera, which this app leaves out (no camera dependency).
+ * DashPay > Add contact from a contact code: a request to the identity that showed
+ * the code, the way Rust says it is reached. ← the scan of KotlinExampleApp's
+ * `AddContactScreen` and of SwiftExampleApp's `AddContactView`.
+ *
+ * The code is pasted: this app has no camera dependency. **Read the code** has the
+ * wallet read it, looks its username up and checks how its owner is reached
+ * (`FirstRequestForm`, with all its guards). A request through a key exchange is then
+ * sent from the code on a tap, and the wallet says whether it carries the code's
+ * proof. One of the older kinds goes out with `sendContactRequestFromQr`.
+ *
+ * A code has a key in it, so it is never logged, and kept only while the app runs, for
+ * **Ask the wallet again**.
  */
 import React, { useState } from 'react';
-import { sendContactRequestFromQr } from '@dashevo/react-native-sdk';
+import {
+  contactCodeKind,
+  contactCodeUsername,
+  resolveName,
+  sendContactRequestFromQr,
+  sendKeyExchangeContactRequestFromCode,
+} from '@dashevo/react-native-sdk';
+import type { SendKeyExchangeContactRequestFromCodeArgs } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
-import { Section, TextField } from '../../components/fields';
+import { Button, Section, TextField } from '../../components/fields';
+import { requiredNumberArg, withoutOmitted } from '../../inputs';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
+import { hexToBase58, idAsHex } from '../contracts/model';
+import { FirstRequestForm } from './FirstRequestForm';
+import type { ContactCode } from './FirstRequestForm';
+import { Buttons, Message, RequestLines } from './ContactRequestParts';
+import { alreadySentMessage } from './contactRequestNotices';
+import { errorText } from './contactRequestOutcomes';
+import {
+  contactRequests,
+  endOfSendFromCode,
+  sentFromCodeMessage,
+} from './contactRequests';
+import { idInText } from './contactRequestRuns';
+
+/** What reading a code gave. */
+type CodeRead =
+  | { kind: 'reading' }
+  | { kind: 'refused'; message: string }
+  | { kind: 'read'; code: ContactCode; ownerId: string };
 
 export function AddFromQrScreen() {
   const { managerId, walletId, identityId } = useSession();
   const [uri, setUri] = useState('');
+  const [recipientId, setRecipientId] = useState('');
+  const [account, setAccount] = useState('0');
+  const [read, setRead] = useScoped<CodeRead>(
+    [managerId, walletId, identityId, uri].join('\n'),
+  );
+
+  const readCode = async () => {
+    const text = uri.trim();
+    setRead({ kind: 'reading' });
+    const refuse = (message: string) => setRead({ kind: 'refused', message });
+    let username: string;
+    try {
+      username = await contactCodeUsername(text);
+    } catch (error) {
+      refuse(
+        `This contact code could not be read, so nothing was sent. ${errorText(
+          error,
+        )}`,
+      );
+      return;
+    }
+    let ownerId: string | null;
+    try {
+      ownerId = await resolveName(managerId, walletId, username);
+    } catch (error) {
+      refuse(
+        `${username} could not be looked up, so nothing was sent. Try again. ${errorText(
+          error,
+        )}`,
+      );
+      return;
+    }
+    if (ownerId === null) {
+      refuse(`${username} couldn't be found. Nothing was sent.`);
+      return;
+    }
+    setRead({ kind: 'read', code: { text, username }, ownerId });
+  };
 
   return (
     <>
       <Section
-        title="Add via QR link"
-        note="The session's identityId sends the request. Paste the dash:?du=...&dapk=... link the contact shows."
+        title="Add contact from a contact code"
+        note="The session's identityId is the sender. Paste the dash:?du=...&dapk=... text of the code the contact shows (Your profile > showContactCode)."
+      >
+        <TextField
+          testID="dashpay.qr.code"
+          label="contact code"
+          value={uri}
+          onChangeText={setUri}
+        />
+        <Buttons>
+          <Button
+            testID="dashpay.qr.read"
+            title="Read the code"
+            disabled={read?.kind === 'reading'}
+            onPress={() => {
+              readCode();
+            }}
+          />
+        </Buttons>
+        {read?.kind === 'reading' ? (
+          <Message testID="dashpay.qr.reading" tone="muted">
+            Finding whose code this is…
+          </Message>
+        ) : null}
+        {read?.kind === 'refused' ? (
+          <Message testID="dashpay.qr.refused" tone="error">
+            {read.message}
+          </Message>
+        ) : null}
+      </Section>
+      {read?.kind === 'read' ? (
+        <FirstRequestForm
+          testID="dashpay.qr"
+          title={`The code of ${read.code.username}`}
+          note={`Identity ${
+            hexToBase58(read.ownerId) ?? read.ownerId
+          }. A contact code belongs to the identity that showed it.`}
+          pair={{
+            managerId,
+            walletId,
+            identityId,
+            contactId: idAsHex(read.ownerId),
+          }}
+          code={read.code}
+        />
+      ) : (
+        <RequestLines ours={{ walletId, identityId }} />
+      )}
+      <Action
+        call="contactCodeUsername"
+        note="The username the code above names, as the wallet reads it. Asks no network."
+        run={() => contactCodeUsername(uri)}
+      />
+      <Action
+        call="contactCodeKind"
+        note="Which kind of request the code above holds a key for. Where its owner is reached another way, a request carries no proof that it came from the code."
+        run={() => contactCodeKind(uri)}
       />
       <Action
         call="sendContactRequestFromQr"
-        note="Uses managerId, walletId and identityId (senderIdentityId). Public request; it is listed under Contacts and requests once the DashPay sync stores it."
-        run={() => sendContactRequestFromQr(managerId, walletId, identityId, uri)}
+        note="Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code; it is listed under Contacts and requests once the DashPay sync stores it."
+        run={() =>
+          sendContactRequestFromQr(managerId, walletId, identityId, uri)
+        }
       >
         <TextField
           testID="sendContactRequestFromQr-uri-input"
           label="uri"
           value={uri}
           onChangeText={setUri}
+        />
+      </Action>
+      <Action
+        call="sendKeyExchangeContactRequestFromCode"
+        pays
+        note="Uses managerId, walletId, identityId (senderId) and the code above. recipientId is the owner of the code that you agreed to. Paid from the shielded account; takes a minute or two and goes on when this screen is left. One already sent through a key exchange is found, and nothing is paid then."
+        run={() =>
+          contactRequests.track(
+            {
+              pair: {
+                managerId,
+                walletId,
+                identityId,
+                contactId: recipientId,
+              },
+              kind: 'first',
+              contactName: idInText(recipientId),
+              account: requiredNumberArg(account),
+              code: uri,
+              isRetry: false,
+            },
+            () =>
+              sendKeyExchangeContactRequestFromCode(
+                managerId,
+                walletId,
+                withoutOmitted<SendKeyExchangeContactRequestFromCodeArgs>({
+                  account: requiredNumberArg(account),
+                  senderId: identityId,
+                  recipientId,
+                  code: uri,
+                }),
+              ),
+            endOfSendFromCode,
+          )
+        }
+        noteOf={sent => {
+          const end = endOfSendFromCode(sent);
+          return end.kind === 'sent'
+            ? sentFromCodeMessage(end)
+            : end.kind === 'alreadySent'
+            ? alreadySentMessage('first')
+            : null;
+        }}
+      >
+        <TextField
+          testID="sendKeyExchangeContactRequestFromCode-account-input"
+          label="account (shielded; empty: left out)"
+          value={account}
+          onChangeText={setAccount}
+        />
+        <TextField
+          testID="sendKeyExchangeContactRequestFromCode-recipientId-input"
+          label="recipientId"
+          value={recipientId}
+          onChangeText={setRecipientId}
         />
       </Action>
     </>

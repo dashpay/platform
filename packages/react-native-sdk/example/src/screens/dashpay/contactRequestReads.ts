@@ -7,6 +7,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import {
+  contactRequestsFromCode,
   dashPayContactRequests,
   dashPaySyncNow,
   inMemoryIdentityIds,
@@ -130,9 +131,16 @@ export interface ContactRequestReadsState {
   running: Readonly<Record<string, number>>;
   last: Readonly<Record<string, WalletRead>>;
   rows: Readonly<Record<string, readonly StoredContactRequest[]>>;
+  /** The senders (lowercase) of the requests that came from an identity's contact code, as the wallet said when its rows were loaded. */
+  fromCode: Readonly<Record<string, ReadonlySet<string>>>;
 }
 
-const initial: ContactRequestReadsState = { running: {}, last: {}, rows: {} };
+const initial: ContactRequestReadsState = {
+  running: {},
+  last: {},
+  rows: {},
+  fromCode: {},
+};
 let state = initial;
 const listeners = new Set<() => void>();
 
@@ -173,6 +181,18 @@ export function rowsOfIdentity(
   return current.rows[rowsKey(managerId, walletId, identityId)] ?? null;
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
+/** The senders (lowercase) of the pending requests that came from the identity's contact code, as the wallet said last. */
+export function fromCodeOfIdentity(
+  current: ContactRequestReadsState,
+  managerId: string,
+  walletId: string,
+  identityId: string,
+): ReadonlySet<string> {
+  return current.fromCode[rowsKey(managerId, walletId, identityId)] ?? NONE;
+}
+
 export function readStateOf(
   current: ContactRequestReadsState,
   managerId: string,
@@ -198,6 +218,10 @@ export function readStateOf(
     ? { kind: 'complete' }
     : { kind: 'notRead' };
 }
+
+/** Counts the asks for the requests from a code: an answer that comes after a later one is dropped. */
+let asks = 0;
+const lastAsks = new Map<string, number>();
 
 function setRunning(wallet: string, by: 1 | -1): void {
   update(current => ({
@@ -227,6 +251,50 @@ export const contactRequestReads = {
     }));
   },
 
+  setFromCode(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    senders: readonly string[],
+  ): void {
+    const key = rowsKey(managerId, walletId, identityId);
+    update(current => ({
+      ...current,
+      fromCode: {
+        ...current.fromCode,
+        [key]: new Set(senders.map(id => id.toLowerCase())),
+      },
+    }));
+  },
+
+  /**
+   * Asks the wallet which pending requests to the identity came from its contact code.
+   * With each load of the rows, as the wallet makes the answer anew each time. Where it
+   * cannot say, they are ordinary ones. On its own, as it can wait for the shielded store.
+   */
+  async loadFromCode(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<void> {
+    const key = rowsKey(managerId, walletId, identityId);
+    const isSameWallet = untilDeleted(walletId);
+    asks += 1;
+    const ask = asks;
+    const answer = await outcomeOfRead(() =>
+      contactRequestsFromCode(managerId, walletId, identityId),
+    );
+    if (isSameWallet() && ask > (lastAsks.get(key) ?? 0)) {
+      lastAsks.set(key, ask);
+      contactRequestReads.setFromCode(
+        managerId,
+        walletId,
+        identityId,
+        'report' in answer && Array.isArray(answer.report) ? answer.report : [],
+      );
+    }
+  },
+
   /** Loads the stored rows of an identity: a local read. */
   async loadRows(
     managerId: string,
@@ -244,6 +312,7 @@ export const contactRequestReads = {
       identityId,
       Array.isArray(rows) ? rows : [],
     );
+    contactRequestReads.loadFromCode(managerId, walletId, identityId);
   },
 
   /**
@@ -359,11 +428,17 @@ export const contactRequestReads = {
           ([key]) => !key.startsWith(`${wallet}\n`),
         ),
       ),
+      fromCode: Object.fromEntries(
+        Object.entries(current.fromCode).filter(
+          ([key]) => !key.startsWith(`${wallet}\n`),
+        ),
+      ),
     }));
   },
 
   /** Back to the state of an app just started, for tests. */
   reset(): void {
+    lastAsks.clear();
     update(() => initial);
   },
 };

@@ -26,6 +26,8 @@ export const WALLET_CODES = {
   privateContactStoreNotRead: 74,
   sdkPinnedBelowProtocolVersion: 75,
   publicContactRequestUnconfirmed: 76,
+  /** Of a contact request only where it is sent from a contact code. */
+  shieldedTipRecipientMismatch: 86,
 } as const;
 
 /** Rust's `wallet` code of `error`, or `null` when it carries none. */
@@ -52,6 +54,16 @@ export const ANOTHER_REQUEST_MESSAGE =
 
 export const ALREADY_SENT_MESSAGE =
   'This contact already has your request. Nothing new was sent, and nothing was paid.';
+
+export const CODE_OWNER_CHANGED_MESSAGE =
+  'The username of this code belongs to somebody else now. Scan the code again to see whom a ' +
+  'request would go to.';
+
+/** Said of a request that went out from a contact code. How its owner sees it, only their device knows. */
+export const SENT_WITH_CODE_PROOF_MESSAGE =
+  'Sent, with the proof that it came from their code. They have to accept it.';
+export const SENT_WITHOUT_CODE_PROOF_MESSAGE =
+  'Sent. They will see it as an ordinary request.';
 
 export const PRIVATE_REQUEST_PENDING_MESSAGE =
   'A private request to this contact is pending. It clears once the request is read back from the ' +
@@ -202,8 +214,11 @@ export type ContactRequestOutcome =
   | { kind: 'publicRequestUnconfirmed' }
   /** The wallet's private payments are not restored; nothing was sent. */
   | { kind: 'privatePaymentsNotRestored' }
-  /** Nothing was sent, for the reason in `message`. */
-  | { kind: 'failed'; message: string };
+  /**
+   * Nothing was sent, for the reason in `message`. `isCodeOver`: the contact code it was
+   * sent from names somebody else now, so it has to be read again first.
+   */
+  | { kind: 'failed'; message: string; isCodeOver?: true };
 
 /** Whether the contact may have the request, so that no new one may be offered. */
 export function mayHaveBeenSent(outcome: ContactRequestOutcome): boolean {
@@ -225,6 +240,12 @@ function refusalOf(error: unknown): ContactRequestOutcome {
         return { kind: 'privatePaymentsNotRestored' };
       case WALLET_CODES.privateContactStoreNotRead:
         return { kind: 'failed', message: PRIVATE_STORE_NOT_READ_MESSAGE };
+      case WALLET_CODES.shieldedTipRecipientMismatch:
+        return {
+          kind: 'failed',
+          message: CODE_OWNER_CHANGED_MESSAGE,
+          isCodeOver: true,
+        };
       default: {
         const message = refusalMessage(error);
         if (message !== null) {
