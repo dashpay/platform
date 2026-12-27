@@ -51,8 +51,7 @@ const crateSource = () => [
 ];
 
 /** The crate as it is now, and the library itself, so that a copied one is noticed. */
-const fingerprint = ({ library }) =>
-  `${digest(...crateSource())} ${digest(path.join(root, library))}\n`;
+const fingerprint = ({ library }) => `${digest(...crateSource())} ${digest(path.join(root, library))}\n`;
 
 const recordOf = (target) => path.join(root, '.native', target);
 
