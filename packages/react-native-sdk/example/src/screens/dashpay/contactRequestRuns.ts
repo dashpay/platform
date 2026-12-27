@@ -2,7 +2,7 @@
  * The three requests through a key exchange the contact screens send, each with
  * the same steps: read the requests, ask for the route once more, then the call
  * that pays. They run in `contactRequests`, past the screen that started them.
- * ← KotlinExampleApp's `KeyExchangeRequests.kt`.
+ * ← KotlinExampleApp's `ContactRequestRuns.kt`.
  *
  * Nothing here is repeated by itself: one tap is at most one paying call.
  */

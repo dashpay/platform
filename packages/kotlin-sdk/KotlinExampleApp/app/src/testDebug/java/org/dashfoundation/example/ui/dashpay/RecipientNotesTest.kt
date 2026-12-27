@@ -17,7 +17,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,7 +37,7 @@ class RecipientNotesTest {
     private val scroll = ScrollState(0)
     private val settling = ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE
     private var hold by mutableStateOf<RecipientHold?>(null)
-    private var landed by mutableStateOf<KeyExchangeRequestNotice?>(null)
+    private var landed by mutableStateOf<ContactRequestNotice?>(null)
     private var readError by mutableStateOf<String?>(null)
     private var isSettling by mutableStateOf(false)
     private val settled = mutableListOf<RecipientHold.Control>()
@@ -105,7 +105,7 @@ class RecipientNotesTest {
             compose.runOnIdle { scroll.dispatchRawDelta(-10_000f) }
         }
         hold = null
-        landed = KeyExchangeRequestNotice(Key("aa", "01"), "Your private request to bob was sent.", isRunning = false)
+        landed = ContactRequestNotice(Key("aa", "01"), "Your private request to bob was sent.", isRunning = false)
         compose.waitForIdle()
         assertSeen("dashpay.privateRequest.notice")
         assertAbove("dashpay.privateRequest.notice", "dashpay.addContact.route.error")

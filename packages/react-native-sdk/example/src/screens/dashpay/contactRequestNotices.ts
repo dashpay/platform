@@ -1,7 +1,7 @@
 /**
  * What is left to say of a contact's requests, from how they ended
  * (`contactRequests`) and what the wallet holds. ← the notices of
- * KotlinExampleApp's `KeyExchangeRequests.kt`.
+ * KotlinExampleApp's `ContactRequestRuns.kt`.
  */
 import {
   hasNothingToFollow,

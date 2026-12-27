@@ -36,9 +36,9 @@ import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.ui.components.FormSection
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.toHex
@@ -108,7 +108,7 @@ internal fun KeyExchangeRotationSection(
     hasPrivateAddress: Boolean,
     /** [lastPrivateAddressSentAt] */
     lastSentAt: Long?,
-    coordinator: KeyExchangeRequestCoordinator,
+    coordinator: ContactRequestCoordinator,
     hasShielded: Boolean,
     /** The wallet's answers need its shielded store: they are read again once it is there. */
     isShieldedBound: Boolean,
@@ -132,7 +132,7 @@ internal fun KeyExchangeRotationSection(
     val holds = holdsRead.during(requests.busyContacts(identityHex, holdsReadAfter))
     // The wallet's answer whether another one can follow, read with them.
     var rotationRead by remember(key) { mutableStateOf<KeyExchangeRotation?>(null) }
-    fun rotationNow(now: KeyExchangeRequestCoordinator.State): KeyExchangeRotation? =
+    fun rotationNow(now: ContactRequestCoordinator.State): KeyExchangeRotation? =
         now.currentRotation(key, rotationRead, holdsReadAfter)
     val syncing by manager.dashPaySyncIsSyncing.collectAsStateWithLifecycle()
     LaunchedEffect(key, wallet, requests.ends, syncing, isShieldedBound, holdsReadVersion) {
@@ -208,7 +208,7 @@ internal fun KeyExchangeRotationContent(
     /** Says what runs for the contact, a rotation or another request, null when nothing does. */
     running: String?,
     /** How the last rotation ended, null when none did. */
-    end: KeyExchangeRequestEnd?,
+    end: ContactRequestEnd?,
     notice: RotationNotice,
     isSyncing: Boolean,
     onSync: () -> Unit,
@@ -218,12 +218,12 @@ internal fun KeyExchangeRotationContent(
 ) {
     val answer = when {
         // The last one that could be sent.
-        end == KeyExchangeRequestEnd.Sent && notice.text == ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE ->
+        end == ContactRequestEnd.Sent && notice.text == ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE ->
             RotationAnswer("$ROTATION_SENT_MESSAGE\n${notice.text}", "sent")
         // A hold, a refusal, or that it may have been paid for: as on a Requests row.
         notice.text != null -> RotationAnswer(notice.text, "message", MaterialTheme.colorScheme.error)
-        end == KeyExchangeRequestEnd.Sent -> RotationAnswer(ROTATION_SENT_MESSAGE, "sent")
-        end == KeyExchangeRequestEnd.AlreadySent -> RotationAnswer(ROTATION_ALREADY_SENT_MESSAGE, "alreadySent")
+        end == ContactRequestEnd.Sent -> RotationAnswer(ROTATION_SENT_MESSAGE, "sent")
+        end == ContactRequestEnd.AlreadySent -> RotationAnswer(ROTATION_ALREADY_SENT_MESSAGE, "alreadySent")
         else -> null
     }
     val answerInView = remember { BringIntoViewRequester() }

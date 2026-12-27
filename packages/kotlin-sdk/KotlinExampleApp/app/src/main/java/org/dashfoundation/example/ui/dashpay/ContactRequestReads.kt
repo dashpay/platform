@@ -240,7 +240,7 @@ internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntit
         },
     )
     val read = contactRequestReads.state.value.of(ContactRequestReads.Key.of(identity))
-    keyExchangeRequestCoordinator.settleUnseen(
+    contactRequestCoordinator.settleUnseen(
         identity.identityId,
         hasReadAll = read == ContactRequestReadState.Complete,
         loaded(),

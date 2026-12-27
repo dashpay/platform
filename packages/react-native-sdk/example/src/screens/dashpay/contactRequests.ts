@@ -8,7 +8,7 @@
  * the React tree, as long as the JavaScript bundle: one request runs at a time
  * for a pair, whatever its kind, and every screen that offers one reads what is
  * offered here (`offersOf`). Whether a request may be sent at all stays the
- * wallet's to say. ← KotlinExampleApp's `KeyExchangeRequestCoordinator`,
+ * wallet's to say. ← KotlinExampleApp's `ContactRequestCoordinator`,
  * SwiftExampleApp's `ContactRequestActivity`.
  *
  * Lost with the bundle (a reload, the end of the app): Rust's saved payment
