@@ -84,6 +84,8 @@ internal data class ErrorInfo(
          * - a [WalletCreateRollbackException] (`createWallet` failed and so
          *   did its rollback): the fields of the failure it wraps, with its
          *   own message, which says what was left behind;
+         * - a [PayingCallException]: the fields of the failure it wraps, with
+         *   the delivery that follows from whether the payment had started;
          * - a [BatchException] (a failed batch call): the fields of the SDK
          *   error it wraps, with the batch's own ([ofBatch]);
          * - anything else, an SDK precondition (`IllegalArgumentException`,
@@ -95,6 +97,13 @@ internal data class ErrorInfo(
          * and its message does not.
          */
         fun of(error: Throwable): ErrorInfo = when (error) {
+            is PayingCallException -> of(error.failure).let {
+                if (error.hasStartedPaying) {
+                    it.copy(delivery = it.delivery ?: "maybeSent")
+                } else {
+                    it.copy(delivery = "notSent", platformRefusal = false)
+                }
+            }
             is BatchException -> ofBatch(error.error, error.underlying, error.mayStillExecute)
             is DashSdkError -> ofSdkError(error)
             is DashSDKException -> ofSdkError(DashSdkError.fromNative(error))

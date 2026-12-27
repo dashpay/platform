@@ -36,12 +36,19 @@ async function statHome(directory, { signal }) {
     cwd: '/', env: SUPERVISOR_ENV, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
-  child.stderr.resume();
+  let diagnostic = '';
+  // A failed spawn can emit error without creating either pipe.
+  child.stdout?.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
+  child.stderr?.setEncoding('utf8').on('data', (chunk) => { diagnostic += chunk; });
   try {
     const [code] = await once(child, 'close', { signal });
     const match = /^([a-f0-9]+) (\d+) (\d+) (\d+)$/.exec(output.trim());
-    if (code !== 0 || !match) { throw new Error('Could not stat the Dashmate directory.'); }
+    if (code !== 0 || !match) {
+      const reason = diagnostic.trim().split(': ').at(-1);
+      const error = new Error(reason || 'Could not stat the Dashmate directory.');
+      if (reason === 'No such file or directory') { error.code = 'ENOENT'; }
+      throw error;
+    }
     const [, mode, uid, dev, ino] = match;
     // Keep device and inode as decimal strings to preserve all 64 bits.
     // eslint-disable-next-line no-bitwise
@@ -60,7 +67,7 @@ async function statHome(directory, { signal }) {
 
 // Only lstat the directory. Config files and locks belong to the owner's phase.
 export default async function discoverHomes({
-  signal, requested, registered = enabledTimerUsers(), passwd, execute,
+  signal, requested, authorize = false, registered = enabledTimerUsers(), passwd, execute,
   access = checkDockerAccess, socket = systemSocket, lstat = statHome,
 } = {}) {
   const homes = new Map();
@@ -71,19 +78,18 @@ export default async function discoverHomes({
     ...Array.from(registered, (name) => ({ name, explicit: true })),
     ...accounts.map((account) => ({ name: account.name, account })),
   ];
-  let stalled = false;
   for (const candidate of candidates) {
     signal?.throwIfAborted();
     const { name, explicit = false } = candidate;
     const required = explicit || candidate.requested;
-    if (!required && (!available || stalled)) { break; }
+    if (!required && !available) { break; }
+    let directory;
     try {
       if (!available) { throw new Error('No system Docker socket.'); }
-      if (stalled) { throw new Error('Home scan stopped after a mount timeout.'); }
       const account = candidate.account ?? (name === 'root' ? accounts[0] : await lookupUser(name, execute));
       if (!await access(account, { signal })) { throw new Error('No access to system Docker.'); }
       const override = explicit ? await readTimerHomeOverride(name, { signal, execute }) : candidate.override;
-      const directory = override ?? path.join(account.home, '.dashmate');
+      directory = override ?? path.join(account.home, '.dashmate');
       const budget = preStopBudget(Date.now() + 5000, signal);
       let stats;
       try {
@@ -103,8 +109,15 @@ export default async function discoverHomes({
       }
     } catch (error) {
       signal?.throwIfAborted();
-      if (error.code === AUTO_UPDATE_DEADLINE_EXCEEDED) { stalled = true; }
-      if (required) { homes.set(candidate, { ...candidate, error }); }
+      const timeout = error.code === AUTO_UPDATE_DEADLINE_EXCEEDED;
+      const silent = Boolean(directory && (timeout || error.syscall?.startsWith('spawn')));
+      if (required || silent) {
+        const reason = timeout ? new Error('no answer within 5 s, its disk or network mount may be hung') : error;
+        homes.set(candidate, { ...candidate, path: directory, silent, error: reason });
+        if (authorize && silent) { break; }
+      } else if (directory && error.code !== 'ENOENT') {
+        process.stderr.write(`Could not check Dashmate home for ${name} (${directory}): ${error.message}\n`);
+      }
     }
   }
   return [...homes.values()];

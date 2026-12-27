@@ -655,7 +655,9 @@ export interface DashSdkErrorInfo {
    * and is ignored. `null` when the error carries no class: every `keystore`
    * and `bridge` error, a `wallet` error that nothing classified, and `sdk`
    * errors on both platforms (on iOS every one, as `SDKError` has no class;
-   * on Android those the native layer reported no class for).
+   * on Android those the native layer reported no class for). The modules give
+   * one for every rejection of the two calls that pay for a contact request
+   * through a key exchange.
    */
   delivery: PaymentDelivery | null;
   /**

@@ -727,8 +727,7 @@ impl FileBackedShieldedStore {
             .map_err(|e| FileShieldedStoreError::Storage(format!("read restart due: {e}")))
     }
 
-    /// Empty the shared commitment tree back to zero leaves, durably, and with it settle a restart
-    /// that was due.
+    /// Empty the shared commitment tree back to zero leaves, durably.
     pub(super) fn reset_commitment_tree(&mut self) -> Result<(), FileShieldedStoreError> {
         let size = self.tree_size()?;
         self.raise_largest_tree_size(size)?;
@@ -743,7 +742,6 @@ impl FileBackedShieldedStore {
                  DELETE FROM commitment_tree_checkpoints;
                  DELETE FROM commitment_tree_shards;
                  DELETE FROM commitment_tree_cap;
-                 DELETE FROM shielded_store_meta WHERE key = 'restart_due';
                  COMMIT;",
             )
             .map_err(|e| {
@@ -765,7 +763,9 @@ impl FileBackedShieldedStore {
         Ok(())
     }
 
-    /// Empty the commitment tree and the token pools' leaves and scan positions, durably.
+    /// Empty the commitment tree and the token pools' leaves and scan positions, durably, and settle
+    /// a restart that was due. One that fails at any step stays due: to empty the trees again is
+    /// harmless, since no scan starts meanwhile.
     pub(super) fn restart_trees(&mut self) -> Result<(), FileShieldedStoreError> {
         {
             let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
@@ -776,11 +776,21 @@ impl FileBackedShieldedStore {
         self.reset_commitment_tree()?;
         // A tree that kept its leaves would make the next scan skip every note it fetches.
         match self.tree_size()? {
-            0 => Ok(()),
+            0 => self.clear_restart_due(),
             leaves => Err(FileShieldedStoreError::Storage(format!(
                 "commitment tree still has {leaves} leaves after reset"
             ))),
         }
+    }
+
+    fn clear_restart_due(&self) -> Result<(), FileShieldedStoreError> {
+        Self::lock_recovery(&self.pending_conn)?
+            .execute(
+                "DELETE FROM shielded_store_meta WHERE key = 'restart_due'",
+                [],
+            )
+            .map(|_| ())
+            .map_err(|e| FileShieldedStoreError::Storage(format!("clear restart due: {e}")))
     }
 
     /// Open or create a shielded store at `path`.

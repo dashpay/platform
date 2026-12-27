@@ -221,8 +221,10 @@ internal object DashpayNative {
 
     /**
      * Set owner-private contactInfo (alias / note / displayHidden) for
-     * `(identityId, contactId)`. Local state always updates; the
-     * encrypted on-chain publish is DIP-15-gated. Returns the outcome
+     * `(identityId, contactId)`. On success local state updated; the
+     * encrypted on-chain publish is DIP-15-gated. A refusal before the
+     * document to write is known (native code 129, saved details this
+     * wallet cannot read in full) changes nothing locally. Returns the outcome
      * discriminant: 0 published, 1 deferred until two contacts,
      * 2 skipped (watch-only). ← Swift `setDashPayContactInfo`.
      */
@@ -254,6 +256,14 @@ internal object DashpayNative {
         username: String,
         coreSignerHandle: Long,
     ): String?
+
+    /**
+     * The username the scanned contact [code] names
+     * (`platform_wallet_contact_code_username`). Signs, sends and looks up
+     * nothing. Throws for a text that is no contact code; the message holds
+     * nothing of its key.
+     */
+    external fun contactCodeUsername(code: String): String
 
     /**
      * Scan-to-send: parse a DIP-15 auto-accept QR [uri] and send the

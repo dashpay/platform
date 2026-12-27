@@ -53,6 +53,7 @@ pub struct RecordingPersister {
     capabilities: PersistenceCapabilities,
     read_only: bool,
     start_state: Option<StartStateFactory>,
+    tracked_masternodes: Vec<TrackedMasternode>,
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
     next_store_failure: Mutex<Option<PersistenceErrorKind>>,
     store_refusal: Mutex<Option<PersistenceErrorKind>>,
@@ -78,6 +79,7 @@ impl RecordingPersister {
             capabilities: PersistenceCapabilities::NONE,
             read_only: false,
             start_state: None,
+            tracked_masternodes: Vec::new(),
             stored: Mutex::default(),
             next_store_failure: Mutex::default(),
             store_refusal: Mutex::default(),
@@ -104,6 +106,12 @@ impl RecordingPersister {
         start_state: impl Fn() -> ClientStartState + Send + Sync + 'static,
     ) -> Self {
         self.start_state = Some(Box::new(start_state));
+        self
+    }
+
+    /// Hand back `rows` from every `load_tracked_masternodes`.
+    pub fn tracking(mut self, rows: Vec<TrackedMasternode>) -> Self {
+        self.tracked_masternodes = rows;
         self
     }
 
@@ -179,6 +187,13 @@ impl PlatformWalletPersistence for RecordingPersister {
             .or_default()
             .push(changeset);
         Ok(())
+    }
+
+    fn load_tracked_masternodes(
+        &self,
+        _network: Network,
+    ) -> Result<Vec<TrackedMasternode>, PersistenceError> {
+        Ok(self.tracked_masternodes.clone())
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {

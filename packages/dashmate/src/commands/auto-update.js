@@ -248,11 +248,11 @@ export default class AutoUpdateCommand extends BaseCommand {
     return hostTimerEnabled();
   }
 
-  discover(signal) {
+  discover(signal, authorize) {
     const requested = this.parsedFlags['all-homes'] ? undefined : {
       name: this.parsedFlags.user ?? 'root', override: this.environment.DASHMATE_HOME_DIR,
     };
-    return discoverHomes({ signal, requested });
+    return discoverHomes({ signal, requested, authorize });
   }
 
   systemDocker = new Docker({ socketPath: SYSTEM_SOCKET, timeout: 10000 });
@@ -281,13 +281,24 @@ export default class AutoUpdateCommand extends BaseCommand {
 
   async sharedPlan({ deadline, signal, leases }) {
     const authorize = Boolean(leases);
-    const homes = await this.discover(signal);
-    if (!homes.length) { return { mode: 'off', rows: [] }; }
-    const failed = homes.find((home) => home.error);
-    if (failed && homes.every((home) => home.error)) {
-      const message = `Could not check Dashmate home for ${failed.name}: ${failed.error.message}`;
-      if (failed.requested) { this.requestFailure = message; }
-      return { mode: 'off', rows: [], message };
+    const homes = await this.discover(signal, authorize);
+    let refusal;
+    const noteFailure = (entry, error) => {
+      const location = entry.path ? ` (${entry.path})` : '';
+      const message = `Could not check Dashmate home for ${entry.name}${location}: ${error.message}`;
+      process.stderr.write(`${message}\n`);
+      if (entry.requested || (authorize && entry.silent)) { this.requestFailure = message; }
+      if ((!refusal && (entry.explicit || entry.requested)) || (entry.silent && !this.refusedHome?.silent)) {
+        refusal = message;
+        this.refusedHome = entry;
+      }
+    };
+    for (const entry of homes) {
+      if (entry.error) { noteFailure(entry, entry.error); }
+    }
+    const blocker = () => this.refusedHome && `The home of ${this.refusedHome.name}`;
+    if ((authorize && this.refusedHome?.silent) || homes.every((home) => home.error)) {
+      return { mode: 'off', rows: [], message: refusal, blocker: blocker() };
     }
     const daemon = await this.hostDaemon(signal);
     if (!daemon || (authorize && daemon !== this.daemon)) {
@@ -295,13 +306,12 @@ export default class AutoUpdateCommand extends BaseCommand {
     }
     this.daemon = daemon;
     const plans = [];
-    let refusal;
-    let failedOwner;
     const candidates = homes.filter((entry) => {
+      if (entry.error) { return false; }
       if (!this.failedHomes.has(entry.id)) { return true; }
       if (entry.explicit) {
         refusal ??= `Registered Dashmate home for ${entry.name} failed planning.`;
-        failedOwner ??= entry.name;
+        this.refusedHome ??= entry;
       }
       return false;
     });
@@ -315,7 +325,6 @@ export default class AutoUpdateCommand extends BaseCommand {
       // deadline can cancel a lease that has already reported.
       const budget = preStopBudget(limit, signal);
       try {
-        if (entry.error) { throw entry.error; }
         const result = await withAbort(budget.signal, () => this.readHostHome(entry, {
           authorize, signal: budget.signal, deadline: authorize ? deadline : limit,
         }));
@@ -334,13 +343,7 @@ export default class AutoUpdateCommand extends BaseCommand {
         }
       } catch (error) {
         signal.throwIfAborted();
-        const message = `Could not check Dashmate home for ${entry.name}: ${error.message}`;
-        process.stderr.write(`${message}\n`);
-        if (entry.requested) { this.requestFailure = message; }
-        if (entry.explicit || entry.requested) {
-          refusal ??= message;
-          failedOwner ??= entry.name;
-        }
+        noteFailure(entry, error);
         if (!authorize) { this.failedHomes.add(entry.id); }
       } finally {
         budget.dispose();
@@ -359,8 +362,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     const allowUnknown = this.environment.DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE === '1';
     const combined = combineHomePlans(plans, allowUnknown, running);
     if (refusal) {
-      const blocker = failedOwner ? `The home of ${failedOwner}` : combined.blocker;
-      return { ...combined, mode: 'off', message: refusal, blocker };
+      return { ...combined, mode: 'off', message: refusal, blocker: blocker() ?? combined.blocker };
     }
     return combined;
   }
@@ -491,7 +493,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     } else {
       this.log(status.mode === 'off' && status.outcome === 'off'
         ? 'auto-update is off'
-        : `Auto-update ${status.mode} · ${status.outcome}`);
+        : `Auto-update${status.mode === 'off' ? '' : ` ${status.mode}`} · ${status.outcome}`);
       if (status.message) {
         this.log(status.message);
         if (status.package.outcome !== status.outcome) {
@@ -505,7 +507,8 @@ export default class AutoUpdateCommand extends BaseCommand {
         this.log(`${name} · ${outcome}${message ? ` · ${message}` : ''}`);
       }
     }
-    process.exitCode = ['failed', INTERRUPTED_RESTART, 'unknown', 'drive-outdated'].includes(status.outcome) ? 1 : 0;
+    const failed = ['failed', INTERRUPTED_RESTART, 'unknown', 'drive-outdated'].includes(status.outcome);
+    process.exitCode = failed || (this.parsedFlags['all-homes'] && this.refusedHome) ? 1 : 0;
   }
 
   packagePolicy(rows) {
@@ -613,6 +616,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     const { invocation, env } = this.homePhase(entry, 'apply', [
       '--format', this.parsedFlags.format, ...(this.dryRun ? ['--dry-run'] : []),
     ], {
+      ...(this.refusedHome?.silent && { DASHMATE_AUTO_UPDATE_SILENT_HOME: '1' }),
       DASHMATE_AUTO_UPDATE_PACKAGE: JSON.stringify(result),
       DASHMATE_AUTO_UPDATE_LOCK_IN: JSON.stringify(entry.observations),
       DASHMATE_AUTO_UPDATE_DEADLINE: String(deadline),
@@ -623,6 +627,7 @@ export default class AutoUpdateCommand extends BaseCommand {
 
   async hostPackage(plan, deadline) {
     const { mode, message, blocker } = plan;
+    if (this.refusedHome) { return { outcome: 'deferred', message, blocker }; }
     if (mode === 'off' || !this.timerEnabled()) { return { outcome: 'off', message, blocker }; }
     const recorders = [];
     let failure;
@@ -647,6 +652,10 @@ export default class AutoUpdateCommand extends BaseCommand {
       const result = await this.packagePhase(deadline);
       this.assertLock();
       if (this.authorizationRefusal) { Object.assign(result, this.authorizationRefusal); }
+      if (this.refusedHome && result.packageState === PACKAGE_STATE.UNCHANGED
+        && ['outside-policy', 'unknown'].includes(result.outcome)) {
+        result.outcome = 'deferred';
+      }
       if (result.outcome === 'failed'
         || (result.outcome === 'unknown' && result.packageState !== PACKAGE_STATE.UNCHANGED)) {
         failure = result;
@@ -675,6 +684,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     this.leased = undefined;
     this.requestFailure = undefined;
     this.authorizationRefusal = undefined;
+    this.refusedHome = undefined;
     const all = this.parsedFlags['all-homes'];
     const budget = preStopBudget(deadline, this.cancellation.signal);
     let plan;
@@ -718,7 +728,7 @@ export default class AutoUpdateCommand extends BaseCommand {
       if (first > 0) { homes.push(...homes.splice(0, first)); }
       writeState(this.rotationFile, { next: (homes[1] ?? homes[0]).id });
     }
-    let code = 0;
+    let code = all && this.refusedHome ? 1 : 0;
     for (const home of homes) {
       this.assertLock();
       if (all && !this.timerEnabled()) { break; }
