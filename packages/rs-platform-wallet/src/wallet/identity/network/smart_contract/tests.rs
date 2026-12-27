@@ -180,6 +180,40 @@ async fn should_not_choose_a_bound_key_for_what_it_may_not_sign() {
     }
 }
 
+/// Platform refuses a change of a contract's code by a key with a budget or an expiry, so the
+/// wallet takes none for it, even when the identity has no other. The same key signs a deposit.
+#[tokio::test]
+async fn should_not_change_the_code_of_a_contract_with_a_key_with_limits() {
+    let with_only = |budget, expires_at| {
+        let mut identity = signing_identity();
+        let key = identity.public_keys()[&1].clone();
+        identity.set_public_keys(BTreeMap::new());
+        identity.add_public_key(key.with_limits(budget, expires_at));
+        identity
+    };
+    for limited in [
+        with_only(Some(1_000), None),
+        with_only(None, Some(u64::MAX)),
+    ] {
+        let wallet = wallet_with_identity_on(proposals_sdk(), limited.clone()).await;
+        let error = wallet
+            .identity()
+            .act_on_smart_contract_with_signer(
+                &owner(),
+                &CONTRACT_ID,
+                SmartContractAction::CancelPendingVersion { version: 2 },
+                &FixedSignatureSigner,
+            )
+            .await
+            .unwrap_err();
+        assert_matches!(&error, PlatformWalletError::NoUsableSigningKey { .. });
+        assert!(error.to_string().contains("budget"), "{error}");
+        assert_broadcast_by(limited, deposit(), 1).await;
+    }
+    let unlimited = SmartContractAction::CancelPendingVersion { version: 2 };
+    assert_broadcast_with_key(unlimited, 1).await;
+}
+
 #[tokio::test]
 async fn should_refuse_an_identity_the_wallet_does_not_hold() {
     let wallet = wallet_with_identity_on(proposals_sdk(), signing_identity()).await;

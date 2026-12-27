@@ -422,7 +422,8 @@ fn require_succeeded(wait: StateTransitionWaitResult) -> Result<StateTransitionW
 }
 
 /// The key that signs `action` when the caller names none. At the time `now`, if it is known, the
-/// key has not expired.
+/// key has not expired. Platform refuses a change of the contract's code by a key with a budget or
+/// an expiry, so such a key is never chosen for one.
 fn signing_key<S: Signer<IdentityPublicKey>>(
     identity: &Identity,
     contract_id: Identifier,
@@ -446,6 +447,7 @@ fn signing_key<S: Signer<IdentityPublicKey>>(
                     .contains(&key.security_level())
                 && key.disabled_at().is_none()
                 && !now.is_some_and(|now| key.is_expired_at(now))
+                && !(action.changes_code() && key.has_limits())
                 && key.contract_bounds().is_none_or(cover_it)
                 && signer.can_sign_with(key)
         })
@@ -648,6 +650,48 @@ mod tests {
             let signer = KeyIdSigner(&[1, 2]);
             let chosen = signing_key(&identity, contract_id, &action, &signer, Some(NOW));
             assert_eq!(chosen.ok(), Some(expected), "{:?}", identity.public_keys());
+        }
+    }
+
+    #[test]
+    fn should_not_choose_a_key_with_limits_to_change_code() {
+        let contract_id = Identifier::new([7; 32]);
+        let critical = |id, budget, expires_at| {
+            let key = IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::CRITICAL,
+                ..Default::default()
+            };
+            (
+                id,
+                IdentityPublicKey::from(key).with_limits(budget, expires_at),
+            )
+        };
+        let identity: Identity = IdentityV0 {
+            id: Identifier::new([1; 32]),
+            public_keys: [
+                critical(1, Some(5), None),
+                critical(2, None, Some(u64::MAX)),
+                critical(3, None, None),
+            ]
+            .into_iter()
+            .collect(),
+            balance: 0,
+            revision: 0,
+        }
+        .into();
+        let cancel = SmartContractAction::CancelPendingVersion { version: 2 };
+        let call = ContractCall::new("count.add", vec![], 1)
+            .into_action(PlatformVersion::latest())
+            .expect("expected an action");
+        for (action, held, expected) in [
+            (&cancel, &[1, 2, 3][..], Some(3)),
+            (&cancel, &[1, 2], None),
+            (&call, &[1, 2], Some(1)),
+        ] {
+            let chosen = signing_key(&identity, contract_id, action, &KeyIdSigner(held), Some(1));
+            assert_eq!(chosen.ok(), expected, "{action:?} {held:?}");
         }
     }
 

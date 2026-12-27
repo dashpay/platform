@@ -46,10 +46,11 @@ impl IdentityWallet {
     ///
     /// Signs with the weakest authentication key that may sign the action and that `signer`
     /// holds: a HIGH one for a call that hands the contract nothing, a CRITICAL one for anything
-    /// else. One bound to the contract signs only a call that hands over no token, and one with a
-    /// budget or an expiry only if there is no other. The signer is called with the wallet manager
-    /// lock released. The balance the wallet keeps of the identity is the one before the action
-    /// until it is read again: the proof does not show it.
+    /// else. One bound to the contract signs only a call that hands over no token. One with a
+    /// budget or an expiry signs only if there is no other, and never what changes the contract's
+    /// code. The signer is called with the wallet manager lock released. The balance the wallet
+    /// keeps of the identity is the one before the action until it is read again: the proof does
+    /// not show it.
     ///
     /// # Errors
     /// * [`PlatformWalletError::IdentityNotFound`] when this wallet holds no signing identity
@@ -80,6 +81,7 @@ impl IdentityWallet {
                     contract_id: *contract_id,
                 }
             }
+            action if action.changes_code() => SigningScope::ContractWrite,
             _ => SigningScope::NonBatch,
         };
         let signing_key = |identity: &Identity| {
