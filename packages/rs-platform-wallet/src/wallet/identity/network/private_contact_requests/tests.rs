@@ -11484,7 +11484,15 @@ async fn should_store_overlapping_contact_info_saves_in_the_order_they_started()
         )
     };
 
-    let first = save("first", &first_crypto);
+    let first = async {
+        let first = save("first", &first_crypto).await;
+        // The turn lasts through the first save's publish: the second has sealed nothing yet.
+        assert!(
+            second_crypto.sealed.lock().expect("sealed").is_empty(),
+            "the second save sealed before the first finished publishing"
+        );
+        first
+    };
     let second = async {
         reached.notified().await;
         let second = save("second", &second_crypto);
@@ -11510,6 +11518,8 @@ async fn should_store_overlapping_contact_info_saves_in_the_order_they_started()
         bob_held_by(&alice_wallet).await,
         (Some("Bob".to_string()), Some("second".to_string()), false)
     );
+    assert_eq!(first_crypto.sealed.lock().expect("sealed").len(), 1);
+    assert_eq!(second_crypto.sealed.lock().expect("sealed").len(), 1);
 }
 
 /// [`save_contact_info_for_bob`], returning the one privateData it sealed, decoded.
