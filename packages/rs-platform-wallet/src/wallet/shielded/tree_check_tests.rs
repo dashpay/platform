@@ -119,6 +119,43 @@ async fn should_rebuild_a_tree_that_holds_a_leaf_twice() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_rebuild_again_once_a_rebuilt_tree_matched() {
+    let (sdk, coordinator, _, root) = scanned_wallet().await;
+    chain_reports(&sdk, POOL_SIZE, root).await;
+
+    for _ in 0..2 {
+        // Empties the tree as production does, so the wrong one is a tree not judged yet.
+        coordinator.restart_scan().await.unwrap();
+        store_a_leaf_twice(&coordinator).await;
+
+        pass(&coordinator, true).await;
+        assert!(is_restart_due(&coordinator).await);
+        pass(&coordinator, true).await;
+        assert!(!is_restart_due(&coordinator).await);
+        assert!(can_spend_against(&coordinator, root).await);
+    }
+}
+
+/// A pass that waited for the one that found the wrong tree reads that tree too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_still_rebuild_when_a_waiting_pass_reads_the_wrong_tree_too() {
+    let (sdk, coordinator, _, root) = scanned_wallet().await;
+    chain_reports(&sdk, POOL_SIZE, root).await;
+    store_a_leaf_twice(&coordinator).await;
+    let epoch = coordinator.epoch_watch();
+
+    assert!(coordinator.check_tree(&epoch).await);
+    assert!(coordinator.check_tree(&epoch).await);
+
+    pass(&coordinator, false).await;
+    assert!(can_spend_against(&coordinator, root).await);
+    assert_eq!(
+        coordinator.store().read().await.tree_anchor().unwrap(),
+        root
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_ask_the_chain_once_for_a_tree_that_matches() {
     let (sdk, coordinator, _, root) = scanned_wallet().await;
     chain_reports(&sdk, POOL_SIZE, root).await;

@@ -14,11 +14,21 @@ use crate::WalletResult;
 /// What earlier checks of this process found.
 #[derive(Debug, Default)]
 pub(super) struct TreeCheckState {
-    /// The root last judged. A tree that still has it is not checked again.
-    judged_root: Option<[u8; 32]>,
-    /// A rebuild was asked for and no tree has matched the chain since. A second one would read
-    /// the whole pool again for the same result.
-    rebuild_unconfirmed: bool,
+    /// The tree last judged: its generation ([`EpochWatch::tree_generation`]) and leaf count,
+    /// which name one tree, since it only grows until it is emptied. It is not checked again.
+    judged: Option<(u64, u64)>,
+    rebuild: Rebuild,
+}
+
+/// The rebuild asked for since a tree last matched the chain. There is one at most: a second
+/// would read the whole pool again for the same result.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Rebuild {
+    #[default]
+    NotAsked,
+    Asked,
+    /// The rebuilt tree differs too, and that was logged.
+    DidNotHelp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,8 +41,8 @@ pub(super) enum Verdict {
 
 impl NetworkShieldedCoordinator {
     /// Compare the credit pool's local tree with the chain, and mark a restart due when it is
-    /// wrong: the next pass then rebuilds the tree ([`Self::restart_scan`]). Returns whether it
-    /// did.
+    /// wrong: the next pass then rebuilds the tree ([`Self::restart_scan`]). Returns whether a
+    /// restart is due.
     ///
     /// Platform never recorded the root of a wrong tree, so spends built from it fail, and no scan
     /// corrects it: a scan only appends. Best effort: a check that cannot be made is made
@@ -43,6 +53,11 @@ impl NetworkShieldedCoordinator {
     pub(super) async fn check_tree(&self, epoch: &EpochWatch<'_>) -> bool {
         match self.try_check_tree(epoch).await {
             Ok(restart_due) => restart_due,
+            // Not transient like a query's failure, and it keeps a wrong tree from being rebuilt.
+            Err(e @ PlatformWalletError::ShieldedStoreError(_)) => {
+                tracing::warn!(error = %e, "Shielded tree not checked: its store failed");
+                false
+            }
             Err(e) => {
                 tracing::debug!(error = %e, "Shielded tree not checked against the chain");
                 false
@@ -53,24 +68,32 @@ impl NetworkShieldedCoordinator {
     async fn try_check_tree(&self, epoch: &EpochWatch<'_>) -> WalletResult<bool> {
         let (leaves, root) = {
             let store = self.store().read().await;
+            // Asked for while this pass waited for the one before: it read the same wrong tree,
+            // which says nothing about the rebuilt one.
+            if store
+                .is_restart_due()
+                .map_err(PlatformWalletError::shielded_store)?
+            {
+                return Ok(true);
+            }
             let leaves = store
                 .tree_size()
                 .map_err(PlatformWalletError::shielded_store)?;
+            if leaves == 0 || self.tree_check().judged == Some((epoch.tree_generation(), leaves)) {
+                return Ok(false);
+            }
             let root = store
                 .tree_anchor()
                 .map_err(PlatformWalletError::shielded_store)?;
             (leaves, root)
         };
-        if leaves == 0 || self.tree_check().judged_root == Some(root) {
-            return Ok(false);
-        }
 
         match judge(&self.sdk, leaves, root).await? {
             Verdict::Unknown => return Ok(false),
             Verdict::Matches => {
                 *self.tree_check() = TreeCheckState {
-                    judged_root: Some(root),
-                    rebuild_unconfirmed: false,
+                    judged: Some((epoch.tree_generation(), leaves)),
+                    rebuild: Rebuild::NotAsked,
                 };
                 return Ok(false);
             }
@@ -83,20 +106,23 @@ impl NetworkShieldedCoordinator {
             return Ok(false);
         }
         let mut state = self.tree_check();
-        if state.rebuild_unconfirmed {
-            tracing::error!(
-                leaves,
-                root = %hex::encode(root),
-                "The rebuilt shielded commitment tree still differs from the chain's; not \
-                 rebuilding it again"
-            );
-            state.judged_root = Some(root);
+        if state.rebuild != Rebuild::NotAsked {
+            if state.rebuild == Rebuild::Asked {
+                tracing::error!(
+                    leaves,
+                    root = %hex::encode(root),
+                    "The rebuilt shielded commitment tree still differs from the chain's; not \
+                     rebuilding it again"
+                );
+            }
+            state.rebuild = Rebuild::DidNotHelp;
+            state.judged = Some((epoch.tree_generation(), leaves));
             return Ok(false);
         }
         store
             .mark_restart_due()
             .map_err(PlatformWalletError::shielded_store)?;
-        state.rebuild_unconfirmed = true;
+        state.rebuild = Rebuild::Asked;
         tracing::warn!(
             leaves,
             root = %hex::encode(root),
