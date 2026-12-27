@@ -59,6 +59,7 @@
 
 use crate::drive::document::index_level_tree_types::index_level_tree_types_with_continuation_demotion;
 use crate::drive::document::paths::contract_document_type_path_vec;
+use crate::drive::document::time_range_ttl_windows::paths::window_start_of_key;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -83,9 +84,7 @@ use grovedb_path::SubtreePath;
 /// is a bucket start — the null entry (empty key) and raw non-timestamp
 /// keys have no expiry semantics and live until their document goes.
 pub(crate) fn entry_key_bucket_start(entry_key: &[u8]) -> Option<u64> {
-    (entry_key.len() == 8)
-        .then(|| DocumentPropertyType::decode_date_timestamp(entry_key))
-        .flatten()
+    window_start_of_key(entry_key)
 }
 
 /// Filter a derived time-range entry-key set down to the keys whose

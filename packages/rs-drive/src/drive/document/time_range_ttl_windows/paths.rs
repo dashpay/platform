@@ -1,4 +1,5 @@
 use crate::drive::RootTree;
+use dpp::data_contract::document_type::DocumentPropertyType;
 use dpp::prelude::TimestampMillis;
 
 /// The key of the queue of windows under `Misc`. Protocol version 16.
@@ -29,6 +30,22 @@ pub fn time_range_ttl_windows_path_vec() -> Vec<Vec<u8>> {
         Into::<&[u8; 1]>::into(RootTree::Misc).to_vec(),
         TIME_RANGE_TTL_WINDOWS_KEY.to_vec(),
     ]
+}
+
+/// The start of the window a key under a grid's level names, when it names one: only an
+/// exactly 8-byte key is a window's start. The entry of documents without the timestamp
+/// (the empty key) and raw keys name no window, never expire and are never queued. The one
+/// definition of a window key, read by the walkers, the queue and the cost quote.
+pub fn window_start_of_key(key: &[u8]) -> Option<TimestampMillis> {
+    (key.len() == 8)
+        .then(|| DocumentPropertyType::decode_date_timestamp(key))
+        .flatten()
+}
+
+/// The length of the queue key of a window of the grid at `grid_level_key` of the document
+/// type `document_type_name`: what [`TimeRangeTtlWindowEntry::to_key`] writes.
+pub fn time_range_ttl_window_key_len(document_type_name: &str, grid_level_key: &[u8]) -> usize {
+    8 + time_range_ttl_grid_key(&[0; 32], document_type_name, grid_level_key).len()
 }
 
 /// The grid a queue entry names: one `timeRange` level of one document type.
@@ -124,6 +141,31 @@ mod tests {
             TimeRangeTtlWindowEntry::from_key(&entry.to_key()),
             Some(entry)
         );
+    }
+
+    #[test]
+    fn should_give_the_length_of_the_queue_key_it_writes() {
+        let entry = TimeRangeTtlWindowEntry {
+            expires_at_ms: 1_700_000_000_000,
+            contract_id: [7; 32],
+            document_type_name: "post".to_string(),
+            grid_level_key: b"$createdAt#3600#600".to_vec(),
+        };
+        assert_eq!(
+            time_range_ttl_window_key_len(&entry.document_type_name, &entry.grid_level_key),
+            entry.to_key().len()
+        );
+    }
+
+    #[test]
+    fn should_read_a_window_start_only_from_an_eight_byte_key() {
+        let start = 1_700_000_000_000u64;
+        assert_eq!(
+            window_start_of_key(&DocumentPropertyType::encode_date_timestamp(start)),
+            Some(start)
+        );
+        assert_eq!(window_start_of_key(&[]), None);
+        assert_eq!(window_start_of_key(&[1; 7]), None);
     }
 
     #[test]

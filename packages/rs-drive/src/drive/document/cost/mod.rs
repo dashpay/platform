@@ -31,7 +31,9 @@ use crate::drive::document::expiration::pricing::{
 };
 use crate::drive::document::layout::LayoutRole;
 use crate::drive::document::sdk_value::{map, number, text, texts};
-use crate::drive::document::time_range_ttl_windows::paths::TIME_RANGE_TTL_WINDOWS_PATH_LEVELS;
+use crate::drive::document::time_range_ttl_windows::paths::{
+    time_range_ttl_window_key_len, window_start_of_key, TIME_RANGE_TTL_WINDOWS_PATH_LEVELS,
+};
 use crate::drive::document::uses_current_document_history_layout;
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -41,7 +43,7 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::action_fees::{ActionFeePricing, DocumentActionFee};
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
-use dpp::data_contract::document_type::{DocumentPropertyType, DocumentTypeRef};
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
@@ -466,9 +468,7 @@ fn time_window_start(write: &Write) -> Option<u64> {
         [_, window_key, ..] => window_key.as_slice(),
         [] => return None,
     };
-    (window_key.len() == 8)
-        .then(|| DocumentPropertyType::decode_date_timestamp(window_key))
-        .flatten()
+    window_start_of_key(window_key)
 }
 
 /// The bytes the entry of a new time window adds to the queue of windows: its key, the time
@@ -482,7 +482,7 @@ fn time_window_queue_entry_bytes(
     let Some(level_key) = write.path.first() else {
         return Ok(0);
     };
-    let key_len = 8 + 32 + document_type_name.len() + 1 + level_key.len();
+    let key_len = time_range_ttl_window_key_len(document_type_name, level_key);
     let entry = grovedb::Element::Item(vec![], None)
         .serialized_size(&platform_version.drive.grove_version)?;
     Ok(u64::from(new_element_bytes(
