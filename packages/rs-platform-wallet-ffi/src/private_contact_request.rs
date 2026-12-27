@@ -324,13 +324,15 @@ pub unsafe extern "C" fn managed_identity_get_private_contact(
 /// sender identity was removed and added again. While it is, a private send
 /// or reply to the recipient is refused with `ErrorPrivateContactRequestPending`
 /// (71) and a public one is held, so a host shows the pair as pending and
-/// offers neither. The entry read back
-/// (`platform_wallet_sync_private_contact_requests`) frees it, as does the
-/// payment proven never to execute (its anchor pruned, which the shielded
-/// sync judges); an endpoint's refusal of the payment does not. Not a pure
-/// read: a journal record discharged since is applied first, briefly taking
-/// the wallet's write lock, so a discharge reads as freed with no send or
-/// sync in between.
+/// offers neither. A request through a key exchange counts as a private one
+/// here (`managed_identity_is_key_exchange_request_pending` tells it apart).
+/// The entry read back (`platform_wallet_sync_private_contact_requests`, or
+/// `platform_wallet_sync_private_contact_requests_v2` for one through a key
+/// exchange) frees it. So does, for one of the older type, the payment proven
+/// never to execute (its anchor pruned, which the shielded sync judges); an
+/// endpoint's refusal of the payment does not. Not a pure read: a journal
+/// record discharged since is applied first, briefly taking the wallet's
+/// write lock, so a discharge reads as freed with no send or sync in between.
 ///
 /// `out_held` is reset to false first. An unknown `wallet_handle` is
 /// `NotFound`; a sender the wallet does not hold is `ErrorIdentityNotFound`
@@ -1403,14 +1405,12 @@ mod tests {
         };
         use crate::persistence::PersistenceCallbacks;
         use crate::runtime::runtime;
-        use dash_sdk::error::ContextProviderError;
+        use crate::test_fixtures::DashpayProvider;
         use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME;
         use dash_sdk::platform::private_document_entries::{
             PrivateDocumentEntries, PrivateDocumentEntriesQuery,
         };
-        use dash_sdk::platform::ContextProvider;
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
-        use dpp::data_contract::{DataContract, TokenConfiguration};
         use dpp::identity::accessors::IdentityGettersV0;
         use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -1441,36 +1441,6 @@ mod tests {
         const SIGNING_KEY_ID: KeyID = 0;
         const ENCRYPTION_KEY_ID: KeyID = 1;
         const DECRYPTION_KEY_ID: KeyID = 2;
-
-        struct DashpayProvider(Arc<DataContract>);
-        impl ContextProvider for DashpayProvider {
-            fn get_data_contract(
-                &self,
-                id: &Identifier,
-                _platform_version: &PlatformVersion,
-            ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-                Ok((*id == self.0.id()).then(|| Arc::clone(&self.0)))
-            }
-            fn get_token_configuration(
-                &self,
-                _token_id: &Identifier,
-            ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
-                Ok(None)
-            }
-            fn get_quorum_public_key(
-                &self,
-                _quorum_type: u32,
-                _quorum_hash: [u8; 32],
-                _core_chain_locked_height: u32,
-            ) -> Result<[u8; 48], ContextProviderError> {
-                Err(ContextProviderError::Config(
-                    "no quorum keys in this test".into(),
-                ))
-            }
-            fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
-                Ok(1)
-            }
-        }
 
         /// Identity index 0's ECDSA keys of `phrase`, as the wallet derives them.
         fn identity(phrase: &str, id: [u8; 32]) -> Identity {

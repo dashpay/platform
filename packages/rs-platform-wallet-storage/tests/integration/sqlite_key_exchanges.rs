@@ -335,6 +335,8 @@ fn should_restore_what_was_read_under_an_exchange_and_remove_it_with_the_identit
             block_time_ms: 1_700_000_000_000,
             contents,
             entry_hash: [0xA0 + position as u8; 32],
+            entry_salt: [0x5A + position as u8; 16],
+            payload_hash: [0xC0 + position as u8; 32],
         },
     };
     let received = request(
