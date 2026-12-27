@@ -66,6 +66,8 @@ pub mod identity_transfer;
 pub mod identity_update;
 pub mod identity_withdrawal;
 pub mod identity_withdrawals;
+pub mod incoming_credit_persistence;
+pub mod incoming_credit_watch;
 pub mod invitation;
 pub mod invitation_persistence;
 pub mod key_exchange_contact_requests;

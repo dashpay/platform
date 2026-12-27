@@ -9,6 +9,9 @@ use crate::event_handler::{
     PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::handle::*;
+use crate::incoming_credit_persistence::{
+    FreeIncomingCreditResumeHeightsFn, LoadIncomingCreditResumeHeightsFn, PersistIncomingCreditsFn,
+};
 use crate::pending_operation_store::{host_rows, PendingOperationStoreCallbacksFFI};
 use crate::persistence::{
     FFIPersister, FreeCoreHistoryForAccountingFn, FreePrivateContactScanStateFn,
@@ -624,6 +627,15 @@ unsafe fn persistence_extension_callbacks(
         load_asset_lock_platform_address_recipients: slot!(
             on_load_asset_lock_platform_address_recipients_fn,
             LoadAssetLockPlatformAddressRecipientsFn
+        ),
+        persist_incoming_credits: slot!(on_persist_incoming_credits_fn, PersistIncomingCreditsFn),
+        load_incoming_credit_resume_heights: slot!(
+            on_load_incoming_credit_resume_heights_fn,
+            LoadIncomingCreditResumeHeightsFn
+        ),
+        load_incoming_credit_resume_heights_free: slot!(
+            on_load_incoming_credit_resume_heights_free_fn,
+            FreeIncomingCreditResumeHeightsFn
         ),
     }
 }
@@ -1352,6 +1364,9 @@ mod tests {
     use super::*;
     use crate::contact_persistence::{
         ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
+    };
+    use crate::incoming_credit_persistence::{
+        IncomingCreditGapFFI, IncomingCreditResumeHeightFFI, IncomingCreditRowFFI,
     };
     use crate::pending_operation_store::test_host::TestHost;
     use crate::pending_operations::{
@@ -2518,6 +2533,68 @@ mod tests {
         assert!(read.persist_p2pqkh_addresses.is_some());
         assert!(read.load_wallet_p2pqkh_addresses.is_some());
         assert!(read.load_wallet_p2pqkh_addresses_free.is_some());
+    }
+
+    /// A host whose `struct_size` stops before the incoming credit slots has
+    /// none of them read; one that stops after the store slot has only that
+    /// one, so it is not handed incoming credits.
+    #[test]
+    fn should_size_gate_the_incoming_credit_slots() {
+        unsafe extern "C" fn persist(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const IncomingCreditRowFFI,
+            _: usize,
+            _: *const IncomingCreditResumeHeightFFI,
+            _: usize,
+            _: *const IncomingCreditGapFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn load(
+            _: *mut c_void,
+            _: *const u8,
+            _: *mut *const IncomingCreditResumeHeightFFI,
+            _: *mut usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn free(
+            _: *mut c_void,
+            _: *const IncomingCreditResumeHeightFFI,
+            _: usize,
+        ) {
+        }
+        let wired = PersistenceCallbacksExtension {
+            on_persist_incoming_credits_fn: Some(persist),
+            on_load_incoming_credit_resume_heights_fn: Some(load),
+            on_load_incoming_credit_resume_heights_free_fn: Some(free),
+            ..Default::default()
+        };
+        let gated = |struct_size| unsafe {
+            let read = persistence_extension_callbacks(&PersistenceCallbacksExtension {
+                struct_size,
+                ..wired
+            });
+            (
+                read.persist_incoming_credits.is_some(),
+                read.load_incoming_credit_resume_heights.is_some(),
+                read.load_incoming_credit_resume_heights_free.is_some(),
+            )
+        };
+        let first = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_incoming_credits_fn
+        );
+        let second = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_load_incoming_credit_resume_heights_fn
+        );
+
+        assert_eq!(gated(first), (false, false, false));
+        assert_eq!(gated(second), (true, false, false));
+        assert_eq!(gated(wired.struct_size), (true, true, true));
     }
 
     /// A host whose `struct_size` stops right before the account-balance
