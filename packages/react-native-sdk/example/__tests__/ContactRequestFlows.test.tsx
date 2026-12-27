@@ -4969,7 +4969,7 @@ describe('a request from a contact code', () => {
     expect(nativeCalls().contactCodeUsername).toStrictEqual([[CODE]]);
     expect(nativeCalls().resolveName).toStrictEqual([['m', 'w', 'bob']]);
     expect(text('dashpay.qr.route.note')).toMatch(
-      /paid from this wallet's shielded balance.* bob has to accept it\.$/,
+      /paid from this wallet's shielded balance.* bob \(identity 3JF3sEqM796h…\) has to accept it\.$/,
     );
     expect(isOff('dashpay.qr.send')).toBe(false);
 

@@ -67,6 +67,7 @@ import type { ContactPair, RouteState } from './contactRequestRoutes';
 import {
   askWalletAgain,
   contactNameInText,
+  idInText,
   sendFirstRequest,
   sendReply,
 } from './contactRequestRuns';
@@ -310,7 +311,10 @@ export function FirstRequestForm({
             testID={`${testID}.route.note`}
             tone={missingKeysMessage(route.route) === null ? 'plain' : 'error'}
           >
-            {routeNote(route.route, code?.username)}
+            {routeNote(
+              route.route,
+              code && `${code.username} (identity ${idInText(pair.contactId)})`,
+            )}
           </Message>
         ) : null}
         {route?.kind === 'failed' ? (

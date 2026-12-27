@@ -660,6 +660,7 @@ export function buildAutoAcceptQr(
  * that came from it. `username` is as for {@link buildAutoAcceptQr}. It asks the
  * network, and can wait for the shielded store; it sends and pays nothing.
  *
+ * iOS: `ManagedPlatformWallet.showContactCode(ownerIdentityId:username:)`.
  * Android: `dashpay.showContactCode(identityId, username, mnemonicResolverHandle)`.
  */
 export function showContactCode(
@@ -689,6 +690,7 @@ export function showContactCode(
  * nothing of when they came. It asks neither the network nor a signer, but can wait
  * for the shielded store.
  *
+ * iOS: `ManagedPlatformWallet.contactRequestsFromCode(identityId:)`.
  * Android: `dashpay.contactRequestsFromCode(ourIdentityId)`.
  */
 export function contactRequestsFromCode(
@@ -704,6 +706,7 @@ export function contactRequestsFromCode(
  * (`resolveName`) and ask the user about its owner before a request goes out. Rejects
  * for a text that is no contact code. Needs no manager; asks no network.
  *
+ * iOS: `ManagedPlatformWallet.contactCodeUsername(_:)`.
  * Android: `Dashpay.contactCodeUsername(code)`.
  */
 export function contactCodeUsername(code: string): Promise<string> {
@@ -716,6 +719,7 @@ export function contactCodeUsername(code: string): Promise<string> {
  * two differ, the request carries no proof that it came from the code. Rejects as
  * {@link contactCodeUsername} does. Needs no manager; asks no network.
  *
+ * iOS: `ManagedPlatformWallet.contactCodeKind(_:)`.
  * Android: `Dashpay.contactCodeKind(code)`.
  */
 export function contactCodeKind(code: string): Promise<ContactCodeKind> {
@@ -949,6 +953,8 @@ export function sendKeyExchangeContactRequest(
  * has to go the older way is refused with `notSent`: {@link sendContactRequestFromQr}
  * sends that.
  *
+ * iOS: `PlatformWalletManager.sendKeyExchangeContactRequest(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:contactCode:)`,
+ * then `hasContactCodeProof()` of the outcome's request.
  * Android: `PlatformWalletManager.sendKeyExchangeContactRequestFromCode(walletId, senderIdentityId, recipientIdentityId, code, account, onPaying)`,
  * then `hasContactCodeProof()` of the request it returned.
  */

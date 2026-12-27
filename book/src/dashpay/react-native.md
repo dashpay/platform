@@ -514,8 +514,7 @@ requests through a key exchange of version 16.
   else by then, the send rejects with `wallet` code 86 and `delivery` `notSent`: nothing was
   sent, so resolve it again and ask the user about the new owner. The owner of the code shows
   the requests of `contactRequestsFromCode` first. Each waits for the user as any other does:
-  nothing is paid without a tap. A code has a key in it, so never log it. These calls are in
-  the Android module only so far.
+  nothing is paid without a tap. A code has a key in it, so never log it.
 - **A contact's Core address.** `reserveContactPaymentAddress` returns the next address as
   text and consumes it for good, so call it only once the user has confirmed the payment.
   The wallet then pays it with its own Core transaction.

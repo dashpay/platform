@@ -220,25 +220,46 @@ describe('words both bridges pass for a request through a key exchange', () => {
       const kotlin = module.split(`override fun ${name}(`)[1].split('override fun ')[0];
       expect(kotlin).toContain('calls.runPaying(promise) { onPaying ->');
       expect(kotlin).toContain('onPaying = onPaying');
-      if (IOS_FOLLOWS.includes(name)) {
-        return;
-      }
 
       const swift = impl.split(`public func ${name}(`)[1].split('@objc(')[0];
       expect(swift).toContain('DashSdkPayments.read(reject');
       expect(swift).toContain('DashSdkPayments.run(resolve, reject)');
       // Right before the SDK is called, after every lookup of the module's own.
-      expect(swift).toMatch(new RegExp(`willPay\\(\\)\\s+(let outcome|_) = try await entry\\.manager\\.${name}`));
+      // The send from a code is the Swift SDK's send with one more argument.
+      const sdkCall = name.replace('FromCode', '');
+      expect(swift).toMatch(new RegExp(`willPay\\(\\)\\s+(let outcome|_) = try await entry\\.manager\\.${sdkCall}\\(`));
     });
   });
 
   it('should write the kind of a contact code by the name of its own case', () => {
     const words = ['olderRequest', 'keyExchangeRequest'] satisfies ContactCodeKind[];
+    const swift = [...swiftBody('contactCodeKind').matchAll(/case \.(\w+): return "(\w+)"/g)];
     const kotlin = [...kotlinBody('contactCodeKind').matchAll(/\.([A-Z_]+) -> "(\w+)"/g)];
 
     expect(kotlin.map(([, , word]) => word)).toEqual(words);
     expect(kotlin.map(([, from]) => camelCase(from))).toEqual(words);
     expect(kotlinBody('contactCodeKind')).not.toMatch(/else ->/);
+    expect(swift.map(([, , word]) => word)).toEqual(words);
+    expect(swift.map(([, from]) => from)).toEqual(words);
+    expect(swiftBody('contactCodeKind')).not.toMatch(/default:/);
+  });
+
+  it('should pass a contact code on as each SDK gives it, and send from it to the identity that was agreed to', () => {
+    const read = (...parts: string[]) => readFileSync(path.join(ROOT, ...parts), 'utf8');
+    const impl = read('ios', 'DashSdkDashPayImpl.swift');
+    const body = (name: string) => impl.split(`public func ${name}(`)[1].split('@objc(')[0];
+
+    const fields: (keyof NativeShownContactCode)[] = ['code', 'kind', 'validUntil', 'recorded'];
+    fields.forEach((field) => {
+      expect(swiftBody('shownContactCode')).toMatch(new RegExp(`"${field}": [^\\n]*shown\\.${field}\\b`));
+      expect(kotlinBody('shownContactCode')).toMatch(new RegExp(`"${field}" to [^\\n]*shown\\.${field}\\b`));
+    });
+    expect(body('sendKeyExchangeContactRequestFromCode')).toMatch(
+      /senderIdentityId: input\.sender,\s+recipientIdentityId: input\.recipient,\s+contactCode: input\.code\)/,
+    );
+    // That the proof cannot be read says nothing against the send.
+    expect(swiftBody('keyExchangeRequestFromCode')).toContain('try? outcome.request.hasContactCodeProof()');
+    expect(swiftBody('keyExchangeRequestFromCode')).not.toMatch(/try [^?]/);
   });
 
   // The answers an app decides from. Each case of the SDKs has its own word, the
@@ -326,31 +347,23 @@ describe('words both bridges pass for a request through a key exchange', () => {
   });
 });
 
-/** The calls of the contact code that the iOS module does not have yet. Take each out as it gets it. */
-const IOS_FOLLOWS = [
-  'showContactCode',
-  'contactRequestsFromCode',
-  'contactCodeUsername',
-  'contactCodeKind',
-  'sendKeyExchangeContactRequestFromCode',
-];
-
 describe('the methods of DashSdkDashPay', () => {
   const read = (...parts: string[]) => readFileSync(path.join(__dirname, '..', ...parts), 'utf8');
   const { methods } = readSpecs().find((spec) => spec.module === 'DashSdkDashPay')!;
 
-  it('should all be in the Android module, and in the iOS one but for those that are named', () => {
+  it('should all be in the module of each platform', () => {
     const android = read('android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative', 'DashSdkDashPayModule.kt');
     const ios = read('ios', 'DashSdkDashPay.mm');
 
     expect(methods.filter((name) => !android.includes(`override fun ${name}(`))).toEqual([]);
-    expect(methods.filter((name) => !new RegExp(`^- \\(void\\)${name}:`, 'm').test(ios))).toEqual(IOS_FOLLOWS);
+    expect(methods.filter((name) => !new RegExp(`^- \\(void\\)${name}:`, 'm').test(ios))).toEqual([]);
   });
 
   it('should never put a contact code into a log or an error', () => {
     const module = read('android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative', 'DashSdkDashPayModule.kt');
 
     expect(module).not.toMatch(/(Log\.\w|logFailure\(|Exception\()[^\n]*\b(shown|code)\b/);
+    expect(read('ios', 'DashSdkDashPayImpl.swift')).not.toMatch(/(print|NSLog|Logger|BridgeError)\([^\n]*\b(shown|code)\b/);
   });
 });
 

@@ -90,7 +90,7 @@ export function missingKeysMessage(route: ContactRequestRoute): string | null {
   }
 }
 
-/** What a form says beside its send. `codeOf`: the username of the contact code it sends from. */
+/** What a form says beside its send. `codeOf`: whose contact code it sends from. */
 export function routeNote(route: ContactRequestRoute, codeOf?: string): string {
   const missing = missingKeysMessage(route);
   if (missing !== null) {

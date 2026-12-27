@@ -1084,9 +1084,6 @@ On iOS:
   for that one call, on both platforms, without storing it
   (`trackedMasternodeWithdraw`, see
   [Tracked masternodes](#tracked-masternodes)).
-- **The contact code on iOS.** `showContactCode`, `contactRequestsFromCode`,
-  `contactCodeUsername`, `contactCodeKind` and
-  `sendKeyExchangeContactRequestFromCode` are in the Android module only so far.
 - **The contact step of an invitation.** No call sends the request to the inviter. A
   host resolves the name the invitation gives (`resolveName`), asks
   `contactRequestRoute`, and sends to the identity.
