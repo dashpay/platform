@@ -20,8 +20,8 @@ use crate::error::PlatformWalletError;
 /// Looks up the identity at `identity_index` of the wallet whose BIP39 seed is `seed`, by the
 /// SDK's rule (`look_up_seed_identity_index`): by the MASTER keys clients register, in the order
 /// that decides which identity a free index takes when several are found at it
-/// ([`identity_for_index`]), and only when these find none, by every other MASTER key the seed
-/// gives. What went wrong without ending the lookup is logged.
+/// ([`identity_for_index`]), and only when these find none, by the hash-only MASTER keys older
+/// clients registered. What went wrong without ending the lookup is logged.
 pub(super) async fn look_up_by_seed(
     sdk: &Sdk,
     seed: &[u8; 64],

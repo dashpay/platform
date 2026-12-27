@@ -3,7 +3,7 @@ use crate::events::{EventHandler, PlatformEventHandler};
 use crate::test_support::signing::CapturingStore;
 use crate::{PlatformWallet, PlatformWalletManager};
 use dash_sdk::platform::identity_keys::{
-    derive_new_identity_keys, master_key_hashes, rare_master_key_hashes,
+    derive_new_identity_keys, hash_only_master_key_hashes, master_key_hashes,
 };
 use dash_sdk::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
 use dash_sdk::Sdk;
@@ -39,26 +39,19 @@ pub(crate) async fn expect_index_lookups(
             .expect("expect the lookup");
     }
     if registered.is_empty() {
-        expect_no_rare_identity(sdk, seed, network, identity_index).await;
+        expect_no_hash_only_holder(sdk, seed, network, identity_index).await;
     }
 }
 
-/// Answers the lookups by the MASTER keys an index is looked up by last with no identity.
-pub(crate) async fn expect_no_rare_identity(
+/// Answers the lookups by the hash-only MASTER keys of an index with no identity.
+async fn expect_no_hash_only_holder(
     sdk: &mut Sdk,
     seed: &[u8; 64],
     network: Network,
     identity_index: u32,
 ) {
-    for asked in rare_master_key_hashes(seed, network, identity_index).expect("derives") {
-        if asked.key_type.is_unique_key_type() {
-            sdk.mock()
-                .expect_fetch(PublicKeyHash(asked.hash), None::<Identity>)
-                .await
-                .expect("expect the lookup");
-        } else {
-            expect_hash_only_holders(sdk, asked.hash, &[]).await;
-        }
+    for asked in hash_only_master_key_hashes(seed, network, identity_index).expect("derives") {
+        expect_hash_only_holders(sdk, asked.hash, &[]).await;
     }
 }
 
@@ -72,7 +65,7 @@ pub(crate) async fn expect_hash160_holders_at_index(
     holders: &[Identity],
 ) {
     expect_index_lookups(sdk, seed, network, identity_index, &[]).await;
-    let asked = rare_master_key_hashes(seed, network, identity_index)
+    let asked = hash_only_master_key_hashes(seed, network, identity_index)
         .expect("derives")
         .into_iter()
         .find(|asked| asked.key_type == KeyType::ECDSA_HASH160)

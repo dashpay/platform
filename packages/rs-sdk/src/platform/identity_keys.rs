@@ -8,7 +8,7 @@
 //! which every wallet follows, so one mnemonic gives the same keys in every client. This module
 //! only decides which keys a new identity registers and how its identities are found again:
 //! which MASTER keys an identity index is looked up by (`master_key_types`,
-//! `master_key_hashes`, then `rare_master_key_hashes`), and when the index counts as empty
+//! `master_key_hashes`, then `hash_only_master_key_hashes`), and when the index counts as empty
 //! (`look_up_seed_identity_index`). The Rust wallet (`rs-platform-wallet`) and the
 //! JavaScript SDK both find identities through these, so they agree on which identity indices
 //! a seed has used.
@@ -1040,46 +1040,27 @@ mod derivation {
             .collect()
     }
 
-    /// The hashes of the MASTER keys the seed gives at `identity_index` besides those of
-    /// [`master_key_hashes`], which no client in this repository registers but other tools did:
+    /// The hash-only MASTER keys an identity registered at `identity_index` may carry instead of
+    /// one of the [`master_key_hashes`]: `ECDSA_HASH160`, the hash of the secp256k1 key of DIP-9's
+    /// BIP32 path, which older versions of Dash Evo Tool registered.
     ///
-    /// 1. `ECDSA_SECP256K1` in its uncompressed form of 65 bytes, a unique key with a hash of
-    ///    its own.
-    /// 2. `ECDSA_HASH160`, the hash of the compressed secp256k1 key, which older versions of
-    ///    Dash Evo Tool register.
-    /// 3. `ML_DSA_65_HASH256`.
+    /// Several identities may hold the same hash-only key (`KeyType::is_unique_key_type` is
+    /// false), and holding one does not prove whose the identity is.
     ///
-    /// The last two are hash-only keys (`KeyType::is_unique_key_type` is false): several
-    /// identities may hold the same one.
-    pub fn rare_master_key_hashes(
+    /// Not looked up: `ML_DSA_65_HASH256` and a secp256k1 key registered in its uncompressed form,
+    /// which no known client registers as a MASTER key.
+    pub fn hash_only_master_key_hashes(
         seed: &[u8; 64],
         network: Network,
         identity_index: u32,
     ) -> Result<Vec<MasterKeyHash>, Error> {
-        let derived = bip32_identity_key(seed, network, identity_index, MASTER_KEY_ID)?;
-        let public_key = ExtendedPubKey::from_priv(&derived).public_key;
-        let secp256k1_hash = |data: Vec<u8>| -> Result<[u8; 20], Error> {
-            Ok(master_key(KeyType::ECDSA_SECP256K1, data).public_key_hash()?)
-        };
-        Ok(vec![
-            MasterKeyHash {
-                key_type: KeyType::ECDSA_SECP256K1,
-                hash: secp256k1_hash(public_key.to_uncompressed().to_vec())?,
-            },
-            MasterKeyHash {
-                key_type: KeyType::ECDSA_HASH160,
-                hash: secp256k1_hash(public_key.to_compressed().to_vec())?,
-            },
-            MasterKeyHash {
-                key_type: KeyType::ML_DSA_65_HASH256,
-                hash: master_key_hash_of_type(
-                    seed,
-                    network,
-                    KeyType::ML_DSA_65_HASH256,
-                    identity_index,
-                )?,
-            },
-        ])
+        // The hash of the compressed key is also the one the key itself is indexed by
+        let hash =
+            master_key_hash_of_type(seed, network, KeyType::ECDSA_SECP256K1, identity_index)?;
+        Ok(vec![MasterKeyHash {
+            key_type: KeyType::ECDSA_HASH160,
+            hash,
+        }])
     }
 
     /// The [`master_key_types`] that `identity` carries as an AUTHENTICATION key at MASTER, in
@@ -1180,7 +1161,7 @@ mod derivation {
 
     /// Looks up the identity index of a wallet whose BIP39 seed is `seed`: by the
     /// [`master_key_hashes`] first ([`look_up_identity_index`]), and only when all of them are
-    /// answered and none finds an identity, by the [`rare_master_key_hashes`].
+    /// answered and none finds an identity, by the [`hash_only_master_key_hashes`].
     ///
     /// An identity found by a hash-only MASTER key counts as the seed's only when the seed gives
     /// every key that can sign for it ([`IdentityIndexLookup::unverified`] has
@@ -1197,11 +1178,12 @@ mod derivation {
         if !lookup.is_empty_index() {
             return Ok(lookup);
         }
-        let (unique, hash_only): (Vec<_>, Vec<_>) =
-            rare_master_key_hashes(seed, network, identity_index)?
-                .into_iter()
-                .partition(|asked| asked.key_type.is_unique_key_type());
-        let mut lookup = look_up_identity_index(sdk, &unique).await;
+        let hash_only = hash_only_master_key_hashes(seed, network, identity_index)?;
+        let mut lookup = IdentityIndexLookup {
+            found: Vec::new(),
+            unanswered: Vec::new(),
+            unverified: Vec::new(),
+        };
         let answers = join_all(
             hash_only
                 .iter()
@@ -1351,8 +1333,8 @@ mod derivation {
     /// ([`IdentityIndexLookup::unverified`]) counts as used, and that identity is not returned.
     ///
     /// Each index costs the key pairs of [`master_key_hashes`] and one proved query for each
-    /// of them, sent together, and an index where these find nothing as many again for the
-    /// [`rare_master_key_hashes`]. The search looks up every index from `start_index` to the end
+    /// of them, sent together, and an index where these find nothing at least one more for the
+    /// [`hash_only_master_key_hashes`]. The search looks up every index from `start_index` to the end
     /// of the first run of `gap_limit` empty indices, the empty indices between identities
     /// included. A caller that wants shorter calls passes a small gap limit and goes on from
     /// the index after the last identity found. A query that fails ends the search with its
@@ -2358,7 +2340,7 @@ mod tests {
             at_index: &[(KeyType, Identity)],
         ) {
             if at_index.is_empty() {
-                expect_no_rare_identity(sdk, identity_index).await;
+                expect_hash160_holders(sdk, identity_index, &[]).await;
             }
             for MasterKeyHash { key_type, hash } in
                 master_key_hashes(&seed(), Network::Testnet, identity_index).expect("derives")
@@ -2374,24 +2356,18 @@ mod tests {
             }
         }
 
-        async fn expect_no_rare_identity(sdk: &mut crate::Sdk, identity_index: u32) {
-            for asked in
-                rare_master_key_hashes(&seed(), Network::Testnet, identity_index).expect("derives")
-            {
-                expect_rare(sdk, asked, &[]).await;
-            }
-        }
-
-        /// Answers the lookup by `asked`, a hash of [`rare_master_key_hashes`], by `holders`, one
-        /// identity to a query, in the order of their ids.
-        async fn expect_rare(sdk: &mut crate::Sdk, asked: MasterKeyHash, holders: &[Identity]) {
-            if asked.key_type.is_unique_key_type() {
-                sdk.mock()
-                    .expect_fetch(PublicKeyHash(asked.hash), holders.first().cloned())
-                    .await
-                    .expect("expect the lookup");
-                return;
-            }
+        /// Answers the lookup of `identity_index` by the hash of its secp256k1 MASTER key by
+        /// `holders`, one identity to a query, in the order of their ids.
+        async fn expect_hash160_holders(
+            sdk: &mut crate::Sdk,
+            identity_index: u32,
+            holders: &[Identity],
+        ) {
+            let hashes = hash_only_master_key_hashes(&seed(), Network::Testnet, identity_index)
+                .expect("derives");
+            let [asked] = hashes[..] else {
+                panic!("one hash-only key is looked up");
+            };
             let mut after = None;
             for answer in holders.iter().map(Some).chain([None]) {
                 let query = NonUniquePublicKeyHashQuery {
@@ -2406,9 +2382,9 @@ mod tests {
             }
         }
 
-        /// Answers every [`master_key_hashes`] lookup of index 0 by no identity and those by the
-        /// [`rare_master_key_hashes`] by `holders`, each under the type it is found by.
-        async fn sdk_with_rare(holders: &[(KeyType, Vec<Identity>)]) -> crate::Sdk {
+        /// Answers every [`master_key_hashes`] lookup of index 0 by no identity and the one by the
+        /// hash-only key by `holders`.
+        async fn sdk_with_hash160_holders(holders: Vec<Identity>) -> crate::Sdk {
             let mut sdk = mock_sdk();
             for hash in master_key_hashes(&seed(), Network::Testnet, 0).expect("derives") {
                 sdk.mock()
@@ -2416,22 +2392,12 @@ mod tests {
                     .await
                     .expect("expect the lookup");
             }
-            for asked in rare_master_key_hashes(&seed(), Network::Testnet, 0).expect("derives") {
-                let found = holders
-                    .iter()
-                    .find(|(key_type, _)| *key_type == asked.key_type)
-                    .map_or(&[][..], |(_, identities)| identities);
-                expect_rare(&mut sdk, asked, found).await;
-            }
+            expect_hash160_holders(&mut sdk, 0, &holders).await;
             sdk
         }
 
-        /// The secp256k1 key the seed gives at `key_id` of index 0, as a key of `key_type`.
-        fn secp256k1_key(
-            key_id: u32,
-            key_type: KeyType,
-            level: SecurityLevel,
-        ) -> IdentityPublicKey {
+        /// The hash of the secp256k1 key the seed gives at `key_id` of index 0, as a key.
+        fn hash160_key(key_id: u32, level: SecurityLevel) -> IdentityPublicKey {
             use dpp::util::hash::ripemd160_sha256;
             let path: DerivationPath = format!("m/9'/1'/5'/0'/0'/0'/{key_id}'")
                 .parse()
@@ -2440,11 +2406,8 @@ mod tests {
                 .and_then(|master| master.derive_priv(&path))
                 .expect("derives");
             let public_key = ExtendedPubKey::from_priv(&private_key).public_key;
-            let data = match key_type {
-                KeyType::ECDSA_HASH160 => ripemd160_sha256(&public_key.to_compressed()).to_vec(),
-                _ => public_key.to_uncompressed().to_vec(),
-            };
-            super::key(key_id, key_type, level, data)
+            let data = ripemd160_sha256(&public_key.to_compressed()).to_vec();
+            super::key(key_id, KeyType::ECDSA_HASH160, level, data)
         }
 
         fn identity_of(id: u8, balance: u64, keys: Vec<IdentityPublicKey>) -> Identity {
@@ -2462,8 +2425,8 @@ mod tests {
                 id,
                 balance,
                 vec![
-                    secp256k1_key(0, KeyType::ECDSA_HASH160, SecurityLevel::MASTER),
-                    secp256k1_key(1, KeyType::ECDSA_HASH160, SecurityLevel::HIGH),
+                    hash160_key(0, SecurityLevel::MASTER),
+                    hash160_key(1, SecurityLevel::HIGH),
                 ],
             )
         }
@@ -2492,34 +2455,19 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn should_find_an_identity_by_each_rare_master_key_the_seed_gives() {
-            let uncompressed = identity_of(
-                0x11,
-                0,
-                vec![secp256k1_key(
-                    0,
-                    KeyType::ECDSA_SECP256K1,
-                    SecurityLevel::MASTER,
-                )],
-            );
-            let hash256 = identity_with_master(0, KeyType::ML_DSA_65_HASH256, 0x13);
-            for (key_type, identity) in [
-                (KeyType::ECDSA_SECP256K1, uncompressed),
-                (KeyType::ECDSA_HASH160, hash160_identity(0x12, 0)),
-                (KeyType::ML_DSA_65_HASH256, hash256),
-            ] {
-                let sdk = sdk_with_rare(&[(key_type, vec![identity.clone()])]).await;
-                let lookup = look_up_index_0(&sdk).await;
-                assert_eq!(found_ids(&lookup), vec![identity.id()], "{key_type}");
-                assert_eq!(lookup.found[0].key_type, key_type);
-                assert!(lookup.unanswered.is_empty() && lookup.unverified.is_empty());
-            }
+        async fn should_find_an_identity_that_holds_the_hash_of_the_seeds_master_key() {
+            let identity = hash160_identity(0x12, 0);
+            let sdk = sdk_with_hash160_holders(vec![identity.clone()]).await;
+            let lookup = look_up_index_0(&sdk).await;
+            assert_eq!(found_ids(&lookup), vec![identity.id()]);
+            assert_eq!(lookup.found[0].key_type, KeyType::ECDSA_HASH160);
+            assert!(lookup.unanswered.is_empty() && lookup.unverified.is_empty());
         }
 
         /// An identity found by one of the main MASTER keys ends the lookup: the mock would fail
-        /// a query by a rare one.
+        /// a query by the hash-only one.
         #[tokio::test]
-        async fn should_not_ask_by_the_rare_master_keys_where_a_main_one_finds_an_identity() {
+        async fn should_not_ask_by_a_hash_only_key_where_a_main_one_finds_an_identity() {
             let mut sdk = mock_sdk();
             let at_index = [(NEW_IDENTITY_MASTER_KEY_TYPE, identity_at(0))];
             expect_lookups(&mut sdk, 0, &at_index).await;
@@ -2536,14 +2484,13 @@ mod tests {
             let mut planted = hash160_identity(0x01, 1_000_000);
             planted.public_keys_mut().insert(2, foreign_key(2));
             let own = hash160_identity(0x02, 5);
-            let by_hash = |identities: Vec<Identity>| [(KeyType::ECDSA_HASH160, identities)];
 
-            let sdk = sdk_with_rare(&by_hash(vec![planted.clone(), own.clone()])).await;
+            let sdk = sdk_with_hash160_holders(vec![planted.clone(), own.clone()]).await;
             let lookup = look_up_index_0(&sdk).await;
             assert_eq!(found_ids(&lookup), vec![own.id()]);
             assert_eq!(lookup.unverified, vec![planted.id()]);
 
-            let mut sdk = sdk_with_rare(&by_hash(vec![planted.clone()])).await;
+            let mut sdk = sdk_with_hash160_holders(vec![planted.clone()]).await;
             let lookup = look_up_index_0(&sdk).await;
             assert!(lookup.found.is_empty() && !lookup.is_empty_index());
             expect_lookups(&mut sdk, 1, &[]).await;
@@ -2566,7 +2513,7 @@ mod tests {
                 key.set_purpose(purpose);
                 own.public_keys_mut().insert(key_id, key);
             }
-            let sdk = sdk_with_rare(&[(KeyType::ECDSA_HASH160, vec![own.clone()])]).await;
+            let sdk = sdk_with_hash160_holders(vec![own.clone()]).await;
             assert_eq!(found_ids(&look_up_index_0(&sdk).await), vec![own.id()]);
 
             let expired = foreign_key(5).with_limits(None, Some(10));
@@ -2595,7 +2542,7 @@ mod tests {
                 let mut planted = hash160_identity(0x01, 0);
                 planted.public_keys_mut().insert(2, foreign);
                 let id = planted.id();
-                let sdk = sdk_with_rare(&[(KeyType::ECDSA_HASH160, vec![planted])]).await;
+                let sdk = sdk_with_hash160_holders(vec![planted]).await;
                 let lookup = look_up_index_0(&sdk).await;
                 assert!(lookup.found.is_empty());
                 assert_eq!(lookup.unverified, vec![id]);
@@ -2606,16 +2553,10 @@ mod tests {
         async fn should_put_the_identity_with_the_most_credits_first() {
             let poor = hash160_identity(0x01, 5);
             let rich = hash160_identity(0x02, 1_000);
-            let master = secp256k1_key(0, KeyType::ECDSA_SECP256K1, SecurityLevel::MASTER);
-            let uncompressed = identity_of(0x03, 50, vec![master]);
-            let sdk = sdk_with_rare(&[
-                (KeyType::ECDSA_SECP256K1, vec![uncompressed.clone()]),
-                (KeyType::ECDSA_HASH160, vec![poor.clone(), rich.clone()]),
-            ])
-            .await;
+            let sdk = sdk_with_hash160_holders(vec![poor.clone(), rich.clone()]).await;
             assert_eq!(
                 found_ids(&look_up_index_0(&sdk).await),
-                vec![rich.id(), uncompressed.id(), poor.id()]
+                vec![rich.id(), poor.id()]
             );
         }
 
@@ -2624,8 +2565,9 @@ mod tests {
         #[tokio::test]
         async fn should_report_a_hash_whose_identities_were_not_all_read() {
             let own = hash160_identity(0x02, 5);
-            let mut sdk = sdk_with_rare(&[(KeyType::ECDSA_HASH160, vec![own.clone()])]).await;
-            let hash = rare_master_key_hashes(&seed(), Network::Testnet, 0).expect("derives")[1];
+            let mut sdk = sdk_with_hash160_holders(vec![own.clone()]).await;
+            let hash =
+                hash_only_master_key_hashes(&seed(), Network::Testnet, 0).expect("derives")[0];
             sdk.mock()
                 .remove_fetch_expectation::<Identity, _>(NonUniquePublicKeyHashQuery {
                     key_hash: hash.hash,
@@ -2646,7 +2588,7 @@ mod tests {
             };
             let max = HASH_ONLY_MASTER_KEY_MAX_IDENTITIES;
             for (count, unanswered) in [(max, 0), (max + 1, 1)] {
-                let sdk = sdk_with_rare(&[(KeyType::ECDSA_HASH160, holders(count))]).await;
+                let sdk = sdk_with_hash160_holders(holders(count)).await;
                 let lookup = look_up_index_0(&sdk).await;
                 assert_eq!(lookup.found.len(), count);
                 assert_eq!(lookup.unanswered.len(), unanswered);
