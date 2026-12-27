@@ -105,7 +105,7 @@
 //!   so a removal of the identity or of the wallet, which takes the lock for writing, comes
 //!   wholly before the check or wholly after the write. A removal the wallet persists stores
 //!   the identity's tombstone after the rows; for a removal through `PlatformWallet::apply`
-//!   the host deletes the identity's records after `apply` returns
+//!   the host deletes the identity's records itself, with recording off
 //!   ([`IncomingCreditChangeSet`](crate::changeset::IncomingCreditChangeSet) states the
 //!   backend's and the host's part). A store writes the queued write as it is when the store
 //!   runs. Observed identities (looked up, not the wallet's) are not watched.
@@ -748,6 +748,9 @@ impl IncomingCreditWatch {
     /// **What it reveals:** the subscription names every identity the wallets hold to every
     /// node it opens a stream on, for as long as it runs: two at a time by default, and
     /// others as streams are reopened, so over time any node of the network may see the list.
+    /// A removed identity is still on it after the removal returns, until the watch's next
+    /// read of the wallets (every 15 s) or until an open in flight returns: a node may be sent
+    /// it again meanwhile. Turning recording off ends that. No row or height is written for it.
     pub fn set_record_incoming_credits(
         self: &Arc<Self>,
         enabled: bool,

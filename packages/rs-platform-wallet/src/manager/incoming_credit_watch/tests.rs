@@ -817,6 +817,31 @@ async fn should_write_nothing_while_a_host_deletes_with_recording_off() {
     assert_eq!(written(&persister, &wallet_id), Vec::new());
 }
 
+/// An `apply` removal on a wallet that does not hold the identity counts there too: found
+/// there later it is another incarnation, so no height the host kept for it is taken.
+#[tokio::test]
+#[allow(clippy::mutable_key_type)]
+async fn should_count_an_applied_removal_in_a_wallet_that_does_not_hold_the_identity() {
+    let (manager, wallet_id) =
+        test_platform_wallet_manager_with(Arc::new(RecordingPersister::new())).await;
+    let other = second_wallet(&manager).await;
+    add_identity(&manager, wallet_id, 8).await;
+    let watch = Arc::clone(&manager.incoming_credit_watch);
+    let without = wallet_of(&manager, &other);
+    let key = WalletKey::of(&without);
+
+    let mut removal = PlatformWalletChangeSet::default();
+    removal.identities = Some(IdentityChangeSet {
+        removed: [id(8)].into(),
+        ..Default::default()
+    });
+    without.apply(removal).await.expect("applied");
+    add_identity(&manager, other, 8).await;
+
+    let (_, held) = Io::watched(&*watch).await;
+    assert_eq!(incarnations_of(&held, &key).get(&id(8)), Some(&1));
+}
+
 /// Removed before the watch's first read and added again: the read gives the new incarnation,
 /// so the host's heights (the first incarnation's) are not taken for it.
 #[tokio::test]

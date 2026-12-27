@@ -17,6 +17,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// It does not reach a wallet that is still being loaded or registered without it in
     /// memory yet: call it, and delete what the host keeps for the identity, only once the
     /// load or registration has returned.
+    ///
+    /// The call stores a tombstone in the wallets holding the identity. A host that deletes
+    /// records of the identity itself turns incoming credit recording off first, calls this,
+    /// deletes, and turns recording on again if it was on
+    /// ([the backend contract](crate::changeset::IncomingCreditChangeSet)).
     pub async fn remove_identity_from_device(
         &self,
         identity_id: &Identifier,

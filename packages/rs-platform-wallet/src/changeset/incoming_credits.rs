@@ -98,15 +98,23 @@ pub struct IncomingCreditGap {
 /// ([`remove_identity_from_device`](crate::PlatformWalletManager::remove_identity_from_device)
 /// stores X's tombstone, after every row of X stored before the removal). A removal the host
 /// makes through `PlatformWallet::apply` (a changeset whose `identities.removed` holds X)
-/// changes only the wallet's memory and stores no tombstone. For that path the host's part is:
-/// turn recording off
-/// ([`set_record_incoming_credits`](crate::manager::incoming_credit_watch::IncomingCreditWatch::set_record_incoming_credits)),
-/// call `apply`, delete X's incoming credit rows, resume heights and gaps only after it returns
-/// `Ok`, and turn recording on again. Off, the watch writes nothing, so the deletion cannot take
-/// what was stored for X added again in between; on again, it has forgotten what it held for X
-/// before the removal. The same goes for any such row the host deletes itself, as for a wallet
-/// that did not hold X at `remove_identity_from_device`. Neither removal reaches a wallet that
-/// is still being loaded or registered: make it once that has returned. One limit: a store that ended
+/// changes only that wallet's memory and stores no tombstone, so the host applies it to
+/// **every** wallet the manager holds, one that does not hold X too: that one may still keep a
+/// height the host gave it for X.
+///
+/// Whenever the host deletes records of X itself, on either path, it does so in this order:
+///
+/// 1. turn recording off
+///    ([`set_record_incoming_credits`](crate::manager::incoming_credit_watch::IncomingCreditWatch::set_record_incoming_credits));
+/// 2. remove X: `apply` on every wallet, or `remove_identity_from_device`;
+/// 3. once each returned `Ok`, delete X's incoming credit rows, resume heights and gaps;
+/// 4. turn recording on again, if it was on before.
+///
+/// Off, the watch writes nothing, so the deletion cannot take what was stored for X added
+/// again in between; on again, it has forgotten what it held for X before the removal. The
+/// switch is one per manager, so removals do not overlap, or recording is turned on only
+/// after the last deletion. Neither removal reaches a wallet that is still being loaded or
+/// registered: make it once that has returned. One limit: a store that ended
 /// [`Unsettled`](crate::changeset::PersistenceErrorKind::Unsettled) before the removal may
 /// still be found by a restart, so a host ignores what it loads for an identity it no longer
 /// holds, and deletes it.
