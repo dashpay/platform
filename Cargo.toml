@@ -60,6 +60,7 @@ members = [
     "packages/wasm-sdk",
     "packages/rs-unified-sdk-ffi",
     "packages/rs-unified-sdk-jni",
+    "packages/rs-shielded-wallet-ffi",
     "packages/rs-scripts",
 ]
 
@@ -119,6 +120,31 @@ opt-level = 3
 inherits = "dev"
 strip = "debuginfo"
 lto = "thin"
+
+# Size first, for `packages/rs-shielded-wallet-ffi` ONLY: the library a host
+# wallet with little room adds for shielded DASH. Measured on Android arm64,
+# these settings take a third off the compressed size of the default release
+# profile. Unwinding stays: a Rust panic becomes an error in the host, where
+# `panic = "abort"` would end the host's process.
+[profile.release-small]
+inherits = "release"
+strip = "symbols"
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+# The prover is the one hot path, so its crates keep full speed.
+[profile.release-small.package.halo2_proofs]
+opt-level = 3
+[profile.release-small.package.halo2_gadgets]
+opt-level = 3
+[profile.release-small.package.halo2_poseidon]
+opt-level = 3
+[profile.release-small.package.orchard]
+opt-level = 3
+[profile.release-small.package.pasta_curves]
+opt-level = 3
+[profile.release-small.package.grovedb-commitment-tree]
+opt-level = 3
 
 # Optimize heavy crypto crates even in dev/test builds so that
 # Halo 2 proof generation and verification run at near-release speed.

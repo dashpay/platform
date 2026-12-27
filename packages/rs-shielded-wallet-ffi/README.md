@@ -1,0 +1,92 @@
+# shielded-wallet-ffi
+
+The Dash Platform shielded wallet as one small native library, `libdashshielded`.
+
+It is for a host wallet that wants shielded DASH and nothing else of Platform,
+and has little room for it. A host that wants identities, names, DashPay or
+tokens uses the Swift, Kotlin or React Native SDK instead: those carry all of
+Platform, and are several times the size.
+
+The crate started from
+[EdgeApp/dash-shielded-native](https://github.com/EdgeApp/dash-shielded-native)
+(MIT, Copyright (c) 2026 Airbitz, Inc.) and keeps its call names, so a host
+written against that module keeps its calls.
+
+## What it does
+
+| Call | What it does |
+|---|---|
+| `set_document_directory` | Where wallet files go. Call it before `initialize`. |
+| `initialize` | Opens the wallet of a mnemonic under an alias, restoring what an earlier run stored. |
+| `start_sync`, `stop_sync` | The background scan for the wallet's notes. |
+| `poll` | Sync state, balance and history as the wallet holds them. Makes no request. |
+| `derive_shielded_address` | The wallet's shielded address. |
+| `propose_transfer` | The exact fee of a transfer to a shielded address, and an id to send it with. |
+| `create_transfer` | Sends a proposed transfer. |
+| `unshield` | Moves shielded value to a transparent Platform address. |
+| `shielded_withdraw` | Moves shielded value to a Core chain address. |
+| `platform_receive_address` | A transparent Platform address of this wallet, for an unshield. |
+| `is_valid_address`, `derive_viewing_key`, `derive_shielded_address_from_seed` | Checks and derivations that need no open wallet. |
+| `warm_up_prover`, `is_prover_ready` | Builds the proving key ahead of the first spend. |
+| `stop` | Closes the wallet and releases its files. |
+
+Every call blocks its thread until it returns, so a host calls them off its
+main thread. The interface is [`src/dash.udl`](src/dash.udl); UniFFI generates
+the Kotlin and Swift for it.
+
+The mnemonic is a parameter of each call that spends. The library keeps no
+copy between calls.
+
+## What it does not do
+
+- **Fund the pool.** Moving DASH from the Core chain into the pool needs a Core
+  chain transaction, and this library has no Core chain client. Value arrives
+  by a transfer from another shielded wallet.
+- **Anything else of Platform**: no identities, names, DashPay or tokens.
+
+## How it differs from Edge's module
+
+- The Core chain calls are gone (`core_receive_address`, `start_core_sync`,
+  `core_balance`, `shield_from_asset_lock`, `tracked_asset_locks`,
+  `resume_shield_from_asset_lock`), with the Core chain client behind them.
+- `propose_transfer` returns the fee the wallet will pay for the notes it would
+  spend now, and `create_transfer` is refused before anything is sent when the
+  wallet's notes changed since. Both return records, not JSON text.
+- A memo is written in Platform's memo format, so another Dash wallet reads it
+  as text.
+- `initialize` uses the SDK's own node list on mainnet and testnet. Its host
+  and port name the one node of a devnet (`devnet:<name>`) or `regtest`.
+- `initialize` fails when the stored wallet cannot be loaded, and refuses a
+  mnemonic that is not the stored wallet's.
+- `poll` reports `scan_progress` as the share of the pass's commitments already
+  in the wallet's tree, where Edge's reported 50 while syncing.
+
+## Building
+
+```bash
+./build_native.sh android            # arm64-v8a and armeabi-v7a
+./build_native.sh ios                # device and simulator
+```
+
+Both use the workspace's `release-small` profile: optimised for size, with the
+prover's crates kept at full speed, and with unwinding kept so a Rust panic
+reaches the host as an error.
+
+Size on Android arm64 at this crate's first version: 20.3 MB, 10.6 MB
+compressed as in an APK.
+
+## Testing
+
+```bash
+cargo test -p shielded-wallet-ffi
+```
+
+The unit tests make no network request. To run the library against a live
+network:
+
+```bash
+cargo run -p shielded-wallet-ffi --features live-example --example live_sync -- testnet /tmp/shielded-state
+```
+
+`SHIELDED_MNEMONIC` names the wallet to open; without it the example opens a
+new, empty one.
