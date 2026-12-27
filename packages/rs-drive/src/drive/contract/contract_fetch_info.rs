@@ -44,6 +44,14 @@ pub struct DataContractFetchInfo {
     pub(crate) parsed_under_protocol_version: ProtocolVersion,
 }
 
+#[cfg(feature = "server")]
+impl DataContractFetchInfo {
+    /// How much had to be loaded from the state to read the contract.
+    pub fn loaded_kilobytes(&self) -> u64 {
+        self.cost.storage_loaded_bytes.div_ceil(1024)
+    }
+}
+
 #[cfg(feature = "fixtures-and-mocks")]
 impl DataContractFetchInfo {
     /// This should ONLY be used for tests: whether this entry carries the fee of the read that

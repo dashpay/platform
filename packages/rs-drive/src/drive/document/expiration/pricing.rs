@@ -7,7 +7,7 @@ use crate::error::Error;
 #[cfg(feature = "server")]
 use crate::fees::op::EphemeralPricing;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::document_type::{DocumentTypeRef, Index};
 use dpp::fee::Credits;
 use dpp::prelude::TimestampMillis;
 use platform_version::version::fee::FeeVersion;
@@ -116,22 +116,25 @@ pub fn document_type_weighted_index_levels(document_type: DocumentTypeRef) -> u6
     document_type
         .indexes()
         .values()
-        .map(|index| {
-            let properties = index.properties.len() as u64;
-            let levels = match index.indexed_array_fan_out(document_type.flattened_properties()) {
-                Some((position, max_items)) => {
-                    let above = position as u64;
-                    above.saturating_add(
-                        properties
-                            .saturating_sub(above)
-                            .saturating_mul(u64::from(max_items.max(1))),
-                    )
-                }
-                None => properties,
-            };
-            levels.saturating_mul(index.windows_per_document())
-        })
+        .map(|index| weighted_levels(index, document_type))
         .fold(0u64, u64::saturating_add)
+}
+
+/// The levels of one index of a type, counted as [`document_type_weighted_index_levels`] does.
+pub(crate) fn weighted_levels(index: &Index, document_type: DocumentTypeRef) -> u64 {
+    let properties = index.properties.len() as u64;
+    let levels = match index.indexed_array_fan_out(document_type.flattened_properties()) {
+        Some((position, max_items)) => {
+            let above = position as u64;
+            above.saturating_add(
+                properties
+                    .saturating_sub(above)
+                    .saturating_mul(u64::from(max_items.max(1))),
+            )
+        }
+        None => properties,
+    };
+    levels.saturating_mul(index.windows_per_document())
 }
 
 /// The processing a document of this type, `document_bytes` long when stored, prepays for its

@@ -86,6 +86,9 @@ pub mod expiration;
 mod fetch_property_constraint_aggregate;
 #[cfg(any(feature = "server", feature = "fixtures-and-mocks"))]
 mod get_fetch;
+/// How much work the indexes are that a change may have to write to
+#[cfg(feature = "server")]
+pub mod index_levels;
 /// Composite-key history queries and proof results.
 #[cfg(feature = "server")]
 mod index_uniqueness;
