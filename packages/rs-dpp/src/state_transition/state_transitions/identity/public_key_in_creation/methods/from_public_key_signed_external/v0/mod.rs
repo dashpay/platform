@@ -11,6 +11,7 @@ impl IdentityPublicKeyInCreation {
         state_transition_bytes: &[u8],
         signer: &S,
     ) -> Result<Self, ProtocolError> {
+        Self::refuse_disabled(&public_key)?;
         let mut public_key_with_witness: Self = public_key.clone().into();
         // Only a key of a unique type is registered with a proof of possession: it signs, and
         // it belongs to one identity. A hash key is registered without one on purpose, and an

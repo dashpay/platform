@@ -16,3 +16,5 @@ pub mod public_key_in_creation;
 
 #[cfg(test)]
 mod automatic_credit_signing_key_tests;
+#[cfg(all(test, feature = "state-transition-signing", feature = "client"))]
+mod disabled_key_builder_tests;

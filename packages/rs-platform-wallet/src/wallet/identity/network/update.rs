@@ -448,7 +448,10 @@ pub(super) fn refuse_keys_the_identity_already_holds(
 /// `platform_version`, the version the network runs, as
 /// [`PlatformWalletError::IdentityKeysUpdateRefused`], made before anything was signed or sent.
 ///
-/// The verdict is Platform's own, not a copy of it:
+/// So is a disabled key, which the update would add enabled: Platform cannot tell, as a key in
+/// creation does not say that it is disabled.
+///
+/// Every other verdict is Platform's own, not a copy of it:
 /// - dpp's key structure check, the one the network runs on the keys an identity update adds
 ///   (`IdentityPublicKeyInCreation::validate_identity_public_keys_structure`): from protocol
 ///   version 16 it refuses a key of a classical type that may no longer be added, such as
@@ -471,10 +474,12 @@ pub(super) fn refuse_added_keys_the_network_refuses(
     proved_time: Option<TimestampMillis>,
     platform_version: &PlatformVersion,
 ) -> WalletResult<()> {
-    let keys_in_creation: Vec<IdentityPublicKeyInCreation> = add_public_keys
-        .iter()
-        .map(IdentityPublicKeyInCreation::from)
-        .collect();
+    let keys_in_creation = IdentityPublicKeyInCreation::from_enabled_keys(add_public_keys)
+        .map_err(|e| {
+            PlatformWalletError::IdentityKeysUpdateRefused(format!(
+                "{e}, and an identity update would add it as an enabled key"
+            ))
+        })?;
     let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
         &keys_in_creation,
         false,
