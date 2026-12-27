@@ -54,8 +54,8 @@ so far:
   against the Kotlin SDK and its JVM tests pass.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
-  ([#7193](https://github.com/dashpay/platform/pull/7193)); no 5.2 prerelease
-  has shipped since, so the package is not on npm yet. The Kotlin SDK's Maven
+  ([#7193](https://github.com/dashpay/platform/pull/7193)); the 5.2
+  prereleases are there under the tag `5.2-dev`. The Kotlin SDK's Maven
   Central publishing waits on
   [#7159](https://github.com/dashpay/platform/issues/7159).
 

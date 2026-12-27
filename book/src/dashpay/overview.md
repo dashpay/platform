@@ -68,8 +68,8 @@ exists. They do not all expose the same calls yet.
 | Read a profile | Yes, as a document query | Yes | Yes | Yes | Yes |
 | Render the published addresses | Yes | Yes | Yes | Yes | Yes |
 | Send a shielded payment | No: it has no Orchard prover. It can read the pool | Yes | Yes | Yes | Yes, through the Swift and Kotlin SDKs |
-| Contact requests (protocol version 15) | Building blocks: key derivation, field encryption, document writes | Yes | Yes | Yes | Yes. The wallet pays a contact's Core address with its own Core code |
-| Create an identity, register a name, publish a profile | Yes | Yes | Yes | Yes | No |
+| Contact requests (protocol version 15) | Building blocks: key derivation, field encryption, document writes | Yes | Yes | Yes | Yes |
+| Create an identity, register a name, publish a profile | Yes | Yes | Yes | Yes | [Yes](react-native.md#giving-the-user-a-username) |
 
 A wallet in another language can bind the C interface the Swift SDK is built on
 (`rs-sdk-ffi` and `platform-wallet-ffi`, whose headers `cbindgen` writes at build time). The
