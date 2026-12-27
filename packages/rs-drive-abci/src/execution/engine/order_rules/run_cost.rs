@@ -10,19 +10,37 @@ use super::v0::{costs, decode, static_cost};
 use super::RanOrder;
 use crate::error::Error;
 use crate::execution::validation::state_transition::check_tx_verification::{
-    named_by_document_type, role_leaves,
+    named_by_document_type, named_by_role, role_leaves,
 };
 use crate::platform_types::platform::Platform;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v1::DataContractV1Getters;
+use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
+use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
+use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
+use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
+use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_recipient::TokenDistributionRecipient;
+use dpp::data_contract::associated_token::token_perpetual_distribution::methods::v0::TokenPerpetualDistributionV0Accessors;
+use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
+use dpp::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::array::ArrayItemType;
+use dpp::data_contract::document_type::class_methods::compile_role;
+use dpp::data_contract::document_type::schema::validation_schema::steps_of_contest_pattern;
 use dpp::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentTypeRef, ReferenceHolder,
+    ContestedIndexFieldMatch, DocumentPropertyReferenceTarget, DocumentPropertyType,
+    DocumentTypeRef, ReferenceHolder,
 };
+use dpp::data_contract::group::accessors::v0::GroupV0Getters;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;
 use dpp::moderation_charter::MODERATION_CHARTERS_CONTRACT_ID;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
 use dpp::platform_value::{Identifier, Value};
 use dpp::prelude::TimestampMillis;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{
     DocumentTransition, DocumentTransitionV0Methods,
 };
@@ -33,9 +51,14 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
 use dpp::state_transition::batch_transition::document_replace_transition::v0::v0_methods::DocumentReplaceTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_claim_to_pool_transition::v0::v0_methods::TokenClaimToPoolTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_claim_transition::v0::v0_methods::TokenClaimTransitionV0Methods;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
+use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
@@ -223,6 +246,8 @@ struct Reads<'a, C> {
     platform_version: &'a PlatformVersion,
     cost: u64,
     loaded: u64,
+    /// What it takes to check strings against patterns.
+    strings: u64,
     most: u64,
     /// What it writes to time ranges that expire.
     writes: WindowWrites,
@@ -350,8 +375,11 @@ impl<C> Reads<'_, C> {
                 self.add(revisions.unwrap_or_default().into(), self.costs.reference);
                 None
             }
+            DocumentTransition::IndexOnlyDelete(delete) => {
+                self.add_patterns(contract, document_type, texts_size(delete.data()));
+                None
+            }
             DocumentTransition::Delete(_)
-            | DocumentTransition::IndexOnlyDelete(_)
             | DocumentTransition::Transfer(_)
             | DocumentTransition::UpdatePrice(_)
             | DocumentTransition::Purchase(_) => None,
@@ -363,6 +391,11 @@ impl<C> Reads<'_, C> {
             self.add_load(1, self.costs.contract_loaded);
         }
         if let Some((data, is_create)) = data {
+            let bytes = texts_size(data);
+            self.add_patterns(contract, document_type, bytes);
+            if is_create {
+                self.add_steps(bytes, steps_of_a_contest(document_type));
+            }
             let candidates = match is_create {
                 true => u64::from(limits.max_choose_first_candidates),
                 false => 0,
@@ -376,10 +409,65 @@ impl<C> Reads<'_, C> {
         self.others(others)
     }
 
+    /// What it takes to check strings of so many bytes against the patterns of a type. These are
+    /// compiled again if the contract was not in the cache.
+    fn add_patterns(
+        &mut self,
+        contract: &DataContract,
+        document_type: DocumentTypeRef<'_>,
+        bytes: u64,
+    ) {
+        let steps = contract.document_type_pattern_steps(document_type, self.platform_version);
+        // Where the type has no validator, no document of it gets as far as a pattern.
+        let steps = steps.unwrap_or_default();
+        self.add(steps.to_compile.div_ceil(1_000), self.costs.pattern_steps);
+        self.add_steps(bytes, steps.of_a_byte);
+    }
+
+    fn add_steps(&mut self, bytes: u64, steps: u64) {
+        let steps = part(
+            bytes.saturating_mul(steps).div_ceil(1_000),
+            self.costs.pattern_steps,
+        );
+        self.strings = self.strings.saturating_add(steps);
+    }
+
     fn token(&mut self, transition: &TokenTransition) -> Result<(), Error> {
-        let contract = self.own(transition.data_contract_id())?;
+        let Some(contract) = self.own(transition.data_contract_id())? else {
+            return Ok(());
+        };
+        let base = transition.base();
+        // The last approval moves those of all others, and nobody can tell before which one it is.
+        if let Some(info) = base
+            .using_group_info()
+            .filter(|info| !info.action_is_proposer)
+        {
+            let group = contract
+                .contract
+                .groups()
+                .get(&info.group_contract_position);
+            let members = group.map_or(0, |group| group.members().len());
+            self.add(members as u64, self.costs.group_member);
+        }
+        let claimed = match transition {
+            TokenTransition::Claim(claim) => Some(claim.distribution_type()),
+            TokenTransition::ClaimToPool(claim) => Some(claim.distribution_type()),
+            _ => None,
+        };
+        if claimed == Some(TokenDistributionType::Perpetual) {
+            let token = contract
+                .contract
+                .tokens()
+                .get(&base.token_contract_position());
+            let least = self
+                .platform_version
+                .system_limits
+                .max_evonode_reward_claim_epochs;
+            let epochs = token.map_or(0, |token| claimed_epochs(token, least));
+            self.add(epochs, self.costs.claimed_epoch);
+        }
         // It stores the whole contract again.
-        if let (TokenTransition::ConfigUpdate(_), Some(contract)) = (transition, contract) {
+        if let TokenTransition::ConfigUpdate(_) = transition {
             self.add(contract.loaded_kilobytes(), self.costs.contract_kilobyte);
             self.add(1, self.costs.contract);
         }
@@ -500,6 +588,7 @@ impl<C> Platform<C> {
             platform_version,
             cost: 0,
             loaded: 0,
+            strings: 0,
             most,
             writes: WindowWrites::default(),
         };
@@ -516,7 +605,7 @@ impl<C> Platform<C> {
                         BatchedTransitionRef::Token(transition) => reads.token(transition)?,
                     }
                     read = read.saturating_add(reads.cost.saturating_sub(covered));
-                    if read > most {
+                    if read.saturating_add(reads.strings) > most {
                         break;
                     }
                 }
@@ -527,6 +616,18 @@ impl<C> Platform<C> {
                     let contract = &contract.contract;
                     reads.add_levels(levels_of_moderation(contract, moderation.action()));
                     add_writes_of_moderation(&mut reads.writes, contract, moderation.action());
+                    // Together with what the document holds already, which only the state tells.
+                    if let ContractUserModerationAction::ChangeDocumentFields {
+                        document_type_name,
+                        ..
+                    } = moderation.action()
+                    {
+                        let of = contract.document_type_optional_for_name(document_type_name);
+                        if let Some(document_type) = of {
+                            let bytes = most_texts_size(document_type, platform_version);
+                            reads.add_patterns(contract, document_type, bytes);
+                        }
+                    }
                 }
             }
             StateTransition::ContractFeeClaim(claim) => {
@@ -560,8 +661,12 @@ impl<C> Platform<C> {
                 let targets = one.targets().into_iter();
                 reads.others(targets.map(|target| target.data_contract_id).collect())?;
             }
-            // How many contracts these name is not counted: each costs a fee for its registration.
-            StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_) => {}
+            StateTransition::DataContractCreate(create) => {
+                reads.others(named_by_contract(create.data_contract(), platform_version))?;
+            }
+            StateTransition::DataContractUpdate(update) => {
+                reads.others(named_by_contract(update.data_contract(), platform_version))?;
+            }
             // These have nothing to do with a contract.
             StateTransition::IdentityTopUp(_)
             | StateTransition::IdentityCreditWithdrawal(_)
@@ -580,6 +685,7 @@ impl<C> Platform<C> {
             | StateTransition::IdentityTopUpFromShieldedPool(_)
             | StateTransition::IdentityKeyLimitsUpdate(_) => {}
         }
+        reads.cost = reads.cost.saturating_add(reads.strings);
         let left = usual_limit(costs).saturating_sub(reads.cost);
         let drops = reads.drops(left)?;
         let most_drops = part(reads.writes.most(platform_version), costs.expired_tree);
@@ -774,6 +880,121 @@ fn lookups_of(
     lookups
 }
 
+/// What the patterns take that decide whether a new document is contested.
+fn steps_of_a_contest(document_type: DocumentTypeRef<'_>) -> u64 {
+    let contested = document_type.indexes().values();
+    let contested = contested.filter_map(|index| index.contested_index.as_ref());
+    let matches = contested.flat_map(|index| index.field_matches.values());
+    let steps = matches.map(|one| match one {
+        ContestedIndexFieldMatch::Regex(regex) => steps_of_contest_pattern(regex.as_str()),
+        ContestedIndexFieldMatch::PositiveIntegerMatch(_) => 0,
+    });
+    steps.fold(0, u64::saturating_add)
+}
+
+/// The bytes that the strings of a stored document may have at most. Moderators change some properties
+/// by themselves, so no transition holds all of them, only each.
+fn most_texts_size(document_type: DocumentTypeRef<'_>, platform_version: &PlatformVersion) -> u64 {
+    let properties = document_type.properties().values();
+    let sizes =
+        properties.map(|property| most_text_size(&property.property_type, platform_version));
+    sizes.fold(0, u64::saturating_add)
+}
+
+fn most_text_size(kind: &DocumentPropertyType, platform_version: &PlatformVersion) -> u64 {
+    let most = platform_version.system_limits.max_state_transition_size;
+    let of_a_list = |has_strings: bool| if has_strings { most } else { 0 };
+    let is_string = |kind: &ArrayItemType| matches!(kind, ArrayItemType::String(..));
+    let size = match kind {
+        DocumentPropertyType::String(_) => {
+            let size = kind.max_byte_size(platform_version).ok().flatten();
+            size.map_or(most, u64::from)
+        }
+        DocumentPropertyType::Object(fields) => {
+            let fields = fields.values();
+            let sizes = fields.map(|field| most_text_size(&field.property_type, platform_version));
+            sizes.fold(0, u64::saturating_add)
+        }
+        DocumentPropertyType::TypedArray(list) => {
+            let one = most_text_size(&list.item_type, platform_version);
+            one.saturating_mul(list.max_items.into())
+        }
+        DocumentPropertyType::Array(item) => of_a_list(is_string(item)),
+        DocumentPropertyType::VariableTypeArray(items) => of_a_list(items.iter().any(is_string)),
+        _ => 0,
+    };
+    size.min(most)
+}
+
+fn texts_size(data: &BTreeMap<String, Value>) -> u64 {
+    data.values().map(text_size).sum()
+}
+
+/// The bytes of all strings in a value.
+fn text_size(value: &Value) -> u64 {
+    match value {
+        Value::Text(text) => text.len() as u64,
+        Value::Array(values) => values.iter().map(text_size).sum(),
+        Value::Map(entries) => entries.iter().map(|(_, value)| text_size(value)).sum(),
+        _ => 0,
+    }
+}
+
+/// How many epochs a claim may read, if evonodes share the tokens by their blocks: `least` or a whole
+/// cycle.
+fn claimed_epochs(token: &TokenConfiguration, least: u16) -> u64 {
+    let Some(distribution) = token.distribution_rules().perpetual_distribution() else {
+        return 0;
+    };
+    match distribution.distribution_recipient() {
+        TokenDistributionRecipient::EvonodesByParticipation => {
+            match distribution.distribution_type().interval() {
+                RewardDistributionMoment::EpochBasedMoment(cycle) => cycle.max(least).into(),
+                _ => 0,
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// The other contracts that one names which is to be registered. Nothing of those that no schema can
+/// be made of, as they are refused.
+fn named_by_contract(
+    contract: &DataContractInSerializationFormat,
+    platform_version: &PlatformVersion,
+) -> BTreeSet<Identifier> {
+    let mut named = BTreeSet::new();
+    let definitions = contract.document_definitions().into_iter().flatten();
+    let schemas = definitions.filter_map(|(_, one)| one.to_schema(platform_version).ok());
+    let shared = contract.definitions();
+    let shared = shared.and_then(|one| one.to_schema_defs(platform_version).ok());
+    for schema in schemas.chain(shared.into_iter().flat_map(BTreeMap::into_values)) {
+        let mut pending = vec![&schema];
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Map(entries) => {
+                    for (key, inner) in entries {
+                        if key.as_text() == Some("contractId") {
+                            named.extend(inner.to_identifier().ok());
+                        }
+                        pending.push(inner);
+                    }
+                }
+                Value::Array(values) => pending.extend(values),
+                _ => {}
+            }
+        }
+    }
+    let roles = contract.config().roles().into_iter().flatten();
+    let roles = roles.filter_map(|(_, role)| {
+        let role = compile_role(role.declaration(), platform_version).ok();
+        role?.ok()
+    });
+    named.extend(roles.flat_map(|role| named_by_role(&role)));
+    named.remove(&contract.id());
+    named
+}
+
 /// How many values a document has in a list. Nothing if there is no such list, or none that is known.
 fn count_at(data: &BTreeMap<String, Value>, path: &str) -> Option<u64> {
     match data.get_optional_at_path(path) {
@@ -814,7 +1035,14 @@ fn named_by_values(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters;
+    use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::DistributionFunction;
+    use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_type::RewardDistributionType;
+    use dpp::data_contract::associated_token::token_perpetual_distribution::v0::TokenPerpetualDistributionV0;
+    use dpp::data_contract::associated_token::token_perpetual_distribution::TokenPerpetualDistribution;
     use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+    use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dpp::state_transition::batch_transition::batched_transition::{
         DocumentPurchaseTransition, DocumentTransferTransition, DocumentUpdatePriceTransition,
     };
@@ -865,7 +1093,24 @@ mod tests {
             let most = around + own;
             assert!(most <= costs.longest.into(), "{action}: {most}");
         }
+
+        // One exception: the strings of such a document may also be held to as many patterns as a
+        // contract may have, each as long as it may be. With all of that nobody can create or replace
+        // it with long strings, only delete it or shorten them. A delete checks none.
+        let patterns = u64::from(limits.max_contract_schema_patterns);
+        // An empty branch takes the least room for what it counts: 36 bytes for two states.
+        let states = u64::from(limits.max_schema_pattern_compiled_size) / 18;
+        let of_strings = |bytes: u64| {
+            let steps = patterns * (60_000 + bytes * (states + 130));
+            steps.div_ceil(1_000) * u64::from(costs.pattern_steps)
+        };
+        let replace = around + written + removed + drops;
+        assert!(replace + of_strings(STRINGS_THAT_FIT + 10) > costs.longest.into());
+        assert!(replace + of_strings(STRINGS_THAT_FIT) <= costs.longest.into());
     }
+
+    /// So many bytes of strings fit into the dearest document under all patterns there can be.
+    const STRINGS_THAT_FIT: u64 = 20;
 
     /// Posts with one index, likes with two preallocated ones of two levels and of one, and orders
     /// that consume a voucher with two indexes of three levels in all.
@@ -1076,6 +1321,88 @@ mod tests {
         ]);
         assert_eq!(named_by_values(note, &data), BTreeSet::from([other]));
         assert!(named_by_values(note, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn should_count_what_decides_whether_a_name_is_contested() {
+        let version = PlatformVersion::latest();
+        let names = load_system_data_contract(SystemDataContract::DPNS, version).unwrap();
+        let of_type = |name| steps_of_a_contest(names.document_type_for_name(name).unwrap());
+        assert_eq!(of_type("preorder"), 0);
+        let pattern = "^[a-zA-Z01-]{3,19}$";
+        assert_eq!(of_type("domain"), steps_of_contest_pattern(pattern));
+    }
+
+    #[test]
+    fn should_count_the_epochs_that_evonodes_may_claim() {
+        let claimed = |cycle, distribution_recipient| {
+            let mut token =
+                TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
+            let distribution_type = RewardDistributionType::EpochBasedDistribution {
+                interval: cycle,
+                function: DistributionFunction::FixedAmount { amount: 1 },
+            };
+            let distribution = TokenPerpetualDistribution::V0(TokenPerpetualDistributionV0 {
+                distribution_type,
+                distribution_recipient,
+            });
+            let rules = token.distribution_rules_mut();
+            rules.set_perpetual_distribution(Some(distribution));
+            claimed_epochs(&token, 100)
+        };
+        let evonodes = TokenDistributionRecipient::EvonodesByParticipation;
+        assert_eq!(claimed(1, evonodes), 100);
+        assert_eq!(claimed(300, evonodes), 300);
+        assert_eq!(claimed(300, TokenDistributionRecipient::ContractOwner), 0);
+    }
+
+    #[test]
+    fn should_find_the_contracts_that_a_new_one_names() {
+        let version = PlatformVersion::latest();
+        let other = |id: u8| {
+            json!({
+                "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier", "position": 0,
+                "refersTo": {
+                    "type": "permanentDocument", "documentType": "post",
+                    "contractId": Identifier::from([id; 32]),
+                },
+            })
+        };
+        let note = |id| {
+            json!({
+                "type": "object",
+                "properties": { "post": other(id) },
+                "additionalProperties": false,
+            })
+        };
+        let role_of = |id: u8| {
+            json!({
+                "$formatVersion": "0", "documentType": "member",
+                "contractId": Identifier::from([id; 32]),
+                "findBy": { "identityId": "$actorId" },
+            })
+        };
+        let content = json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([1; 32]),
+            "ownerId": Identifier::from([2; 32]),
+            "version": 1,
+            "documentSchemas": { "one": note(8), "two": note(9), "three": note(9) },
+            "config": {
+                "$formatVersion": "3",
+                "roles": { "member": role_of(9), "editor": role_of(10) },
+            },
+        });
+        let contract = DataContract::from_json(content, false, version).unwrap();
+        let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &contract, version,
+        );
+        let named = named_by_contract(&carried.unwrap(), version);
+        assert_eq!(
+            named,
+            [[8; 32], [9; 32], [10; 32]].map(Identifier::from).into()
+        );
     }
 
     /// Voters see to it that all together seem to cost no more than the limit.

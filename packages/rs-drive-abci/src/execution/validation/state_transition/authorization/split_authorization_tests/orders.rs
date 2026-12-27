@@ -5,15 +5,17 @@ mod expiry;
 use super::proposals::{finalize, prepare, process_at, ready};
 use super::*;
 use crate::abci::app::ConsensusAbciApplication;
+use crate::abci::AbciResponseInfoGetter;
 use crate::execution::engine::order_rules::tests::{
     asked, check as check_transaction, choices_from, choose, choose_for, choose_from, cost,
-    cost_limit, decoded, first_of, order_and_run, pick, picks, run_cost, standing, Few,
+    cost_limit, decoded, first_of, order_and_run, pick, picks, refusal, run_cost, standing, Few,
 };
 use crate::execution::engine::order_rules::{
     Bill, BlockOrder, EarlierOrders, OrderChoice, Party, RanOrder, Standing,
 };
 use crate::execution::validation::state_transition::check_tx_verification::cost_of_a_contract;
 use crate::execution::validation::state_transition::processor::v1::tests::{withdrawal, Sender};
+use crate::execution::validation::state_transition::state_transitions::tests::create_token_contract_with_owner_identity;
 use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
@@ -23,11 +25,15 @@ use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock, Network, OutPoint, PrivateKey, Txid};
+use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
 use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::group::v0::GroupV0;
+use dpp::data_contract::group::Group;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0, DocumentV0Setters};
 use dpp::fee::Credits;
+use dpp::group::{GroupStateTransitionInfo, GroupStateTransitionInfoStatus};
 use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
@@ -43,6 +49,7 @@ use dpp::state_transition::batch_transition::batched_transition::{
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
 use dpp::state_transition::batch_transition::document_delete_transition::DocumentDeleteTransitionV0;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+use dpp::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::contract_user_moderation_transition::v0::ContractUserModerationTransitionV0;
 use dpp::state_transition::contract_user_moderation_transition::{
@@ -847,6 +854,385 @@ fn should_count_the_contracts_that_shielded_transitions_name() {
     assert_eq!(documents(&[known, unknown]), loaded + 2 * each);
 }
 
+/// How long a string takes to check follows from its size and from the pattern of its type.
+#[tokio::test]
+async fn should_count_what_it_takes_to_check_strings_against_patterns() {
+    let version = PlatformVersion::latest();
+    let mut p = platform_with_lock();
+    let who = sender(&mut p, 45, dash_to_credits!(5.0));
+    let text = |position: u8, pattern: Option<&str>| {
+        let mut text = json!({ "type": "string", "maxLength": 5000, "position": position });
+        if let Some(pattern) = pattern {
+            text["pattern"] = pattern.into();
+        }
+        text
+    };
+    let schema = |held| {
+        json!({
+            "type": "object", "documentsMutable": true,
+            "properties": {
+                "held": held,
+                "free": text(1, None),
+                "words": {
+                    "type": "array", "maxItems": 3, "position": 2,
+                    "items": { "type": "string", "maxLength": 10 },
+                },
+                "numbers": {
+                    "type": "array", "maxItems": 9, "position": 3,
+                    "items": { "type": "integer", "minimum": 0, "maximum": 9 },
+                },
+            },
+            "additionalProperties": false,
+        })
+    };
+    let (short, long) = ("^[a-z]{0,9}[a-z]*$", "^[a-z]{1,860}[a-z]*$");
+    let mut chain = text(0, Some(short));
+    chain["$ref"] = "#/$defs/long".into();
+    let content = json!({
+        "$formatVersion": "1",
+        "id": Identifier::from([1; 32]),
+        "ownerId": who.identity.id(),
+        "version": 1,
+        "schemaDefs": { "long": text(0, Some(long)) },
+        "documentSchemas": {
+            "none": schema(text(0, None)),
+            "short": schema(text(0, Some(short))),
+            "long": schema(text(0, Some(long))),
+            "chain": schema(chain),
+        },
+    });
+    let contract = DataContract::from_json(content, true, version).unwrap();
+    p.drive
+        .insert_contract(&contract, BlockInfo::default(), true, None, version)
+        .unwrap();
+    let read = async |name: &str, length: usize| {
+        let document_type = contract.document_type_for_name(name).unwrap();
+        let entropy = [7; 32];
+        let word = Value::Text("a".repeat(length));
+        let mut document: Document = DocumentV0 {
+            owner_id: who.identity.id(),
+            properties: BTreeMap::from([("held".to_string(), word)]),
+            ..Default::default()
+        }
+        .into();
+        document
+            .set_id_for_creation(document_type, &entropy, 1, version)
+            .unwrap();
+        let create = BatchTransition::new_document_creation_transition_from_document(
+            document,
+            document_type,
+            entropy,
+            &who.critical_key,
+            1,
+            0,
+            None,
+            &who.signer,
+            version,
+            None,
+        );
+        let create = create.await.unwrap().serialize_to_bytes().unwrap();
+        run_cost(&p, &create).read
+    };
+    let costs = version.consensus.ordering.unwrap().costs;
+    // A thousand characters against the states of the pattern and any pattern's 130 steps.
+    let usual = |states: u64| (states + 130) * u64::from(costs.pattern_steps);
+    let (short, long) = (usual(22), usual(1_723));
+    assert_eq!(read("none", 4_000).await, read("none", 0).await);
+    // What each document is stated to cost covers the contract, but no strings.
+    assert_eq!(read("short", 1_000).await, short);
+    let (some, more) = (read("long", 2_000).await, read("long", 4_000).await);
+    assert_eq!(more - some, 2 * long);
+    let (some, more) = (read("chain", 2_000).await, read("chain", 4_000).await);
+    assert_eq!(more - some, 2 * (short + long));
+
+    // A moderator who changes one field makes the block check all strings that the document has.
+    let change = |name: &str| {
+        let action = ContractUserModerationAction::ChangeDocumentFields {
+            document_type_name: name.to_string(),
+            document_id: Identifier::from([7; 32]),
+            fields: BTreeMap::from([("free".to_string(), Value::Text("a".to_string()))]),
+            reason: Default::default(),
+        };
+        let change = ContractUserModerationTransitionV0 {
+            data_contract_id: contract.id(),
+            action,
+            ..Default::default()
+        };
+        let change = StateTransition::from(ContractUserModerationTransition::V0(change));
+        run_cost(&p, &change.serialize_to_bytes().unwrap()).read
+    };
+    // Two of 5,000 characters and three of ten, each of which may take four bytes.
+    let steps = (40_120 * 152_u64).div_ceil(1_000) + (100 * 152_u64).div_ceil(1_000);
+    let checked = change("short") - change("none");
+    assert_eq!(checked, steps * u64::from(costs.pattern_steps));
+}
+
+/// A type can ask for so many index levels and for such patterns that a document takes too long which
+/// has long strings and names many large contracts. Whoever sends one is told so before anybody pays,
+/// and can still do all else with the document.
+#[tokio::test]
+async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_strings() {
+    let version = PlatformVersion::latest();
+    let mut p = platform_with_lock();
+    let who = sender(&mut p, 45, dash_to_credits!(500.0));
+    let contract_of = |id: u8, mut content: serde_json::Value| {
+        content["$formatVersion"] = "1".into();
+        content["id"] = json!(Identifier::from([id; 32]));
+        content["ownerId"] = json!(who.identity.id());
+        content["version"] = 1.into();
+        DataContract::from_json(content, true, version).unwrap()
+    };
+    let insert = |contract: &DataContract| {
+        p.drive
+            .insert_contract(contract, BlockInfo::default(), true, None, version)
+            .unwrap();
+    };
+    let word = |position: u8, size: u16| json!({ "type": "string", "minLength": 1, "maxLength": size, "position": position });
+    let named: Vec<_> = (100..=255)
+        .map(|number| {
+            insert(&contract_of(number, many_types()));
+            Identifier::from([number; 32])
+        })
+        .collect();
+    let contracts = json!({
+        "type": "array", "maxItems": named.len(), "position": 0,
+        "items": {
+            "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "refersTo": { "type": "contract" },
+        },
+    });
+    let mut properties = serde_json::Map::from_iter([("contracts".to_string(), contracts)]);
+    for number in 0..9 {
+        properties.insert(format!("word{number}"), word(1 + number, 32));
+    }
+    for number in 0..11 {
+        let mut text = word(10 + number, 5_100);
+        text["pattern"] = "^([a-z]{1700})*$".into();
+        properties.insert(format!("text{number}"), text);
+    }
+    // 240 entries of ten levels each. No two of them share one, as their windows start at other times.
+    let index = |number: usize| {
+        let place = |word: usize| match number {
+            9 => 8 - word,
+            _ => (word + number) % 9,
+        };
+        let words = (0..9).map(|word| json!({ format!("word{}", place(word)): "asc" }));
+        let first = [json!({ "$createdAt": "asc" })];
+        let places: Vec<_> = first.into_iter().chain(words).collect();
+        json!({
+            "name": format!("index{number}"),
+            "timeRange": { "on": "$createdAt", "range": 480, "step": 20, "phase": number, "ttl": 480 },
+            "properties": places,
+        })
+    };
+    let words = (0..9).map(|number| format!("word{number}"));
+    let required: Vec<_> = ["$createdAt".to_string()]
+        .into_iter()
+        .chain(words)
+        .collect();
+    let contract = contract_of(
+        1,
+        json!({ "documentSchemas": { "dear": {
+            "type": "object", "documentsMutable": true, "canBeDeleted": true,
+            "transferable": 1, "tradeMode": 1,
+            "properties": properties,
+            "indices": (0..10).map(index).collect::<Vec<_>>(),
+            "required": required,
+            "additionalProperties": false,
+        } } }),
+    );
+    insert(&contract);
+    let document_type = contract.document_type_for_name("dear").unwrap();
+    let document = |texts: usize| {
+        let word = |word: String| Value::Text(word);
+        let named = named.iter().map(|id| Value::Identifier(id.to_buffer()));
+        let named = [("contracts".to_string(), Value::Array(named.collect()))];
+        let words = (0..9).map(|number| (format!("word{number}"), word("a".to_string())));
+        let texts = (0..texts).map(|number| (format!("text{number}"), word("a".repeat(5_100))));
+        Document::from(DocumentV0 {
+            id: Identifier::from([7; 32]),
+            owner_id: who.identity.id(),
+            properties: named.into_iter().chain(words).chain(texts).collect(),
+            revision: Some(2),
+            created_at: Some(1_000_000_000),
+            ..Default::default()
+        })
+    };
+    let mut stored = document(0);
+    stored.set_revision(Some(1));
+    let stored = DocumentAndContractInfo {
+        owned_document_info: OwnedDocumentInfo {
+            document_info: DocumentInfo::DocumentRefInfo((&stored, None)),
+            owner_id: Some(who.identity.id().to_buffer()),
+        },
+        contract: &contract,
+        document_type,
+    };
+    p.drive
+        .add_document_for_contract(stored, false, BlockInfo::default(), true, None, version)
+        .unwrap();
+
+    let costs = version.consensus.ordering.unwrap().costs;
+    let bytes = |one: StateTransition| one.serialize_to_bytes().unwrap();
+    let (key, signer) = (&who.critical_key, &who.signer);
+    let replace = async |texts| {
+        let new = document(texts);
+        let replace = BatchTransition::new_document_replacement_transition_from_document(
+            new,
+            document_type,
+            key,
+            1,
+            0,
+            None,
+            signer,
+            version,
+            None,
+        );
+        bytes(replace.await.unwrap())
+    };
+    let too_long = replace(11).await;
+    let own = run_cost(&p, &too_long);
+    let most = own.most();
+    assert!(most > costs.longest.into(), "{own:?}");
+    // What it counts and what it may, in the error.
+    let said = StateTransitionTakesTooLongError::new(most, costs.longest.into());
+    let said = ConsensusError::from(said);
+    let info = said.response_info_with_item_index(None, version).unwrap();
+    assert_eq!(refusal(&p, &too_long), (said.code(), info));
+
+    let one = document(0);
+    let transfer = BatchTransition::new_document_transfer_transition_from_document(
+        one.clone(),
+        document_type,
+        Identifier::from([9; 32]),
+        key,
+        1,
+        0,
+        None,
+        signer,
+        version,
+        None,
+    );
+    let price = BatchTransition::new_document_update_price_transition_from_document(
+        one.clone(),
+        document_type,
+        1,
+        key,
+        1,
+        0,
+        None,
+        signer,
+        version,
+        None,
+    );
+    let purchase = BatchTransition::new_document_purchase_transition_from_document(
+        one.clone(),
+        document_type,
+        who.identity.id(),
+        1,
+        key,
+        1,
+        0,
+        None,
+        signer,
+        version,
+        None,
+    );
+    let delete = BatchTransition::new_document_deletion_transition_from_document(
+        one,
+        document_type,
+        key,
+        1,
+        0,
+        None,
+        signer,
+        version,
+        None,
+    );
+    let moderation = ContractUserModerationTransitionV0 {
+        data_contract_id: contract.id(),
+        action: ContractUserModerationAction::DeleteDocument {
+            document_type_name: "dear".to_string(),
+            document_id: Identifier::from([7; 32]),
+            reason: Default::default(),
+        },
+        ..Default::default()
+    };
+    let moderation = ContractUserModerationTransition::V0(moderation);
+    let ways_out = [
+        ("shorter strings", replace(5).await),
+        ("transfer", bytes(transfer.await.unwrap())),
+        ("price", bytes(price.await.unwrap())),
+        ("purchase", bytes(purchase.await.unwrap())),
+        ("delete", bytes(delete.await.unwrap())),
+        ("delete by a moderator", bytes(moderation.into())),
+    ];
+    for (what, transaction) in ways_out {
+        let own = run_cost(&p, &transaction);
+        assert!(own.most() <= costs.longest.into(), "{what}: {own:?}");
+    }
+}
+
+/// The last approval moves those of all others.
+#[tokio::test]
+async fn should_count_the_members_of_a_group_for_an_approval() {
+    let version = PlatformVersion::latest();
+    let mut p = platform_with_lock();
+    let who = sender(&mut p, 45, dash_to_credits!(5.0));
+    let group = |count: u8| {
+        let members = (0..count).map(|member| (Identifier::from([member; 32]), 1));
+        Group::V0(GroupV0 {
+            members: members.collect(),
+            required_power: 2,
+        })
+    };
+    let (contract, token) = create_token_contract_with_owner_identity(
+        &mut p,
+        who.identity.id(),
+        None::<fn(&mut TokenConfiguration)>,
+        None,
+        Some([(0, group(2)), (1, group(200))].into()),
+        None,
+        version,
+    );
+    let read = async |group_contract_position, action_is_proposer| {
+        let info = GroupStateTransitionInfo {
+            group_contract_position,
+            action_id: Identifier::from([1; 32]),
+            action_is_proposer,
+        };
+        let status = match action_is_proposer {
+            true => GroupStateTransitionInfoStatus::GroupStateTransitionInfoProposer(
+                group_contract_position,
+            ),
+            false => GroupStateTransitionInfoStatus::GroupStateTransitionInfoOtherSigner(info),
+        };
+        let mint = BatchTransition::new_token_mint_transition(
+            token,
+            who.identity.id(),
+            contract.id(),
+            0,
+            1,
+            None,
+            None,
+            Some(status),
+            &who.critical_key,
+            1,
+            0,
+            &who.signer,
+            version,
+            None,
+        );
+        run_cost(&p, &mint.await.unwrap().serialize_to_bytes().unwrap()).read
+    };
+    let costs = version.consensus.ordering.unwrap().costs;
+    assert_eq!(read(1, true).await, 0);
+    assert_eq!(read(0, false).await, 0);
+    let all = 200 * u64::from(costs.group_member);
+    assert!(read(1, false).await + u64::from(costs.batch_member) >= all);
+}
+
 /// A platform whose Dash Core knows a chain lock.
 fn platform_with_lock() -> Platform {
     let mut p = platform();
@@ -1295,16 +1681,19 @@ fn use_lock(p: &Platform, proof: &AssetLockProof, left: Credits) {
 /// The identity pays what the locked coins do not cover, and has credits for one.
 #[tokio::test]
 async fn should_order_few_top_ups_that_the_locked_coins_do_not_pay_for() {
+    enum Most {
+        AnOrder,
+        /// More of one signer do not fit into its share of an order.
+        AShare,
+        One,
+    }
     let used = Some(51_000_000);
-    // More of one signer do not fit into its share of an order. The last one of them may pass it.
-    let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
-    let share = (costs.limit / 8 / (costs.transition + costs.kilobyte)) as usize;
     for (increase, left, most) in [
-        (0, None, 60),
+        (0, None, Most::AnOrder),
         // The coins are enough, but not twice.
-        (800, None, share),
-        (800, used, share),
-        (10_000, None, 1),
+        (800, None, Most::AShare),
+        (800, used, Most::AShare),
+        (10_000, None, Most::One),
     ] {
         let mut p = platform();
         p.core_rpc
@@ -1336,10 +1725,25 @@ async fn should_order_few_top_ups_that_the_locked_coins_do_not_pay_for() {
         // A check of what waits works out no fee, so what the first one found stays.
         for is_again in [false, true] {
             let priority = check_transaction(&p, &offered[0], is_again).1;
-            assert_eq!(priority < 0, most < 60, "{increase} {left:?} {is_again}");
+            assert_eq!(priority < 0, increase > 0, "{increase} {left:?} {is_again}");
         }
+        let limit = u64::from(
+            PlatformVersion::latest()
+                .consensus
+                .ordering
+                .unwrap()
+                .costs
+                .limit,
+        );
+        let own = run_cost(&p, &offered[0]).total();
+        let most = match most {
+            Most::AnOrder => limit / own,
+            Most::AShare => limit / 8 / own,
+            Most::One => 1,
+        };
+        assert!(most < offered.len() as u64);
         let ran = order_and_run(&p, &offered, 0);
-        assert_eq!(ran, (most, 0), "{increase} {left:?}");
+        assert_eq!(ran, (most as usize, 0), "{increase} {left:?}");
     }
 }
 
@@ -1499,7 +1903,8 @@ async fn should_order_first_only_a_contract_whose_signer_can_pay_for_all_it_refe
     };
     let cases = [
         (100, 20, many_types(), 1_000_000),
-        (200, 7, one_definition_in_many_places(), 50_000_000),
+        // More of these would take so long that it has to be sure who pays.
+        (200, 1, one_definition_in_many_places(), 50_000_000),
     ];
     for (first, count, content, least) in cases {
         let mut references = serde_json::Map::new();
@@ -1797,10 +2202,10 @@ async fn should_count_what_goes_and_what_comes_in_the_indexes_of_a_document() {
     assert_eq!(run_cost(&p, &create).read, beyond(written));
     assert_eq!(replace, beyond(written + removed));
     assert_eq!(delete, beyond(removed));
-    // 1 + 4 * 54 levels, at 750 and 1,200 microseconds, less the 2,750 that each document counts.
+    // 1 + 4 * 54 levels, at 750 and 1,200 microseconds, less the 3,050 that each document counts.
     assert_eq!(
         (beyond(written) - own, beyond(removed) - own),
-        (160_000, 257_650)
+        (159_700, 257_350)
     );
 }
 

@@ -159,7 +159,7 @@ fn named_by_references(
 }
 
 /// The contracts that a role names.
-fn named_by_role(role: &RoleTarget) -> Vec<Identifier> {
+pub(in crate::execution) fn named_by_role(role: &RoleTarget) -> Vec<Identifier> {
     let leaves = role.leaves_with_paths().into_iter();
     leaves.filter_map(|(_, leaf)| leaf.contract_id()).collect()
 }

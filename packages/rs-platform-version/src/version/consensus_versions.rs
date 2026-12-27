@@ -70,6 +70,10 @@ pub struct OrderCosts {
     pub kilobyte: u32,
     /// Each signature for an address. That of an identity is part of its transition.
     pub signature: u32,
+    /// Each signature of 96 bytes, whoever gave it, on top of the above. Two curves have such, which
+    /// take far longer to check than the others. Post-quantum ones count by their size. Each check
+    /// that an asset lock may need counts as one.
+    pub curve_signature: u32,
     /// Each platform address that it takes from or pays to, beside the two of a plain payment.
     pub address: u32,
     /// Each key that an identity gets or disables.
@@ -90,6 +94,13 @@ pub struct OrderCosts {
     pub contract_loaded_kilobyte: u32,
     /// Each document that a reference may have to be compared with to find the first one.
     pub candidate_compared: u32,
+    /// A thousand steps of checking strings against the patterns of their type. Each byte of them
+    /// takes up to one for each state that a pattern compiles to.
+    pub pattern_steps: u32,
+    /// Each member of a group, whose approval goes with the last one that an action needs.
+    pub group_member: u32,
+    /// Each epoch that a claim of an evonode may have to read, with all who proposed in it.
+    pub claimed_epoch: u32,
     /// Each tree of an expired time range that the change of a document drops, with the cleanup of its
     /// storage. How many there are only the state tells, so this makes no transition long.
     pub expired_tree: u32,
@@ -97,7 +108,8 @@ pub struct OrderCosts {
     pub expired_tree_found: u32,
     /// A transition that registers or changes a contract.
     pub contract: u32,
-    /// Each kilobyte of such a one, on top of the above. Its rules may take long to compile.
+    /// Each kilobyte of such a one, on top of the above. Its rules may take long to compile, and what
+    /// it names has to be looked up.
     pub contract_kilobyte: u32,
     /// Each shielded bundle, whose proof has to be verified.
     pub bundle: u32,

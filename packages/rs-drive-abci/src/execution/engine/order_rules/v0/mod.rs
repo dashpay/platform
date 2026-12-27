@@ -32,7 +32,7 @@ const DOUBTFUL_SHARE: u64 = 8;
 
 /// The part of what an order may cost, one of so many, up to which a transition that nobody might
 /// pay for finds a place kept free, one in each order. Payments, token actions and documents of up
-/// to 48 kB are below it; contracts and proofs are not.
+/// to 16 kB are below it; contracts and proofs are not.
 const KEPT_SHARE: u64 = 24;
 
 /// The part of an order, one of so many, that one signer gets while others wait. Nobody can tell for
@@ -220,6 +220,9 @@ impl<C: CoreRPCLike> Platform<C> {
                 continue;
             };
             let size = waiting.transaction.len() + waiting.witness.len();
+            if cost + static_cost(&transition, size, &costs) > room {
+                continue;
+            }
             // Many that wait may drop the same, and only what still fits matters.
             let expiry = Expiry::At {
                 time_ms: draft.time_ms,

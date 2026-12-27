@@ -12,3 +12,6 @@ pub use error::AbciError;
 
 #[cfg(test)]
 pub(crate) use handler::check_tx;
+
+#[cfg(test)]
+pub(crate) use handler::error::consensus::AbciResponseInfoGetter;

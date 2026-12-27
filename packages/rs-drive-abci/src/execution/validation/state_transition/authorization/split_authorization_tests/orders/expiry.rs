@@ -431,7 +431,7 @@ async fn should_leave_less_room_beside_a_document_with_a_place_that_drops_much()
     add_many(&p, &contract, "memo", 0..100, who.identity.id());
     let drops = drops(&p, &offered[0], NOW);
     let fewer = drops / run_cost(&p, &offered[1]).total();
-    assert!(fewer > 10 && before - taken(&p) >= fewer, "{fewer}");
+    assert!(fewer > 5 && before - taken(&p) >= fewer, "{fewer}");
 }
 
 /// What a transition may cost at all does not depend on what has expired.

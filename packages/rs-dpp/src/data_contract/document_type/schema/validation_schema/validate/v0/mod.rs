@@ -153,6 +153,8 @@ impl DocumentSchemaValidator {
             generation: 0,
             schema,
             patterns,
+            #[cfg(feature = "validation")]
+            steps: Default::default(),
         })
     }
 

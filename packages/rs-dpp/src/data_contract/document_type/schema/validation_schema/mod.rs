@@ -79,6 +79,8 @@ use crate::data_contract::document_type::validator::{
     LoadedValidationSchema, StatelessJsonSchemaLazyValidator,
 };
 use crate::data_contract::document_type::DocumentType;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::DocumentTypeRef;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::DataContract;
 use crate::util::json_schema::resolve_uri;
@@ -109,6 +111,8 @@ pub(crate) use validate::{equal_json, is_unique};
 /// document validator does.
 #[cfg(feature = "legacy-schema-validation")]
 pub(crate) use validate::{format_admits, is_multiple_of, num_gt, num_lt, Num};
+#[cfg(feature = "validation")]
+pub use validate::{steps_of_contest_pattern, PatternSteps};
 pub use validate::{DocumentSchemaValidator, EnumViolationListing};
 
 /// A JSON Schema simple type, or the name of the integer type a value is stored as, which a
@@ -515,6 +519,27 @@ impl DataContract {
                 ),
             }
         }
+    }
+}
+
+#[cfg(feature = "validation")]
+impl DataContract {
+    /// What it takes to hold the strings of a document to the patterns of its type. Nothing if the
+    /// type's schema was refused, as no document of it is valid.
+    pub fn document_type_pattern_steps(
+        &self,
+        document_type: DocumentTypeRef<'_>,
+        platform_version: &PlatformVersion,
+    ) -> Result<PatternSteps, ProtocolError> {
+        let validator = native_validator_of(
+            document_type.json_schema_validator_ref(),
+            document_type.declared_in(self.contract_definitions()),
+            platform_version,
+        )?;
+        Ok(validator.map_or_else(
+            |_| Default::default(),
+            |validator| validator.pattern_steps(),
+        ))
     }
 }
 

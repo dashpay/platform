@@ -525,6 +525,15 @@ pub(crate) mod tests {
         (response.code, response.priority)
     }
 
+    /// The error that `check_tx` gives, with all that it says.
+    pub(crate) fn refusal<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        transaction: &[u8],
+    ) -> (u32, String) {
+        let response = respond(platform, transaction, false);
+        (response.code, response.info)
+    }
+
     fn respond<C: CoreRPCLike>(
         platform: &Platform<C>,
         transaction: &[u8],

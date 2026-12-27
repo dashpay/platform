@@ -13,9 +13,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod pattern;
+#[cfg(feature = "validation")]
+mod steps;
 mod v0;
 
 use pattern::PatternCell;
+#[cfg(feature = "validation")]
+use steps::StepsCell;
+#[cfg(feature = "validation")]
+pub use steps::{steps_of_contest_pattern, PatternSteps};
 
 /// Registration's native schema checks compare values and read list uniqueness as
 /// generation 0 does.
@@ -49,6 +55,9 @@ pub struct DocumentSchemaValidator {
     schema: Arc<ValidationSchema>,
     /// Every `pattern` the schema holds, by the pattern as written.
     patterns: BTreeMap<String, PatternCell>,
+    /// What its patterns take, once somebody has asked.
+    #[cfg(feature = "validation")]
+    steps: StepsCell,
 }
 
 impl DocumentSchemaValidator {

@@ -5,7 +5,7 @@ pub(crate) mod v0;
 mod v1;
 #[cfg(test)]
 pub(in crate::execution) use contract_reads::cost_of_a_contract;
-pub(in crate::execution) use contract_reads::{named_by_document_type, role_leaves};
+pub(in crate::execution) use contract_reads::{named_by_document_type, named_by_role, role_leaves};
 pub(in crate::execution) use split::split_check_tx_event;
 
 use crate::error::execution::ExecutionError;

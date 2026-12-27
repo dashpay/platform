@@ -1,13 +1,26 @@
 use super::ledger::new_keys;
 use crate::execution::validation::state_transition::authorization::shielded_bundle_sizes;
-use dpp::address_funds::AddressWitness;
+use dpp::address_funds::{AddressWitness, P2pqshKeyWitness};
+use dpp::data_contract::document_type::action_fees::ContractFeePot;
+use dpp::identity::state_transition::AssetLockProved;
+use dpp::platform_value::BinaryData;
+use dpp::prelude::AssetLockProof;
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::address_funds_transfer_transition::accessors::AddressFundsTransferTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
+use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::version::OrderCosts;
+
+/// The size of a signature over BLS12-381 or P-384.
+const CURVE_SIGNATURE_SIZE: usize = 96;
+
+/// The most that share what moderators earn: 16 of an elected team, and 15 that it can add.
+const MOST_MODERATORS: usize = 31;
 
 /// The longest that a transition of `size` bytes, with its witness, can take to run, in
 /// microseconds. It follows from what the transition says, so that every voter finds the same.
@@ -21,18 +34,77 @@ pub(crate) fn static_cost(transition: &StateTransition, size: usize, costs: &Ord
         // It writes a document.
         StateTransition::IdentityCreditWithdrawal(_)
         | StateTransition::AddressCreditWithdrawal(_)
-        | StateTransition::ShieldedWithdrawal(_) => costs.batch_member.into(),
+        | StateTransition::ShieldedWithdrawal(_) => part(
+            1 + usize::from(looks_for_a_key(transition)),
+            costs.batch_member,
+        ),
         _ => 0,
     };
     let bundles = shielded_bundle_sizes(transition);
     u64::from(costs.transition)
         + part(size.div_ceil(1024), costs.kilobyte)
         + part(address_signatures(transition), costs.signature)
+        + part(
+            curve_signatures(transition) + checks_of_an_asset_lock(transition),
+            costs.curve_signature,
+        )
         + part(addresses(transition), costs.address)
         + part(changed_keys(transition), costs.identity_key)
         + own
         + part(bundles.len(), costs.bundle)
         + part(bundles.iter().sum(), costs.bundle_action)
+}
+
+/// A withdrawal that does not say where to goes to a key of its identity, which can have many.
+fn looks_for_a_key(transition: &StateTransition) -> bool {
+    match transition {
+        StateTransition::IdentityCreditWithdrawal(one) => one.output_script().is_none(),
+        _ => false,
+    }
+}
+
+/// How many signatures there are of the length that BLS12-381 and P-384 have in common.
+fn curve_signatures(transition: &StateTransition) -> usize {
+    let is_one = |signature: &&BinaryData| signature.len() == CURVE_SIGNATURE_SIZE;
+    let of_keys = new_keys(transition).iter().map(|key| key.signature());
+    let of_addresses = witnesses(transition)
+        .iter()
+        .flat_map(|witness| match witness {
+            AddressWitness::P2pkh { .. } | AddressWitness::P2sh { .. } => Vec::new(),
+            AddressWitness::P2pqkh { signature, .. }
+            | AddressWitness::P2pqkhStoredKey { signature, .. } => vec![signature],
+            AddressWitness::P2pqsh { keys, .. } => {
+                let signatures = keys.iter().filter_map(|key| match key {
+                    P2pqshKeyWitness::Signature { signature, .. } => Some(signature),
+                    P2pqshKeyWitness::Hash { .. } => None,
+                });
+                signatures.collect()
+            }
+        });
+    let own = transition.signature().into_iter();
+    own.chain(of_keys)
+        .chain(of_addresses)
+        .filter(is_one)
+        .count()
+}
+
+/// An instant lock is checked against the quorums of one time or of two. For a chain lock Dash Core
+/// has to be asked, which takes no longer than such a check.
+fn checks_of_an_asset_lock(transition: &StateTransition) -> usize {
+    let proof = match transition {
+        StateTransition::IdentityCreate(one) => Some(AssetLockProved::asset_lock_proof(one)),
+        StateTransition::IdentityTopUp(one) => Some(AssetLockProved::asset_lock_proof(one)),
+        StateTransition::AddressFundingFromAssetLock(one) => {
+            Some(AssetLockProved::asset_lock_proof(one))
+        }
+        StateTransition::ShieldFromAssetLock(one) => Some(AssetLockProved::asset_lock_proof(one)),
+        _ => None,
+    };
+    match proof {
+        None => 0,
+        Some(AssetLockProof::Instant(_)) => 2,
+        Some(AssetLockProof::Chain(_)) => 1,
+    }
 }
 
 /// How many addresses it takes from and pays to, beside the two of a plain payment. What names one
@@ -42,6 +114,11 @@ fn addresses(transition: &StateTransition) -> usize {
         StateTransition::IdentityCreditTransferToAddresses(one) => one.recipient_addresses().len(),
         StateTransition::AddressFundsTransfer(one) => one.outputs().len(),
         StateTransition::AddressFundingFromAssetLock(one) => one.outputs().len(),
+        // A share for each goes to its balance, which costs as much.
+        StateTransition::ContractFeeClaim(one) => match one.pot() {
+            ContractFeePot::Owner => 0,
+            ContractFeePot::Moderators => MOST_MODERATORS,
+        },
         _ => 0,
     };
     let all = paid + transition.inputs().map_or(0, |inputs| inputs.len());
@@ -59,16 +136,7 @@ fn changed_keys(transition: &StateTransition) -> usize {
 
 /// How many signatures the owners of addresses gave. An address can ask for several.
 fn address_signatures(transition: &StateTransition) -> usize {
-    let witnesses = match transition {
-        StateTransition::IdentityCreateFromAddresses(one) => one.witnesses(),
-        StateTransition::IdentityTopUpFromAddresses(one) => one.witnesses(),
-        StateTransition::AddressFundsTransfer(one) => one.witnesses(),
-        StateTransition::AddressFundingFromAssetLock(one) => one.witnesses(),
-        StateTransition::AddressCreditWithdrawal(one) => one.witnesses(),
-        StateTransition::Shield(one) => one.witnesses(),
-        _ => return 0,
-    };
-    let signatures = witnesses.iter().map(|witness| match witness {
+    let signatures = witnesses(transition).iter().map(|witness| match witness {
         AddressWitness::P2pkh { .. }
         | AddressWitness::P2pqkh { .. }
         | AddressWitness::P2pqkhStoredKey { .. } => 1,
@@ -78,6 +146,20 @@ fn address_signatures(transition: &StateTransition) -> usize {
     signatures.sum()
 }
 
+fn witnesses(transition: &StateTransition) -> &[AddressWitness] {
+    match transition {
+        StateTransition::IdentityCreateFromAddresses(one) => one.witnesses(),
+        StateTransition::IdentityTopUpFromAddresses(one) => one.witnesses(),
+        StateTransition::AddressFundsTransfer(one) => one.witnesses(),
+        StateTransition::AddressFundingFromAssetLock(one) => one.witnesses(),
+        StateTransition::AddressCreditWithdrawal(one) => one.witnesses(),
+        StateTransition::Shield(one) => one.witnesses(),
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod parts;
 #[cfg(test)]
 mod tests {
     use super::super::KEPT_SHARE;
@@ -100,7 +182,7 @@ mod tests {
     use dpp::tests::fixtures::get_dashpay_contract_fixture;
     use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
 
-    /// One of 98 kB at the limit of its roles took 69 ms.
+    /// One of 98 kB at the limit of its roles took 199 ms.
     #[test]
     fn should_count_each_kilobyte_of_a_contract() {
         let costs = PlatformVersion::latest().consensus.ordering;
@@ -116,7 +198,7 @@ mod tests {
             signature: Default::default(),
         };
         let create = DataContractCreateTransition::V0(create).into();
-        assert!(static_cost(&create, 98 * 1024, &costs) > 69_000);
+        assert!(static_cost(&create, 98 * 1024, &costs) > 199_000);
         assert!(static_cost(&create, 1024, &costs) < 25_000);
     }
 
@@ -128,7 +210,7 @@ mod tests {
         let place = costs.limit / KEPT_SHARE as u32;
         let document =
             |kilobytes| costs.transition + costs.batch_member + kilobytes * costs.kilobyte;
-        assert!(document(48) <= place);
+        assert!(document(16) <= place);
         assert!(costs.transition + costs.contract > place);
         assert!(costs.transition + costs.bundle > place);
     }
