@@ -4,7 +4,7 @@ use crate::WalletResult;
 use dpp::document::{Document, DocumentV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
@@ -438,6 +438,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// contract's cap, no signing key, the existing documents cannot be read) changes nothing
     /// locally. A failure after it (sealing, signing, broadcast) keeps the local edit.
     ///
+    /// Any failure before the host returned a signature reports that nothing was sent.
+    ///
     /// DIP-15 privacy rule: with fewer than two established contacts the document write is skipped
     /// (a single contactInfo would be trivially linkable to the pair's contactRequest); the local
     /// state still updates and the next edit after the second contact is established publishes
@@ -461,9 +463,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: super::ContactCryptoProvider + Sync,
     {
-        use dpp::dashcore::key::rand::{rng, RngCore};
-        use dpp::data_contract::accessors::v0::DataContractV0Getters;
-
         let metadata = ContactInfoPrivateData {
             alias_name: alias,
             note,
@@ -471,6 +470,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // Filled from the existing document, if any, before publishing.
             accepted_accounts: Vec::new(),
         };
+        let attempts = SigningAttempts::new(signer);
+        self.save_contact_info(identity_id, contact_id, metadata, &attempts, crypto)
+            .await
+            .map_err(|error| attempts.before_dispatch_unless_signed(error))
+    }
+
+    async fn save_contact_info<S, C>(
+        &self,
+        identity_id: &Identifier,
+        contact_id: &Identifier,
+        metadata: ContactInfoPrivateData,
+        attempts: &SigningAttempts<'_, S>,
+        crypto: &C,
+    ) -> WalletResult<ContactInfoPublishOutcome>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        C: super::ContactCryptoProvider + Sync,
+    {
+        use dpp::dashcore::key::rand::{rng, RngCore};
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
 
         let mut plaintext = encode_private_data_bounded(&metadata)?;
 
@@ -516,7 +535,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             );
             return Ok(ContactInfoPublishOutcome::SkippedWatchOnly);
         };
-        let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
             // The identity as the wallet holds it when the key is chosen, read after the lock
             // above is released (signer callbacks must not hold it): a key disabled or added
@@ -524,7 +542,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let identity = self.sender_identity_now(identity_id).await?;
             super::usable_authentication_key(
                 &identity,
-                &attempts,
+                attempts,
                 dashpay_contract.id(),
                 "contactInfo",
                 &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
@@ -532,12 +550,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &self.core.sdk.stopped_key_types(),
             )?
             .cloned()
-            .ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "No HIGH or CRITICAL authentication key found on identity \
-                     (required for document state transitions)"
-                        .to_string(),
-                )
+            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+                identity_id: *identity_id,
+                purposes: vec![Purpose::AUTHENTICATION],
+                security_levels: vec![SecurityLevel::HIGH, SecurityLevel::CRITICAL],
+                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+                transition: "a contactInfo document transition".to_string(),
             })
         };
         let signing_key = select_signing_key().await?;
@@ -707,7 +725,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     document: document.clone(),
                     document_type: document_type.clone(),
                     signing_public_key,
-                    signer: &attempts as &(dyn Signer<IdentityPublicKey> + Send + Sync),
+                    signer: attempts as &(dyn Signer<IdentityPublicKey> + Send + Sync),
                 })
             })
             .await?;
