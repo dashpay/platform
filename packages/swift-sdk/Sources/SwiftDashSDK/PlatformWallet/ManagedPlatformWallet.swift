@@ -5393,6 +5393,33 @@ extension ManagedPlatformWallet {
         }.value
     }
 
+    /// Why the wallet does not let one of an identity's keys be disabled on its
+    /// own, or `nil` when it may be, for a view that offers the action. Every
+    /// rule is Rust's (`IdentityWallet::key_disable_refusal`), judged on the
+    /// identity as the wallet holds it; `updateIdentity` refreshes the identity
+    /// and checks again before anything is signed.
+    ///
+    /// - Throws: `PlatformWalletError` when the wallet or the identity is unknown.
+    public func identityKeyDisableRefusal(identityId: Identifier, keyId: UInt32) async throws -> String? {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
+        let handle = self.handle
+        let idBytes = [UInt8](identityId)
+        return try await Task.detached(priority: .userInitiated) { [self] in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var refusal: UnsafeMutablePointer<CChar>?
+                try idBytes.withUnsafeBufferPointer { id in
+                    platform_wallet_identity_key_disable_refusal(handle, id.baseAddress!, keyId, &refusal)
+                }.check()
+                guard let refusal else { return nil }
+                defer { platform_wallet_string_free(refusal) }
+                return String(cString: refusal)
+            }
+        }.value
+    }
+
     /// Raise the usage limits of one of an identity's keys (protocol
     /// version 14), signing the resulting `IdentityKeyLimitsUpdate` with
     /// the identity's MASTER key (or a CRITICAL authentication key that
