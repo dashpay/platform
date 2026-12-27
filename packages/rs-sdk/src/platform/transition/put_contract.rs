@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use crate::{Error, Sdk};
@@ -8,9 +9,11 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::validate_private_document_entry_size;
 use dpp::data_contract::DataContract;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, PartialIdentity};
+use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::StateTransition;
@@ -18,6 +21,35 @@ use dpp::state_transition::StateTransition;
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
+
+/// The security levels of the AUTHENTICATION keys that sign a data contract create.
+pub const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
+    [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
+
+/// The security levels of the AUTHENTICATION keys that sign a data contract update.
+pub const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
+
+/// The key of `identity` to sign a data contract create or update with, whose levels are
+/// `security_levels`: an enabled AUTHENTICATION key without contract bounds, of the weakest level
+/// that signs, then of the lowest id. Platform refuses one signed by a key with a budget or an
+/// expiry, so such a key is never returned.
+pub fn contract_write_signing_key<'a>(
+    identity: &'a Identity,
+    security_levels: &[SecurityLevel],
+) -> Option<&'a IdentityPublicKey> {
+    identity
+        .public_keys()
+        .values()
+        .filter(|key| {
+            key.purpose() == Purpose::AUTHENTICATION
+                && security_levels.contains(&key.security_level())
+                && key.key_type().signs_state_transitions()
+                && key.disabled_at().is_none()
+                && key.can_sign_non_batch()
+                && !key.has_limits()
+        })
+        .min_by_key(|key| (Reverse(key.security_level() as u8), key.id()))
+}
 
 /// Refuses `data_contract` when one of its private document types takes entries too small for
 /// its largest payload in the standard private document envelope, or has a property with no

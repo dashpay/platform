@@ -7,6 +7,9 @@ use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicK
 use dash_sdk::dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dash_sdk::dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 use dash_sdk::dpp::prelude::Identity;
+use dash_sdk::platform::transition::put_contract::{
+    contract_write_signing_key, CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS,
+};
 
 /// State transition type for key selection
 #[repr(C)]
@@ -54,6 +57,27 @@ pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
 
     let identity = &*(identity_handle as *const Identity);
 
+    let contract_write_levels = match transition_type {
+        StateTransitionType::DataContractCreate => Some(&CONTRACT_CREATE_SIGNING_LEVELS[..]),
+        StateTransitionType::DataContractUpdate => Some(&CONTRACT_UPDATE_SIGNING_LEVELS[..]),
+        _ => None,
+    };
+    if let Some(levels) = contract_write_levels {
+        return match contract_write_signing_key(identity, levels) {
+            Some(key) => {
+                let handle = Box::into_raw(Box::new(key.clone())) as *mut IdentityPublicKeyHandle;
+                DashSDKResult::success(handle as *mut std::os::raw::c_void)
+            }
+            None => DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::NotFound,
+                format!(
+                    "No AUTHENTICATION key without a budget or an expiry found at a security \
+                     level of {levels:?}"
+                ),
+            )),
+        };
+    }
+
     // Determine purpose and security level requirements based on transition type
     let (required_purposes, required_security_levels) = match transition_type {
         StateTransitionType::IdentityCreditTransfer
@@ -78,12 +102,6 @@ pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or_default();
 
-    // Platform refuses a contract create or update signed by a key with a budget or an expiry.
-    let refuses_limited_keys = matches!(
-        transition_type,
-        StateTransitionType::DataContractCreate | StateTransitionType::DataContractUpdate
-    );
-
     // Search for keys matching the requirements, preferring lower security levels
     for security_level in required_security_levels.iter() {
         for purpose in required_purposes.iter() {
@@ -95,7 +113,6 @@ pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
                         && key.security_level() == *security_level
                         && key.disabled_at().is_none() // Only consider enabled keys
                         && !key.is_expired_at(now_ms)
-                        && !(refuses_limited_keys && key.has_limits())
                 })
                 .collect();
 
@@ -119,11 +136,6 @@ pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
         StateTransitionType::IdentityCreditTransfer
         | StateTransitionType::IdentityCreditWithdrawal => {
             "No TRANSFER key found at CRITICAL security level".to_string()
-        }
-        StateTransitionType::DataContractCreate | StateTransitionType::DataContractUpdate => {
-            "No AUTHENTICATION key without a budget or an expiry found at HIGH or CRITICAL \
-             security level"
-                .to_string()
         }
         _ => "No AUTHENTICATION key found at HIGH or CRITICAL security level".to_string(),
     };
@@ -381,6 +393,7 @@ mod tests {
     use dash_sdk::dpp::identity::v0::IdentityV0;
     use dash_sdk::dpp::identity::KeyType;
     use dash_sdk::dpp::prelude::Identifier;
+    use std::ffi::CStr;
 
     /// The constructor reads the key type through dpp's own conversion, so every key type dpp
     /// knows is accepted, the post-quantum ones included, and a byte that names none is an
@@ -438,11 +451,11 @@ mod tests {
     /// contract create or update, which Platform refuses when such a key signs it.
     #[test]
     fn should_give_no_key_with_limits_for_a_contract_write() {
-        let key = |id: u32| {
+        let key = |id: u32, security_level| {
             IdentityPublicKey::from(IdentityPublicKeyV0 {
                 id,
                 purpose: Purpose::AUTHENTICATION,
-                security_level: SecurityLevel::CRITICAL,
+                security_level,
                 contract_bounds: None,
                 key_type: KeyType::ECDSA_SECP256K1,
                 read_only: false,
@@ -450,7 +463,8 @@ mod tests {
                 disabled_at: None,
             })
         };
-        let limited = || key(1).with_limits(Some(1_000), None);
+        let critical = |id| key(id, SecurityLevel::CRITICAL);
+        let limited = || critical(1).with_limits(Some(1_000), None);
         let pick = |keys: Vec<IdentityPublicKey>, transition_type| {
             let identity = Identity::V0(IdentityV0 {
                 id: Identifier::from([1; 32]),
@@ -469,26 +483,42 @@ mod tests {
                     unsafe { &*result.error }.code,
                     DashSDKErrorCode::NotFound
                 ));
+                let message = unsafe { CStr::from_ptr((*result.error).message) }
+                    .to_str()
+                    .unwrap()
+                    .to_string();
                 unsafe { dash_sdk_error_free(result.error) };
-                return None;
+                return Err(message);
             }
             let handle = result.data as *mut IdentityPublicKeyHandle;
             let id = unsafe { &*(handle as *const IdentityPublicKey) }.id();
             unsafe { dash_sdk_identity_public_key_destroy(handle) };
-            Some(id)
+            Ok(id)
         };
 
         assert_eq!(
             pick(vec![limited()], StateTransitionType::DocumentsBatch),
-            Some(1)
+            Ok(1)
         );
         for contract_write in [
             || StateTransitionType::DataContractCreate,
             || StateTransitionType::DataContractUpdate,
         ] {
-            assert_eq!(pick(vec![limited()], contract_write()), None);
-            assert_eq!(pick(vec![limited(), key(2)], contract_write()), Some(2));
+            let refusal = pick(vec![limited()], contract_write()).unwrap_err();
+            assert!(
+                refusal.contains("without a budget or an expiry"),
+                "{refusal}"
+            );
+            assert_eq!(pick(vec![limited(), critical(2)], contract_write()), Ok(2));
         }
+
+        // A HIGH key signs a create and never an update
+        let high = || key(3, SecurityLevel::HIGH);
+        let create = || StateTransitionType::DataContractCreate;
+        let update = || StateTransitionType::DataContractUpdate;
+        assert_eq!(pick(vec![critical(2), high()], create()), Ok(3));
+        assert_eq!(pick(vec![critical(2), high()], update()), Ok(2));
+        assert!(pick(vec![high()], update()).is_err());
     }
 
     /// A `MASTER` key signs no document whose type requires another level, and a

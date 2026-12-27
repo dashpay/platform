@@ -2,6 +2,9 @@ use super::super::key_selection::tests::{refused_purposes, signature_refusal_of}
 use super::*;
 use crate::test_support::fixtures::core_address;
 use crate::test_support::prelude::*;
+use dash_sdk::platform::transition::put_contract::{
+    CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS,
+};
 // These helpers used to live in this file and now live in `crate::test_support::signing`. They
 // are re-exported here so that a test file written against the old path, in a pull request
 // opened before the move, still compiles once it lands. New code imports them from
@@ -587,7 +590,24 @@ fn should_never_sign_a_contract_with_a_key_with_limits() {
             &StoppedKeyTypes::none(),
         )
         .expect_err("the only key that may sign is out of the signer's reach");
-        assert!(unreachable.to_string().contains('3'), "{unreachable}");
+        assert!(
+            unreachable
+                .to_string()
+                .contains("Signing key 3 is unavailable"),
+            "{unreachable}"
+        );
+        assert_matches!(
+            check_signing_key(
+                &budget(),
+                &KeyFilter(|_| true),
+                &[Purpose::AUTHENTICATION],
+                levels,
+                &WALLET_SIGNING_KEY_TYPES,
+                SigningScope::ContractWrite,
+            ),
+            Err(dash_sdk::Error::Protocol(ProtocolError::ConsensusError(error)))
+                if error.to_string().contains("limits") || error.to_string().contains("budget")
+        );
     }
 }
 
