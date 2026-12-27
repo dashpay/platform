@@ -117,6 +117,32 @@ enum DashSdkDashPayMarshal {
         }
     }
 
+    /// `KeyExchangeRequestFromCode`. That the request cannot be asked for its proof
+    /// changes nothing about the send, which is over.
+    static func keyExchangeRequestFromCode(_ outcome: KeyExchangeRequestOutcome) -> [String: Any] {
+        [
+            "outcome": keyExchangeRequestOutcome(outcome),
+            "hasContactCodeProof": DashSdkMarshal.orNull(try? outcome.request.hasContactCodeProof()),
+        ]
+    }
+
+    /// `ShownContactCode`. Its text has a key in it: it goes to the caller alone.
+    static func shownContactCode(_ shown: ShownContactCode) -> [String: Any] {
+        [
+            "code": shown.code,
+            "kind": contactCodeKind(shown.kind),
+            "validUntil": NSNumber(value: shown.validUntil.timeIntervalSince1970),
+            "recorded": shown.recorded,
+        ]
+    }
+
+    static func contactCodeKind(_ kind: ContactCodeKind) -> String {
+        switch kind {
+        case .olderRequest: return "olderRequest"
+        case .keyExchangeRequest: return "keyExchangeRequest"
+        }
+    }
+
     /// `LatestContactRequests`: Rust's three answers, by name.
     static func latestContactRequests(_ latest: LatestContactRequests) -> [String: Any] {
         [

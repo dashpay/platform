@@ -99,12 +99,13 @@ class KeyExchangePaidCallTest {
         assertNull(failure.delivery)
     }
 
-    /** The native side refuses such a label too, but only inside the call that pays. */
+    /** The native side refuses such a label or a code too, but only inside the call that pays. */
     @Test
-    fun `should refuse a label that Rust cannot read before anything is paid`() {
-        for (label in listOf(null, "", "Savings", "épargne 😀")) requireAccountLabel(label)
-        for (label in listOf("Sav\u0000ings", "half \uD83D", "\uDE00 half")) {
-            assertThrows(IllegalArgumentException::class.java) { requireAccountLabel(label) }
+    fun `should refuse a text that Rust cannot read before anything is paid`() {
+        for (text in listOf(null, "", "Savings", "épargne 😀")) requireNativeText("accountLabel", text)
+        for (text in listOf("Sav\u0000ings", "half \uD83D", "\uDE00 half")) {
+            val refusal = assertThrows(IllegalArgumentException::class.java) { requireNativeText("code", text) }
+            assertEquals("a code has a key in it", "code must be valid text without a NUL character", refusal.message)
         }
     }
 

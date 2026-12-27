@@ -846,15 +846,19 @@ fn claim_keys_platform_version(
     })
 }
 
-/// Refuse a key set that Platform's structural validation of an identity
-/// create would refuse (duplicate key data, too many keys, master key count,
+/// Refuse a disabled key, which the claim would register enabled, and a key
+/// set that Platform's structural validation of an identity create would refuse (duplicate key data, too many keys, master key count,
 /// security levels), using that validation itself. Platform refuses those
 /// only after it has charged part of the voucher.
 fn validate_claim_keys_structure(
     keys_map: &BTreeMap<KeyID, IdentityPublicKey>,
     platform_version: &PlatformVersion,
 ) -> Result<(), InvitationError> {
-    let keys: Vec<IdentityPublicKeyInCreation> = keys_map.values().map(Into::into).collect();
+    let keys = IdentityPublicKeyInCreation::from_enabled_keys(keys_map.values()).map_err(|e| {
+        invalid(format!(
+            "the claim cannot register these identity keys: {e}"
+        ))
+    })?;
     let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
         &keys,
         true,
@@ -3099,6 +3103,14 @@ mod tests {
             validate_claim_keys_structure(&duplicate_data, platform_version),
             Err(InvitationError::Invalid(_))
         ));
+
+        let mut disabled = valid;
+        disabled.get_mut(&1).expect("key 1").set_disabled_at(1);
+        let refused = validate_claim_keys_structure(&disabled, platform_version);
+        assert!(
+            matches!(&refused, Err(InvitationError::Invalid(reason)) if reason.contains("1 is disabled")),
+            "{refused:?}"
+        );
     }
 
     /// The claim's keys are judged by the network's verified version, so an

@@ -64,7 +64,11 @@ If `underlying.delivery == PaymentDelivery.MAYBE_SENT`, or if any failure
 other than `BatchException` occurs during or after submission, the batch may
 already have been signed and sent. This also applies when the intent is null.
 
-After loading the wallet and attaching its durable store, call
+The wallet keeps its signed batches in the shielded store of its manager:
+`manager.configureShielded(dbPath)`, once per manager in every process, gives
+the store to every wallet of the manager, with no `bindShielded`. Before it
+the batch calls fail with native code 110 (`PendingBatchStoreUnavailable`).
+After that call and loading the wallet, call
 `manager.listPendingBatches(walletId, identityId)` to inspect unresolved
 records, oldest first. The example app lists them on **Batch Transactions**.
 Once submission has returned, **Resolve** checks the selected record by proof

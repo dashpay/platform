@@ -36,7 +36,7 @@ use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
 use crate::identity_registration_with_signer::{
     decode_contract_bounds, key_with_row_limits, IdentityPubkeyFFI,
 };
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
@@ -436,18 +436,57 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
     PlatformWalletFFIResult::ok()
 }
 
+/// Whether the wallet lets the key `key_id` of its identity `identity_id` be
+/// disabled on its own, for a client that offers the action. Judges the
+/// identity as the wallet holds it: asks the network nothing, signs nothing.
+/// [`platform_wallet_update_identity_with_signer`] refreshes the identity and
+/// checks again.
+///
+/// `*out_refusal` is null when the key may be disabled, otherwise the reason
+/// to show the user, released with `platform_wallet_string_free`. A refusal is
+/// an answer, not an error: an error result means the wallet or the identity
+/// is unknown, or a call inside a Tokio runtime, where this cannot block.
+///
+/// # Safety
+/// `identity_id` must point at 32 readable bytes and `out_refusal` at a
+/// writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_identity_key_disable_refusal(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    key_id: u32,
+    out_refusal: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_refusal);
+    *out_refusal = ptr::null_mut();
+    let id = unwrap_result_or_return!(read_identifier(identity_id));
+    unwrap_result_or_return!(ensure_not_on_runtime("key disable refusal"));
+
+    let option =
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
+    let identity_wallet = unwrap_option_or_return!(option);
+    let result =
+        block_on_worker(async move { identity_wallet.key_disable_refusal(&id, key_id).await });
+    if let Some(refusal) = unwrap_result_or_return!(result) {
+        *out_refusal = unwrap_result_or_return!(CString::new(refusal.to_string())).into_raw();
+    }
+    PlatformWalletFFIResult::ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::runtime;
     use crate::test_fixtures::{message, mock_manager, refusing_signer};
     use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+    use dpp::identity::v0::IdentityV0;
     use dpp::platform_value::BinaryData;
     use dpp::prelude::Identifier;
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use std::ffi::CStr;
 
     const YAPPR_TAGLESS_IDENTITY_UPDATE_FIXTURE_HEX: &str = concat!(
         "0089fd6ddba75136a4fea02dc7d89ef0ca5bcc32ccf12fb8da6a1a03740567ae72",
@@ -865,5 +904,113 @@ mod tests {
         let went_on = add_key_1(handle, named.as_ptr(), named.len());
         assert!(!message(&went_on).contains("external key id"));
         PLATFORM_WALLET_STORAGE.remove(handle);
+    }
+
+    /// The code and the refusal text the export answers for one key.
+    fn disable_refusal(
+        handle: Handle,
+        identity_id: [u8; 32],
+        key_id: u32,
+    ) -> (PlatformWalletFFIResultCode, Option<String>) {
+        let mut refusal = ptr::null_mut();
+        let result = unsafe {
+            platform_wallet_identity_key_disable_refusal(
+                handle,
+                identity_id.as_ptr(),
+                key_id,
+                &mut refusal,
+            )
+        };
+        let text = (!refusal.is_null()).then(|| {
+            let text = unsafe { CStr::from_ptr(refusal) }
+                .to_str()
+                .expect("UTF-8")
+                .to_string();
+            unsafe { platform_wallet_string_free(refusal) };
+            text
+        });
+        (result.code, text)
+    }
+
+    #[test]
+    fn should_answer_whether_a_key_of_a_held_identity_may_be_disabled() {
+        let identity_id = [0x11; 32];
+        let keys = [
+            (0, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (1, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (2, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (3, Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            (4, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        ]
+        .map(|(id, purpose, security_level)| {
+            let key = IdentityPublicKeyV0 {
+                id,
+                purpose,
+                security_level,
+                key_type: KeyType::ECDSA_SECP256K1,
+                data: BinaryData::new(vec![id as u8 + 2; 33]),
+                ..Default::default()
+            };
+            (id, IdentityPublicKey::V0(key))
+        });
+        let identity = IdentityV0 {
+            id: Identifier::from(identity_id),
+            public_keys: keys.into(),
+            balance: 0,
+            revision: 0,
+        };
+        let manager = mock_manager();
+        let handle = runtime().block_on(async {
+            let wallet = manager
+                .create_wallet_from_seed_bytes(
+                    dashcore::Network::Testnet,
+                    &[7; 64],
+                    WalletAccountCreationOptions::Default,
+                    Some(0),
+                )
+                .await
+                .expect("create wallet");
+            wallet
+                .identity()
+                .wallet_manager_write()
+                .await
+                .get_wallet_info_mut(&wallet.wallet_id())
+                .expect("wallet info")
+                .identity_manager
+                .add_identity(identity.into(), 0, wallet.wallet_id(), wallet.persister())
+                .expect("add identity");
+            PLATFORM_WALLET_STORAGE.insert(wallet)
+        });
+
+        let ok = PlatformWalletFFIResultCode::Success;
+        for (key_id, reason) in [
+            (0, "Key 0 is a MASTER key"),
+            (1, "Key 1 is the last CRITICAL authentication key"),
+            (3, "Key 3 is the last transfer key"),
+        ] {
+            let (code, text) = disable_refusal(handle, identity_id, key_id);
+            assert_eq!(code, ok);
+            let text = text.expect("refused");
+            assert!(text.starts_with(reason), "{text}");
+        }
+        assert_eq!(disable_refusal(handle, identity_id, 2), (ok, None));
+
+        let (code, text) = disable_refusal(handle, [9; 32], 1);
+        assert_eq!(code, PlatformWalletFFIResultCode::ErrorIdentityNotFound);
+        assert_eq!(text, None);
+        PLATFORM_WALLET_STORAGE.remove(handle);
+    }
+
+    #[test]
+    fn should_refuse_a_null_disable_refusal_out_pointer() {
+        let result = unsafe {
+            platform_wallet_identity_key_disable_refusal(
+                Handle::MAX,
+                [0x11u8; 32].as_ptr(),
+                1,
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
     }
 }

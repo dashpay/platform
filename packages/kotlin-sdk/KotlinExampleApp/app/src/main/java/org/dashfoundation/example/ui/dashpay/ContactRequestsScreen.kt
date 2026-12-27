@@ -152,6 +152,9 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // read from before one ended says nothing about it.
     var walletReadAfter by remember { mutableIntStateOf(0) }
     val holds = walletPending.during(requests.busyContacts(identityIdHex, walletReadAfter))
+    // Whose requests came from this identity's contact code, as the wallet said last. It is
+    // asked again with every read of the holds below, and nothing else keeps it.
+    var fromCode by remember { mutableStateOf(emptySet<String>()) }
     // Why the shielded store could not be opened, as last read with the
     // pending state; null when it is open.
     var shieldedStoreFailure by remember { mutableStateOf<String?>(null) }
@@ -199,7 +202,9 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         )
     }
 
-    val incomingPending = remember(rows, removedOverlayIds, answeredIds, profilesByHex, metaVersion, network) {
+    val incomingPending = remember(
+        rows, removedOverlayIds, answeredIds, profilesByHex, metaVersion, network, fromCode,
+    ) {
         rows.groupBy { it.contactIdentityId.toHex() }
             .mapNotNull { (hex, group) ->
                 if (hex in removedOverlayIds || hex in answeredIds) return@mapNotNull null
@@ -215,6 +220,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 )
             }
             .sortedByDescending { it.createdAtMillis }
+            .fromCodeFirst(fromCode)
     }
 
     LaunchedEffect(rows, requests.ended, incomingPending) {
@@ -249,6 +255,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             .sortedByDescending { it.createdAtMillis }
     }
 
+    // On its own, as it can wait for the shielded store.
+    LaunchedEffect(wallet, rows, pendingReadVersion) { fromCode = requestsFromCode(wallet, idBytes) }
     LaunchedEffect(wallet, rows, pendingReadVersion, requests.ends) {
         val readAfter = requests.ends
         val contactIds = rows.filter { !it.isOutgoing }.map { it.contactIdentityId }
@@ -491,6 +499,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                             val ended = requests.ended[keyOf(hex)]
                             IncomingRequestRow(
                                 item = row,
+                                isFromCode = hex in fromCode,
                                 // No Accept beside a text that an earlier one may be on its way.
                                 isInFlight = isInFlight || !offers.submit,
                                 runningMessage = requests.running[keyOf(hex)]?.runningMessage,
@@ -599,6 +608,8 @@ internal data class RequestRowItem(
 @Composable
 internal fun IncomingRequestRow(
     item: RequestRowItem,
+    /** It came from this identity's contact code, as the wallet says. */
+    isFromCode: Boolean,
     isInFlight: Boolean,
     /** That a reply to the contact runs, null when none does. */
     runningMessage: String?,
@@ -622,6 +633,14 @@ internal fun IncomingRequestRow(
             DashPayAvatar(item.avatarUrl, item.displayName)
             Column(Modifier.weight(1f)) {
                 Text(item.displayName, style = MaterialTheme.typography.titleMedium)
+                if (isFromCode) {
+                    Text(
+                        FROM_YOUR_CODE,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("dashpay.request.fromCode"),
+                    )
+                }
                 Text(
                     relativeTimestamp(item.createdAtMillis),
                     style = MaterialTheme.typography.bodySmall,

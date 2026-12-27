@@ -766,9 +766,8 @@ mod tests {
         }
     }
 
-    /// The exports for contact codes, which Kotlin does not declare yet: the Rust side is pinned by
-    /// the type of each function, and a Kotlin declaration is held to it from the change that adds
-    /// it.
+    /// The exports for contact codes, pinned as those above. The Kotlin declarations of the ones
+    /// outside this module are held to them in `dashpay` and `tokens`.
     #[test]
     fn should_take_the_contact_code_exports_as_kotlin_has_to_declare_them() {
         let _: extern "system" fn(JNIEnv, JClass, jni::objects::JString) -> jint =
@@ -819,9 +818,6 @@ mod tests {
             "LongArray?",
         )];
         for (name, parameters, returns) in declarations {
-            if !KEY_EXCHANGES_NATIVE_KT.contains(&format!("external fun {name}(")) {
-                continue;
-            }
             assert_eq!(
                 kotlin_signature_in(KEY_EXCHANGES_NATIVE_KT, name),
                 (

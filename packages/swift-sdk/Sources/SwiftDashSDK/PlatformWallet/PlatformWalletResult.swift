@@ -386,7 +386,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorShieldedTipPending = 85
     /// A shielded tip started from a saved contact was refused because the
     /// username now belongs to another identity than the contact's. Nothing
-    /// was sent; the user picks the recipient again.
+    /// was sent; the user picks the recipient again. Also a contact request from
+    /// a scanned contact code whose username belongs to another identity than
+    /// the one the caller named.
     case errorShieldedTipRecipientMismatch = 86
     /// A local shielded balance read did not finish within its wait budget
     /// (the wallet's state or its shielded store was held, by a scan for
@@ -532,8 +534,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// this refusal and does not consume the voucher. The message is JSON
     /// (`amountDuffs`, `requiredDuffs`); the typed case decodes it.
     case errorInvitationVoucherTooSmall = 109
-    /// The wallet has no durable pending-batch store attached, so it can
-    /// neither sign a batch nor read the batches it signed before.
+    /// The wallet has no durable pending-batch store, so it can neither sign
+    /// a batch nor read the batches it signed before: `configureShielded`
+    /// has not run on its manager in this process.
     case errorPendingBatchStoreUnavailable = 110
     /// No stored batch matches this wallet, identity and intent. Absence does
     /// not establish that the batch did not execute.
@@ -1289,9 +1292,11 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// derived or sent. A manager configured with
     /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)` stores them.
     case p2pqkhAddressStorageUnsupported(String, payment: PlatformPaymentClass? = nil)
-    /// The wallet has no durable pending-batch store attached (code 110): it
-    /// signs no batch, and cannot read the batches it signed before. A
-    /// wallet bound to its shielded store keeps them there.
+    /// The wallet has no durable pending-batch store (code 110): it signs
+    /// no batch, and cannot read the batches it signed before. Every wallet
+    /// of a manager keeps them in the shielded store once
+    /// `PlatformWalletManager.configureShielded(dbPath:)` has run on that
+    /// manager, with no `bindShielded`.
     case pendingBatchStoreUnavailable(String, payment: PlatformPaymentClass? = nil)
     /// No stored batch matches this wallet, identity and intent (code 111).
     /// A missing record does not establish that the batch did not execute.
@@ -1649,6 +1654,12 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// moved since the contact was saved. Nothing was sent. The user picks
     /// the recipient again; a tip to the name's new owner starts from the
     /// name, not from the contact.
+    ///
+    /// Also a contact request sent from a scanned contact code
+    /// (`PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned
+    /// text) whose username names another identity than the given one. Nothing
+    /// was sent or paid: ask the user again, about the identity the name
+    /// belongs to now.
     case shieldedTipRecipientMismatch(String, payment: PlatformPaymentClass? = nil)
     /// A shielded tip was reviewed or sent for a username that has no DPNS
     /// name. Nothing was sent.

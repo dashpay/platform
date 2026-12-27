@@ -1,8 +1,8 @@
 /**
  * DashPay > Your profile: create or update the session identity's profile
  * with its payment addresses (keep, set or remove each), refresh the
- * wallet's cached profiles, and the "Add me" auto-accept link, as the
- * reference apps' profile screens do.
+ * wallet's cached profiles, and the identity's contact code, as the reference
+ * apps' profile screens do.
  *
  * The address editor turns a typed address into the stored bytes with
  * `paymentAddressBytes` and puts them in the field of its kind; the profile
@@ -14,7 +14,7 @@
  * session's manager, wallet or identity puts every address back to `keep`, so
  * an address set for one identity is never published for another. The identity's
  * shielded address comes from `prepareShieldedIdentityAddress` (Wallets >
- * Shielded); paste it here. The "Add me" link also shows as a QR code.
+ * Shielded); paste it here.
  */
 import React, { useRef, useState } from 'react';
 import {
@@ -23,6 +23,7 @@ import {
   nextCoreReceiveAddress,
   paymentAddressBytes,
   paymentAddressSupport,
+  showContactCode,
   syncProfiles,
   updateProfile,
 } from '@dashevo/react-native-sdk';
@@ -32,6 +33,7 @@ import type {
   PaymentAddressKind,
   PaymentAddressUpdate,
   ProfileUpdateArgs,
+  ShownContactCode,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
@@ -40,7 +42,7 @@ import { useScoped } from '../../scoped';
 import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
 import { Flow } from '../wallet/parts';
-import { QrCode } from '../wallet/QrCode';
+import { ShownCode } from './ShownCode';
 
 const KINDS: readonly PaymentAddressKind[] = ['core', 'platform', 'shielded'];
 const ACTIONS = ['keep', 'set', 'remove'] as const;
@@ -82,7 +84,7 @@ export function YourProfileScreen() {
 
   const [qrUsername, setQrUsername] = useState('');
   const handles = `${managerId}\n${walletId}\n${identityId}`;
-  const [addMeLink, setAddMeLink] = useScoped<string>(handles);
+  const [shownCode, setShownCode] = useScoped<ShownContactCode>(handles);
 
   // The addresses are for the profile of these handles only.
   const [addressesFor, setAddressesFor] = useState(handles);
@@ -267,21 +269,24 @@ export function YourProfileScreen() {
       />
 
       <Action
-        call="buildAutoAcceptQr"
-        note={'Uses managerId, walletId and identityId. The "Add me" link, valid for an hour: a contact request sent from it is accepted automatically. The QR code of it shows below.'}
-        run={() => buildAutoAcceptQr(managerId, walletId, identityId, qrUsername)}
-        onSuccess={value => setAddMeLink(typeof value === 'string' ? value : null)}
+        call="showContactCode"
+        note="Uses managerId, walletId and identityId. The contact code this identity shows to be added as a contact, valid for an hour. Its QR code shows below."
+        run={() => showContactCode(managerId, walletId, identityId, qrUsername)}
+        onSuccess={setShownCode}
       >
         <TextField
-          testID="buildAutoAcceptQr-username-input"
+          testID="showContactCode-username-input"
           label="username (the identity's DPNS label; empty: resolved on the network)"
           value={qrUsername}
           onChangeText={setQrUsername}
         />
       </Action>
-      {addMeLink === null ? null : (
-        <QrCode testID="buildAutoAcceptQr-qr" text={addMeLink} size={300} label="QR code of the Add me link" />
-      )}
+      {shownCode === null ? null : <ShownCode shown={shownCode} />}
+      <Action
+        call="buildAutoAcceptQr"
+        note="The same with the username above, but gives the text of the code alone."
+        run={() => buildAutoAcceptQr(managerId, walletId, identityId, qrUsername)}
+      />
     </>
   );
 }

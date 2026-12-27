@@ -63,7 +63,7 @@ export const screens: readonly ScreenEntry[] = [
     tab: 'dashpay',
     section: 'Contacts',
     key: 'dashpay-add-from-qr',
-    title: 'Add contact from a QR link',
+    title: 'Add contact from a contact code',
     Component: AddFromQrScreen,
   },
   {

@@ -339,6 +339,23 @@ class IdentityUpdates internal constructor(
     ) = update(walletHandle, identityId, emptyList(), keyIds, signerHandle)
 
     /**
+     * Why the wallet does not let key [keyId] of [identityId] be disabled on its own, or null
+     * when it may be: port of Swift's
+     * `ManagedPlatformWallet.identityKeyDisableRefusal(identityId:keyId:)`, bridging
+     * `platform_wallet_identity_key_disable_refusal`. Every rule is Rust's, judged on the
+     * identity as the wallet holds it; [update] refreshes the identity and checks again before
+     * anything is signed. Throws when the wallet or the identity is unknown.
+     */
+    suspend fun keyDisableRefusal(walletHandle: Long, identityId: ByteArray, keyId: Int): String? {
+        val id = identityId.copyOf()
+        require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        require(keyId >= 0) { "keyId must be non-negative, got $keyId" }
+        return gate.op {
+            mapNativeErrors { TransactionsNative.identityKeyDisableRefusal(walletHandle, id, keyId) }
+        }
+    }
+
+    /**
      * Add [addPublicKeys] and/or disable [disablePublicKeyIds] on
      * [identityId] in a single `IdentityUpdateTransition`, signed via
      * [signerHandle]. At least one of add / disable must be non-empty.
