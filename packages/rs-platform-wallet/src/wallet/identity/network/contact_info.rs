@@ -549,10 +549,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         })?;
 
         let (raw_docs, high_water) = self.fetch_contact_info_docs(identity_id).await?;
-        // The contact's newest document (the fetch is in `$updatedAt` order), the one sync shows:
-        // an older one for the same contact is neither rewritten nor read for its format.
+        // The contact's newest document (the fetch is in ascending `$updatedAt` order, so it is
+        // the first match from the end), the one sync shows: an older one for the same contact is
+        // neither opened, rewritten nor read for its format.
         let mut newest: Option<(&RawContactInfoDoc, Vec<u8>)> = None;
-        for raw in &raw_docs {
+        for raw in raw_docs.iter().rev() {
             // A document whose key path cannot be built cannot be opened, so it is no contact's
             // document this save could match: skip it rather than end the save (its slot still
             // counts in `high_water`).
@@ -584,6 +585,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             {
                 Ok(opened) if opened.contact_id == contact_id.to_buffer() => {
                     newest = Some((raw, opened.private_data));
+                    break;
                 }
                 _ => continue,
             }
