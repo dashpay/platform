@@ -4882,8 +4882,11 @@ extension ManagedPlatformWallet {
     /// the SwiftData contact rows) updates immediately; the network
     /// write is deferred by the Rust side under DIP-15's
     /// ≥2-established-contacts privacy rule.
-    /// Outcome of `setDashPayContactInfo`: local state is always updated,
-    /// but the cross-device document publish may be deferred or skipped.
+    /// Outcome of `setDashPayContactInfo`: with any outcome local state was
+    /// updated, but the cross-device document publish may be deferred or
+    /// skipped. A thrown `PlatformWalletError.contactInfoNotFullyReadable`
+    /// (saved details this wallet cannot read in full) changed nothing
+    /// locally or on Platform.
     /// Mirrors the Rust `ContactInfoPublishOutcome` / the FFI
     /// `CONTACT_INFO_*` discriminants.
     public enum ContactInfoPublishOutcome: Sendable {

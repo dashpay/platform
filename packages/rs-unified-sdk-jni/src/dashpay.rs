@@ -935,7 +935,9 @@ fn address_update(action: jint, bytes: Option<&[u8]>) -> PaymentAddressUpdateFFI
 }
 
 /// Set the owner-private contactInfo (alias / note / displayHidden) for
-/// `(identityId, contactId)`. Local state always updates; the encrypted
+/// `(identityId, contactId)`. On success local state updated; a refusal
+/// before the document to write is known (code 129, saved details the
+/// wallet cannot read in full) changes nothing locally. The encrypted
 /// on-chain publish is gated by DIP-15 (needs ≥ 2 established contacts)
 /// and by the wallet's signing capability. Returns the
 /// `CONTACT_INFO_*` outcome discriminant: 0 published, 1 deferred until
