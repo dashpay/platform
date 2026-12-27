@@ -214,7 +214,6 @@ pub(crate) struct RoleLeafReads {
 /// What a reference is billed does not depend on who read the contract first: a reference to
 /// the contract itself is billed one read each time, and the references to its documents one
 /// read between them, as when each made its own read.
-#[derive(Clone)]
 struct ReferencedContract {
     /// The contract, `None` where state holds none under the id.
     fetch_info: Option<Arc<DataContractFetchInfo>>,
@@ -2947,6 +2946,24 @@ mod tests {
         assert_eq!(document_first.fee_of_a_document_reference(), None);
     }
 
+    /// The contract `contract_id`, resolved through `referenced_contracts` as a reference of
+    /// one write resolves it.
+    fn resolve<'a>(
+        contract_id: Identifier,
+        referenced_contracts: &'a mut ReferencedContracts,
+        platform: &PlatformStateRef,
+    ) -> &'a mut ReferencedContract {
+        resolve_referenced_contract(
+            contract_id,
+            referenced_contracts,
+            platform,
+            &BlockInfo::default(),
+            None,
+            PlatformVersion::latest(),
+        )
+        .expect("expected to resolve the contract")
+    }
+
     /// The references of one write naming a contract share the one its first reference
     /// built, with the fee a read of it is billed. A contract state does not hold is resolved
     /// once too.
@@ -2999,29 +3016,17 @@ mod tests {
             config: &platform.config,
         };
         let mut referenced_contracts = ReferencedContracts::new();
-        let mut resolve = |contract_id: Identifier| {
-            resolve_referenced_contract(
-                contract_id,
-                &mut referenced_contracts,
-                &platform_ref,
-                &block_info,
-                None,
-                platform_version,
-            )
-            .expect("expected to resolve the contract")
-            .clone()
-        };
 
-        let first = resolve(contract_id);
-        let second = resolve(contract_id);
-        let built = first.fetch_info.expect("expected the contract");
+        let first = resolve(contract_id, &mut referenced_contracts, &platform_ref);
+        assert_eq!(first.read_fee, read_fee);
+        let built = first.fetch_info.clone().expect("expected the contract");
+        assert_eq!(built.contract, first_read.contract);
+        let second = resolve(contract_id, &mut referenced_contracts, &platform_ref);
+        assert_eq!(second.read_fee, read_fee);
         assert!(Arc::ptr_eq(
             &built,
-            &second.fetch_info.expect("expected the contract")
+            second.fetch_info.as_ref().expect("expected the contract")
         ));
-        assert_eq!(built.contract, first_read.contract);
-        assert_eq!(first.read_fee, read_fee);
-        assert_eq!(second.read_fee, read_fee);
 
         let missing_id = Identifier::from([0xD7; 32]);
         let (missing_fee, _) = platform
@@ -3034,12 +3039,41 @@ mod tests {
                 platform_version,
             )
             .expect("expected to read no contract");
+        let missing_fee = missing_fee.expect("expected a fee");
         for _ in 0..2 {
-            let missing = resolve(missing_id);
+            let missing = resolve(missing_id, &mut referenced_contracts, &platform_ref);
             assert!(missing.fetch_info.is_none());
-            assert_eq!(Some(missing.read_fee), missing_fee);
+            assert_eq!(missing.read_fee, missing_fee);
         }
         assert_eq!(referenced_contracts.len(), 2);
+
+        // What a document reference was billed is kept between resolutions, whichever kind of
+        // reference resolved the contract first
+        for document_first in [true, false] {
+            let mut referenced_contracts = ReferencedContracts::new();
+            if !document_first {
+                assert_eq!(
+                    resolve(contract_id, &mut referenced_contracts, &platform_ref)
+                        .fee_of_a_contract_reference(),
+                    read_fee
+                );
+            }
+            assert_eq!(
+                resolve(contract_id, &mut referenced_contracts, &platform_ref)
+                    .fee_of_a_document_reference(),
+                Some(read_fee.clone())
+            );
+            assert_eq!(
+                resolve(contract_id, &mut referenced_contracts, &platform_ref)
+                    .fee_of_a_document_reference(),
+                None
+            );
+            assert_eq!(
+                resolve(contract_id, &mut referenced_contracts, &platform_ref)
+                    .fee_of_a_contract_reference(),
+                read_fee
+            );
+        }
     }
 
     /// A gate or a bound naming `$actorId` reads the actor, and one naming `$ownerId` reads the
