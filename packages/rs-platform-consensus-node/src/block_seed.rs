@@ -793,6 +793,7 @@ fn interval(params: &ConsensusParams) -> i64 {
 }
 
 impl SeedWave {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         chain_id: String,
         store: Store,

@@ -5,7 +5,7 @@
 //! ahead than that. What a completed block changes about validators and parameters counts three
 //! heights later, so that both chains know it in time and from the same block.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -252,6 +252,16 @@ pub trait OrderRules: Send + Sync {
 
     /// Whether this node should vote for an order. It is not asked about one that is decided.
     fn check(&self, order: &RequestProcessProposal) -> Result<bool, String>;
+
+    /// Which transactions of an order, by their places, its block had no room for.
+    fn crowded_out(
+        &self,
+        _app_version: u64,
+        _transactions: &[Vec<u8>],
+        _witnesses: &[Vec<u8>],
+    ) -> Result<Vec<usize>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// The transactions of earlier orders.
@@ -259,7 +269,7 @@ pub trait OrderRules: Send + Sync {
 pub struct Earlier {
     /// Those that may not have run yet.
     pub open: Vec<Vec<u8>>,
-    /// Those that the last blocks lack, although nobody was short of time.
+    /// Those that the last blocks lack, although they had room for them and nobody was short of time.
     pub left_out: Vec<Vec<u8>>,
 }
 
@@ -324,6 +334,8 @@ pub struct Orderer {
     orders: Store,
     rules: Arc<dyn OrderRules>,
     mempool: Option<Mempool>,
+    /// What the last blocks lack, by their heights.
+    left_out: BTreeMap<i64, Vec<Vec<u8>>>,
 }
 
 impl Orderer {
@@ -334,6 +346,7 @@ impl Orderer {
             orders,
             rules,
             mempool: None,
+            left_out: BTreeMap::new(),
         }
     }
 
@@ -383,7 +396,7 @@ impl Orderer {
     /// How many transactions an order should hold at most, by how the last blocks went, and what
     /// they left out. When a block could not be completed with all of its order, the next orders
     /// hold less, or they would all come to nothing in the same way. This is up to each proposer.
-    fn look_back(&self, height: i64) -> io::Result<(usize, Vec<Vec<u8>>)> {
+    fn look_back(&mut self, height: i64) -> io::Result<(usize, Vec<Vec<u8>>)> {
         let (mut room, mut left_out) = (usize::MAX, Vec::new());
         let first = (height - LAG - BLOCKS_LOOKED_AT).max(self.completed.first_order);
         for height in first..=height - LAG {
@@ -400,12 +413,27 @@ impl Orderer {
                 true => (ordered.min(room) / 4).max(1),
                 false => room.saturating_mul(2),
             };
-            if commit.round == 0 && kept < ordered {
-                let kept: BTreeSet<_> = block.transactions.iter().collect();
-                let missing = order.transactions.iter().filter(|tx| !kept.contains(tx));
-                left_out.extend(missing.cloned());
+            if let Some(known) = self.left_out.get(&height) {
+                left_out.extend(known.iter().cloned());
+            } else if commit.round == 0 && kept < ordered {
+                // The witnesses may be gone already.
+                let witnesses = match self.orders.witnesses(&order) {
+                    Ok(Witnesses::Held(witnesses)) => witnesses,
+                    _ => Vec::new(),
+                };
+                let missing = left_out_of(
+                    self.rules.as_ref(),
+                    order.header.version.as_ref().map_or(0, |own| own.app),
+                    &order.transactions,
+                    &witnesses,
+                    &block.transactions,
+                );
+                let missing = missing.map_err(io::Error::other)?;
+                left_out.extend(missing.iter().cloned());
+                self.left_out.insert(height, missing);
             }
         }
+        self.left_out = self.left_out.split_off(&first);
         Ok((room, left_out))
     }
 
@@ -417,6 +445,21 @@ impl Orderer {
         let (block, _) = block.ok_or_else(|| missing("the order", height - 1))?;
         Ok(block.transactions.clone())
     }
+}
+
+/// Those transactions of an order that its block lacks although it had room for them.
+fn left_out_of(
+    rules: &dyn OrderRules,
+    app_version: u64,
+    ordered: &[Vec<u8>],
+    witnesses: &[Vec<u8>],
+    kept: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>, String> {
+    let kept: BTreeSet<_> = kept.iter().collect();
+    let crowded_out = rules.crowded_out(app_version, ordered, witnesses)?;
+    let missing = ordered.iter().enumerate();
+    let missing = missing.filter(|(place, tx)| !kept.contains(tx) && !crowded_out.contains(place));
+    Ok(missing.map(|(_, tx)| tx.clone()).collect())
 }
 
 /// The transactions of a new order, no more than `count`, and its chain lock.
@@ -443,6 +486,7 @@ fn fill_order(
                 }),
                 gas: 0,
                 may_have_place: false,
+                is_for_few: false,
             });
             let space = Space::new(max_bytes, -1, max_witness_bytes);
             (waiting.collect(), space)
@@ -577,6 +621,8 @@ impl Application for Orderer {
         &mut self,
         request: RequestFinalizeBlock,
     ) -> Result<ResponseFinalizeBlock, String> {
+        // Block by block, so that there is little to do when it is this node's turn.
+        self.look_back(request.height).map_err(text)?;
         Ok(ResponseFinalizeBlock {
             retain_height: (request.height - LAG - KEPT_ORDERS).max(0),
             ..Default::default()
@@ -815,6 +861,28 @@ mod tests {
         fn check(&self, _: &RequestProcessProposal) -> Result<bool, String> {
             Ok(true)
         }
+
+        /// It has room for the first two.
+        fn crowded_out(
+            &self,
+            _: u64,
+            transactions: &[Vec<u8>],
+            _: &[Vec<u8>],
+        ) -> Result<Vec<usize>, String> {
+            Ok((2..transactions.len()).collect())
+        }
+    }
+
+    #[test]
+    fn should_not_count_as_left_out_what_a_block_had_no_room_for() {
+        let ordered = [b"a", b"b", b"c", b"d"].map(|one| one.to_vec());
+        let left_out = |kept: &[&[u8]]| {
+            let kept: Vec<_> = kept.iter().map(|one| one.to_vec()).collect();
+            left_out_of(&NoX, 18, &ordered, &[], &kept).unwrap()
+        };
+        assert_eq!(left_out(&[b"a", b"c"]), [b"b"]);
+        assert_eq!(left_out(&[]), [b"a", b"b"]);
+        assert!(left_out(&[b"a", b"b"]).is_empty());
     }
 
     fn waiting(mempool: &Mempool) -> Vec<String> {

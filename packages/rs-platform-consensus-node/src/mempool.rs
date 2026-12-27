@@ -17,18 +17,19 @@ pub trait Checker: Send + Sync {
     /// Checks a transaction with its witness, again when `is_again` says so.
     fn check(&self, transaction: &Witnessed, is_again: bool) -> Result<ResponseCheckTx, String>;
 
-    /// Who stands behind a transaction of the lowest priority.
+    /// Who stands behind a transaction of one of the two lowest priorities.
     fn party(&self, _transaction: &Witnessed) -> Result<Party, String> {
         Ok(Party::default())
     }
 }
 
-/// Who stands behind a transaction that nobody might pay for.
+/// Who stands behind a transaction that nobody might pay for, or that few orders have room for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Party {
-    /// Who is to pay. The room in the mempool for these transactions is shared among payers.
+    /// Who is to pay. The room in the mempool for these transactions is shared among payers, and the
+    /// payers of those that few orders have room for take turns.
     pub payer: Option<Hash>,
-    /// Who signed it. Those who did take turns.
+    /// Who signed it. The signers of those that nobody might pay for take turns.
     pub signer: Option<Hash>,
     /// Whether it may have the place that each order keeps for one of these.
     pub may_have_place: bool,
@@ -37,9 +38,16 @@ pub struct Party {
 /// The priority of transactions that nobody might pay for.
 pub(crate) const AFTER_ALL_OTHERS: i64 = i64::MIN;
 
+/// The priority just above it, of transactions that only a few orders have room for, whatever else
+/// waits. The application takes them out of their turn.
+pub(crate) const FOR_FEW_ORDERS: i64 = i64::MIN + 1;
+
 /// The part of the mempool, one of so many, for transactions of the lowest priority. It may cost
 /// nothing to send them, so they must not keep each other out for ever.
 const BEHIND_SHARE: usize = 8;
+
+/// The part of it for those that few orders have room for. They would wait there for hours.
+const FEW_SHARE: usize = 16;
 
 /// How much waits at most, and how fast it is passed on. The times are in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -257,6 +265,9 @@ type Hash = [u8; 32];
 const SHORTEST_STEP_BACK: i64 = 4;
 const LONGEST_STEP_BACK: u32 = 6;
 
+/// For how many heights to remember the turn of what was ordered. Its block comes sooner than that.
+const TURNS_KEPT: i64 = 16;
+
 #[derive(Debug)]
 struct Waiting {
     offered: Arc<Witnessed>,
@@ -275,12 +286,23 @@ struct Waiting {
     /// Its place among those of its priority: its number, or a later one once another one of the same
     /// signer was ordered.
     turn: u64,
+    /// Whether its block left it out before.
+    came_back: bool,
 }
 
 impl Waiting {
     /// Whether it has the lowest priority.
     fn is_last(&self) -> bool {
         self.priority == AFTER_ALL_OTHERS
+    }
+
+    /// Among whom it takes turns, if it does.
+    fn turns(&self) -> Option<(i64, Option<Hash>)> {
+        match self.priority {
+            AFTER_ALL_OTHERS => Some((self.priority, self.party.signer)),
+            FOR_FEW_ORDERS => Some((self.priority, self.party.payer)),
+            _ => None,
+        }
     }
 }
 
@@ -305,6 +327,9 @@ struct State {
     is_announced: bool,
     /// Those that their block left out after they were ordered, to be checked again.
     left_out: VecDeque<Witnessed>,
+    /// The turns of those that were ordered lately, and the heights of their orders. No turn if one
+    /// came back before.
+    ordered_turns: VecDeque<(i64, Hash, Option<u64>)>,
 }
 
 /// The transactions that wait for a block. Clones share them.
@@ -323,6 +348,13 @@ fn size_of(offered: &Witnessed) -> usize {
 }
 
 impl State {
+    /// The turn that a transaction had when it was ordered lately, if it was.
+    fn earlier_turn(&self, hash: &Hash) -> Option<Option<u64>> {
+        let turns = self.ordered_turns.iter().rev();
+        let mut same = turns.filter(|(_, ordered, _)| ordered == hash);
+        same.next().map(|(.., turn)| *turn)
+    }
+
     /// Follows the chain, or the one of its orders, which is ahead of it.
     fn follow_height(&mut self, height: i64) {
         if height > self.height {
@@ -414,18 +446,29 @@ impl State {
         self.waiting.len() < settings.max_transactions && self.bytes + size <= settings.max_bytes
     }
 
-    /// Makes room among the transactions of the lowest priority. When these have their share of the
-    /// mempool, whoever has the most of them makes way for those who have fewer.
-    fn make_room_behind(&mut self, payer: Option<Hash>, settings: &MempoolSettings) -> bool {
+    /// Makes room among the transactions of a priority that has only a share of the mempool. When it
+    /// is full, whoever has the most of them makes way for those who have fewer.
+    fn make_room_behind(
+        &mut self,
+        priority: i64,
+        payer: Option<Hash>,
+        settings: &MempoolSettings,
+    ) -> bool {
+        let share = match priority {
+            AFTER_ALL_OTHERS => BEHIND_SHARE,
+            FOR_FEW_ORDERS => FEW_SHARE,
+            _ => return true,
+        };
         let mut payers: HashMap<Option<Hash>, (usize, u64)> = HashMap::new();
         let mut count = 0;
-        for (number, waiting) in self.waiting.iter().filter(|(_, one)| one.is_last()) {
+        let same = self.waiting.iter();
+        for (number, waiting) in same.filter(|(_, one)| one.priority == priority) {
             count += 1;
             let (own, last) = payers.entry(waiting.party.payer).or_default();
             *own += 1;
             *last = *number;
         }
-        if count < (settings.max_transactions / BEHIND_SHARE).max(1) {
+        if count < (settings.max_transactions / share).max(1) {
             return true;
         }
         let own = payers.get(&payer).map_or(0, |(own, _)| *own);
@@ -439,16 +482,17 @@ impl State {
         most.is_some()
     }
 
-    /// Puts what else these signed among the last ones behind all others that wait there now.
-    fn end_turns(&mut self, signers: &BTreeSet<Option<Hash>>) {
-        if signers.is_empty() {
+    /// Puts what else these have among those that take turns behind all others that wait there now.
+    fn end_turns(&mut self, ended: &BTreeSet<(i64, Option<Hash>)>) {
+        if ended.is_empty() {
             return;
         }
         let turn = self.next;
         self.next += 1;
-        let last = self.waiting.values_mut().filter(|one| one.is_last());
-        for waiting in last.filter(|one| signers.contains(&one.party.signer)) {
-            waiting.turn = turn;
+        for waiting in self.waiting.values_mut() {
+            if waiting.turns().is_some_and(|turns| ended.contains(&turns)) {
+                waiting.turn = turn;
+            }
         }
     }
 
@@ -600,8 +644,7 @@ impl Mempool {
             }
             return Err(error);
         }
-        let has_share = answer.priority > AFTER_ALL_OTHERS
-            || state.make_room_behind(party.payer, &self.settings);
+        let has_share = state.make_room_behind(answer.priority, party.payer, &self.settings);
         if !has_share || !state.make_room(size, answer.priority, &self.settings) {
             state.forget(&hash);
             return Err(Dropped::Full {
@@ -613,6 +656,10 @@ impl Mempool {
         }
         let number = state.next;
         state.next += 1;
+        // One that comes back from its block, which may have had no room for it, goes on waiting where
+        // it did. If nobody might pay for it, only once.
+        let earlier = state.earlier_turn(&hash);
+        let turn = earlier.flatten().unwrap_or(number);
         state.bytes += size;
         state.by_hash.insert(hash, number);
         if !answer.sender.is_empty() {
@@ -632,7 +679,8 @@ impl Mempool {
                 since: now,
                 refusals: 0,
                 behind_until: 0,
-                turn: number,
+                turn,
+                came_back: earlier.is_some(),
             },
         );
         Ok(true)
@@ -749,6 +797,7 @@ impl Mempool {
                         offered: waiting.offered.clone(),
                         gas: waiting.gas,
                         may_have_place: waiting.is_last() && waiting.party.may_have_place,
+                        is_for_few: waiting.priority == FOR_FEW_ORDERS,
                     };
                     (order, candidate)
                 })
@@ -863,18 +912,27 @@ impl Transactions for Mempool {
     fn ordered(&mut self, height: i64, transactions: &[Vec<u8>]) {
         let mut state = self.state();
         state.follow_height(height);
-        let mut signers = BTreeSet::new();
+        let mut ended = BTreeSet::new();
         for transaction in transactions {
             let hash = hash(transaction);
             // Whoever sends it again hears that it is known.
             state.remember(hash, self.settings.remembered);
             if let Some(number) = state.by_hash.get(&hash).copied() {
-                let waiting = state.waiting.get(&number).filter(|one| one.is_last());
-                signers.extend(waiting.map(|waiting| waiting.party.signer));
+                let waiting = state.waiting.get(&number);
+                ended.extend(waiting.and_then(Waiting::turns));
+                let turn = waiting.map(|waiting| {
+                    let has_turn = !(waiting.is_last() && waiting.came_back);
+                    (height, hash, has_turn.then_some(waiting.turn))
+                });
+                state.ordered_turns.extend(turn);
                 state.remove(number);
             }
         }
-        state.end_turns(&signers);
+        state.end_turns(&ended);
+        let is_old = |(ordered, ..): &(i64, Hash, Option<u64>)| ordered + TURNS_KEPT < height;
+        while state.ordered_turns.front().is_some_and(is_old) {
+            state.ordered_turns.pop_front();
+        }
     }
 
     fn came_back(&mut self, transactions: Vec<Witnessed>) {
@@ -1050,6 +1108,50 @@ mod tests {
         assert_eq!(mempool.next_for(2, 1), None);
     }
 
+    /// Somebody else could fill all orders before it otherwise.
+    #[test]
+    fn should_let_a_transaction_wait_on_where_it_did_when_its_block_had_no_room_for_it() {
+        let mut mempool = mempool(MempoolSettings::default());
+        for transaction in [b"a", b"b", b"c"] {
+            assert!(add(&mempool, transaction, 1));
+        }
+        mempool.ordered(1, &[b"a".to_vec(), b"b".to_vec()]);
+        assert!(add(&mempool, b"d", 1));
+        let come_back = |mempool: &mut Mempool, transaction: &[u8], priority| {
+            mempool.came_back(vec![plain(transaction)]);
+            let offered = mempool.take_left_out().expect("it came back");
+            assert_eq!(mempool.admit(&offered, None), Admission::Check);
+            assert_eq!(mempool.insert(offered, None, answer(priority), 0), Ok(true));
+            list(mempool)
+        };
+        assert_eq!(come_back(&mut mempool, b"b", 1), [b"b", b"c", b"d"]);
+        assert_eq!(come_back(&mut mempool, b"a", 1), [b"a", b"b", b"c", b"d"]);
+
+        // One that nobody might pay for goes behind the others the second time.
+        mempool.ordered(2, &[b"a".to_vec()]);
+        assert_eq!(
+            come_back(&mut mempool, b"a", AFTER_ALL_OTHERS),
+            [b"b", b"c", b"d", b"a"]
+        );
+        assert!(add(&mempool, b"e", AFTER_ALL_OTHERS));
+        mempool.ordered(3, &[b"a".to_vec()]);
+        assert_eq!(
+            come_back(&mut mempool, b"a", AFTER_ALL_OTHERS),
+            [b"b", b"c", b"d", b"e", b"a"]
+        );
+        assert!(mempool.discard(&Sha256::digest(b"e").into()));
+        assert!(mempool.discard(&Sha256::digest(b"a").into()));
+
+        // Later nobody remembers.
+        mempool.ordered(4, &[b"b".to_vec()]);
+        mempool.ordered(5 + TURNS_KEPT, &[]);
+        mempool.came_back(vec![plain(b"b")]);
+        let offered = mempool.take_left_out().expect("it came back");
+        assert_eq!(mempool.admit(&offered, None), Admission::Check);
+        assert_eq!(mempool.insert(offered, None, answer(1), 0), Ok(true));
+        assert_eq!(list(&mempool), [b"c", b"d", b"b"]);
+    }
+
     /// An order has room for one of these at a time when others fill it.
     #[test]
     fn should_give_a_turn_to_each_of_those_who_may_not_pay() {
@@ -1097,6 +1199,56 @@ mod tests {
         };
         mempool.checked_again(b"sure2", signed_by(1), doubtful);
         assert_eq!(order(&mut mempool, 5, "a3"), ["c1", "sure2"]);
+    }
+
+    /// A payer can send as many of these as it likes, each from another key.
+    #[test]
+    fn should_give_a_turn_to_each_payer_of_what_few_orders_have_room_for() {
+        let settings = MempoolSettings {
+            max_transactions: 64,
+            ..MempoolSettings::default()
+        };
+        let mut mempool = Mempool::new(settings, 1);
+        let add_of = |mempool: &Mempool, payer: u8, name: &str| {
+            let answer = ResponseCheckTx {
+                priority: FOR_FEW_ORDERS,
+                sender: name.to_string(),
+                ..Default::default()
+            };
+            let party = Party {
+                payer: Some([payer; 32]),
+                signer: Some(Sha256::digest(name).into()),
+                may_have_place: true,
+            };
+            let offered = Witnessed::from(name.as_bytes().to_vec());
+            assert_eq!(mempool.admit(&offered, None), Admission::Check);
+            mempool.insert_of(party, offered, None, Ok(answer), 0) == Ok(true)
+        };
+        for name in ["a1", "a2", "a3", "a4"] {
+            assert!(add_of(&mempool, 1, name));
+        }
+        assert!(!add_of(&mempool, 1, "a5"), "that is a sixteenth");
+        assert!(add(&mempool, b"last", AFTER_ALL_OTHERS) && add(&mempool, b"sure", 0));
+        assert!(add_of(&mempool, 2, "b1"), "it takes the place of a4");
+        let order = |mempool: &mut Mempool, height: i64, name: &str| {
+            mempool.ordered(height, &[name.as_bytes().to_vec()]);
+            for one in mempool.sorted() {
+                let is_for_few = !matches!(&one.offered.transaction[..], b"last" | b"sure");
+                assert_eq!((one.is_for_few, one.may_have_place), (is_for_few, false));
+            }
+            let names = list(mempool).into_iter().map(String::from_utf8);
+            names.map(Result::unwrap).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            order(&mut mempool, 1, "a1"),
+            ["sure", "b1", "a2", "a3", "last"]
+        );
+        assert!(add_of(&mempool, 3, "c1"));
+        assert_eq!(
+            order(&mut mempool, 2, "b1"),
+            ["sure", "a2", "a3", "c1", "last"]
+        );
+        assert_eq!(order(&mut mempool, 3, "a2"), ["sure", "c1", "a3", "last"]);
     }
 
     #[test]

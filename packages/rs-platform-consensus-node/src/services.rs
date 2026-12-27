@@ -23,7 +23,7 @@ use tracing::{debug, warn};
 use crate::evidence::pending_evidence;
 use crate::gossip::Budget;
 use crate::inbox::Item;
-use crate::mempool::{Admission, Checker, Dropped, Mempool, Party, WitnessError, AFTER_ALL_OTHERS};
+use crate::mempool::{Admission, Checker, Dropped, Mempool, Party, WitnessError, FOR_FEW_ORDERS};
 use crate::pair::Route;
 
 /// The channel of addresses.
@@ -207,10 +207,10 @@ impl TransactionGate {
         checked.await.map_err(|error| error.to_string())?
     }
 
-    /// Who stands behind a transaction, if nobody might pay for it.
+    /// Who stands behind a transaction, if nobody might pay for it or few orders have room for it.
     fn party(&self, offered: &Witnessed, answer: &Result<ResponseCheckTx, String>) -> Party {
-        let is_last = |answer: &ResponseCheckTx| answer.priority == AFTER_ALL_OTHERS;
-        if !answer.as_ref().is_ok_and(is_last) {
+        let is_behind = |answer: &ResponseCheckTx| answer.priority <= FOR_FEW_ORDERS;
+        if !answer.as_ref().is_ok_and(is_behind) {
             return Party::default();
         }
         let party = self.checker.party(offered);

@@ -15,6 +15,8 @@ pub struct Candidate {
     pub gas: i64,
     /// Whether it may have the place that each order keeps for one that nobody might pay for.
     pub may_have_place: bool,
+    /// Whether only a few orders have room for it. The first of these has waited longest.
+    pub is_for_few: bool,
 }
 
 /// The room that is left in a new block, and the time to fill it.
