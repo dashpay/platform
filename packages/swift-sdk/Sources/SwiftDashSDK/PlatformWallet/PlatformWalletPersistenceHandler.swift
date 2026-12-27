@@ -4405,12 +4405,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 row.wallet = nil
             }
 
-            // Recorded from `identity_index_is_some`. Without an index, only a
-            // snapshot declaring the wallet the row is linked to says there is
-            // none, and it keeps an index already recorded for that link. One
-            // that declares no owner (another wallet of the user's, observing
-            // the identity) leaves the fact as it is, unknown included. A fact
-            // recorded for a link that is gone goes with it.
+            // Recorded from `identity_index_is_some`. Rust sets `wallet_id` and
+            // `identity_index` together, so its snapshot carries both (`true`)
+            // or neither (an observed identity), which leaves the fact as it
+            // is, unknown included, unless it removes the link, and the fact
+            // with it. `false` is defensive: a snapshot declaring the linked
+            // wallet without an index, which keeps one already recorded.
             if entry.identityIndex != nil {
                 row.identityIndexPresent = true
             } else if let ownerWalletId, row.wallet?.walletId == ownerWalletId {

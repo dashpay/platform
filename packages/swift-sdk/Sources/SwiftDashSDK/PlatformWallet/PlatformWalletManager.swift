@@ -3482,16 +3482,20 @@ public class PlatformWalletManager: ObservableObject {
         // found"). Mnemonic / metadata stay in `WalletStorage`
         // for now so a retry can still derive any missed key.
         let keychain = walletDeletionKeychain
-        for identityId in identityIds {
-            try keychain.deleteAllKeychainItems(forIdentityId: identityId)
+        try WalletDeletionIncomplete.wrap(.keys) {
+            for identityId in identityIds {
+                try keychain.deleteAllKeychainItems(forIdentityId: identityId)
+            }
+            try keychain.deleteAllIdentityPrivateKeys(forWalletId: walletId)
+            // The key exchange wrapping key the default `KeyExchangeSecretStore`
+            // keeps for this wallet. A host that gave the store a storage of its
+            // own deletes the key there itself.
+            try walletDeletionWrappingKeyStorage.deleteWrappingKey(walletId: walletId)
         }
-        try keychain.deleteAllIdentityPrivateKeys(forWalletId: walletId)
-        // The key exchange wrapping key the default `KeyExchangeSecretStore`
-        // keeps for this wallet. A host that gave the store a storage of its
-        // own deletes the key there itself.
-        try walletDeletionWrappingKeyStorage.deleteWrappingKey(walletId: walletId)
 
-        try persistenceHandler.deleteWalletData(walletId: walletId)
+        try WalletDeletionIncomplete.wrap(.storedData) {
+            try persistenceHandler.deleteWalletData(walletId: walletId)
+        }
 
         // The mnemonic + metadata blobs in the Keychain are keyed by
         // `walletId`. With network-scoped wallet ids the same mnemonic
@@ -3504,17 +3508,19 @@ public class PlatformWalletManager: ObservableObject {
         // as a defensive guard (and to stay correct should the id model
         // ever change) so we never delete the phrase while any row for
         // this exact id still exists.
-        let remaining = try persistenceHandler.walletRowCountAcrossNetworks(walletId: walletId)
-        if remaining == 0 {
-            let storage = walletDeletionStorage
-            // Delete metadata first so the mnemonic remains available for
-            // retry. The BIP-39 passphrase goes before the mnemonic: if the
-            // mnemonic's delete then fails, what is left is a flagged
-            // mnemonic without its passphrase, which resolves to an error
-            // rather than to the keys of the wallet without one.
-            try storage.deleteMetadata(for: walletId)
-            try storage.deletePassphrase(for: walletId)
-            try storage.deleteMnemonic(for: walletId)
+        try WalletDeletionIncomplete.wrap(.recoveryPhrase) {
+            let remaining = try persistenceHandler.walletRowCountAcrossNetworks(walletId: walletId)
+            if remaining == 0 {
+                let storage = walletDeletionStorage
+                // Delete metadata first so the mnemonic remains available for
+                // retry. The BIP-39 passphrase goes before the mnemonic: if the
+                // mnemonic's delete then fails, what is left is a flagged
+                // mnemonic without its passphrase, which resolves to an error
+                // rather than to the keys of the wallet without one.
+                try storage.deleteMetadata(for: walletId)
+                try storage.deletePassphrase(for: walletId)
+                try storage.deleteMnemonic(for: walletId)
+            }
         }
     }
 
@@ -4084,5 +4090,41 @@ public class PlatformWalletManager: ObservableObject {
     func resetPlatformAddressPublishedMirror() {
         lastPlatformAddressSyncEvent = nil
         platformAddressSyncIsSyncing = false
+    }
+}
+
+/// `deleteWallet(walletId:)` failed after the wallet was removed from the
+/// running manager. Calling it again finishes the deletion.
+public struct WalletDeletionIncomplete: LocalizedError {
+    /// The step that failed. The steps before it are done.
+    public enum Step: Sendable {
+        case keys
+        case storedData
+        case recoveryPhrase
+    }
+
+    public let step: Step
+    public let underlying: Error
+
+    public var errorDescription: String? {
+        let left: String
+        switch step {
+        case .keys:
+            left = "Some of its Keychain keys may be deleted; the rest, its stored data and its recovery phrase remain"
+        case .storedData:
+            left = "Its Keychain keys were deleted; some or all of its stored data and its recovery phrase remain"
+        case .recoveryPhrase:
+            left = "Its Keychain keys and stored data were deleted; its recovery phrase or the data kept with it may remain"
+        }
+        return "The wallet was removed from the running app, but its deletion did not finish: "
+            + "\(underlying.localizedDescription). \(left). Delete the wallet again to finish."
+    }
+
+    static func wrap(_ step: Step, _ body: () throws -> Void) throws {
+        do {
+            try body()
+        } catch {
+            throw WalletDeletionIncomplete(step: step, underlying: error)
+        }
     }
 }

@@ -529,8 +529,14 @@ struct IdentitiesContentView: View {
             )
             return
         } catch {
+            // The wallets have accepted the removal by now: only the rows
+            // can have failed.
+            let failure = error as? IdentityRowRemovalFailed
+            let reason = failure?.reason ?? error
+            let records = failure.map { Self.incomingCreditRecordsLeft($0.incomingCreditRecords) }
+                ?? "Its incoming credit records were deleted."
             platformState.showError(
-                message: "Removing the identity from this device did not finish: \(error.localizedDescription). Its keys were not deleted. Its DPNS names and DashPay data on this device, including ignored senders, may already be deleted. If the identity is still listed, remove it again to finish. If it is not, load it again and remove it to delete its keys."
+                message: "Removing the identity from this device did not finish: \(reason.localizedDescription). The running wallets no longer hold it. \(records) Its keys were not deleted. Its DPNS names and DashPay data on this device, including ignored senders, may already be deleted. If the identity is still listed, remove it again to finish. If it is not, load it again and remove it to delete its keys."
             )
             return
         }
@@ -541,12 +547,16 @@ struct IdentitiesContentView: View {
             problems.append("The Keychain refused to delete its \(names). \(stays) in the Keychain. If you load this identity again, the app can find and use \(them); removing the identity again while the device is unlocked deletes \(them).")
         }
         if let failure = left.incomingCreditRecords {
-            problems.append("Its incoming credit records could not be deleted: \(failure.underlying.localizedDescription). They stay on this device until its wallet is deleted, or you load the identity again and remove it.")
+            problems.append(Self.incomingCreditRecordsLeft(failure))
         }
         guard !problems.isEmpty else { return }
         platformState.showError(
             message: "The identity was removed from this device. \(problems.joined(separator: " "))"
         )
+    }
+
+    private static func incomingCreditRecordsLeft(_ failure: IncomingCreditDeletionFailed) -> String {
+        "Its incoming credit records could not be deleted: \(failure.underlying.localizedDescription). Some may remain on this device; loading the identity again and removing it deletes them."
     }
 
     /// Remove `identity` from the running wallets, then delete its SwiftData
@@ -556,7 +566,9 @@ struct IdentitiesContentView: View {
     /// which does not stop the cleanup. Throws
     /// `IdentityLiveWalletRemovalRefused` when the wallets refused, in which
     /// case nothing was deleted, and the row delete's error when the rows
-    /// could not be deleted, in which case the Keychain was not touched.
+    /// could not be deleted, in which case the Keychain was not touched;
+    /// `IdentityRowRemovalFailed` carries that error when the incoming credit
+    /// records were left too.
     ///
     /// Order, so a failure before the row is gone cannot leave a row whose
     /// keys are deleted, and a wallet that still syncs the identity cannot
@@ -640,7 +652,12 @@ struct IdentitiesContentView: View {
         }
         // A failed lookup throws: the Keychain is only touched once the row
         // is known to be gone.
-        try PersistentIdentity.deleteChildrenFirst(identityId: identityId, in: modelContext)
+        do {
+            try PersistentIdentity.deleteChildrenFirst(identityId: identityId, in: modelContext)
+        } catch {
+            guard let creditRecordsFailure else { throw error }
+            throw IdentityRowRemovalFailed(reason: error, incomingCreditRecords: creditRecordsFailure)
+        }
 
         // `deleteSpecialKey` and `deleteKeyData` treat an absent item as
         // success, so `false` means the Keychain refused.
@@ -669,6 +686,13 @@ struct IdentitiesContentView: View {
 /// deleted from the device. `reason` is the error the removal call threw.
 struct IdentityLiveWalletRemovalRefused: Error {
     let reason: Error
+}
+
+/// The wallets removed an identity, but neither its rows nor its incoming
+/// credit records could be deleted.
+struct IdentityRowRemovalFailed: Error {
+    let reason: Error
+    let incomingCreditRecords: IncomingCreditDeletionFailed
 }
 
 /// Section view backing the Identities tab's "Resumable Registrations"

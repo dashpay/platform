@@ -200,6 +200,44 @@ final class IdentityLocalRemovalTests: XCTestCase {
         try assertNoRows(in: container)
     }
 
+    /// Rows that cannot be deleted must not hide that the incoming credit
+    /// records were left too.
+    func testRemoveIdentityLocallyKeepsTheRecordsFailureWhenTheRowsFailToo() throws {
+        struct Failed: Error {}
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("removal.store")
+        let writable = try DashModelContainer.create(url: url)
+        let writer = ModelContext(writable)
+        makeIdentity(doomedId, label: "doomed", keySeed: 0x30, in: writer)
+        try writer.save()
+        // A store that refuses every save.
+        let readOnly = try ModelContainer(
+            for: writable.schema,
+            configurations: ModelConfiguration(schema: writable.schema, url: url, allowsSave: false))
+        let context = ModelContext(readOnly)
+        let doomed = try XCTUnwrap(PersistentIdentity.fetch(in: context, identityId: doomedId))
+
+        var keychainCalls = 0
+        XCTAssertThrowsError(
+            try IdentitiesContentView.removeIdentityLocally(
+                doomed,
+                modelContext: context,
+                removeFromLiveWallets: { _ in throw IncomingCreditDeletionFailed(underlying: Failed()) },
+                deleteSpecialKey: { _, _ in keychainCalls += 1; return true },
+                deleteKeyData: { _ in keychainCalls += 1; return true },
+                deleteAllForIdentity: { _, _ in keychainCalls += 1 }
+            )
+        ) { error in
+            XCTAssertTrue(
+                (error as? IdentityRowRemovalFailed)?.incomingCreditRecords.underlying is Failed,
+                "\(error)")
+        }
+        XCTAssertEqual(keychainCalls, 0)
+    }
+
     func testRemoveIdentityLocallyDeletesNothingWhenTheLiveWalletsRefuse() throws {
         struct Refused: Error {}
         let container = try DashModelContainer.createInMemory()
