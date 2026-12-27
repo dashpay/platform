@@ -11,12 +11,8 @@
 //! other types is checked once all are parsed
 //! ([`validate_contract_permissions`](crate::data_contract::document_type::class_methods::validate_permissions::validate_contract_permissions)).
 //!
-//! Under full validation it also holds the other contracts a type names, in its references and
-//! in the roles its rules name, to `max_referenced_contracts_per_document`.
-//!
 //! Everything else is generation 4's, which this generation runs first.
 
-mod referenced_contracts;
 mod roles;
 
 pub(in crate::data_contract::document_type::class_methods::try_from_schema) use roles::parse_role;
@@ -50,7 +46,6 @@ use platform_value::{Identifier, Value, ValueMapHelper};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::property_equality_kind;
-use referenced_contracts::validate_other_contracts_named;
 
 /// Parses a document type schema through the generation-5 grammar: generation 4's, then the
 /// type's `permissions`.
@@ -116,9 +111,11 @@ fn try_from_schema_generation_5(
         roles,
         platform_version,
     )?;
-    let declares_permissions = permissions.is_some();
-    document_type.permissions = permissions;
-    if full_validation && declares_permissions {
+    let Some(permissions) = permissions else {
+        return Ok(document_type);
+    };
+    document_type.permissions = Some(permissions);
+    if full_validation {
         validate_document_type_permissions(
             &document_type,
             name,
@@ -128,9 +125,6 @@ fn try_from_schema_generation_5(
             contract_config_version,
             platform_version,
         )?;
-    }
-    if full_validation {
-        validate_other_contracts_named(&document_type, name, platform_version)?;
     }
     Ok(document_type)
 }

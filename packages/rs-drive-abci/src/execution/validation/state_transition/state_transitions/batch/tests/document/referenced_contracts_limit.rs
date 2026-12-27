@@ -2,13 +2,15 @@
 //! (`max_referenced_contracts_per_document`, protocol version 16).
 //!
 //! The fixture's `list` holds up to 20 contracts in `contracts`, one more in
-//! `featuredContractId`, and in `noteId` a document of another contract.
+//! `featuredContractId`, in `noteId` a document of another contract, in `either` a document of
+//! that contract or an identity, and in the immutable `draftId` a deletable document of a third.
 
 use super::*;
 
 mod referenced_contracts_limit_tests {
     use super::super::reference_test_setup::{
-        assert_successful, create_document, register_contract_at, ReferenceTestSetup,
+        assert_successful, create_document, delete_document, register_contract_at,
+        ReferenceTestSetup,
     };
     use super::*;
     use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
@@ -23,6 +25,10 @@ mod referenced_contracts_limit_tests {
     /// The contract each referenced contract is a copy of.
     const REFERENCED_CONTRACT_PATH: &str =
         "tests/supporting_files/contract/reference-validation/reference-validation-contract-contract-ref.json";
+
+    /// The contract whose `draft` documents `draftId` names.
+    const DRAFTS_CONTRACT_PATH: &str =
+        "tests/supporting_files/contract/reference-validation/reference-validation-contract-deletable-doc.json";
 
     fn limit() -> usize {
         usize::from(
@@ -160,6 +166,91 @@ mod referenced_contracts_limit_tests {
         document.set("title", "changed".into());
         let result = setup.replace("list", &mut document).await;
         assert_successful(&result, "the replace reads the one contract it adds");
+    }
+
+    /// The clear of an immutable reference whose document is gone reads that document's
+    /// contract, which counts with the contracts the replace's other references name.
+    #[tokio::test]
+    async fn should_count_the_contract_of_a_dead_reference_a_replace_clears() {
+        let platform_version = PlatformVersion::latest();
+        let mut setup = ReferenceTestSetup::new(CONTRACT_PATH, 438);
+        write_contracts(&setup.platform, limit(), platform_version);
+        let drafts = register_contract_at(
+            &setup.platform,
+            DRAFTS_CONTRACT_PATH,
+            setup.owner,
+            true,
+            platform_version,
+        );
+        let (draft, result) = create_document(
+            &setup.platform,
+            &setup.platform_state,
+            &drafts,
+            "draft",
+            &[("topic", "dash".into())],
+            setup.owner,
+            &setup.key,
+            2,
+            &setup.signer,
+            &mut setup.rng,
+            platform_version,
+        )
+        .await;
+        assert_successful(&result, "the draft is created");
+        let (mut document, result) = setup
+            .create("list", &[("draftId", draft.id().into())])
+            .await;
+        assert_successful(&result, "the list names the draft");
+        let result = delete_document(
+            &setup.platform,
+            &setup.platform_state,
+            &drafts,
+            "draft",
+            &draft,
+            &setup.key,
+            3,
+            &setup.signer,
+            platform_version,
+        )
+        .await;
+        assert_successful(&result, "the draft is deleted");
+
+        document.remove("draftId");
+        document.set("contracts", list(0..limit()));
+        let result = setup.replace("list", &mut document).await;
+        assert_too_many_contracts(&result, &format!("contracts[{}]", limit() - 1));
+
+        document.set("contracts", list(0..limit() - 1));
+        let result = setup.replace("list", &mut document).await;
+        assert_successful(&result, "the cleared reference leaves room for one less");
+    }
+
+    /// One contract too many refuses the write from within a reference expression too, though
+    /// a later operand of the `anyOf` would hold.
+    #[tokio::test]
+    async fn should_refuse_the_write_when_an_any_of_reaches_one_contract_more() {
+        let mut setup = ReferenceTestSetup::new(CONTRACT_PATH, 439);
+        write_contracts(&setup.platform, limit(), PlatformVersion::latest());
+        let owner = setup.owner;
+
+        let (_, result) = setup
+            .create(
+                "list",
+                &[
+                    ("contracts", list(0..limit() - 1)),
+                    ("either", owner.into()),
+                ],
+            )
+            .await;
+        assert_successful(&result, "the first operand fails and the identity exists");
+
+        let (_, result) = setup
+            .create(
+                "list",
+                &[("contracts", list(0..limit())), ("either", owner.into())],
+            )
+            .await;
+        assert_too_many_contracts(&result, "either");
     }
 
     /// Protocol version 15 limits the references of a document and not the contracts they

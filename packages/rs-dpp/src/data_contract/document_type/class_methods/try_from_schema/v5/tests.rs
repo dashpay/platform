@@ -3197,7 +3197,8 @@ fn should_count_the_leaves_of_named_roles_against_the_reference_budget() {
 
 /// The other contracts a type names in its references and in the roles its rules name are at
 /// most `max_referenced_contracts_per_document`, each counted once however often it is named,
-/// and the contract's own id is none of them.
+/// and the contract's own id is none of them. Creating and updating a contract check it; the
+/// parse does not, so a contract registered before the rule reads as it did.
 #[test]
 fn should_limit_the_other_contracts_a_type_names() {
     let limit = PlatformVersion::latest()
@@ -3215,6 +3216,25 @@ fn should_limit_the_other_contracts_a_type_names() {
             }
         })
     };
+    // The contract parses from its schemas and from its definitions, and the rule judges both
+    // alike
+    let judged = |contract: &Value| {
+        let from_definitions = registered_from_definitions(contract)
+            .expect("the contract converts to definitions")
+            .expect("the contract parses from its definitions");
+        let verdict = |contract: &DataContract| {
+            contract
+                .validate_other_contracts_named(PlatformVersion::latest())
+                .map_err(|error| error.to_string())
+        };
+        let from_schemas = verdict(&accepted(contract));
+        assert_eq!(verdict(&from_definitions), from_schemas);
+        from_schemas
+    };
+    let assert_refused = |contract: &Value, fragment: String| {
+        let refusal = judged(contract).expect_err("one contract too many is refused");
+        assert!(refusal.contains(&fragment), "{refusal}");
+    };
     // The event names two roles, and references one document of each of `count` contracts,
     // then of the first again and of its own contract
     let naming = |count: u16| {
@@ -3226,10 +3246,10 @@ fn should_limit_the_other_contracts_a_type_names() {
         }
         contract
     };
-    accepted(&naming(limit));
-    refused(
+    assert_eq!(judged(&naming(limit)), Ok(()));
+    assert_refused(
         &naming(limit + 1),
-        &format!(
+        format!(
             "document type \"event\" names {} other contracts in its references and the roles of \
              its permission rules, above the maximum of {limit}",
             limit + 1
@@ -3242,11 +3262,11 @@ fn should_limit_the_other_contracts_a_type_names() {
         contract["config"]["roles"]["member"]["contractId"] = json!(base58_of(role_contract));
         contract
     };
-    accepted(&with_role(limit, 1001));
-    accepted(&with_role(limit - 1, 2000));
-    refused(
+    assert_eq!(judged(&with_role(limit, 1001)), Ok(()));
+    assert_eq!(judged(&with_role(limit - 1, 2000)), Ok(()));
+    assert_refused(
         &with_role(limit, 2000),
-        &format!("names {} other contracts", limit + 1),
+        format!("names {} other contracts", limit + 1),
     );
 
     // Each leaf of a reference expression names its own contract
@@ -3264,7 +3284,7 @@ fn should_limit_the_other_contracts_a_type_names() {
         "position": 2 + limit + 1,
         "refersTo": { "anyOf": [leaf(2001), leaf(2002)] }
     });
-    refused(&expression, &format!("names {} other contracts", limit + 1));
+    assert_refused(&expression, format!("names {} other contracts", limit + 1));
 }
 
 /// A commitment naming the contract's own id is a commitment within it, judged as one that

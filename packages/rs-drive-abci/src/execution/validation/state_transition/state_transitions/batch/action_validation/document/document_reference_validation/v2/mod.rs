@@ -14,7 +14,7 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::reference_lookup::owner_can_change;
 use dpp::data_contract::document_type::{
-    is_path_listed, names_the_writer, DocumentPropertyReferenceTarget,
+    is_path_listed, names_the_writer, DocumentPropertyReferenceTarget, DocumentPropertyType,
     DocumentReferenceDeclaration, DocumentReferenceKind,
     DocumentReferenceLookup, DocumentTypeRef, LookupKeySource,
     IdentityKeyReferenceRequirements, KeyReferenceIdentityProperty, ListElementReference,
@@ -55,7 +55,7 @@ use dpp::identity::KeyID;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
 use dpp::platform_value::Error as ValueError;
 use dpp::platform_value::Value;
-use dpp::validation::SimpleConsensusValidationResult;
+use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -109,9 +109,25 @@ use crate::platform_types::platform::PlatformStateRef;
 /// apply.
 ///
 /// It is intended to be called via the higher-level `DocumentReferenceValidation` dispatcher
-/// that selects the version; `deletable_document_reference_target_is_gone` stays generation
-/// 0's at every version.
+/// that selects the version.
 pub(crate) trait DocumentReferenceValidationV2 {
+    /// Generation 0's check, reading a foreign contract through `referenced_contracts`, which
+    /// the write's references share: it counts with theirs, and is built once however many
+    /// references are cleared. Each check is billed one read of it, as in generation 0. The
+    /// write is refused when it would be one contract too many.
+    #[allow(clippy::too_many_arguments)]
+    fn deletable_document_reference_target_is_gone_v2(
+        &self,
+        property: &str,
+        referenced_id: Identifier,
+        referenced_contracts: &mut ReferencedContracts,
+        platform: &PlatformStateRef,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<bool>, Error>;
+
     #[allow(clippy::too_many_arguments)]
     fn validate_document_references_v2(
         &self,
@@ -128,6 +144,7 @@ pub(crate) trait DocumentReferenceValidationV2 {
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
         derived_index_values: Option<&mut BTreeMap<String, Value>>,
         referenced_documents: &mut BTreeMap<String, Value>,
+        referenced_contracts: &mut ReferencedContracts,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -135,6 +152,90 @@ pub(crate) trait DocumentReferenceValidationV2 {
 }
 
 impl DocumentReferenceValidationV2 for DocumentBaseTransitionAction {
+    fn deletable_document_reference_target_is_gone_v2(
+        &self,
+        property: &str,
+        referenced_id: Identifier,
+        referenced_contracts: &mut ReferencedContracts,
+        platform: &PlatformStateRef,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<bool>, Error> {
+        let answer = |gone: bool| Ok(ConsensusValidationResult::new_with_data(gone));
+        let contract_fetch_info = self.data_contract_fetch_info();
+        let contract = &contract_fetch_info.contract;
+        let Some(document_type) =
+            contract.document_type_optional_for_name(self.document_type_name())
+        else {
+            return answer(false);
+        };
+        let Some(DocumentPropertyType::IdentifierWithReference(
+            DocumentPropertyReferenceTarget::DeletableDocument {
+                contract_id: referenced_contract_id,
+                document_type_name,
+                ..
+            },
+        )) = document_type
+            .flattened_properties()
+            .get(property)
+            .map(|property| &property.property_type)
+        else {
+            // Not a deletableDocument reference: nothing can be "gone". A typed array of
+            // them never gets here either: the parser refuses one on an immutable property,
+            // the only kind this exception serves
+            return answer(false);
+        };
+
+        let effective_contract_id = referenced_contract_id.unwrap_or(contract.id());
+        let referenced_contract_fetch_info;
+        let referenced_contract = if effective_contract_id == contract.id() {
+            contract
+        } else {
+            let Some(resolved) = resolve_referenced_contract(
+                effective_contract_id,
+                referenced_contracts,
+                platform,
+                block_info,
+                transaction,
+                platform_version,
+            )?
+            else {
+                return Ok(ConsensusValidationResult::new_with_errors(
+                    too_many_contracts(document_type, property, platform_version).errors,
+                ));
+            };
+            // The cost is added even if the referenced contract does not exist, was cached
+            // or was read already for another reference of this write
+            execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+                resolved.fee_of_a_contract_reference(),
+            ));
+            let Some(fetch_info) = resolved.fetch_info.clone() else {
+                return answer(true);
+            };
+            referenced_contract_fetch_info = fetch_info;
+            &referenced_contract_fetch_info.contract
+        };
+        let Some(referenced_document_type) =
+            referenced_contract.document_type_optional_for_name(document_type_name)
+        else {
+            return answer(true);
+        };
+
+        let referenced_document = fetch_document_with_id(
+            platform.drive,
+            referenced_contract,
+            referenced_document_type,
+            referenced_id,
+            &block_info.epoch,
+            execution_context,
+            transaction,
+            platform_version,
+        )?;
+        answer(referenced_document.is_none())
+    }
+
     fn validate_document_references_v2(
         &self,
         document_data: &BTreeMap<String, Value>,
@@ -150,6 +251,7 @@ impl DocumentReferenceValidationV2 for DocumentBaseTransitionAction {
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
         derived_index_values: Option<&mut BTreeMap<String, Value>>,
         referenced_documents: &mut BTreeMap<String, Value>,
+        referenced_contracts: &mut ReferencedContracts,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -181,6 +283,7 @@ impl DocumentReferenceValidationV2 for DocumentBaseTransitionAction {
             consumed_documents,
             derived_index_values,
             referenced_documents,
+            referenced_contracts,
             transaction,
             execution_context,
             platform_version,
@@ -217,7 +320,7 @@ pub(crate) struct RoleLeafReads {
 /// What a reference is billed does not depend on who read the contract first: a reference to
 /// the contract itself is billed one read each time, and the references to its documents one
 /// read between them, as when each made its own read.
-struct ReferencedContract {
+pub(crate) struct ReferencedContract {
     /// The contract, `None` where state holds none under the id.
     fetch_info: Option<Arc<DataContractFetchInfo>>,
     /// What one read of the contract is billed, found or not.
@@ -244,13 +347,22 @@ impl ReferencedContract {
 }
 
 /// The foreign contracts resolved so far, by id.
-type ReferencedContracts = BTreeMap<Identifier, ReferencedContract>;
+pub(crate) type ReferencedContracts = BTreeMap<Identifier, ReferencedContract>;
+
+/// Whether `result` is the refusal of [`too_many_contracts`].
+fn reaches_too_many_contracts(result: &SimpleConsensusValidationResult) -> bool {
+    matches!(
+        result.errors.as_slice(),
+        [ConsensusError::StateError(
+            StateError::DocumentReferencesTooManyContractsError(_)
+        )]
+    )
+}
 
 /// The foreign contract `contract_id`: read from state and built on the first call naming it,
 /// and taken from `referenced_contracts` on the others. `None` when it would be one more
 /// different contract than `max_referenced_contracts_per_document`: it is not read, and the
-/// caller refuses the reference, which fails an operand of an `anyOf` as any refusal does.
-/// Nothing is billed here; the caller
+/// caller refuses the write. Nothing is billed here; the caller
 /// bills its reference with [`ReferencedContract::fee_of_a_contract_reference`] or
 /// [`ReferencedContract::fee_of_a_document_reference`].
 fn resolve_referenced_contract<'a>(
@@ -382,6 +494,7 @@ fn validate_document_type_references_v2(
     consumed_documents: &mut Vec<ConsumedLookupDocument>,
     derived_index_values: Option<&mut BTreeMap<String, Value>>,
     referenced_documents: &mut BTreeMap<String, Value>,
+    referenced_contracts: &mut ReferencedContracts,
     transaction: TransactionArg,
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
@@ -389,14 +502,12 @@ fn validate_document_type_references_v2(
     // The documents this write's references fetch by id, shared among them
     let mut fetched_documents = FetchedDocuments::default();
 
-    // The foreign contracts this write's references resolved, so each is
-    // read and built once whatever number of declarations, elements of a
-    // typed array and leaves of an expression name it (`ReferencedContract`
-    // says what each reference is billed). Reached from protocol
-    // version 14 only (document create state validation 2 and replace state
-    // validation 1), where a reference a rule reads through is checked on
-    // every replace
-    let mut referenced_contracts = ReferencedContracts::new();
+    // `referenced_contracts` holds the foreign contracts this write's
+    // references resolved, so each is read and built once whatever number of
+    // declarations, elements of a typed array and leaves of an expression
+    // name it (`ReferencedContract` says what each reference is billed), and
+    // together they are at most `max_referenced_contracts_per_document`. A
+    // replace hands it over with those it read to clear dead references
 
     // What the type's `propertyConstraints` rules read of the documents its references
     // point at, by reference property (protocol version 14). Every replace judges every
@@ -564,7 +675,7 @@ fn validate_document_type_references_v2(
                     Some(RevealedValue { value, billed_key }),
                     path,
                     None,
-                    &mut referenced_contracts,
+                    referenced_contracts,
                     &mut fetched_documents,
                     platform,
                     block_info,
@@ -676,7 +787,7 @@ fn validate_document_type_references_v2(
                 None,
                 path,
                 kept_value_changed_fields,
-                &mut referenced_contracts,
+                referenced_contracts,
                 &mut fetched_documents,
                 platform,
                 block_info,
@@ -767,7 +878,7 @@ fn validate_document_type_references_v2(
                     None,
                     &element_path,
                     kept_value_changed_fields,
-                    &mut referenced_contracts,
+                    referenced_contracts,
                     &mut fetched_documents,
                     platform,
                     block_info,
@@ -1188,6 +1299,12 @@ fn validate_reference_v2(
             execution_context,
             platform_version,
         )?;
+        // One contract too many refuses the write, whatever another operand would find: an
+        // `anyOf` does not go on past it
+        if reaches_too_many_contracts(&result) {
+            consumed_documents.truncate(consumed_before);
+            return Ok(result);
+        }
         if !result.is_valid() {
             consumed_documents.truncate(consumed_before_operand);
         }

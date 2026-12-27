@@ -883,8 +883,8 @@ pub struct SystemLimits {
     /// name it. A write whose references reach one contract more is refused. Registration
     /// holds a document type to the same number of other contracts named by its references and
     /// by the roles its permission rules name. Read by the batch
-    /// `document_reference_validation` 2 and document type parser generation 5, from protocol
-    /// version 16; `None` in the earlier tables, whose generations read any number.
+    /// `document_reference_validation` 2 and by `validate_other_contracts_named` 0, from
+    /// protocol version 16; `None` in the earlier tables, which select neither.
     pub max_referenced_contracts_per_document: Option<u16>,
 }
 
@@ -1046,10 +1046,9 @@ mod tests {
             let registration_check = platform_version
                 .dpp
                 .contract_versions
-                .document_type_versions
-                .class_method_versions
-                .try_from_schema
-                >= 5;
+                .methods
+                .validate_other_contracts_named
+                .is_some();
             let version = platform_version.protocol_version;
             assert_eq!(write_check, limited, "protocol version {version}");
             assert_eq!(registration_check, limited, "protocol version {version}");

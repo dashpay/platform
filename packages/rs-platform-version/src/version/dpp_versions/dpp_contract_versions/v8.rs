@@ -13,8 +13,7 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   below), so a definition may declare `permissions`.
 /// - `try_from_schema`, 5 rather than 4: document permissions. A document type's `permissions`
 ///   are parsed, and the shared roles of the contract config (`config.roles`) its rules name
-///   are compiled with them; a type declaring none parses as with generation 4. A type's
-///   references and roles name at most `max_referenced_contracts_per_document` other contracts.
+///   are compiled with them; a type declaring none parses as with generation 4.
 /// - `parse_permission_condition`, `validate_permissions` and `compile_role`, `Some(0)` rather
 ///   than `None`: the `when` of a rule; the registration checks of the rules and the roles,
 ///   held to the permission limits of `SystemLimits` under full validation; and a shared role
@@ -141,6 +140,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         validate_update: 3,
         validate_gained_requirements: Some(1),
         validate_distinct_index_properties: Some(0), // registration and update (note 50)
+        validate_other_contracts_named: Some(0),     // registration and update (note 55)
         validate_compiled_size: 1,
         validate_document: 3,
         validate_new_contract_description: 1,

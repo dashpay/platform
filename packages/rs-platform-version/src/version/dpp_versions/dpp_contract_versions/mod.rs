@@ -94,6 +94,10 @@ pub struct DataContractMethodVersions {
     /// Registration and update require each property to appear once per index.
     /// `None` leaves the contract unchanged.
     pub validate_distinct_index_properties: OptionalFeatureVersion,
+    /// `DataContract::validate_other_contracts_named`: registration and update refuse a
+    /// document type naming more other contracts, in its references and roles, than
+    /// `max_referenced_contracts_per_document`. `None` refuses nothing.
+    pub validate_other_contracts_named: OptionalFeatureVersion,
     /// `DataContract::validate_gained_requirements`: refuses a contract that gains an object
     /// (in a type it has, in a type an update adds, or anywhere in a contract being registered)
     /// with a `required` list no document could meet, or a type whose parsed requiredness

@@ -52,10 +52,49 @@
           "type": "string",
           "maxLength": 64,
           "position": 3
+        },
+        "either": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 4,
+          "refersTo": {
+            "anyOf": [
+              {
+                "type": "permanentDocument",
+                "contractId": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
+                "documentType": "note",
+                "findBy": {
+                  "identityId": "."
+                }
+              },
+              {
+                "type": "identity"
+              }
+            ]
+          }
+        },
+        "draftId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 5,
+          "refersTo": {
+            "type": "deletableDocument",
+            "contractId": "2oguNdqiNnwzo9AjXspmJj4TWCnfyEYpntynPv1QtArR",
+            "documentType": "draft"
+          }
         }
       },
       "required": [],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "immutable": [
+        "draftId"
+      ]
     }
   }
 }

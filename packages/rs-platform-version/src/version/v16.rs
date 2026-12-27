@@ -1277,14 +1277,16 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 /// 55. **The contracts one document write reads through its references are limited**. A
 ///     reference to another contract, or to a document of one, reads that contract. From this
 ///     version the references of one document write read at most
-///     `max_referenced_contracts_per_document`
-///     different contracts (16, `SYSTEM_LIMITS_V6`), each counted once however many
-///     references name it. The write that reaches one more is refused with
-///     `DocumentReferencesTooManyContractsError` (40157) before that contract is read
-///     (`document_reference_validation` 2), and pays for what was read. Registration and update
-///     refuse a document type whose references and the roles its permission rules name name
-///     more than 16 other contracts (`InvalidContractStructure`, 10231, parser generation 5).
-///     A reference whose contract the document names is counted when the document is written.
+///     `max_referenced_contracts_per_document` different contracts (16, `SYSTEM_LIMITS_V6`),
+///     each counted once however many references name it, those a replace clears included. The
+///     write that reaches one more is refused with `DocumentReferencesTooManyContractsError`
+///     (40157) before that contract is read (`document_reference_validation` 2), whatever
+///     another operand of an `anyOf` would find, and pays for what was read. Registration and
+///     update refuse a document type whose references, with the roles its permission rules
+///     name, name more than 16 other contracts (`validate_other_contracts_named` Some(0),
+///     10231). A stored contract over it can be read but cannot be updated from protocol
+///     version 16. A reference whose contract the document names is counted when the
+///     document is written.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

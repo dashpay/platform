@@ -534,6 +534,7 @@ mod contract_owner_requirement_tests {
                 &mut Vec::new(),
                 None,
                 &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
                 None,
                 &mut execution_context,
                 platform_version,
