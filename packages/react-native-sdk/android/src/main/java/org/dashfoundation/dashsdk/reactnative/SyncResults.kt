@@ -1,0 +1,247 @@
+package org.dashfoundation.dashsdk.reactnative
+
+import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.bridge.ReadableType
+import org.dashfoundation.dashsdk.wallet.MasternodeSource
+import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalKeys
+import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalSigningKey
+import org.dashfoundation.dashsdk.wallet.PlatformAddressSyncPass
+import org.dashfoundation.dashsdk.wallet.PlatformMasternode
+import org.dashfoundation.dashsdk.wallet.SpvSubProgress
+import org.dashfoundation.dashsdk.wallet.SpvSyncProgressData
+import org.dashfoundation.dashsdk.wallet.SpvSyncState
+import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
+import org.json.JSONArray
+
+/** The arguments of `startSpv`, read from `StartSpvConfig`. */
+internal data class SpvStart(
+    val dataDir: String,
+    val peers: List<String>,
+    val restrictToConfiguredPeers: Boolean,
+    /** `null`: the Kotlin SDK's own, which is also `null`. */
+    val userAgent: String?,
+    /** `null`: not passed, so the Kotlin SDK's default applies. */
+    val startFromHeight: Int?,
+) {
+    companion object {
+        /** Reads the `config` argument; a field that does not convert is a [BridgeException] naming it. */
+        fun of(config: ReadableMap?): SpvStart {
+            val map = Marshal.present(config, "config")
+            val args = Args(map, "config")
+            return SpvStart(
+                dataDir = args.string("dataDir"),
+                peers = SyncArgs.strings(map, "peers", "config"),
+                restrictToConfiguredPeers = SyncArgs.bool(map, "restrictToConfiguredPeers", "config"),
+                userAgent = args.optString("userAgent"),
+                startFromHeight = args.optCount("startFromHeight"),
+            )
+        }
+    }
+}
+
+/**
+ * The sync area's field readers for what [Args] has none for: a boolean and a
+ * list of strings. Same rules: present, not `null`, of its JavaScript type,
+ * and a refusal names the field by path, never its value.
+ */
+internal object SyncArgs {
+    fun bool(map: ReadableMap, key: String, path: String): Boolean {
+        val name = "$path.$key"
+        if (!map.hasKey(key) || map.isNull(key)) throw BridgeException("$name is missing")
+        if (map.getType(key) != ReadableType.Boolean) throw BridgeException("$name must be a boolean")
+        return map.getBoolean(key)
+    }
+
+    fun strings(map: ReadableMap, key: String, path: String): List<String> {
+        val name = "$path.$key"
+        if (!map.hasKey(key) || map.isNull(key)) throw BridgeException("$name is missing")
+        if (map.getType(key) != ReadableType.Array) throw BridgeException("$name must be an array")
+        val array = map.getArray(key) ?: throw BridgeException("$name is missing")
+        return (0 until array.size()).map { index ->
+            if (array.getType(index) != ReadableType.String) throw BridgeException("$name[$index] must be a string")
+            array.getString(index) ?: throw BridgeException("$name[$index] must be a string")
+        }
+    }
+
+    /** `MasternodeWithdrawalSigningKey` from its contract name, checked as iOS checks it. */
+    fun signingKey(text: String, field: String): MasternodeWithdrawalSigningKey = when (text) {
+        "owner" -> MasternodeWithdrawalSigningKey.OWNER
+        "transfer" -> MasternodeWithdrawalSigningKey.TRANSFER
+        else -> throw BridgeException("$field must be 'owner' or 'transfer'")
+    }
+}
+
+/**
+ * The Kotlin SDK's sync values as the plain shapes of
+ * `src/NativeDashSdkSync.ts`. Every field is copied; nothing is renamed,
+ * filtered or defaulted, except the two zero values the Kotlin SDK documents
+ * as "none" ([tipSeconds], [banInfo]'s `bannedUntilMs`), which are `null`
+ * here as the Swift SDK reports them.
+ */
+internal object SyncResults {
+    /** `SpvSyncState`. */
+    fun spvState(state: SpvSyncState): String = when (state) {
+        SpvSyncState.WAIT_FOR_EVENTS -> "waitForEvents"
+        SpvSyncState.WAITING_FOR_CONNECTIONS -> "waitingForConnections"
+        SpvSyncState.SYNCING -> "syncing"
+        SpvSyncState.SYNCED -> "synced"
+        SpvSyncState.ERROR -> "error"
+    }
+
+    /** `NativeSpvSubProgress`, or `null` for a part not reported. */
+    fun subProgress(progress: SpvSubProgress?): Map<String, Any?>? = progress?.let {
+        mapOf(
+            "state" to spvState(it.state),
+            "currentHeight" to it.currentHeight.toDouble(),
+            "targetHeight" to it.targetHeight.toDouble(),
+            "percentage" to it.percentage,
+        )
+    }
+
+    /** `NativeSpvSyncProgress`. */
+    fun spvProgress(progress: SpvSyncProgressData): Map<String, Any?> = mapOf(
+        "overallState" to spvState(progress.overallState),
+        "overallPercentage" to progress.overallPercentage,
+        "headers" to subProgress(progress.headers),
+        "filterHeaders" to subProgress(progress.filterHeaders),
+        "filters" to subProgress(progress.filters),
+        "masternodes" to subProgress(progress.masternodes),
+    )
+
+    /** The tip's Unix seconds; `null` for the 0 the Kotlin SDK documents as "not running / no headers". */
+    fun tipSeconds(unixSeconds: Long): String? = if (unixSeconds == 0L) null else Marshal.decimal(unixSeconds)
+
+    /**
+     * `NativeAddressBanInfo[]` from `addressBanInfo()`'s JSON array, in its
+     * order; `null` (no entry) is an empty list. A `bannedUntilMs` of 0 is
+     * `null`, as the Swift SDK reports "no ban window".
+     */
+    fun banInfo(json: String?): List<Map<String, Any?>> {
+        if (json == null) return emptyList()
+        val array = JSONArray(json)
+        return (0 until array.length()).map { index ->
+            val row = array.getJSONObject(index)
+            val bannedUntilMs = row.getLong("bannedUntilMs")
+            mapOf(
+                "address" to row.getString("address"),
+                "banned" to row.getBoolean("banned"),
+                "banCount" to row.getLong("banCount").toDouble(),
+                "bannedUntilMs" to if (bannedUntilMs == 0L) null else Marshal.decimal(bannedUntilMs),
+                "reason" to if (row.has("reason") && !row.isNull("reason")) row.getString("reason") else null,
+            )
+        }
+    }
+
+    /** `NativePlatformAddressWalletSyncResult`. */
+    fun walletSyncResult(result: WalletSyncEvent.PlatformAddressResult): Map<String, Any?> = mapOf(
+        "walletId" to Marshal.hex(result.walletId),
+        "success" to result.success,
+        "foundCount" to result.foundCount.toDouble(),
+        "absentCount" to result.absentCount.toDouble(),
+        "checkpointHeight" to Marshal.decimal(result.checkpointHeight),
+        "newSyncHeight" to Marshal.decimal(result.newSyncHeight),
+        "newSyncTimestamp" to Marshal.decimal(result.newSyncTimestamp),
+        "lastKnownRecentBlock" to Marshal.decimal(result.lastKnownRecentBlock),
+        "errorMessage" to result.errorMessage,
+    )
+
+    /** `NativePlatformAddressSyncEvent`: the manager's last completed pass. */
+    fun platformAddressSyncEvent(pass: PlatformAddressSyncPass): Map<String, Any?> = mapOf(
+        "syncUnixSeconds" to Marshal.decimal(pass.syncUnixSeconds),
+        "passId" to Marshal.decimal(pass.passId),
+        "walletResults" to pass.walletResults.map(::walletSyncResult),
+    )
+
+    /** `MasternodeSource`. */
+    fun masternodeSource(source: MasternodeSource): String = when (source) {
+        MasternodeSource.WALLET -> "wallet"
+        MasternodeSource.TRACKED -> "tracked"
+    }
+
+    private fun hexOrNull(bytes: ByteArray?): String? = bytes?.let(Marshal::hex)
+
+    /** `NativeMasternode`. */
+    fun masternode(node: PlatformMasternode): Map<String, Any?> = mapOf(
+        "proTxHash" to Marshal.hex(node.proTxHash),
+        "hasRegistration" to node.hasRegistration,
+        "registrationHeight" to node.registrationHeight.toDouble(),
+        "orderIndex" to node.orderIndex.toDouble(),
+        "typeIndex" to node.typeIndex.toDouble(),
+        "isEvonode" to node.isEvonode,
+        "revoked" to node.revoked,
+        "revocationReason" to node.revocationReason.toDouble(),
+        "status" to node.status.toDouble(),
+        "txCount" to node.txCount.toDouble(),
+        "collateralTxid" to node.collateralTxid?.let(Marshal::displayHex),
+        "collateralVout" to node.collateralVout.toDouble(),
+        "ownerKeyHash" to hexOrNull(node.ownerKeyHash),
+        "votingKeyHash" to hexOrNull(node.votingKeyHash),
+        "serviceAddress" to node.serviceAddress,
+        "platformHTTPPort" to node.platformHttpPort?.toDouble(),
+        "ownerAddress" to node.ownerAddress,
+        "votingAddress" to node.votingAddress,
+        "operatorPublicKey" to hexOrNull(node.operatorPublicKey),
+        "platformNodeId" to hexOrNull(node.platformNodeId),
+        "payoutAddress" to node.payoutAddress,
+        "operatorPseudoAddress" to node.operatorPseudoAddress,
+        "platformNodeAddress" to node.platformNodeAddress,
+        "operatorInWallet" to node.operatorInWallet,
+        "operatorAccountType" to node.operatorAccountType.toDouble(),
+        "operatorKeyIndex" to node.operatorKeyIndex.toDouble(),
+        "platformInWallet" to node.platformInWallet,
+        "platformAccountType" to node.platformAccountType.toDouble(),
+        "platformKeyIndex" to node.platformKeyIndex.toDouble(),
+        "platformOwnershipChecked" to node.platformOwnershipChecked,
+        "source" to masternodeSource(node.source),
+        "label" to node.label,
+    )
+
+    /** The `MasternodeWithdrawalSigningKey` name `masternodeWithdraw` reads back. */
+    fun signingKeyName(key: MasternodeWithdrawalSigningKey): String = when (key) {
+        MasternodeWithdrawalSigningKey.OWNER -> "owner"
+        MasternodeWithdrawalSigningKey.TRANSFER -> "transfer"
+    }
+
+    /** `NativeMasternodeWithdrawalKeys`, the derived fields as the Kotlin SDK reports them. */
+    fun withdrawalKeys(keys: MasternodeWithdrawalKeys): Map<String, Any?> = mapOf(
+        "ownerKeyIndex" to keys.ownerKeyIndex?.toDouble(),
+        "transferKeyInWallet" to keys.transferKeyInWallet,
+        "payoutAddress" to keys.payoutAddress,
+        "canWithdraw" to keys.canWithdraw,
+        "canChooseDestination" to keys.canChooseDestination,
+        "preferredSigningKey" to keys.preferredSigningKey?.let(::signingKeyName),
+    )
+}
+
+/** The sync area's events (`SyncEvent` in `src/sync.ts`). Each names the manager it came from. */
+internal object SyncEvents {
+    /** A `spvProgress` event. */
+    fun spvProgress(managerId: String, progress: SpvSyncProgressData): Map<String, Any?> =
+        mapOf("type" to "spvProgress", "managerId" to managerId) + SyncResults.spvProgress(progress)
+
+    /** A `spvTip` event. */
+    fun spvTip(managerId: String, unixSeconds: Long): Map<String, Any?> = mapOf(
+        "type" to "spvTip",
+        "managerId" to managerId,
+        "unixSeconds" to SyncResults.tipSeconds(unixSeconds),
+    )
+
+    /**
+     * The event for one of the manager's `syncEvents`, or `null` for a kind
+     * this module does not carry (the shielded ones go out from `DashSdk`).
+     */
+    fun syncEvent(managerId: String, event: WalletSyncEvent): Map<String, Any?>? = when (event) {
+        is WalletSyncEvent.PlatformAddressResult ->
+            mapOf("type" to "platformAddressSyncWalletResult", "managerId" to managerId) +
+                SyncResults.walletSyncResult(event) +
+                mapOf("passId" to Marshal.decimal(event.passId))
+        is WalletSyncEvent.PlatformAddressPassCompleted -> mapOf(
+            "type" to "platformAddressSyncCompleted",
+            "managerId" to managerId,
+            "passId" to Marshal.decimal(event.passId),
+            "syncUnixSeconds" to Marshal.decimal(event.syncUnixSeconds),
+            "walletCount" to event.walletCount.toDouble(),
+        )
+        else -> null
+    }
+}

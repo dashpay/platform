@@ -11,7 +11,8 @@ impl<C> Platform<C> {
     /// Fetch the reduced platform state from the replicated grovedb state.
     ///
     /// Returns `Ok(None)` when the reduced state is absent (a snapshot taken before the
-    /// protocol version that introduced it).
+    /// protocol version that introduced it), and a `VersionNotActive` error at a protocol
+    /// version that has no reduced state.
     pub fn fetch_reduced_platform_state(
         &self,
         transaction: TransactionArg,
@@ -23,11 +24,15 @@ impl<C> Platform<C> {
             .platform_state_storage
             .fetch_reduced_platform_state
         {
-            0 => self.fetch_reduced_platform_state_v0(transaction, platform_version),
-            version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            Some(0) => self.fetch_reduced_platform_state_v0(transaction, platform_version),
+            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "fetch_reduced_platform_state".to_string(),
                 known_versions: vec![0],
                 received: version,
+            })),
+            None => Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "fetch_reduced_platform_state".to_string(),
+                known_versions: vec![0],
             })),
         }
     }

@@ -1,0 +1,319 @@
+use super::*;
+use dpp::identity::KeyType;
+use key_wallet::{wallet::initialization::WalletAccountCreationOptions, Mnemonic};
+
+const WALLET: WalletId = [7; 32];
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+fn branch() -> P2pqkhAddressBranch {
+    P2pqkhAddressBranch::new(0, DEFAULT_P2PQKH_KEY_TYPE)
+}
+
+fn hash(byte: u8) -> P2pqkhAddressHash {
+    [byte; 32]
+}
+
+fn funds(balance: u64, nonce: u32, as_of_height: u64) -> AddressFunds {
+    AddressFunds {
+        balance,
+        nonce,
+        as_of_height,
+    }
+}
+
+fn book_of(count: u8) -> P2pqkhAddressBook {
+    let mut book = P2pqkhAddressBook::default();
+    for index in 0..count {
+        assert!(book
+            .insert_derived(branch().slot(index.into()), hash(index))
+            .unwrap());
+    }
+    book
+}
+
+#[test]
+fn should_derive_the_first_addresses_of_a_wallet_that_holds_its_seed() {
+    let seed = Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("");
+    let wallet = Wallet::from_seed_bytes(
+        *seed,
+        Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    let book = P2pqkhAddressBook::derive_for_wallet(&wallet).unwrap();
+
+    let accounts = wallet.accounts.platform_payment_accounts.len();
+    assert!(accounts > 0);
+    assert_eq!(book.len(), accounts * P2PQKH_GAP_LIMIT as usize);
+    assert!(!book.needs_derivation());
+    assert!(book.has_unproven());
+    let first = book.first_unused(branch()).unwrap();
+    assert_eq!(first.slot, branch().slot(0));
+    assert_eq!(
+        hex::encode(first.hash),
+        "d95bdf5e780ea9607d2ca93bdeb74b348c2dd029117f45ae91e44476db446d45"
+    );
+    assert!(book.contains(&first.address()));
+
+    let mut seedless = wallet.clone();
+    seedless.downgrade_to_external_signable();
+    assert!(P2pqkhAddressBook::derive_for_wallet(&seedless)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn should_ask_for_the_gap_past_the_highest_used_address() {
+    let mut book = P2pqkhAddressBook::default();
+    assert_eq!(
+        book.missing_indexes(branch()),
+        (0..P2PQKH_GAP_LIMIT).collect::<Vec<_>>()
+    );
+    assert!(!book.needs_derivation());
+
+    book = book_of(20);
+    assert!(book.missing_indexes(branch()).is_empty());
+    book.apply_proven(&hash(3), funds(0, 0, 10));
+    assert!(book.missing_indexes(branch()).is_empty());
+    book.apply_proven(&hash(4), funds(1_000, 0, 10));
+    assert_eq!(book.missing_indexes(branch()), (20..25).collect::<Vec<_>>());
+    assert!(book.needs_derivation());
+    book.apply_proven(&hash(9), funds(0, 2, 11));
+    assert_eq!(book.missing_indexes(branch()), (20..30).collect::<Vec<_>>());
+    let slh_dsa = P2pqkhAddressBranch::new(0, KeyType::SLH_DSA_SHA2_128S);
+    assert_eq!(book.missing_indexes(slh_dsa).len(), 20);
+}
+
+#[test]
+fn should_ask_again_for_an_index_storage_lost() {
+    let mut book = P2pqkhAddressBook::default();
+    for index in [0u8, 1, 3] {
+        book.restore(branch().slot(index.into()), hash(index), None, false);
+    }
+    let missing = book.missing_indexes(branch());
+    assert_eq!(missing[0], 2);
+    assert_eq!(missing.len(), 17);
+}
+
+#[test]
+fn should_offer_the_lowest_address_that_was_never_used() {
+    let mut book = book_of(3);
+    assert_eq!(book.first_unused(branch()).map(|r| r.hash), Some(hash(0)));
+    book.apply_proven(&hash(0), funds(5, 0, 1));
+    book.apply_proven(&hash(1), funds(0, 1, 1));
+    assert_eq!(book.first_unused(branch()).map(|r| r.hash), Some(hash(2)));
+    book.apply_proven(&hash(2), funds(7, 0, 1));
+    assert_eq!(book.first_unused(branch()), None);
+    assert_eq!(
+        book.balance(),
+        P2pqkhBalance {
+            proven: 12,
+            unproven_addresses: 0
+        }
+    );
+}
+
+#[test]
+fn should_remember_that_an_emptied_address_was_used() {
+    let mut book = book_of(20);
+    book.apply_proven(&hash(4), funds(1_000, 0, 10));
+    assert_eq!(
+        book.apply_proven(&hash(4), funds(0, 0, 11)),
+        ProvenStateOutcome::Applied(branch().slot(4))
+    );
+    let emptied = book
+        .records()
+        .find(|record| record.hash == hash(4))
+        .unwrap();
+    assert_eq!(emptied.balance(), Some(0));
+    assert!(emptied.is_used());
+    assert_eq!(book.missing_indexes(branch()), (20..25).collect::<Vec<_>>());
+
+    for index in 0..4 {
+        book.apply_proven(&hash(index), funds(1, 0, 12));
+    }
+    assert_eq!(book.first_unused(branch()).map(|r| r.hash), Some(hash(5)));
+}
+
+#[test]
+fn should_mark_an_address_used_from_a_proof_that_is_already_stale() {
+    let mut book = book_of(1);
+    book.apply_proven(&hash(0), funds(0, 0, 20));
+    assert!(!book.records().next().unwrap().is_used());
+    assert_eq!(
+        book.apply_proven(&hash(0), funds(700, 0, 15)),
+        ProvenStateOutcome::StaleButMarkedUsed(branch().slot(0))
+    );
+    let record = book.records().next().unwrap();
+    assert_eq!(record.funds, Some(funds(0, 0, 20)));
+    assert!(record.is_used());
+    assert_eq!(
+        book.apply_proven(&hash(0), funds(700, 0, 15)),
+        ProvenStateOutcome::Stale
+    );
+
+    let mut book = book_of(1);
+    book.apply_proven(&hash(0), funds(0, 0, 20));
+    let mut address_infos = AddressInfos::new();
+    let address = PlatformAddress::P2pqkh(hash(0));
+    address_infos.insert(
+        address,
+        Some(dash_sdk::query_types::AddressInfo {
+            address,
+            nonce: 0,
+            balance: 700,
+        }),
+    );
+    let reconciliation = book.apply_address_infos(WALLET, &address_infos, 15);
+    assert_eq!(reconciliation.stale_skipped, 1);
+    assert_eq!(
+        reconciliation.entries,
+        vec![P2pqkhAddressEntry {
+            wallet_id: WALLET,
+            slot: branch().slot(0),
+            hash: hash(0),
+            funds: None,
+            used: true,
+        }]
+    );
+}
+
+#[test]
+fn should_tell_an_unproven_balance_from_an_empty_one() {
+    let mut book = book_of(3);
+    assert_eq!(
+        book.balance(),
+        P2pqkhBalance {
+            proven: 0,
+            unproven_addresses: 3
+        }
+    );
+    assert!(!book.balance().is_complete());
+    assert!(book.records().all(|record| record.balance().is_none()));
+
+    book.apply_proven(&hash(0), funds(0, 0, 5));
+    book.apply_proven(&hash(1), funds(40, 0, 5));
+    assert_eq!(
+        book.balance(),
+        P2pqkhBalance {
+            proven: 40,
+            unproven_addresses: 1
+        }
+    );
+    book.apply_proven(&hash(2), funds(0, 0, 5));
+    assert!(book.balance().is_complete());
+    assert_eq!(
+        book.records().map(|r| r.balance()).collect::<Vec<_>>(),
+        vec![Some(0), Some(40), Some(0)]
+    );
+}
+
+#[test]
+fn should_refuse_an_address_that_disagrees_with_the_book() {
+    let mut book = book_of(2);
+    assert!(!book.insert_derived(branch().slot(0), hash(0)).unwrap());
+    std::assert_matches!(
+        book.insert_derived(branch().slot(0), hash(9)),
+        Err(PlatformWalletError::AddressOperation(_))
+    );
+    std::assert_matches!(
+        book.insert_derived(branch().slot(5), hash(1)),
+        Err(PlatformWalletError::AddressOperation(_))
+    );
+    assert!(!book.restore(branch().slot(0), hash(9), Some(funds(1, 0, 1)), true));
+    assert_eq!(book.hash_at(branch().slot(0)), Some(hash(0)));
+    assert_eq!(book.funds_of(&hash(9)), None);
+    assert!(!book.records().next().unwrap().is_used());
+    assert_eq!(book.len(), 2);
+}
+
+#[test]
+fn should_keep_the_later_of_two_proven_states() {
+    let mut book = book_of(1);
+    assert_eq!(
+        book.apply_proven(&hash(8), funds(1, 0, 5)),
+        ProvenStateOutcome::NotOwned
+    );
+    assert_eq!(
+        book.apply_proven(&hash(0), funds(100, 0, 5)),
+        ProvenStateOutcome::Applied(branch().slot(0))
+    );
+    assert_eq!(
+        book.apply_proven(&hash(0), funds(100, 0, 5)),
+        ProvenStateOutcome::Unchanged
+    );
+    assert_eq!(
+        book.apply_proven(&hash(0), funds(900, 0, 4)),
+        ProvenStateOutcome::Stale
+    );
+    assert_eq!(
+        book.apply_proven(&hash(0), funds(40, 1, 6)),
+        ProvenStateOutcome::Applied(branch().slot(0))
+    );
+    assert_eq!(
+        book.apply_proven(&hash(0), funds(70, 0, 6)),
+        ProvenStateOutcome::Stale
+    );
+    assert_eq!(
+        book.apply_proven(&hash(0), funds(10, 2, 6)),
+        ProvenStateOutcome::Applied(branch().slot(0))
+    );
+    assert_eq!(book.funds_of(&hash(0)), Some(funds(10, 2, 6)));
+}
+
+#[test]
+fn should_forget_proven_states_and_keep_the_addresses() {
+    let mut book = book_of(2);
+    book.apply_proven(&hash(0), funds(5, 0, 500));
+    book.apply_proven(&hash(1), funds(0, 0, 500));
+    assert!(!book.has_unproven());
+
+    book.clear_funds();
+
+    assert_eq!(book.len(), 2);
+    assert!(book.has_unproven());
+    assert_eq!(book.balance().proven, 0);
+    assert_eq!(book.balance().unproven_addresses, 2);
+    assert!(book.records().next().unwrap().is_used());
+    assert_eq!(
+        book.apply_proven(&hash(0), funds(7, 0, 20)),
+        ProvenStateOutcome::Applied(branch().slot(0))
+    );
+    assert_eq!(book.funds_of(&hash(0)), Some(funds(7, 0, 20)));
+}
+
+#[test]
+fn should_restore_a_stored_book_into_a_derived_one() {
+    let mut stored = book_of(3);
+    stored.apply_proven(&hash(1), funds(25, 0, 9));
+    let mut book = book_of(2);
+    assert_eq!(book.restore_from(&stored), 0);
+    assert_eq!(book, stored);
+    assert_eq!(book.entries(WALLET).len(), 3);
+    assert_eq!(book.entries(WALLET)[1].funds, Some(funds(25, 0, 9)));
+    assert!(book.entries(WALLET)[1].used);
+}
+
+#[test]
+fn should_not_roll_a_proven_state_back_when_an_older_snapshot_is_restored() {
+    let mut book = book_of(2);
+    book.apply_proven(&hash(0), funds(0, 3, 50));
+    book.apply_proven(&hash(1), funds(900, 0, 50));
+
+    let mut snapshot = book_of(2);
+    snapshot.apply_proven(&hash(0), funds(700, 2, 40));
+    snapshot.apply_proven(&hash(1), funds(100, 0, 40));
+    assert_eq!(book.restore_from(&snapshot), 0);
+    assert_eq!(book.funds_of(&hash(0)), Some(funds(0, 3, 50)));
+    assert_eq!(book.funds_of(&hash(1)), Some(funds(900, 0, 50)));
+
+    let mut newer = book_of(2);
+    newer.apply_proven(&hash(1), funds(950, 0, 60));
+    assert_eq!(book.restore_from(&newer), 0);
+    assert_eq!(book.funds_of(&hash(1)), Some(funds(950, 0, 60)));
+    let mut book = book_of(1);
+    assert!(book.restore(branch().slot(0), hash(0), None, true));
+    assert!(book.records().next().unwrap().is_used());
+}

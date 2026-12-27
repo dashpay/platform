@@ -39,11 +39,18 @@ use grovedb::{PathQuery, Query};
 #[cfg(feature = "fixtures-and-mocks")]
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(feature = "fixtures-and-mocks")]
+use dpp::data_contract::schema::DataContractSchemaMethodsV0;
+#[cfg(feature = "fixtures-and-mocks")]
+use dpp::platform_value::Value as PlatformValue;
+
 #[cfg(test)]
 use ciborium::value::Value;
 
 #[cfg(test)]
 use crate::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
+#[cfg(all(test, feature = "server"))]
+use crate::drive::votes::resolved::votes::resolved_yes_no_vote::ResolvedYesNoVote;
 #[cfg(test)]
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
 #[cfg(test)]
@@ -62,13 +69,25 @@ use dpp::document::DocumentV0Setters;
 use dpp::platform_value;
 #[cfg(test)]
 use dpp::platform_value::Bytes32;
+#[cfg(all(test, feature = "server"))]
+use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 #[cfg(test)]
 use dpp::voting::vote_info_storage::contested_document_vote_poll_stored_info::ContestedDocumentVotePollStoredInfo;
+#[cfg(all(test, feature = "server"))]
+use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
+#[cfg(all(test, feature = "server"))]
+use dpp::voting::vote_polls::yes_no_vote_poll::{
+    YesNoMinimumVotingPower, YesNoVotePoll, YesNoVotePollPurpose,
+};
+#[cfg(all(test, feature = "server"))]
+use dpp::voting::vote_polls::VotePoll;
 #[cfg(test)]
 use rand::rngs::StdRng;
 #[cfg(test)]
 use rand::SeedableRng;
 
+#[cfg(test)]
+pub(crate) mod held_as_definitions;
 #[cfg(any(test, feature = "server"))]
 pub mod setup;
 #[cfg(any(test, feature = "fixtures-and-mocks"))]
@@ -237,6 +256,112 @@ pub(crate) fn add_dpns_name_contenders(
     vote_poll
 }
 
+#[cfg(all(test, feature = "server"))]
+/// A contest on the DPNS name `label`, of a contract that is not stored: a different label is a
+/// different poll.
+pub(crate) fn test_contested_vote_poll(label: &str) -> VotePoll {
+    VotePoll::ContestedDocumentResourceVotePoll(ContestedDocumentResourceVotePoll {
+        contract_id: Identifier::new([7; 32]),
+        document_type_name: "domain".to_string(),
+        index_name: "parentNameAndLabel".to_string(),
+        index_values: vec!["dash".into(), label.into()],
+    })
+}
+
+#[cfg(all(test, feature = "server"))]
+/// Lists `vote_poll` under `end_date` and writes nothing else of it.
+pub(crate) fn list_vote_poll_under_end_date(
+    drive: &Drive,
+    vote_poll: VotePoll,
+    end_date: TimestampMillis,
+    transaction: TransactionArg,
+    platform_version: &PlatformVersion,
+) {
+    let mut operations = vec![];
+    drive
+        .add_vote_poll_end_date_query_operations(
+            None,
+            vote_poll,
+            end_date,
+            &BlockInfo::default(),
+            &mut None,
+            &mut None,
+            &mut operations,
+            transaction,
+            platform_version,
+        )
+        .expect("expected the operations that list the vote poll");
+    drive
+        .apply_batch_low_level_drive_operations(
+            None,
+            transaction,
+            operations,
+            &mut vec![],
+            &platform_version.drive,
+        )
+        .expect("expected to list the vote poll");
+}
+
+#[cfg(all(test, feature = "server"))]
+/// The yes/no poll rs-drive's tests open: it passes on more than two thirds of yes over yes plus
+/// no, with at least 400 voting power cast.
+pub(crate) fn test_yes_no_vote_poll() -> YesNoVotePoll {
+    test_yes_no_vote_poll_for_document([0xc1; 32])
+}
+
+#[cfg(all(test, feature = "server"))]
+/// [`test_yes_no_vote_poll`]'s rule, asked by the decision proposal with this document id: a
+/// different id is a different poll.
+pub(crate) fn test_yes_no_vote_poll_for_document(document_id: [u8; 32]) -> YesNoVotePoll {
+    YesNoVotePoll {
+        purpose: YesNoVotePollPurpose::DecisionProposal {
+            document_id: Identifier::new(document_id),
+        },
+        supermajority_numerator: 2,
+        supermajority_denominator: 3,
+        minimum_voting_power: YesNoMinimumVotingPower::Absolute { voting_power: 400 },
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+/// Opens `vote_poll` to end two weeks after the default block (at 1_209_600_000), written
+/// straight to Drive with no validation, and registers each `(voter, strength, choice)` vote on
+/// it as a first vote.
+pub(crate) fn open_yes_no_vote_poll_with_votes(
+    drive: &Drive,
+    vote_poll: &YesNoVotePoll,
+    votes: &[([u8; 32], u8, YesNoAbstainVoteChoice)],
+    platform_version: &PlatformVersion,
+) {
+    drive
+        .open_yes_no_vote_poll(
+            vote_poll,
+            1_209_600_000,
+            &BlockInfo::default(),
+            None,
+            platform_version,
+        )
+        .expect("expected to open the yes/no vote poll");
+    for (voter, strength, vote_choice) in votes {
+        drive
+            .register_yes_no_identity_vote(
+                *voter,
+                *strength,
+                ResolvedYesNoVote {
+                    vote_poll_id: vote_poll
+                        .unique_id(platform_version)
+                        .expect("expected the poll id"),
+                    vote_choice: *vote_choice,
+                    previous_vote_choice_to_remove: None,
+                },
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to register the vote");
+    }
+}
+
 #[cfg(test)]
 /// Serializes a hex string to CBOR.
 pub fn cbor_from_hex(hex_string: String) -> Vec<u8> {
@@ -280,4 +405,58 @@ pub fn cbor_inner_map_value<'a>(
         return Some(map_value);
     }
     None
+}
+
+#[cfg(any(test, feature = "fixtures-and-mocks"))]
+/// History proof envelope fixtures.
+pub mod history_proof;
+#[cfg(feature = "fixtures-and-mocks")]
+/// The yappr-likes `contract` with its `like` type read whole through
+/// `byLiker`: without a proof, a chained read is refused when its inner index
+/// lacks a property, as a documents query through that index is, and
+/// `byLiker` lacks the like's optional hashtag; so the like keeps only what
+/// `byLiker` holds (no hashtag, no `byHashtagPost`, no `where` on `postId`,
+/// which takes the first position). Shared by Drive's and drive-abci's chained
+/// query tests.
+pub fn with_likes_read_whole_through_by_liker(
+    mut contract: DataContract,
+    platform_version: &PlatformVersion,
+) -> DataContract {
+    let mut schemas: BTreeMap<String, PlatformValue> = contract
+        .document_schemas()
+        .into_iter()
+        .map(|(name, schema)| (name, schema.clone()))
+        .collect();
+    let like = schemas.get_mut("like").expect("a like type");
+    {
+        let properties = like
+            .get_mut("properties")
+            .expect("like properties readable")
+            .expect("like properties");
+        properties.remove("hashtag").expect("a like hashtag");
+        let post_id = properties
+            .get_mut("postId")
+            .expect("like postId readable")
+            .expect("like postId");
+        post_id
+            .set_value("position", PlatformValue::U64(0))
+            .expect("postId position set");
+        post_id
+            .get_mut("refersTo")
+            .expect("postId refersTo readable")
+            .expect("postId refersTo")
+            .remove("where")
+            .expect("postId where");
+    }
+    like.get_mut("indices")
+        .expect("like indices readable")
+        .expect("like indices")
+        .as_array_mut()
+        .expect("like indices are an array")
+        .retain(|index| index.get_optional_str("name").ok().flatten() != Some("byHashtagPost"));
+    let defs = contract.schema_defs().cloned();
+    contract
+        .set_document_schemas(schemas, defs, true, &mut vec![], platform_version)
+        .expect("expected the like read whole through byLiker to parse");
+    contract
 }

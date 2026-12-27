@@ -190,13 +190,14 @@ struct SearchWalletsForIdentitiesView: View {
                     .foregroundColor(.red)
                     .textSelection(.enabled)
             } else if finding.foundCount == 0 {
-                // The gap-limit window is owned by Rust; the
-                // preview list below is sized against the same
-                // policy, so we point the user at it rather than
-                // naming a Swift-side constant.
-                Text("No identities were registered under this wallet's "
-                    + "DIP-9 identity tree within the gap-limit window. "
-                    + "See the keypairs below for the exact keys the scan walked.")
+                // The gap-limit window is owned by Rust; the preview
+                // list below starts where the scan did and is as long as
+                // that window, so we point the user at it rather than
+                // naming a Swift-side constant. The scan itself goes on
+                // past every identity it finds.
+                Text("No identities other than those already on this device were "
+                    + "found under this wallet's DIP-9 identity tree within the "
+                    + "gap-limit window. The first keys the scan looked for are below.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -335,11 +336,12 @@ struct SearchWalletsForIdentitiesView: View {
         revealedKeyIndex = nil
     }
 
-    /// Run discovery against the selected wallet. Resume-from-cache
-    /// (the Rust default) — no full-rescan toggle post-redesign,
-    /// since re-walking cached slots is the wrong tool for a "find
-    /// my identities" button. Empty / errored results trigger the
-    /// Rust-side preview keypair fetch.
+    /// Run discovery against the selected wallet from index 0. The Rust
+    /// default resumes one past the highest index the wallet holds, and
+    /// so never finds an identity that was removed from the device below
+    /// it. Rust keeps the identities the wallet already holds and returns
+    /// only the new ones. Empty / errored results trigger the Rust-side
+    /// preview keypair fetch.
     private func runScan() async {
         guard let walletId = selectedWalletId,
               let managed = walletManager.wallet(for: walletId),
@@ -358,7 +360,7 @@ struct SearchWalletsForIdentitiesView: View {
         let label = persistent.label
         do {
             let found = try await managed.discoverIdentities(
-                startIndex: nil, // resume from cache
+                startIndex: 0,
                 gapLimit: nil    // Rust default (IDENTITY_GAP_LIMIT)
             )
             result = WalletFinding(
@@ -400,9 +402,9 @@ struct SearchWalletsForIdentitiesView: View {
         let previews: [ManagedPlatformWallet.IdentityRegistrationKeyPreview]
         do {
             previews = try await Task.detached(priority: .userInitiated) {
-                // `count: nil` defers to the Rust-side
-                // IDENTITY_GAP_LIMIT so the preview window tracks
-                // whatever the discovery scan just walked.
+                // The same start as the scan; `count: nil` defers to
+                // the Rust-side IDENTITY_GAP_LIMIT, the fewest indices
+                // a scan walks.
                 try managed.previewIdentityRegistrationKeys(
                     startIndex: 0,
                     count: nil

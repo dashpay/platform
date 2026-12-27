@@ -1,16 +1,17 @@
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
+use crate::util::estimated_layers::EstimatedLayers;
 
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use dpp::block::block_info::BlockInfo;
 use dpp::identity::identity_nonce::MergeIdentityNonceResult;
 use dpp::prelude::IdentityNonce;
-use grovedb::batch::KeyInfoPath;
-use grovedb::{EstimatedLayerInformation, TransactionArg};
+use grovedb::TransactionArg;
 use platform_version::version::PlatformVersion;
-use std::collections::HashMap;
 
+#[cfg(all(test, feature = "full"))]
+mod merge_identity_nonce_tests;
 mod v0;
 
 impl Drive {
@@ -60,9 +61,7 @@ impl Drive {
         contract_id: [u8; 32],
         revision_nonce: IdentityNonce,
         block_info: &BlockInfo,
-        estimated_costs_only_with_layer_info: &mut Option<
-            HashMap<KeyInfoPath, EstimatedLayerInformation>,
-        >,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<(MergeIdentityNonceResult, Vec<LowLevelDriveOperation>), Error> {

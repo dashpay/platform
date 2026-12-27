@@ -22,7 +22,10 @@ sealed interface WalletSyncEvent {
 
     /**
      * One wallet's platform-address sync result
-     * (`on_platform_address_sync_completed_fn`, per entry).
+     * (`on_platform_address_sync_pass_completed_fn`, per entry).
+     *
+     * @property passId the id of the pass this result belongs to, the one its
+     *   [PlatformAddressPassCompleted] carries (see there).
      */
     data class PlatformAddressResult(
         val walletId: ByteArray,
@@ -34,6 +37,7 @@ sealed interface WalletSyncEvent {
         val newSyncTimestamp: Long,
         val lastKnownRecentBlock: Long,
         val errorMessage: String?,
+        val passId: Long,
     ) : WalletSyncEvent {
         override fun equals(other: Any?): Boolean =
             other is PlatformAddressResult &&
@@ -45,21 +49,34 @@ sealed interface WalletSyncEvent {
                 newSyncHeight == other.newSyncHeight &&
                 newSyncTimestamp == other.newSyncTimestamp &&
                 lastKnownRecentBlock == other.lastKnownRecentBlock &&
-                errorMessage == other.errorMessage
+                errorMessage == other.errorMessage &&
+                passId == other.passId
 
         override fun hashCode(): Int {
             var result = walletId.contentHashCode()
             result = 31 * result + success.hashCode()
             result = 31 * result + newSyncHeight.hashCode()
             result = 31 * result + newSyncTimestamp.hashCode()
+            result = 31 * result + passId.hashCode()
             return result
         }
     }
 
-    /** Platform-address sync pass boundary (all wallets done). */
+    /**
+     * Platform-address sync pass boundary (all wallets done).
+     *
+     * @property passId the pass's id. Rust numbers a manager's passes from 1
+     *   in the order they start (the background loop's and
+     *   [PlatformWalletManager.syncPlatformAddressNow]'s alike) and never
+     *   reuses one, a reset of the sync state included. After
+     *   [PlatformWalletManager.resetPlatformAddressSyncState], an event whose
+     *   id is below the one `syncPlatformAddressNow` returned comes from a
+     *   pass that began before the reset: drop it.
+     */
     data class PlatformAddressPassCompleted(
         val syncUnixSeconds: Long,
         val walletCount: Int,
+        val passId: Long,
     ) : WalletSyncEvent
 
     /** One wallet's bounded DPNS marketplace reconciliation result. */

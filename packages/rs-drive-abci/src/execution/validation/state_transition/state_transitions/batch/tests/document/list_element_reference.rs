@@ -21,16 +21,19 @@
 use super::*;
 
 mod list_element_reference_tests {
+    use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
     use super::*;
     use crate::execution::types::state_transition_execution_context::{
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
     };
+    use crate::execution::types::execution_operation::ValidationOperation;
     use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::DocumentReferenceValidation;
     use crate::platform_types::platform::PlatformStateRef;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TempPlatform;
     use dpp::data_contract::document_type::{DocumentPropertyReferenceTarget, DocumentTypeRef};
     use dpp::document::Document;
+    use dpp::fee::fee_result::FeeResult;
     use dpp::identifier::Identifier;
     use dpp::identity::{Identity, IdentityPublicKey};
     use dpp::prelude::{DataContract, IdentityNonce};
@@ -515,6 +518,47 @@ mod list_element_reference_tests {
         );
     }
 
+    /// A `where` condition holds on a list element's reference as on any
+    /// other, against the charter its `findBy` names: `alphaMemberId` must be
+    /// a member of a charter titled "alpha".
+    #[tokio::test]
+    async fn should_check_a_where_condition_against_the_charter() {
+        let mut fixture = ListElementFixture::new();
+        let member = fixture.id(Who::Member);
+        let alpha = fixture
+            .seat_charter(submitted_charter_id(1), "alpha", &[member])
+            .await;
+        let beta = fixture
+            .seat_charter(submitted_charter_id(2), "beta", &[member])
+            .await;
+
+        let (_, held) = fixture
+            .resign(&[
+                ("electedCharterId", id_value(alpha)),
+                ("alphaMemberId", id_value(member)),
+            ])
+            .await;
+        assert_succeeded(held);
+
+        let (_, refused) = fixture
+            .resign(&[
+                ("electedCharterId", id_value(beta)),
+                ("alphaMemberId", id_value(member)),
+            ])
+            .await;
+        assert_matches!(
+            refused,
+            PaidConsensusError {
+                error: ConsensusError::StateError(
+                    StateError::ReferencedDocumentPropertyMismatchError(e)
+                ),
+                ..
+            } if e.path() == "alphaMemberId"
+                && e.referring_property() == "{ \"const\": \"alpha\" }"
+                && e.referenced_property() == "title"
+        );
+    }
+
     /// `$id` on the referenced side of an ordinary reference's agreement:
     /// `echoCharterId` must repeat the id of the charter `echoedCharterId`
     /// refers to.
@@ -783,12 +827,24 @@ mod list_element_reference_tests {
 
     /// The charter `electedCharterId`'s own reference fetches is shared with
     /// the list elements read through it: a write with list elements is
-    /// billed exactly what the same write without them is, one document
-    /// fetch. A list element through a plain identifier is that one fetch.
+    /// billed the same document fetch as the same write without them, and,
+    /// from protocol version 16, the collection of the list they are checked
+    /// against, `where_list_credits_per_element` for each of its elements,
+    /// once however many values are checked, a refused write included. A
+    /// list element through a plain identifier is that one fetch and that
+    /// collection. Protocol versions 14 and 15 bill the fetch alone.
     #[tokio::test]
-    async fn should_bill_one_fetch_for_the_charter_and_its_list_elements() {
+    async fn should_bill_one_fetch_for_the_charter_and_one_collection_of_its_list() {
+        for protocol_version in [14, 15, PlatformVersion::latest().protocol_version] {
+            bill_one_fetch_and_one_collection(
+                PlatformVersion::get(protocol_version).expect("expected the protocol version"),
+            )
+            .await;
+        }
+    }
+
+    async fn bill_one_fetch_and_one_collection(platform_version: &PlatformVersion) {
         let mut fixture = ListElementFixture::new();
-        let platform_version = PlatformVersion::latest();
         let founder = fixture.id(Who::Founder);
         let member = fixture.id(Who::Member);
         let stranger = fixture.id(Who::Stranger);
@@ -817,6 +873,7 @@ mod list_element_reference_tests {
             data_contract: contract_fetch_info.expect("the contract is in state"),
             token_cost: None,
             shielded_token_payment: None,
+            external_token_payment: None,
             gas_fees_paid_by: GasFeesPaidBy::default(),
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
@@ -839,15 +896,19 @@ mod list_element_reference_tests {
                 .validate_document_references(
                     &data,
                     founder,
+                    founder,
                     // The resignation type records no creator ids
                     None,
+                    &DocumentSystemValues::default(),
                     None,
                     // A create: there is no stored document
                     None,
+                    false,
                     &platform_ref,
                     &BlockInfo::default(),
                     &mut Vec::new(),
                     None,
+                    &mut BTreeMap::new(),
                     None,
                     &mut execution_context,
                     platform_version,
@@ -860,6 +921,23 @@ mod list_element_reference_tests {
         assert!(result.is_valid(), "{:?}", result.errors);
         assert_eq!(charter_only.len(), 1, "one fetch, the charter");
 
+        // The charter lists two members: from protocol version 16 collecting
+        // them is billed once, before any value is checked
+        let charter_and_list = if platform_version.protocol_version >= 16 {
+            let per_element = platform_version
+                .fee_version
+                .document_reference
+                .where_list_credits_per_element;
+            [
+                charter_only.clone(),
+                vec![ValidationOperation::PrecalculatedOperation(
+                    FeeResult::new_from_processing_fee(2 * per_element),
+                )],
+            ]
+            .concat()
+        } else {
+            charter_only.clone()
+        };
         let (result, with_list_elements) = validate(&[
             ("electedCharterId", id_value(charter)),
             ("memberId", id_value(member)),
@@ -867,8 +945,10 @@ mod list_element_reference_tests {
         ]);
         assert!(result.is_valid(), "{:?}", result.errors);
         assert_eq!(
-            with_list_elements, charter_only,
-            "the list elements add no read to the charter's fetch"
+            with_list_elements, charter_and_list,
+            "three values checked against one list: the charter's fetch and one collection, at \
+             protocol version {}",
+            platform_version.protocol_version
         );
 
         // A refused one is billed the same
@@ -882,7 +962,7 @@ mod list_element_reference_tests {
                 StateError::ReferencedEntityNotFoundError(_)
             )]
         );
-        assert_eq!(refused, charter_only);
+        assert_eq!(refused, charter_and_list);
 
         // Through a plain identifier the list element's fetch is the one read
         let (result, plain) = validate(&[
@@ -890,7 +970,7 @@ mod list_element_reference_tests {
             ("plainMemberId", id_value(member)),
         ]);
         assert!(result.is_valid(), "{:?}", result.errors);
-        assert_eq!(plain, charter_only);
+        assert_eq!(plain, charter_and_list);
         // Two ordinary references naming the same charter share one fetch,
         // and naming two charters fetch both
         let meta = |charter: Identifier| {

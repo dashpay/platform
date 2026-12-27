@@ -43,6 +43,9 @@ use crate::version::drive_abci_versions::drive_abci_validation_versions::{
 // contenders and again for every `contested_document_contenders_per_fund_doubling` (50) more
 // (DocumentContestNotPaidForError), and charges one stating more only that fund. Structure
 // validation 1 leaves the amount to it where 0 wanted exactly the contest's fund.
+// Shield and shield from asset lock transform_into_action 1 refuse an action
+// nullifier repeated inside the bundle or already recorded in state
+// (NullifierAlreadySpentError), the same check the spends run.
 // v9 remains unchanged for PROTOCOL_VERSION_13 chain replay.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
@@ -51,6 +54,8 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                 asset_locks: DriveAbciAssetLockValidationVersions {
                     fetch_asset_lock_transaction_output_sync: 0,
                     verify_asset_lock_is_not_spent_and_has_enough_balance: 0,
+                    validate_instant_asset_lock_proof: 0,
+                    validate_chain_asset_lock_proof: 0,
                 },
                 validate_identity_public_key_contract_bounds: 2,
                 validate_identity_public_keys_limits: Some(0),
@@ -65,7 +70,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
             max_asset_lock_usage_attempts: 16,
             identity_create_state_transition: DriveAbciStateTransitionValidationVersion {
                 basic_structure: Some(0),
-                advanced_structure: Some(0),
+                advanced_structure: Some(1), // identity id and key proof failures are refused unpaid
                 identity_signatures: Some(0),
                 nonce: None,
                 state: 1,
@@ -233,6 +238,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                         create_contact_request_data_trigger: 1,
                         validate_profile_payment_addresses_data_trigger: 0,
                         create_domain_data_trigger: 1,
+                        delete_domain_data_trigger: None,
                         create_identity_data_trigger: 0,
                         create_feature_flag_data_trigger: 0,
                         create_masternode_reward_shares_data_trigger: 0,
@@ -252,19 +258,25 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                 // Protocols through 13 retain the original internal-error outcome.
                 document_delete_transition_structure_validation: 1,
                 document_index_only_delete_transition_structure_validation: 0,
+                document_erase_transition_structure_validation: None,
                 document_replace_transition_structure_validation: 0, // unchanged: v0 gained the `distinctFrom` refusal in place, inert before this version
                 document_transfer_transition_structure_validation: 0, // unchanged: v0 gained the `distinctFrom: $ownerId` judgement in place, inert before this version
                 document_purchase_transition_structure_validation: 0, // unchanged: v0 gained the `distinctFrom: $ownerId` judgement in place, inert before this version
                 document_update_price_transition_structure_validation: 0,
-                document_base_transition_state_validation: 1, // changed: a document token cost may be paid from the token shielded pool
+                document_base_transition_state_validation: 2, // changed: transparent document token payments enforce pause and the issuer's frozen-recipient policy; pool payments retain separate validation
                 document_create_transition_state_validation: 2,
-                document_delete_transition_state_validation: 0,
+                document_delete_transition_state_validation: 1, // changed: v1 judges the document type's `deleteConstraints` on the stored document
                 document_index_only_delete_transition_state_validation: 0,
+                document_erase_transition_state_validation: None,
+                document_erase_transition_refund_recipient_reservation: None,
                 document_replace_transition_state_validation: 1,
                 document_transfer_transition_state_validation: 0,
                 document_purchase_transition_state_validation: 0,
                 document_update_price_transition_state_validation: 0,
                 document_reference_validation: 0,
+                choose_first_reservation: 0,
+                reference_lookup_reservation: 0,
+                permission_reservation: None,
                 token_mint_transition_structure_validation: 0,
                 token_burn_transition_structure_validation: 0,
                 token_transfer_transition_structure_validation: 0,
@@ -353,7 +365,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                 identity_signatures: None,
                 nonce: None,
                 state: 0,
-                transform_into_action: 0,
+                transform_into_action: 1, // changed: nullifier checks
             },
             shielded_transfer_state_transition: DriveAbciStateTransitionValidationVersion {
                 basic_structure: Some(0),
@@ -377,7 +389,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                 identity_signatures: None,
                 nonce: None,
                 state: 0,
-                transform_into_action: 1, // changed: the bundle's sighash binds its kind tag and the asset lock it is funded from
+                transform_into_action: 1, // changed: the bundle's sighash binds its kind tag and the asset lock it is funded from, and the nullifiers its actions reveal are checked against the bundle and the state and then recorded
             },
             shielded_withdrawal_state_transition: DriveAbciStateTransitionValidationVersion {
                 basic_structure: Some(0),
@@ -440,6 +452,15 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                     state: 0,
                     transform_into_action: 0,
                 },
+            private_document_create_from_shielded_pool_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    basic_structure: None, // no private document create before protocol version 15
+                    advanced_structure: None,
+                    identity_signatures: None,
+                    nonce: None,
+                    state: 0,
+                    transform_into_action: 0,
+                },
         },
         has_nonce_validation: 1,
         has_address_witness_validation: 0,
@@ -448,6 +469,9 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
         validate_minimum_shielded_fee: 0,
         process_state_transition: 0,
         state_transition_to_execution_event_for_check_tx: 0,
+        validate_emergency_switches: None,
+        validate_large_withdrawal_total_credits: None,
+        sha256_block_count: 0,
         penalties: PenaltyAmounts {
             identity_id_not_correct: 50000000,
             unique_key_already_present: 10000000,
@@ -491,6 +515,13 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
             // so the storage component alone pays for the database work and
             // the compute fees above stay reserved for compute.
             shielded_storage_bytes_per_action: 550,
+            // Fee admission estimates note/nullifier paths at depth 16 and identity
+            // writes at the maximum-element depth. These effective-byte allowances
+            // cover that estimate and its validation context, including a BLS signature;
+            // they do not change the metered charge or the pool-paid fee formula.
+            shielded_identity_action_write_storage_bytes: 400,
+            shielded_identity_balance_write_storage_bytes: 500,
+            shielded_unshield_address_storage_bytes: 222,
             shielded_implicit_fee_cap: 20_000_000_000,
             // 0.1, 0.3, 0.5, 1.0 DASH in credits (1 DASH = 10^8 duffs, CREDITS_PER_DUFF = 1000).
             // v13 revises the v8 set: adds 0.03 and 0.25 DASH, retires 0.3 DASH.

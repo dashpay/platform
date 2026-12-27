@@ -1,23 +1,36 @@
 //! Definitions of errors
 use crate::platform::encrypted_for::EncryptedForError;
+use crate::platform::transition::batch::VerifiedTransactionReceipt;
 use dapi_grpc::platform::v0::StateTransitionBroadcastError as StateTransitionBroadcastErrorProto;
 use dapi_grpc::tonic::Code;
 pub use dash_context_provider::ContextProviderError;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::EpochIndex;
 use dpp::consensus::basic::state_transition::{
-    OutputBelowMinimumError, TransitionNoInputsError, TransitionNoOutputsError,
+    OutputBelowMinimumError, StateTransitionMaxSizeExceededError, TransitionNoInputsError,
+    TransitionNoOutputsError,
 };
 use dpp::consensus::state::address_funds::{AddressDoesNotExistError, AddressNotEnoughFundsError};
 use dpp::consensus::ConsensusError;
+use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersionError;
 use dpp::{dashcore_rpc, ProtocolError};
 use rs_dapi_client::transport::TransportError;
-use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError};
+use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError, TenderdashErrorCode};
 use std::fmt::Debug;
 use std::time::Duration;
+
+/// The advice that ends the [`Error::Config`] message of a request that ran out of attempts
+/// on answers below the SDK's protocol version, before any verified answer showed the network
+/// running it. The message reports the answers the request received before its retries
+/// ended, not every node: the retries can end with nodes left unasked. It names the Rust
+/// builder method; a binding whose callers set the version under another name replaces this
+/// suffix with advice that names theirs.
+pub const SDK_AHEAD_OF_NETWORK_ADVICE: &str = "if the SDK was set ahead of its network, let it \
+     follow the network's protocol version instead, or seed it with the network's version \
+     (with_initial_version)";
 
 /// Error type for the SDK
 // TODO: Propagate server address and retry information so that the user can retrieve it
@@ -27,6 +40,32 @@ pub enum Error {
     /// SDK is not configured properly
     #[error("SDK misconfigured: {0}")]
     Config(String),
+    /// The request cannot succeed as written on any node: the SDK refused it before sending
+    /// it, because its query syntax or bounds are invalid, no node serves it, or no answer verifies as the requested result
+    /// type, or a fresh verified answer showed that the result cannot be returned as that
+    /// type (for example several documents for a single-document fetch).
+    ///
+    /// Every honest node answers it alike, so the SDK neither retries it on another node nor
+    /// bans the node that answered. The request has to change. A node's own refusal of a
+    /// request (an `INVALID_ARGUMENT` status) stays an [`Error::DapiClientError`].
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
+    /// The data contract this client verified a document with is out of date: a verified, fresh
+    /// answer holds a document with properties the client's version of the contract does not
+    /// know.
+    ///
+    /// Every honest node proves the same document, so the SDK neither retries the request on
+    /// another node nor bans the node that answered. Fetch the contract again
+    /// ([`Fetch::fetch`](crate::platform::Fetch::fetch)), then repeat the request with it.
+    #[error(
+        "data contract {contract_id} is out of date: a document holds properties that the \
+         version of the contract this client holds does not know; fetch the contract again and \
+         repeat the request"
+    )]
+    StaleDataContract {
+        /// The contract to fetch again.
+        contract_id: Identifier,
+    },
     /// Drive error
     #[error("Drive error: {0}")]
     Drive(#[from] drive::error::Error),
@@ -38,23 +77,30 @@ pub enum Error {
     Protocol(#[from] ProtocolError),
     /// Proof verification error
     #[error("Proof verification error: {0}")]
-    Proof(#[from] drive_proof_verifier::Error),
+    Proof(#[source] drive_proof_verifier::Error),
     /// Invalid Proved Response error
     #[error("Invalid Proved Response error: {0}")]
     InvalidProvedResponse(String),
-    /// The proof authenticated only the state the transition affects (a
-    /// height-pinned snapshot), while the caller required evidence that this
-    /// specific transition executed. Use the `*_affected_state` wait APIs to
-    /// accept snapshot outcomes explicitly.
-    #[error("proof authenticates the transition's affected state only, not its execution: {0}")]
+    /// A snapshot alone or an unverified batch refusal leaves execution
+    /// unresolved. Check the original transition before resubmitting.
+    #[error("state transition execution was not proved: {0}")]
     ExecutionNotProved(String),
+    /// A state transition may have been submitted but its outcome is unresolved.
+    /// The cause is diagnostic, not permission to create a replacement operation.
+    ///
+    /// The cause is the last error the submission or its result check ended on. It does
+    /// not have to be why the outcome is unknown: after an attempt that may have reached a
+    /// node, later attempts can all fail before connecting, and the last of them is the
+    /// cause.
+    #[error("state transition outcome is unconfirmed: a node accepted it or may have received it; reconcile the original operation before submitting a replacement; last error: {0}")]
+    StateTransitionResultUnconfirmed(#[source] Box<Error>),
     /// DAPI client error, for example, connection error
     #[error("Dapi client error: {0}")]
     DapiClientError(rs_dapi_client::DapiClientError),
-    #[cfg(feature = "mocks")]
-    /// DAPI mocks error
+    /// DAPI mocks error. Present without `mocks` too, so exhaustive matches
+    /// don't depend on which crate in the build enabled the feature.
     #[error("Dapi mocks error: {0}")]
-    DapiMocksError(#[from] rs_dapi_client::mock::MockError),
+    DapiMocksError(#[from] rs_dapi_client::MockError),
     /// Dash core error
     #[error("Dash core error: {0}")]
     CoreError(#[from] dpp::dashcore::Error),
@@ -136,6 +182,341 @@ pub enum Error {
     /// A property declared `encryptedFor` could not be encrypted or decrypted
     #[error(transparent)]
     EncryptedFor(#[from] EncryptedForError),
+
+    /// The request uses a feature that not every node of the network serves yet, so the
+    /// SDK refused it without sending it: nodes of an older release would answer
+    /// UNIMPLEMENTED or a different question, and get banned for it.
+    ///
+    /// Retrying another node cannot help. The same request succeeds once a verified answer
+    /// shows the network runs `required`, and this SDK's own version is at least
+    /// `required`. See [`Query::protocol_requirement`](crate::platform::Query::protocol_requirement).
+    #[error(
+        "{method} needs Platform protocol version {required}{}; {}",
+        describe_feature(*.feature),
+        describe_proven_protocol_version(*.network, *.pinned, .cause.is_some())
+    )]
+    ProtocolVersionNotActive {
+        /// gRPC method of the refused request, e.g. `get_contract_fee_pots`.
+        method: &'static str,
+        /// Protocol version from which every node serves the request.
+        required: u32,
+        /// The feature of the request that needs `required`, when the method alone does not,
+        /// for example "time-range selections" of a `get_documents` request.
+        feature: Option<&'static str>,
+        /// Protocol version the SDK could rely on: the lower of its own version and the
+        /// newest version a verified answer was signed with; 0 before any verified answer.
+        network: u32,
+        /// Whether the SDK is pinned to a version below `required`
+        /// ([`SdkBuilder::with_version`](crate::SdkBuilder::with_version)): then no answer
+        /// can lift the refusal, whatever the network runs.
+        pinned: bool,
+        /// Why the network's version could not be confirmed, when a query for it failed.
+        /// The refusal may then be transient.
+        #[source]
+        cause: Option<Box<Error>>,
+    },
+}
+
+/// The feature [`Error::ProtocolVersionNotActive`]'s message names, if any.
+fn describe_feature(feature: Option<&'static str>) -> String {
+    feature
+        .map(|feature| format!(" for {feature}"))
+        .unwrap_or_default()
+}
+
+/// The end of [`Error::ProtocolVersionNotActive`]'s message.
+fn describe_proven_protocol_version(
+    network: u32,
+    pinned: bool,
+    confirmation_failed: bool,
+) -> String {
+    if pinned {
+        "this SDK is pinned to an earlier protocol version".to_string()
+    } else if confirmation_failed {
+        "the network's protocol version could not be confirmed".to_string()
+    } else if network == 0 {
+        "the network's protocol version is not verified yet".to_string()
+    } else {
+        format!("the network is proven at protocol version {network}")
+    }
+}
+
+impl Error {
+    pub(crate) fn transport_error(&self) -> Option<&TransportError> {
+        let transport = match self {
+            Self::DapiClientError(DapiClientError::Transport(error)) => error,
+            Self::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(error)) => {
+                error.as_ref()
+            }
+            Self::NoAvailableAddressesToRetry(error)
+            | Self::StateTransitionResultUnconfirmed(error) => return error.transport_error(),
+            Self::DapiClientError(..)
+            | Self::Config(..)
+            | Self::InvalidRequest(..)
+            | Self::StaleDataContract { .. }
+            | Self::Drive(..)
+            | Self::DriveProofError(..)
+            | Self::Protocol(..)
+            | Self::Proof(..)
+            | Self::InvalidProvedResponse(..)
+            | Self::ExecutionNotProved(..)
+            | Self::DapiMocksError(..)
+            | Self::CoreError(..)
+            | Self::MerkleBlockError(..)
+            | Self::CoreClientError(..)
+            | Self::MissingDependency(..)
+            | Self::TotalCreditsNotFound
+            | Self::EpochNotFound
+            | Self::TimeoutReached(..)
+            | Self::AlreadyExists(..)
+            | Self::InvalidCreditTransfer(..)
+            | Self::NonceOverflow(..)
+            | Self::IdentityNonceNotFound(..)
+            | Self::DriveInternalError(..)
+            | Self::Generic(..)
+            | Self::ContextProviderError(..)
+            | Self::Cancelled(..)
+            | Self::StaleNode(..)
+            | Self::StateTransitionBroadcastError(..)
+            | Self::EncryptedFor(..)
+            | Self::ProtocolVersionNotActive { .. } => return None,
+        };
+        Some(transport)
+    }
+
+    fn has_consensus_metadata(&self) -> bool {
+        self.transport_error()
+            .is_some_and(|TransportError::Grpc(status)| {
+                status
+                    .metadata()
+                    .contains_key("dash-serialized-consensus-error-bin")
+            })
+    }
+
+    /// Stop relaying on a definite CheckTx refusal, even when the original
+    /// status is retained for its batch item index. This does not prove failure.
+    pub fn is_definite_consensus_refusal(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && (self.consensus_error().is_some() || self.has_consensus_metadata())
+    }
+
+    /// The typed node hint, including a hint inside a retry or uncertainty envelope.
+    pub fn tenderdash_code(&self) -> Option<TenderdashErrorCode> {
+        if self.has_consensus_metadata() {
+            return None;
+        }
+        self.transport_error()?.tenderdash_code()
+    }
+
+    /// Only a definite refusal permits a new signature. A previous dispatch
+    /// may have reached a node even if the last one rejected witnesses.
+    pub fn is_witnesses_forbidden(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && self.tenderdash_code() == Some(TenderdashErrorCode::WitnessesForbidden)
+    }
+
+    /// Whether an unresolved submission must be reconciled before replacement.
+    pub fn is_state_transition_result_unconfirmed(&self) -> bool {
+        match self {
+            Self::StateTransitionResultUnconfirmed(_) => true,
+            Self::NoAvailableAddressesToRetry(inner) => {
+                inner.is_state_transition_result_unconfirmed()
+            }
+            _ => false,
+        }
+    }
+
+    /// Preserve the diagnostic cause without nesting uncertainty wrappers.
+    pub(crate) fn into_unconfirmed(self) -> Self {
+        if self.is_state_transition_result_unconfirmed() {
+            self
+        } else {
+            Self::StateTransitionResultUnconfirmed(Box::new(self))
+        }
+    }
+
+    /// Inspect the typed duplicate cause, including unresolved/retry envelopes.
+    pub(crate) fn is_already_exists(&self) -> bool {
+        match self {
+            Self::AlreadyExists(_) => true,
+            Self::StateTransitionResultUnconfirmed(inner)
+            | Self::NoAvailableAddressesToRetry(inner) => inner.is_already_exists(),
+            _ => false,
+        }
+    }
+
+    /// Whether the node answered gRPC `NOT_FOUND`: it does not hold what was asked for, as
+    /// opposed to a transport or proof failure. Looks through retry-exhaustion wrappers.
+    pub(crate) fn is_not_found(&self) -> bool {
+        match self {
+            Self::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status))) => {
+                status.code() == Code::NotFound
+            }
+            Self::NoAvailableAddressesToRetry(inner) => inner.is_not_found(),
+            _ => false,
+        }
+    }
+
+    /// Whether this is an [`Error::ProtocolVersionNotActive`] refusal that may lift soon: the
+    /// SDK could not learn the network's version for a reason that can pass, such as nodes
+    /// or a quorum source not answering, so the network may serve the request already.
+    ///
+    /// False for any other error, for a refusal the network's verified version explains,
+    /// and for one caused by this SDK's own setup: no context provider, or one configured so
+    /// that it cannot give quorum keys at all ([`ContextProviderError::Config`]). Retrying
+    /// cannot change those. A provider's other failures, such as a quorum service not
+    /// answering, may pass.
+    pub fn is_transient_protocol_version_refusal(&self) -> bool {
+        match self {
+            Self::ProtocolVersionNotActive {
+                cause: Some(cause), ..
+            } => !cause.cannot_verify_answers(),
+            _ => false,
+        }
+    }
+
+    /// Whether this SDK's own setup keeps it from verifying any answer, looking through
+    /// retry-exhaustion wrappers.
+    fn cannot_verify_answers(&self) -> bool {
+        match self {
+            Self::NoAvailableAddressesToRetry(last_error) => last_error.cannot_verify_answers(),
+            Self::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable { error, .. })
+            | Self::ContextProviderError(error) => {
+                matches!(error, ContextProviderError::Config(_))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this error is a trusted quorum-source failure, looking through
+    /// nested retry-exhaustion wrappers. This is distinct from
+    /// [`CanRetry::can_retry`] and does not affect node-ban attribution.
+    pub fn is_quorum_source_unavailable(&self) -> bool {
+        match self {
+            Self::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(_)) => true,
+            Self::NoAvailableAddressesToRetry(last_error) => {
+                last_error.is_quorum_source_unavailable()
+            }
+            _ => false,
+        }
+    }
+
+    /// The consensus verdict this error carries, from the shapes that can
+    /// carry one: `StateTransitionBroadcastError` (wait-stream),
+    /// `Protocol(ConsensusError)` (CheckTx), and the dapi-client's
+    /// exhausted-retry envelope, which it recurses into. Re-audit when this
+    /// enum gains another consensus-carrying variant.
+    pub fn consensus_error(&self) -> Option<&ConsensusError> {
+        match self {
+            Self::StateTransitionBroadcastError(broadcast_err) => broadcast_err.cause.as_ref(),
+            Self::Protocol(ProtocolError::ConsensusError(ce)) => Some(ce.as_ref()),
+            Self::NoAvailableAddressesToRetry(inner) => inner.consensus_error(),
+            // An unconfirmed submission's later diagnostic verdict does not
+            // establish that an earlier node never accepted the operation.
+            Self::StateTransitionResultUnconfirmed(_) => None,
+            _ => None,
+        }
+    }
+
+    /// Whether the node that sent the answer leaves the request's rotation without a ban:
+    /// the answer cannot be used, but does not show that the node is at fault.
+    pub(crate) fn spares_responder(&self) -> bool {
+        matches!(
+            self,
+            Self::StaleNode(
+                StaleNodeError::ProtocolVersion { .. }
+                    | StaleNodeError::NewerProtocolVersion { .. }
+            )
+        )
+    }
+
+    /// The error a request reports when every one of its attempts ended with this kind of
+    /// error and no attempt is left.
+    ///
+    /// When every node asked answered a document query at an older protocol version than the
+    /// SDK's, while no verified answer has shown the network running the SDK's version, the
+    /// request fails as a configuration error: the SDK may be set ahead of its network.
+    ///
+    /// When no answer could be verified on a network proven to run a protocol version newer
+    /// than this build knows, the request fails as a configuration error too: the SDK has to
+    /// be updated.
+    pub(crate) fn into_exhausted_error(self) -> Self {
+        match self {
+            // The message holds none of the verifier's own text, which the bindings that
+            // classify an error by its words would read.
+            Self::StaleNode(StaleNodeError::NewerProtocolVersion {
+                supported_protocol_version: supported,
+                network_protocol_version: network,
+                ..
+            }) => Self::Config(format!(
+                "the network runs protocol version {network}, and this SDK knows protocol \
+                 versions up to {supported}: it cannot read every answer of the newer version, \
+                 and could read no answer to this request; update the SDK to a release that \
+                 knows protocol version {network}"
+            )),
+            Self::StaleNode(StaleNodeError::ProtocolVersion {
+                received_protocol_version: signed,
+                expected_protocol_version: sdk,
+            }) => Self::Config(format!(
+                "the last answer names protocol version {signed}, below the SDK's protocol \
+                 version {sdk}, and no verified answer has yet shown the network running \
+                 {sdk}; {SDK_AHEAD_OF_NETWORK_ADVICE}"
+            )),
+            error => error,
+        }
+    }
+}
+
+/// A trusted source outage is not the responding node's fault. Preserve that
+/// attribution and quorum context. A missing context provider, or one configured so that
+/// it cannot serve a lookup the verifier makes (a quorum key, or a data contract or token
+/// configuration a proof is read with), is this SDK's own setup, which no node can change:
+/// it is a configuration error that is not retried and bans no node. A data contract the
+/// client's context cannot give as the request needs it fails every node's answer alike,
+/// and is not retried either. A verified result no node can return as the requested type
+/// is the request's to change ([`Error::InvalidRequest`]), and a verified document with
+/// properties the client's contract does not know means the contract has to be fetched again
+/// ([`Error::StaleDataContract`]); every other verifier failure stays `Proof`.
+impl From<drive_proof_verifier::Error> for Error {
+    fn from(value: drive_proof_verifier::Error) -> Self {
+        match value {
+            drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type,
+                quorum_hash,
+                core_chain_locked_height,
+                error: ContextProviderError::QuorumSourceUnavailable(reason),
+            } => Self::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(format!(
+                "quorum {quorum_type}:{} at Core chain-locked height {core_chain_locked_height}: {reason}",
+                hex::encode(quorum_hash)
+            ))),
+            drive_proof_verifier::Error::QuorumKeyUnavailable {
+                error: error @ ContextProviderError::Config(_),
+                ..
+            }
+            | drive_proof_verifier::Error::ContextProviderError(
+                error @ ContextProviderError::Config(_),
+            ) => Self::ContextProviderError(error),
+            drive_proof_verifier::Error::ContextProviderNotSet => {
+                Self::ContextProviderError(ContextProviderError::Config(
+                    "context provider is not set, so no proof can be verified; set one with \
+                     SdkBuilder::with_context_provider() or Sdk::set_context_provider()"
+                        .to_string(),
+                ))
+            }
+            drive_proof_verifier::Error::ContextProviderError(
+                error @ ContextProviderError::DataContractFailure(_),
+            ) => Self::ContextProviderError(error),
+            // Every honest node proves the same result, so it is the request's to change.
+            drive_proof_verifier::Error::UnusableVerifiedResult { reason } => {
+                Self::InvalidRequest(reason)
+            }
+            // Raised only for a document a quorum signed, so no node is at fault.
+            drive_proof_verifier::Error::StaleDataContract { contract_id } => {
+                Self::StaleDataContract { contract_id }
+            }
+            error => Self::Proof(error),
+        }
+    }
 }
 
 impl From<dash_platform_queries::Error> for Error {
@@ -148,8 +529,23 @@ impl From<dash_platform_queries::Error> for Error {
     }
 }
 
+/// A refusal from a versioned wait. Only the receipt is authenticated.
+/// Keep the hints alongside it until the caller selects its error type.
+#[derive(Debug)]
+pub(crate) struct WaitRefusal {
+    pub error: StateTransitionBroadcastError,
+    pub item_index: Option<u32>,
+    pub receipt: Option<VerifiedTransactionReceipt>,
+}
+
+impl From<WaitRefusal> for Error {
+    fn from(refusal: WaitRefusal) -> Self {
+        refusal.error.into()
+    }
+}
+
 /// State transition broadcast error
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("state transition broadcast error: {message}")]
 pub struct StateTransitionBroadcastError {
     /// Error code
@@ -304,6 +700,12 @@ impl From<ConsensusError> for Error {
     }
 }
 
+impl From<StateTransitionMaxSizeExceededError> for Error {
+    fn from(value: StateTransitionMaxSizeExceededError) -> Self {
+        Self::Protocol(ProtocolError::ConsensusError(Box::new(value.into())))
+    }
+}
+
 impl From<TransitionNoInputsError> for Error {
     fn from(value: TransitionNoInputsError) -> Self {
         Self::Protocol(ProtocolError::ConsensusError(Box::new(value.into())))
@@ -375,6 +777,19 @@ impl CanRetry for Error {
                 | Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(_))
         )
     }
+
+    /// The SDK's own timeout passed while it waited for a node, or the transport got no
+    /// answer from one. An error that wraps the last error of a request that ran out of
+    /// nodes or of retries reads as that error does.
+    fn is_unanswered(&self) -> bool {
+        match self {
+            Error::TimeoutReached(_, _) => true,
+            Error::DapiClientError(error) => error.is_unanswered(),
+            Error::NoAvailableAddressesToRetry(last_error)
+            | Error::StateTransitionResultUnconfirmed(last_error) => last_error.is_unanswered(),
+            _ => false,
+        }
+    }
 }
 
 /// Server returned stale metadata
@@ -415,11 +830,308 @@ pub enum StaleNodeError {
         /// Newer epoch index that the server's own proof showed as already started
         proven_epoch: EpochIndex,
     },
+    /// Server answered a document query at an older protocol version than the SDK's, and no
+    /// verified answer has yet shown the network running the SDK's version
+    ///
+    /// A document query answer is not verified with the rules of another protocol version than
+    /// the one that signed it. The SDK may be set ahead of its network, where every node answers
+    /// this way, so the node is not banned: the request moves to another node. A request whose
+    /// every attempt ends with this error fails with [`Error::Config`] instead, also when no
+    /// node is left to ask.
+    #[error("received protocol version {received_protocol_version} is below the SDK's protocol version {expected_protocol_version}; try another server")]
+    ProtocolVersion {
+        /// Protocol version the SDK verifies the query with
+        expected_protocol_version: u32,
+        /// Protocol version named in the server's response metadata
+        received_protocol_version: u32,
+    },
+    /// Server's answer could not be read, it names a protocol version newer than any this SDK
+    /// build knows, and a verified answer has shown the network running such a version
+    ///
+    /// A protocol upgrade can store and prove state in forms an older build cannot read, as
+    /// protocol version 15 does for data contracts, and then every node's answer fails alike.
+    /// So the node is not banned: the request moves to another node. A request whose every
+    /// attempt ends with this error fails with [`Error::Config`] instead, also when no node is
+    /// left to ask: the SDK has to be updated.
+    ///
+    /// Only a failure to read what the proof holds ends this way. An answer without a proof,
+    /// or one whose signature is refused, is its node's fault on any network.
+    #[error("could not read an answer of a network at protocol version {network_protocol_version}, newer than this SDK knows ({supported_protocol_version}): {error}; try another server")]
+    NewerProtocolVersion {
+        /// Newest protocol version this SDK build knows
+        supported_protocol_version: u32,
+        /// Newest protocol version a verified answer has shown the network running
+        network_protocol_version: u32,
+        /// Why the answer could not be read
+        #[source]
+        error: Box<drive_proof_verifier::Error>,
+    },
+    /// Server answered a request that needs a newer protocol version with a response
+    /// signed at an older one: it is behind the network's protocol upgrade.
+    ///
+    /// Such a request is sent only once a verified answer has shown the network running
+    /// `required`, so unlike [`StaleNodeError::ProtocolVersion`] the node is at fault: it is
+    /// banned, and the request moves to another node.
+    #[error("received an answer signed at protocol version {signed} to a request that needs {required}; try another server")]
+    BehindProtocolUpgrade {
+        /// Protocol version from which every node serves the request
+        required: u32,
+        /// Protocol version in the response metadata
+        signed: u32,
+    },
+    /// Server proved a private document type's store of `total_count` entries for a page from
+    /// `position`, which an earlier page showed the store already holds: its snapshot is older
+    /// than the one the read started from. A later read, or another server, can serve it.
+    #[error("received a private document store of {total_count} entries for a page from position {position}, which it already holds; try another server")]
+    PrivateDocumentStoreBehind {
+        /// The page's first position
+        position: u64,
+        /// How many entries the server's snapshot of the store holds
+        total_count: u64,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the typed source failure, including nested retry exhaustion,
+    /// receives source attribution; sibling variants and messages do not.
+    #[test]
+    fn should_identify_only_typed_quorum_source_failures_through_retry_exhaustion() {
+        let mut source = Error::ContextProviderError(
+            ContextProviderError::QuorumSourceUnavailable("offline".to_string()),
+        );
+        assert!(source.is_quorum_source_unavailable());
+        for _ in 0..2 {
+            source = Error::NoAvailableAddressesToRetry(Box::new(source));
+            assert!(source.is_quorum_source_unavailable());
+        }
+        for unrelated in [
+            Error::ContextProviderError(ContextProviderError::InvalidQuorum(
+                "quorum source unavailable".to_string(),
+            )),
+            Error::Generic("QuorumSourceUnavailable: quorum source unavailable".to_string()),
+        ] {
+            assert!(!unrelated.is_quorum_source_unavailable());
+            let wrapped = Error::NoAvailableAddressesToRetry(Box::new(unrelated));
+            assert!(!wrapped.is_quorum_source_unavailable());
+        }
+    }
+
+    /// The SDK's own timeout and a transport failure without an answer cannot tell a node
+    /// that is down from a client that has lost its network. A status a node sent, and a
+    /// failure found in an answer, came from a node the network reached.
+    #[test]
+    fn should_tell_a_request_no_node_answered_from_a_failed_answer() {
+        let lost_connection = dapi_grpc::tonic::Status::from_error(Box::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "Software caused connection abort",
+        )));
+        let lost = || {
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                lost_connection.clone(),
+            )))
+        };
+        let unanswered = [
+            Error::TimeoutReached(Duration::from_secs(1), "wait".to_string()),
+            lost(),
+            // The wrappers of a request that ran out of nodes or retries read as their cause.
+            Error::NoAvailableAddressesToRetry(Box::new(lost())),
+            Error::StateTransitionResultUnconfirmed(Box::new(Error::NoAvailableAddressesToRetry(
+                Box::new(lost()),
+            ))),
+            Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(Box::new(
+                TransportError::Grpc(lost_connection.clone()),
+            ))),
+        ];
+        for error in unanswered {
+            assert!(error.is_unanswered(), "{error}");
+        }
+
+        let answered = [
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                dapi_grpc::tonic::Status::unavailable("no healthy upstream"),
+            ))),
+            Error::from(drive_proof_verifier::Error::RequestError {
+                error: "does not verify".to_string(),
+            }),
+            Error::StaleNode(StaleNodeError::Height {
+                expected_height: 10,
+                received_height: 3,
+                tolerance_blocks: 1,
+            }),
+            Error::NoAvailableAddressesToRetry(Box::new(Error::from(
+                drive_proof_verifier::Error::RequestError {
+                    error: "does not verify".to_string(),
+                },
+            ))),
+            Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+        ];
+        for error in answered {
+            assert!(!error.is_unanswered(), "{error}");
+        }
+    }
+
+    /// Another node cannot serve a request the network has not activated yet, and the
+    /// refusal names no node to ban. The message says why it was refused. A stale answer to
+    /// such a request is retried elsewhere.
+    #[test]
+    fn should_not_retry_a_request_the_network_cannot_serve_yet() {
+        let refused = |network, pinned, cause: Option<Error>| Error::ProtocolVersionNotActive {
+            method: "get_contract_fee_pots",
+            required: 14,
+            feature: None,
+            network,
+            pinned,
+            cause: cause.map(Box::new),
+        };
+        for (error, reason) in [
+            (refused(13, false, None), "proven at protocol version 13"),
+            (refused(0, false, None), "not verified"),
+            (refused(0, true, None), "pinned"),
+            (refused(13, true, None), "pinned"),
+            (
+                refused(0, false, Some(Error::Generic("offline".to_string()))),
+                "could not be confirmed",
+            ),
+        ] {
+            assert!(!error.can_retry(), "{error}");
+            let message = error.to_string();
+            assert!(
+                message.contains("get_contract_fee_pots")
+                    && message.contains("version 14")
+                    && message.contains(reason),
+                "{message}"
+            );
+        }
+        assert!(std::error::Error::source(&refused(
+            0,
+            false,
+            Some(Error::Generic("offline".into()))
+        ))
+        .is_some());
+        let behind = Error::StaleNode(StaleNodeError::BehindProtocolUpgrade {
+            required: 14,
+            signed: 13,
+        });
+        assert!(behind.can_retry());
+        assert!(
+            !behind.spares_responder(),
+            "a node behind an upgrade the network has proven is banned"
+        );
+    }
+
+    /// A context provider configured so that it cannot serve a lookup the verifier makes,
+    /// such as the data contract a document history proof is read with, fails alike for
+    /// every node's answer: the request is not retried and no node is banned for it.
+    #[test]
+    fn should_not_retry_a_lookup_the_context_provider_is_configured_not_to_serve() {
+        let error = Error::from(drive_proof_verifier::Error::ContextProviderError(
+            ContextProviderError::Config("dump dir not set".to_string()),
+        ));
+        assert!(
+            matches!(
+                &error,
+                Error::ContextProviderError(ContextProviderError::Config(reason))
+                    if reason == "dump dir not set"
+            ),
+            "{error:?}"
+        );
+        assert!(!error.can_retry());
+    }
+
+    /// A result that verified but cannot be returned as the requested type is the same from
+    /// every honest node: the request fails without being retried, and the node is not banned.
+    #[test]
+    fn should_not_retry_a_verified_result_no_node_can_return_as_the_requested_type() {
+        let error = Error::from(drive_proof_verifier::Error::UnusableVerifiedResult {
+            reason: "a single-document fetch matched 2 documents".to_string(),
+        });
+        assert!(
+            matches!(&error, Error::InvalidRequest(reason) if reason.contains("matched 2")),
+            "{error:?}"
+        );
+        assert!(!error.can_retry());
+    }
+
+    /// A request error the verifier raises while it reads an answer can come from parts of
+    /// the answer it has not verified yet, such as the block time a time window resolves
+    /// against. A node that forges them must keep being retried away from and banned.
+    #[test]
+    fn should_retry_a_request_error_raised_while_an_answer_is_verified() {
+        let error = Error::from(drive_proof_verifier::Error::RequestError {
+            error: "the time window does not resolve at the answer's block time".to_string(),
+        });
+        assert!(matches!(error, Error::Proof(_)), "{error:?}");
+        assert!(error.can_retry());
+    }
+
+    /// A refusal may lift soon only when the SDK could not learn the network's version for a
+    /// reason that can pass; not when its own setup can never verify an answer, nor when the
+    /// network's verified version explains it.
+    #[test]
+    fn should_call_a_refusal_transient_only_when_its_cause_can_pass() {
+        let refused = |cause: Option<Error>| Error::ProtocolVersionNotActive {
+            method: "get_contract_fee_pots",
+            required: 14,
+            feature: None,
+            network: 0,
+            pinned: false,
+            cause: cause.map(Box::new),
+        };
+        let quorum_key = |error| {
+            Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type: 106,
+                quorum_hash: [2; 32],
+                core_chain_locked_height: 1,
+                error,
+            })
+        };
+        let transient = [
+            Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+            Error::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(
+                "HTTP 503".to_string(),
+            )),
+            quorum_key(ContextProviderError::InvalidQuorum(
+                "unknown yet".to_string(),
+            )),
+            // What the trusted HTTP provider reports when refetching the quorum lists fails.
+            quorum_key(ContextProviderError::Generic(
+                "Failed to find quorum: HTTP 503".to_string(),
+            )),
+            Error::StaleNode(StaleNodeError::Time {
+                expected_timestamp_ms: 1,
+                received_timestamp_ms: 2,
+                tolerance_ms: 0,
+            }),
+        ];
+        for cause in transient {
+            let message = cause.to_string();
+            assert!(
+                refused(Some(cause)).is_transient_protocol_version_refusal(),
+                "{message}"
+            );
+        }
+        let permanent = [
+            Error::from(drive_proof_verifier::Error::ContextProviderNotSet),
+            quorum_key(ContextProviderError::Config(
+                "Non-trusted mode is not supported".to_string(),
+            )),
+            Error::NoAvailableAddressesToRetry(Box::new(quorum_key(ContextProviderError::Config(
+                "no quorum source".to_string(),
+            )))),
+        ];
+        for cause in permanent {
+            let message = cause.to_string();
+            assert!(
+                !refused(Some(cause)).is_transient_protocol_version_refusal(),
+                "{message}"
+            );
+        }
+        assert!(!refused(None).is_transient_protocol_version_refusal());
+        assert!(!Error::Generic("offline".to_string()).is_transient_protocol_version_refusal());
+    }
 
     mod from_dapi_client_error {
         use super::*;
@@ -428,7 +1140,6 @@ mod tests {
         use dapi_grpc::tonic::metadata::{MetadataMap, MetadataValue};
         use dpp::consensus::basic::identity::IdentityAssetLockProofLockedTransactionMismatchError;
         use dpp::consensus::basic::BasicError;
-        use dpp::dashcore::hashes::Hash;
         use dpp::dashcore::Txid;
         use dpp::serialization::PlatformSerializableWithPlatformVersion;
         use dpp::version::PlatformVersion;
@@ -599,6 +1310,31 @@ mod tests {
         fn test_deeply_nested_cbor_rejected_without_stack_exhaustion() {
             let payload = vec![0xA1u8; 60_000];
             assert!(super::extract_drive_error_message(&payload).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod unconfirmed_top_up_tests {
+    use super::*;
+    use dpp::address_funds::PlatformAddress;
+    use dpp::consensus::state::address_funds::AddressInvalidNonceError;
+    use std::error::Error as StdError;
+
+    #[test]
+    fn should_preserve_unconfirmed_source_without_authorizing_a_retry() {
+        for source in [
+            Error::TimeoutReached(Duration::from_secs(1), "wait timed out".into()),
+            Error::InvalidProvedResponse("unexpected identity in proof".into()),
+            Error::Protocol(ProtocolError::ConsensusError(Box::new(
+                AddressInvalidNonceError::new(PlatformAddress::P2pkh([7; 20]), 1, 2).into(),
+            ))),
+        ] {
+            let expected = source.to_string();
+            let error = Error::StateTransitionResultUnconfirmed(Box::new(source));
+            assert_eq!(StdError::source(&error).unwrap().to_string(), expected);
+            assert!(!error.can_retry());
+            assert!(error.consensus_error().is_none());
         }
     }
 }

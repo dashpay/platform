@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -23,6 +24,7 @@ impl<C> Platform<C> {
     /// * `current_epoch`: A reference to the current epoch.
     /// * `block_fees`: A reference to the block fees.
     /// * `cached_aggregated_storage_fees`: An optional credits that are cached aggregated storage fees.
+    /// * `cached_aggregated_archive_fees`: Archive remainder after the epoch distribution.
     /// * `transaction`: A GroveDB transaction argument.
     /// * `batch`: A mutable reference to the vector of Drive operations.
     /// * `platform_version`: A reference to the current platform version.
@@ -43,11 +45,13 @@ impl<C> Platform<C> {
     /// This function will return an `Error::Execution` variant with `ExecutionError::UnknownVersionMismatch`
     /// in the case when the provided version number does not match any known versions of the
     /// `add_distribute_block_fees_into_pools_operations` method.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::execution::platform_events) fn add_distribute_block_fees_into_pools_operations(
         &self,
         current_epoch: &Epoch,
         block_fees: &BlockFees,
         cached_aggregated_storage_fees: Option<Credits>,
+        cached_aggregated_archive_fees: Option<Credits>,
         transaction: TransactionArg,
         batch: &mut Vec<DriveOperation>,
         platform_version: &PlatformVersion,
@@ -76,9 +80,18 @@ impl<C> Platform<C> {
                 batch,
                 platform_version,
             ),
+            2 => self.add_distribute_block_fees_into_pools_operations_v2(
+                current_epoch,
+                block_fees,
+                cached_aggregated_storage_fees,
+                cached_aggregated_archive_fees,
+                transaction,
+                batch,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "add_distribute_block_fees_into_pools_operations".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

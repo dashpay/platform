@@ -40,7 +40,7 @@ impl<C> Platform<C> {
 
         if self
             .drive
-            .get_contract_with_fetch_info(contract_id.to_buffer(), false, None, platform_version)?
+            .get_contract_with_fetch_info(contract_id.to_buffer(), true, None, platform_version)?
             .is_none()
         {
             return Ok(QueryValidationResult::new_with_error(QueryError::NotFound(
@@ -58,10 +58,19 @@ impl<C> Platform<C> {
 
             GetContractFeePotsResponseV0 {
                 result: Some(get_contract_fee_pots_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let owner = check_validation_result_with_data!(self.drive.fetch_contract_fee_pot(
@@ -84,7 +93,11 @@ impl<C> Platform<C> {
                         moderators: Some(pot_to_response(moderators)),
                     },
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 
@@ -142,7 +155,6 @@ mod tests {
                 &BlockInfo::default(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to write the fee pots");
     }

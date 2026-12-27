@@ -10,9 +10,12 @@ use crate::data_contract::storage_requirements::keys_for_document_type::StorageK
 
 use crate::data_contract::config::moderation::SettledDeletionRule;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
+use crate::data_contract::document_type::held_definition::HeldDefinition;
 use crate::data_contract::document_type::methods::{
     DocumentTypeBasicMethods, DocumentTypeV0Methods,
 };
+use crate::data_contract::document_type::permissions::DocumentPermissions;
+use crate::data_contract::document_type::private_document::PrivateDocumentConfig;
 use crate::data_contract::document_type::property::DocumentPropertyReferenceTarget;
 use crate::data_contract::document_type::property_constraints::PropertyConstraint;
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
@@ -35,7 +38,14 @@ pub mod random_document_type;
 #[derive(Debug, PartialEq, Clone)]
 pub struct DocumentTypeV2 {
     pub(in crate::data_contract) name: String,
+    /// The JSON schema of a type built from one. `Value::Null` for a type built from its
+    /// typed definition, which holds [`Self::definition`] in its place: read the schema of
+    /// any type through `DocumentTypeV0Getters::schema`.
     pub(in crate::data_contract) schema: Value,
+    /// The typed definition of a type built from one, or read back from a contract stored as
+    /// definitions (protocol version 16), with the schema it writes back to once something
+    /// asks for it. `None` for a type built from a JSON schema, which holds [`Self::schema`].
+    pub(in crate::data_contract) definition: Option<HeldDefinition>,
     pub(in crate::data_contract) indices: BTreeMap<String, Index>,
     pub(in crate::data_contract) index_structure: IndexLevel,
     /// Flattened properties flatten all objects for quick lookups for indexes
@@ -95,6 +105,13 @@ pub struct DocumentTypeV2 {
     pub(in crate::data_contract) documents_mutable: bool,
     /// Can documents of this type be deleted?
     pub(in crate::data_contract) documents_can_be_deleted: bool,
+    /// Whether a deleted document's retained revisions may be erased.
+    pub(in crate::data_contract) documents_can_be_erased: bool,
+    /// Whether the documents of this type leave state only when a `refersTo` with
+    /// `consume` deletes them (`canBeDeleted: "onlyWhenConsumed"`, protocol version 14).
+    /// Only ever `true` beside a `false` `documents_can_be_deleted`: the owner can not
+    /// delete one, a create consuming it can. False on every pre-PV14 contract.
+    pub(in crate::data_contract) documents_deleted_only_when_consumed: bool,
     /// Can documents be transferred without a trade?
     pub(in crate::data_contract) documents_transferable: Transferable,
     /// How are these documents traded?
@@ -136,6 +153,16 @@ pub struct DocumentTypeV2 {
     /// [`Self::documents_summable`] is `Some` — enforced by
     /// [`crate::data_contract::document_type::accessors::DocumentTypeV2Setters::set_range_summable`].
     pub(in crate::data_contract) range_summable: bool,
+    /// Whether every tree holding a sum of this type's summed property keeps a 128-bit total
+    /// rather than a 64-bit one: the primary key tree of a `documentsSummable` type and the
+    /// trees of its summing indexes (which carry the same fact as
+    /// [`IndexLevelTypeInfo::big_sums`]). Set by the document type parser from the bounds the
+    /// summed property declares (`SystemLimits::max_summed_value_magnitude_in_64_bit_sums`);
+    /// `false` on a type that sums nothing and on every type parsed under a protocol version
+    /// before 15.
+    ///
+    /// [`IndexLevelTypeInfo::big_sums`]: crate::data_contract::document_type::IndexLevelTypeInfo::big_sums
+    pub(in crate::data_contract) big_sums: bool,
     /// When true, documents of this type are **indexOnly**: nothing is
     /// written to primary storage (there is no `[0]` primary-key tree at
     /// all) — the index entries are the rows, each terminating in an `Item`
@@ -235,6 +262,16 @@ pub struct DocumentTypeV2 {
     /// height a rule reads to be one the type records, and every property a
     /// rule reads to be neither transient nor inside a transient object.
     pub(in crate::data_contract) property_constraints: BTreeMap<String, PropertyConstraint>,
+    /// The rules the stored document must meet for its owner to delete it, by
+    /// name, in the order they are checked (`deleteConstraints` keyword,
+    /// protocol version 14), in the grammar of `property_constraints`: a rule
+    /// reads the stored document, and a `countOf` or `sumOf` total as it will
+    /// be once the document is gone. Empty on document types that declare
+    /// none. The parser (`apply_delete_constraints_v0`) admits them only on a type
+    /// whose owner may delete its documents, holds what they read to what a
+    /// `propertyConstraints` rule may read, and refuses a `refersTo` with
+    /// `consume` at such a type, since a consume would delete without them.
+    pub(in crate::data_contract) delete_constraints: BTreeMap<String, PropertyConstraint>,
     /// How many seconds after its creation (`$createdAt`) the platform deletes each
     /// document of the type (`ttl` keyword, protocol version 14), `None` when the
     /// documents live until someone deletes them. The parser (`apply_documents_ttl`)
@@ -249,6 +286,19 @@ pub struct DocumentTypeV2 {
     /// it writes or removes index entries. Empty on document types that declare
     /// none and on those that predate them.
     pub(in crate::data_contract) derived_index_properties: BTreeMap<String, DerivedIndexProperty>,
+    /// What the `private` keyword (protocol version 15) declares: the type's documents are
+    /// fixed-size encrypted entries an anonymous shielded transition appends, and the chain
+    /// never reads one. The parser (`apply_private_document`) holds such a type to the
+    /// keywords a private type may declare: no index, no history, no transfer or trade, no
+    /// cost, rule or reference, and documents neither mutable nor deletable. `None` on every
+    /// other type and on every contract that predates the keyword.
+    pub(in crate::data_contract) private_document: Option<PrivateDocumentConfig>,
+    /// The type's `permissions` (parser generation 5): the rules granting each document
+    /// action, and the shared roles they name. `None` for a type that declares none, whose
+    /// access follows the shortcut keywords, and for every type an earlier generation parsed.
+    /// An in-memory field, never encoded itself (the compiled form 1 stores it): `None` on every
+    /// type a shipped protocol version parses, so it changes nothing there.
+    pub(in crate::data_contract) permissions: Option<DocumentPermissions>,
 }
 
 impl DocumentTypeBasicMethods for DocumentTypeV2 {
@@ -321,6 +371,7 @@ impl From<DocumentTypeV0> for DocumentTypeV2 {
         DocumentTypeV2 {
             name: value.name,
             schema: value.schema,
+            definition: None,
             indices: value.indices,
             index_structure: value.index_structure,
             flattened_properties: value.flattened_properties,
@@ -341,6 +392,8 @@ impl From<DocumentTypeV0> for DocumentTypeV2 {
             documents_keep_pricing_history: value.documents_keep_pricing_history,
             documents_mutable: value.documents_mutable,
             documents_can_be_deleted: value.documents_can_be_deleted,
+            documents_can_be_erased: false,
+            documents_deleted_only_when_consumed: false,
             documents_transferable: value.documents_transferable,
             trade_mode: value.trade_mode,
             creation_restriction_mode: value.creation_restriction_mode,
@@ -357,6 +410,7 @@ impl From<DocumentTypeV0> for DocumentTypeV2 {
             range_countable: false,
             documents_summable: None,
             range_summable: false,
+            big_sums: false,
             index_only: false,
             action_fees: None,
             documents_can_be_deleted_by_moderators: false,
@@ -369,8 +423,11 @@ impl From<DocumentTypeV0> for DocumentTypeV2 {
             owner_reference: None,
             creator_reference: None,
             property_constraints: BTreeMap::new(),
+            delete_constraints: BTreeMap::new(),
             documents_ttl_seconds: None,
             derived_index_properties: BTreeMap::new(),
+            private_document: None,
+            permissions: None,
         }
     }
 }
@@ -382,6 +439,7 @@ impl From<DocumentTypeV1> for DocumentTypeV2 {
         DocumentTypeV2 {
             name: value.name,
             schema: value.schema,
+            definition: None,
             indices: value.indices,
             index_structure: value.index_structure,
             flattened_properties: value.flattened_properties,
@@ -402,6 +460,8 @@ impl From<DocumentTypeV1> for DocumentTypeV2 {
             documents_keep_pricing_history: value.documents_keep_pricing_history,
             documents_mutable: value.documents_mutable,
             documents_can_be_deleted: value.documents_can_be_deleted,
+            documents_can_be_erased: false,
+            documents_deleted_only_when_consumed: false,
             documents_transferable: value.documents_transferable,
             trade_mode: value.trade_mode,
             creation_restriction_mode: value.creation_restriction_mode,
@@ -418,6 +478,7 @@ impl From<DocumentTypeV1> for DocumentTypeV2 {
             range_countable: false,
             documents_summable: None,
             range_summable: false,
+            big_sums: false,
             index_only: false,
             action_fees: None,
             documents_can_be_deleted_by_moderators: false,
@@ -430,8 +491,11 @@ impl From<DocumentTypeV1> for DocumentTypeV2 {
             owner_reference: None,
             creator_reference: None,
             property_constraints: BTreeMap::new(),
+            delete_constraints: BTreeMap::new(),
             documents_ttl_seconds: None,
             derived_index_properties: BTreeMap::new(),
+            private_document: None,
+            permissions: None,
         }
     }
 }

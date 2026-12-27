@@ -15,7 +15,9 @@ export declare class WalletStore {
 
   createPathState(path: string): void;
   exportState(): ExportedState;
+  getFirstUnusedIdentityIndex(): number;
   getIdentityIdByIndex(identityIndex: number): string;
+  getIdentityIndexById(identityId: string): number | undefined;
   getIndexedIdentityIds(identityIndex: number): Array<string>;
   getPathState(path: string): any;
 

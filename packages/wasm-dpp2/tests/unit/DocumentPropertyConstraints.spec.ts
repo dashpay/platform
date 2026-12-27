@@ -106,6 +106,89 @@ function offer(
 }
 
 describe('DataContract: propertyConstraints (v14)', () => {
+  describe('rules reading a referenced document', () => {
+    /**
+     * A `vote` whose rules read the `poll` its `pollId` refers to: the
+     * platform judges them with the poll its reference check read, and the
+     * pre-check, which reads no state, leaves them unjudged.
+     */
+    const referencingSchemas = {
+      poll: {
+        type: 'object',
+        documentsMutable: false,
+        canBeDeleted: true,
+        properties: {
+          endsAt: { type: 'integer', minimum: 0, position: 0 },
+          status: {
+            type: 'string', enum: ['open', 'closed'], maxLength: 10, position: 1,
+          },
+        },
+        required: ['$createdAt'],
+        additionalProperties: false,
+      },
+      vote: {
+        type: 'object',
+        properties: {
+          pollId: {
+            ...identifierProperty(0),
+            refersTo: { type: 'deletableDocument', documentType: 'poll' },
+          },
+          choice: { type: 'integer', minimum: 0, maximum: 9, position: 1 },
+        },
+        required: ['pollId', 'choice', '$createdAt'],
+        additionalProperties: false,
+        propertyConstraints: {
+          castBeforeTheEnd: { lessThan: ['$createdAt', { referenced: ['pollId', 'endsAt'] }] },
+          pollIsOpen: {
+            equal: [{ referenced: ['pollId', 'status'] }, { const: 'open' }],
+          },
+        },
+      },
+    };
+
+    it('should list what a rule reads of the referenced document apart from its own reads', () => {
+      const contract = buildContract(referencingSchemas);
+
+      expect(contract.documentTypePropertyConstraints('vote')).to.deep.equal([
+        {
+          name: 'castBeforeTheEnd',
+          rule: referencingSchemas.vote.propertyConstraints.castBeforeTheEnd,
+          reads: [],
+          readsOwner: false,
+          readsActor: false,
+          readsSystem: ['$createdAt'],
+          readsStored: false,
+          readsTotals: [],
+          readsReferenced: [{ reference: 'pollId', path: 'endsAt', kind: 'value' }],
+        },
+        {
+          name: 'pollIsOpen',
+          rule: referencingSchemas.vote.propertyConstraints.pollIsOpen,
+          reads: [],
+          readsOwner: false,
+          readsActor: false,
+          readsSystem: [],
+          readsStored: false,
+          readsTotals: [],
+          readsReferenced: [{ reference: 'pollId', path: 'status', kind: 'text' }],
+        },
+      ]);
+    });
+
+    it('should leave a rule reading a referenced document unjudged', () => {
+      const contract = buildContract(referencingSchemas);
+      const vote = new wasm.Document({
+        properties: { pollId: otherId, choice: 0 },
+        documentTypeName: 'vote',
+        dataContractId: contract.id,
+        ownerId,
+        revision: BigInt(1),
+      });
+
+      expect(contract.checkDocumentPropertyConstraints(vote, null)).to.equal(undefined);
+    });
+  });
+
   describe('documentTypePropertyConstraints()', () => {
     it('should list every rule in name order with what it reads', () => {
       const contract = buildContract(schemas);
@@ -119,8 +202,11 @@ describe('DataContract: propertyConstraints (v14)', () => {
             { path: 'closedAt', kind: 'presence' },
           ],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
         {
           name: 'discountBelowPrice',
@@ -130,8 +216,11 @@ describe('DataContract: propertyConstraints (v14)', () => {
             { path: 'price', kind: 'value' },
           ],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
         {
           name: 'perUnitFee',
@@ -141,8 +230,11 @@ describe('DataContract: propertyConstraints (v14)', () => {
             { path: 'fee', kind: 'value' },
           ],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
         {
           name: 'sellerIsOwner',
@@ -152,16 +244,22 @@ describe('DataContract: propertyConstraints (v14)', () => {
             { path: 'sellerId', kind: 'identifier' },
           ],
           readsOwner: true,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
         {
           name: 'tieredFee',
           rule: schemas.offer.propertyConstraints.tieredFee,
           reads: [{ path: 'fee', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
       ]);
     });
@@ -215,16 +313,22 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.tagsWithinLimit,
           reads: [{ path: 'tags', kind: 'count' }, { path: 'maxTags', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
         {
           name: 'titleBytes',
           rule: rules.titleBytes,
           reads: [{ path: 'title', kind: 'length' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
       ]);
 
@@ -237,13 +341,16 @@ describe('DataContract: propertyConstraints (v14)', () => {
       });
       expect(contract.checkDocumentPropertyConstraints(
         listing({ title: 'Café', tags: ['a', 'b'], maxTags: 2 }),
+        null,
       )).to.equal(undefined);
       expect(contract.checkDocumentPropertyConstraints(
         listing({ title: 'Café', tags: ['a', 'b', 'c'], maxTags: 2 }),
+        null,
       )).to.deep.include({ rule: 'tagsWithinLimit', violation: 'NotMet' });
       // 8 characters, 16 bytes
       expect(contract.checkDocumentPropertyConstraints(
         listing({ title: 'éééééééé' }),
+        null,
       )).to.deep.include({ rule: 'titleBytes', violation: 'NotMet' });
     });
 
@@ -270,16 +377,22 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.endsAfterCreation,
           reads: [{ path: 'endsAt', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: ['$createdAt'],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
         {
           name: 'listedAfterHeight10',
           rule: rules.listedAfterHeight10,
           reads: [],
           readsOwner: false,
+          readsActor: false,
           readsSystem: ['$createdAtBlockHeight'],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
       ]);
 
@@ -291,11 +404,11 @@ describe('DataContract: propertyConstraints (v14)', () => {
         revision: BigInt(1),
       });
       // Ended in 1970: before a create today, by the device clock
-      expect(contract.checkDocumentPropertyConstraints(listing(1)))
+      expect(contract.checkDocumentPropertyConstraints(listing(1), null))
         .to.deep.include({ rule: 'endsAfterCreation', violation: 'NotMet' });
       // Ends in 2100; the block height a create records is unknown before its
       // block, so the height rule is not judged
-      expect(contract.checkDocumentPropertyConstraints(listing(4102444800000)))
+      expect(contract.checkDocumentPropertyConstraints(listing(4102444800000), null))
         .to.equal(undefined);
     });
 
@@ -325,8 +438,11 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.notUsed,
           reads: [{ path: 'labels', kind: 'elements' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
       ]);
 
@@ -337,8 +453,8 @@ describe('DataContract: propertyConstraints (v14)', () => {
         ownerId,
         revision: BigInt(1),
       });
-      expect(contract.checkDocumentPropertyConstraints(listing(['new']))).to.equal(undefined);
-      expect(contract.checkDocumentPropertyConstraints(listing(['new', 'used'])))
+      expect(contract.checkDocumentPropertyConstraints(listing(['new']), null)).to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(listing(['new', 'used']), null))
         .to.deep.include({ rule: 'notUsed', violation: 'NotMet' });
     });
 
@@ -369,12 +485,64 @@ describe('DataContract: propertyConstraints (v14)', () => {
         ownerId,
         revision: BigInt(1),
       });
-      expect(contract.checkDocumentPropertyConstraints(link('https://pay.dash'))).to.equal(undefined);
-      expect(contract.checkDocumentPropertyConstraints(link('https://pay.com')))
+      expect(contract.checkDocumentPropertyConstraints(link('https://pay.dash'), null)).to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(link('https://pay.com'), null))
         .to.deep.include({ rule: 'dashDomain', violation: 'NotMet' });
       // No case folding
-      expect(contract.checkDocumentPropertyConstraints(link('HTTPS://pay.dash')))
+      expect(contract.checkDocumentPropertyConstraints(link('HTTPS://pay.dash'), null))
         .to.deep.include({ rule: 'secureUrl', violation: 'NotMet' });
+    });
+
+    it('should read the bytes of byte arrays with byteAt, startsWith and endsWith', () => {
+      const rules = {
+        addressType: { in: [{ byteAt: ['corePaymentAddress', 0] }, [0, 1]] },
+        taggedPayload: {
+          anyOf: [{ absent: 'payload' }, { startsWith: ['payload', { const: 'cafe' }] }],
+        },
+      };
+      const contract = buildContract({
+        profile: {
+          type: 'object',
+          properties: {
+            corePaymentAddress: {
+              type: 'array', byteArray: true, minItems: 21, maxItems: 21, position: 0,
+            },
+            payload: {
+              type: 'array', byteArray: true, maxItems: 8, position: 1,
+            },
+          },
+          additionalProperties: false,
+          propertyConstraints: rules,
+        },
+      });
+
+      expect(contract.documentTypePropertyConstraints('profile').map((rule) => rule.reads))
+        .to.deep.equal([
+          [{ path: 'corePaymentAddress', kind: 'bytes' }],
+          [{ path: 'payload', kind: 'presence' }, { path: 'payload', kind: 'bytes' }],
+        ]);
+
+      // A DIP-33 address in storage form: the type byte, then a HASH160
+      const address = (typeByte: number) => Uint8Array.from([typeByte, ...Array(20).fill(0x5a)]);
+      const profile = (properties: Record<string, unknown>) => new wasm.Document({
+        properties,
+        documentTypeName: 'profile',
+        dataContractId: contract.id,
+        ownerId,
+        revision: BigInt(1),
+      });
+      const violationOf = (properties: Record<string, unknown>) => (
+        contract.checkDocumentPropertyConstraints(profile(properties), null)
+      );
+
+      expect(violationOf({ corePaymentAddress: address(1) })).to.equal(undefined);
+      // An address left out reads its type byte as 0
+      expect(violationOf({})).to.equal(undefined);
+      expect(violationOf({ corePaymentAddress: address(2) }))
+        .to.deep.include({ rule: 'addressType', violation: 'NotMet' });
+      expect(violationOf({ payload: Uint8Array.from([0xca, 0xfe, 1]) })).to.equal(undefined);
+      expect(violationOf({ payload: Uint8Array.from([0xbe, 0xef]) }))
+        .to.deep.include({ rule: 'taggedPayload', violation: 'NotMet' });
     });
 
     it('should check ifThen, ifThenElse, notIn, min, max and abs', () => {
@@ -414,7 +582,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
         revision: BigInt(1),
       });
       const violationOf = (properties: Record<string, number>) => (
-        contract.checkDocumentPropertyConstraints(order(properties))
+        contract.checkDocumentPropertyConstraints(order(properties), null)
       );
 
       expect(violationOf({ price: 100, fee: 10 })).to.equal(undefined);
@@ -476,26 +644,35 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.allListings,
           reads: [],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [{ kind: 'countOf', documentType: 'listing', filter: [] }],
+          readsReferenced: [],
         },
         {
           name: 'atMostTwoPerOwner',
           rule: rules.atMostTwoPerOwner,
           reads: [],
           readsOwner: true,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [{ kind: 'countOf', documentType: 'listing', filter: ['$ownerId'] }],
+          readsReferenced: [],
         },
         {
           name: 'categoryBudget',
           rule: rules.categoryBudget,
           reads: [{ path: 'category', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [{
             kind: 'sumOf', documentType: 'listing', property: 'price', filter: ['category'],
           }],
+          readsReferenced: [],
         },
       ]);
 
@@ -508,7 +685,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
         ownerId,
         revision: BigInt(1),
       });
-      expect(contract.checkDocumentPropertyConstraints(listing)).to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(listing, null)).to.equal(undefined);
     });
 
     it('should report integer literals past Number.MAX_SAFE_INTEGER exactly, as bigint', () => {
@@ -534,16 +711,22 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.balanceBelowCap,
           reads: [{ path: 'balance', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
         {
           name: 'knownTier',
           rule: rules.knownTier,
           reads: [{ path: 'tier', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
+          readsStored: false,
           readsTotals: [],
+          readsReferenced: [],
         },
       ];
 
@@ -565,8 +748,179 @@ describe('DataContract: propertyConstraints (v14)', () => {
       const contract = buildContract(schemas, 13, false);
 
       expect(contract.documentTypePropertyConstraints('offer')).to.deep.equal([]);
-      expect(contract.checkDocumentPropertyConstraints(offer(contract, { discount: 200 })))
+      expect(contract.checkDocumentPropertyConstraints(offer(contract, { discount: 200 }), null))
         .to.equal(undefined);
+    });
+  });
+
+  describe('rules reading the stored version ($old.)', () => {
+    const rules = {
+      atMostThreeWrites: { lessThanOrEqual: ['$revision', 3] },
+      priceNeverRises: { lessThanOrEqual: ['price', { ifAbsent: ['$old.price', 1000000] }] },
+    };
+    const listingSchemas = {
+      listing: {
+        type: 'object',
+        documentsMutable: true,
+        properties: {
+          price: { type: 'integer', minimum: 0, position: 0 },
+        },
+        required: ['price'],
+        additionalProperties: false,
+        propertyConstraints: rules,
+      },
+    };
+    // A fixed id, so that a stored and a written version are the same document
+    const listingId = otherId;
+
+    function listing(
+      contract: InstanceType<typeof wasm.DataContract>,
+      price: number,
+      revision: number,
+    ) {
+      return new wasm.Document({
+        id: listingId,
+        properties: { price },
+        documentTypeName: 'listing',
+        dataContractId: contract.id,
+        ownerId,
+        revision: BigInt(revision),
+      });
+    }
+
+    it('should report the stored reads and $revision a rule reads', () => {
+      const contract = buildContract(listingSchemas);
+
+      expect(contract.documentTypePropertyConstraints('listing')).to.deep.equal([
+        {
+          name: 'atMostThreeWrites',
+          rule: rules.atMostThreeWrites,
+          reads: [],
+          readsOwner: false,
+          readsActor: false,
+          readsSystem: ['$revision'],
+          readsStored: false,
+          readsTotals: [],
+          readsReferenced: [],
+        },
+        {
+          name: 'priceNeverRises',
+          rule: rules.priceNeverRises,
+          reads: [
+            { path: 'price', kind: 'value' },
+            { path: '$old.price', kind: 'value' },
+          ],
+          readsOwner: false,
+          readsActor: false,
+          readsSystem: [],
+          readsStored: true,
+          readsTotals: [],
+          readsReferenced: [],
+        },
+      ]);
+    });
+
+    it('should judge them against the stored document, a create, or not at all', () => {
+      const contract = buildContract(listingSchemas);
+      const stored = listing(contract, 100, 1);
+
+      // A replace: the price may only drop
+      expect(contract.checkDocumentPropertyConstraints(listing(contract, 90, 2), stored))
+        .to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(listing(contract, 120, 2), stored))
+        .to.deep.include({ rule: 'priceNeverRises', violation: 'NotMet' });
+      // A create has no stored version: the default stands in for the stored price
+      expect(contract.checkDocumentPropertyConstraints(listing(contract, 120, 1), null))
+        .to.equal(undefined);
+      // Not told which write it is, neither the rule reading the stored version nor
+      // the one reading the revision the write records is judged
+      expect(contract.checkDocumentPropertyConstraints(listing(contract, 120, 2), undefined))
+        .to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(listing(contract, 120, 4), undefined))
+        .to.equal(undefined);
+    });
+
+    it('should judge the revision a replace writes, as the replacement built from the edit sends it', () => {
+      const contract = buildContract(listingSchemas);
+      // Fetched at revision 3 and edited in place, as an app replaces a document
+      const stored = listing(contract, 100, 3);
+      const edited = listing(contract, 90, 3);
+      const replacement = new wasm.DocumentReplaceTransition({
+        document: edited, identityContractNonce: BigInt(1),
+      });
+
+      // The replacement writes revision 4, the only one consensus accepts
+      expect(replacement.revision).to.equal(BigInt(4));
+      expect(contract.checkDocumentPropertyConstraints(edited, stored))
+        .to.deep.include({ rule: 'atMostThreeWrites', violation: 'NotMet' });
+      // Whatever revision the document checked holds
+      expect(contract.checkDocumentPropertyConstraints(listing(contract, 90, 4), stored))
+        .to.deep.include({ rule: 'atMostThreeWrites', violation: 'NotMet' });
+      // A replace of revision 2 writes revision 3, within the rule
+      expect(contract.checkDocumentPropertyConstraints(edited, listing(contract, 100, 2)))
+        .to.equal(undefined);
+      // A create writes revision 1
+      expect(contract.checkDocumentPropertyConstraints(listing(contract, 90, 7), null))
+        .to.equal(undefined);
+    });
+
+    it('should judge the creation a replace keeps, not the device clock', () => {
+      const dayMs = 86400000;
+      const contract = buildContract({
+        note: {
+          type: 'object',
+          documentsMutable: true,
+          properties: {
+            text: { type: 'string', maxLength: 63, position: 0 },
+          },
+          required: ['text', '$createdAt', '$updatedAt'],
+          additionalProperties: false,
+          propertyConstraints: {
+            editableForADay: { lessThanOrEqual: [{ subtract: ['$updatedAt', '$createdAt'] }, dayMs] },
+          },
+        },
+      });
+      const note = (text: string, revision: number, createdAt?: number) => {
+        const document = new wasm.Document({
+          id: listingId,
+          properties: { text },
+          documentTypeName: 'note',
+          dataContractId: contract.id,
+          ownerId,
+          revision: BigInt(revision),
+        });
+        if (createdAt !== undefined) {
+          document.createdAt = BigInt(createdAt);
+        }
+        return document;
+      };
+
+      // The edit carries no creation time; the stored document's stands
+      expect(contract.checkDocumentPropertyConstraints(
+        note('edited', 2),
+        note('first', 1, Date.now() - 3 * dayMs),
+      )).to.deep.include({ rule: 'editableForADay', violation: 'NotMet' });
+      expect(contract.checkDocumentPropertyConstraints(
+        note('edited', 2),
+        note('first', 1, Date.now() - dayMs / 24),
+      )).to.equal(undefined);
+      // A create is created now, whatever the document holds
+      expect(contract.checkDocumentPropertyConstraints(note('first', 1, 1), null))
+        .to.equal(undefined);
+    });
+
+    it('should throw for a stored document that is another document', () => {
+      const contract = buildContract(listingSchemas);
+      const other = new wasm.Document({
+        properties: { price: 100 },
+        documentTypeName: 'listing',
+        dataContractId: contract.id,
+        ownerId,
+        revision: BigInt(1),
+      });
+
+      expect(() => contract.checkDocumentPropertyConstraints(listing(contract, 90, 2), other))
+        .to.throw(/another document/);
     });
   });
 
@@ -574,16 +928,16 @@ describe('DataContract: propertyConstraints (v14)', () => {
     it('should report nothing for a document meeting every rule', () => {
       const contract = buildContract(schemas);
 
-      expect(contract.checkDocumentPropertyConstraints(offer(contract, {}))).to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(offer(contract, {}), null)).to.equal(undefined);
       expect(contract.checkDocumentPropertyConstraints(offer(contract, {
         status: 'closed', closedAt: 1000, sellerId: ownerId, discount: 5,
-      }))).to.equal(undefined);
+      }), null)).to.equal(undefined);
     });
 
     it('should report the first rule broken, in name order, as consensus would', () => {
       const contract = buildContract(schemas);
       const violationOf = (properties: Record<string, unknown>, owner = ownerId) => (
-        contract.checkDocumentPropertyConstraints(offer(contract, properties, owner))
+        contract.checkDocumentPropertyConstraints(offer(contract, properties, owner), null)
       );
 
       expect(violationOf({ status: 'closed' })).to.deep.include({
@@ -605,10 +959,11 @@ describe('DataContract: propertyConstraints (v14)', () => {
     it('should read the document owner for $ownerId', () => {
       const contract = buildContract(schemas);
 
-      expect(contract.checkDocumentPropertyConstraints(offer(contract, { sellerId: otherId })))
+      expect(contract.checkDocumentPropertyConstraints(offer(contract, { sellerId: otherId }), null))
         .to.deep.include({ rule: 'sellerIsOwner', violation: 'NotMet' });
       expect(contract.checkDocumentPropertyConstraints(
         offer(contract, { sellerId: otherId }, otherId),
+        null,
       )).to.equal(undefined);
     });
 
@@ -622,7 +977,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
         revision: BigInt(1),
       });
 
-      expect(contract.checkDocumentPropertyConstraints(document)).to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(document, null)).to.equal(undefined);
     });
 
     it('should throw for a document of another contract or an unknown type', () => {
@@ -642,8 +997,140 @@ describe('DataContract: propertyConstraints (v14)', () => {
         revision: BigInt(1),
       });
 
-      expect(() => contract.checkDocumentPropertyConstraints(foreign)).to.throw(/another contract|not this one/);
-      expect(() => contract.checkDocumentPropertyConstraints(unknownType)).to.throw(/not found/);
+      expect(() => contract.checkDocumentPropertyConstraints(foreign, null)).to.throw(/another contract|not this one/);
+      expect(() => contract.checkDocumentPropertyConstraints(unknownType, null)).to.throw(/not found/);
+    });
+  });
+
+  describe('rules reading $actorId (v16)', () => {
+    /**
+     * A `note` anyone may write, whose `pinnedBy` may only name the identity
+     * signing the write. Consensus judges the rule with the signer as
+     * `$actorId`; the pre-check judges it with the signer it is told of, and
+     * otherwise with the document's owner, who signs every create and, unless
+     * the type's permissions grant another identity the action, every replace.
+     */
+    const noteSchemas = {
+      note: {
+        type: 'object',
+        documentsMutable: true,
+        properties: {
+          text: { type: 'string', maxLength: 64, position: 0 },
+          pinnedBy: identifierProperty(1),
+        },
+        required: ['text'],
+        additionalProperties: false,
+        propertyConstraints: {
+          pinnedBySigner: {
+            anyOf: [{ absent: 'pinnedBy' }, { equal: ['pinnedBy', '$actorId'] }],
+          },
+        },
+        permissions: {
+          anyoneCreates: { roles: '$authenticated', actions: ['create'], fields: ['*'] },
+          anyoneEdits: { roles: '$authenticated', actions: ['replace'], fields: ['*'] },
+        },
+      },
+    };
+    const noteId = '4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF';
+
+    function note(
+      contract: InstanceType<typeof wasm.DataContract>,
+      properties: Record<string, unknown>,
+      revision: number,
+      owner = ownerId,
+    ) {
+      return new wasm.Document({
+        id: noteId,
+        properties: { text: 'hello', ...properties },
+        documentTypeName: 'note',
+        dataContractId: contract.id,
+        ownerId: owner,
+        revision: BigInt(revision),
+      });
+    }
+
+    it('should report a read of the signer apart from the document reads', () => {
+      const contract = buildContract(noteSchemas, 16);
+      const [rule] = contract.documentTypePropertyConstraints('note');
+
+      // `$actorId` is no property of the document: it is the identity signing the write
+      expect(rule.reads.map(({ path }) => path)).to.not.include('$actorId');
+      expect(rule.reads).to.deep.include({ path: 'pinnedBy', kind: 'identifier' });
+      expect(rule.readsActor).to.equal(true);
+      expect(rule.readsOwner).to.equal(false);
+    });
+
+    it('should judge a create with its owner as the signer', () => {
+      const contract = buildContract(noteSchemas, 16);
+
+      expect(contract.checkDocumentPropertyConstraints(note(contract, { pinnedBy: ownerId }, 1), null))
+        .to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(note(contract, { pinnedBy: otherId }, 1), null))
+        .to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+
+    it('should judge a create with its owner even when told of another signer', () => {
+      const contract = buildContract(noteSchemas, 16);
+
+      // A create is signed as the document's owner whoever the options name, so the
+      // pre-check must not pass a create Platform refuses
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 1),
+        null,
+        otherId,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+
+    it('should judge a replace told of no signer with the owner of the document sent', () => {
+      const contract = buildContract(noteSchemas, 16);
+      const stored = note(contract, {}, 1);
+
+      // The builders sign a replace as the owner the document sent names, not the
+      // stored one, when no other signer is named
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2, otherId),
+        stored,
+      )).to.equal(undefined);
+    });
+
+    it('should leave $actorId unjudged when the write and the signer it depends on are unknown', () => {
+      const contract = buildContract(noteSchemas, 16);
+
+      // Not told which write it is, a named signer other than the owner signs a replace
+      // but not a create, so the rule is not judged
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: ownerId }, 2),
+        undefined,
+        otherId,
+      )).to.equal(undefined);
+      // Without another signer both writes are signed by the owner
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2),
+        undefined,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+
+    it('should judge a replace with the signer it is told of', () => {
+      const contract = buildContract(noteSchemas, 16);
+      const stored = note(contract, {}, 1);
+
+      // Another identity the permissions let edit pins the note to itself
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2),
+        stored,
+        otherId,
+      )).to.equal(undefined);
+      // and may not pin it to the owner
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: ownerId }, 2),
+        stored,
+        otherId,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+      // Told of no signer, the owner signs, as the transition builders sign
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2),
+        stored,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
     });
   });
 

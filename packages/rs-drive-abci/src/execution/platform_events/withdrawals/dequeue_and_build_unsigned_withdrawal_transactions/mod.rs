@@ -2,6 +2,7 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
 
+use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::withdrawal::unsigned_withdrawal_txs::v0::UnsignedWithdrawalTxs;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
@@ -10,6 +11,7 @@ use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
 
 mod v0;
+mod v1;
 
 impl<C> Platform<C>
 where
@@ -33,6 +35,7 @@ where
         &self,
         validator_set_quorum_hash: [u8; 32],
         block_info: &BlockInfo,
+        block_platform_state: &PlatformState,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<UnsignedWithdrawalTxs, Error> {
@@ -48,9 +51,16 @@ where
                 transaction,
                 platform_version,
             ),
+            1 => self.dequeue_and_build_unsigned_withdrawal_transactions_v1(
+                validator_set_quorum_hash,
+                block_info,
+                block_platform_state,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "dequeue_and_build_unsigned_withdrawal_transactions".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

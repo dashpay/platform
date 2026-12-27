@@ -1,6 +1,9 @@
 package org.dashfoundation.dashsdk.identity
 
 import kotlinx.coroutines.test.runTest
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.IdentityRegistrationNativeResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,12 +60,26 @@ class InvitationClaimTest {
                 IdentityRegistrationNativeResult(ByteArray(31), 91L)
             },
             destroyManagedIdentity = destroyed::add,
+            handbackFailure = { what, cause ->
+                DashSdkError.fromNative(
+                    DashSDKException(
+                        code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 5,
+                        message = what,
+                        consensusError = null,
+                        paymentDelivery = PaymentDelivery.MAYBE_SENT,
+                    ),
+                ).also { it.addSuppressed(cause) }
+            },
         )
 
         val failure = runCatching {
             registration.claimInvitation(1, "dashpay://invite?x", 4, keySet(4), 2)
         }
-        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        // The identity is registered: a result Kotlin cannot read carries
+        // Rust's handback class, and the handle is still freed.
+        val error = failure.exceptionOrNull() as DashSdkError
+        assertEquals(PaymentDelivery.MAYBE_SENT, error.delivery)
+        assertTrue(error.suppressed.single() is IllegalStateException)
         assertEquals(listOf(91L), destroyed)
     }
 

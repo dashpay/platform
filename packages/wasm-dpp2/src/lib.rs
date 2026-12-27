@@ -67,19 +67,23 @@ pub use platform_address::transitions::{
 pub use platform_address::{
     FeeStrategyStepWasm, PlatformAddressInputWasm, PlatformAddressLikeArrayJs,
     PlatformAddressLikeJs, PlatformAddressOutputWasm, PlatformAddressSignerWasm,
-    PlatformAddressWasm, default_fee_strategy, fee_strategy_from_steps,
-    fee_strategy_from_steps_or_default, inputs_to_btree_map, outputs_to_btree_map,
-    outputs_to_optional_btree_map,
+    PlatformAddressWasm, address_amount_from_js, address_amounts_from_js_options,
+    default_fee_strategy, fee_strategy_from_js_options, fee_strategy_from_steps,
+    fee_strategy_from_steps_or_default, inputs_to_btree_map,
+    optional_address_amount_from_js_options, outputs_to_btree_map, outputs_to_optional_btree_map,
 };
 pub use shielded::{
-    AddressWitnessWasm, IdentityTopUpFromShieldedPoolTransitionWasm, SerializedOrchardActionWasm,
-    ShieldFromAssetLockTransitionWasm, ShieldFromIdentityTransitionWasm, ShieldTransitionWasm,
-    ShieldedTransferTransitionWasm, ShieldedWithdrawalTransitionWasm,
-    TokenPurchaseFromShieldedPoolTransitionWasm,
+    AddressWitnessWasm, IdentityTopUpFromShieldedPoolTransitionWasm,
+    PrivateDocumentCreateFromShieldedPoolTransitionWasm, PrivateDocumentEntriesTargetWasm,
+    SerializedOrchardActionWasm, ShieldFromAssetLockTransitionWasm,
+    ShieldFromIdentityTransitionWasm, ShieldTransitionWasm, ShieldedTransferTransitionWasm,
+    ShieldedWithdrawalTransitionWasm, TokenPurchaseFromShieldedPoolTransitionWasm,
     TokenShieldedTransferWithShieldedFeeTransitionWasm, TokenUnshieldWithShieldedFeeTransitionWasm,
     UnshieldTransitionWasm,
 };
-pub use state_transitions::base::{GroupStateTransitionInfoWasm, StateTransitionWasm};
+pub use state_transitions::base::{
+    GroupStateTransitionInfoWasm, RawStateTransitionWasm, StateTransitionWasm,
+};
 pub use state_transitions::proof_result::{StateTransitionProofResultTypeJs, convert_proof_result};
 pub use tokens::*;
 pub use version::{PlatformVersionLikeJs, PlatformVersionWasm};

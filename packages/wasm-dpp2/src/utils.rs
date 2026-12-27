@@ -1,11 +1,22 @@
 use crate::error::{WasmDppError, WasmDppResult};
+use crate::serialization::js_input_to_platform_value;
 use dpp::platform_value::Value;
-use js_sys::{Error as JsError, Map, Object};
-use serde_json::Value as JsonValue;
+use js_sys::{Array, Error as JsError, Function, Map, Object, Reflect};
 use std::collections::BTreeMap;
 use std::convert::TryInto;
 use wasm_bindgen::convert::{RefFromWasmAbi, RefMutFromWasmAbi};
 use wasm_bindgen::{JsCast, JsValue};
+
+thread_local! {
+    static WASM_MODULE_BRAND: JsValue = Object::new().into();
+}
+
+/// Shared constructor identity for wrappers belonging to this WASM instance.
+/// This distinguishes modules, but does not authenticate mutable pointer fields.
+#[doc(hidden)]
+pub fn wasm_module_brand() -> JsValue {
+    WASM_MODULE_BRAND.with(Clone::clone)
+}
 
 /// Extension trait for extracting error messages from JsValue
 pub trait JsValueExt {
@@ -74,20 +85,17 @@ impl JsMapExt for Map {
     }
 }
 
-/// Extension trait for converting JsValue to serde/platform values
+/// Extension trait for converting a value a caller wrote in JavaScript to platform values:
+/// a `bigint` stays an integer and a `Uint8Array` stays bytes, see
+/// [`js_input_to_platform_value`].
 pub trait ToSerdeJSONExt {
-    fn with_serde_to_json_value(&self) -> WasmDppResult<JsonValue>;
     fn with_serde_to_platform_value(&self) -> WasmDppResult<Value>;
     fn with_serde_to_platform_value_map(&self) -> WasmDppResult<BTreeMap<String, Value>>;
 }
 
 impl ToSerdeJSONExt for JsValue {
-    fn with_serde_to_json_value(&self) -> WasmDppResult<JsonValue> {
-        crate::serialization::js_value_to_json(self)
-    }
-
     fn with_serde_to_platform_value(&self) -> WasmDppResult<Value> {
-        Ok(self.with_serde_to_json_value()?.into())
+        js_input_to_platform_value(self)
     }
 
     fn with_serde_to_platform_value_map(&self) -> WasmDppResult<BTreeMap<String, Value>> {
@@ -125,6 +133,60 @@ fn wasm_ptr_of_js_val(js_value: &JsValue, class_name: &str) -> WasmDppResult<u32
             "Value supplied as {} is not an object",
             class_name
         )));
+    }
+
+    let invalid_instance = || {
+        WasmDppError::invalid_argument(format!(
+            "JS object is not an instance of the expected WASM class '{}'",
+            class_name
+        ))
+    };
+    let read = |target: &JsValue, property: &str| {
+        Reflect::get(target, &JsValue::from_str(property)).map_err(|err| {
+            WasmDppError::generic(format!(
+                "failed to read '{}' for WASM class '{}': {}",
+                property,
+                class_name,
+                err.error_message()
+            ))
+        })
+    };
+
+    // Static metadata and prototype membership distinguish local wrapper classes
+    // before an instance getter can borrow through a caller-supplied pointer.
+    let constructor = read(js_value, "constructor")?;
+    if !constructor.is_function() {
+        return Err(invalid_instance());
+    }
+    let static_class_name = read(&constructor, "__struct")?.as_string();
+    if static_class_name.as_deref() != Some(class_name) {
+        return Err(WasmDppError::invalid_argument(format!(
+            "JS object constructor name mismatch. Expected {}, provided {}.",
+            class_name,
+            static_class_name.as_deref().unwrap_or_default()
+        )));
+    }
+    if read(&constructor, "__wasm_dpp_module")? != wasm_module_brand() {
+        return Err(invalid_instance());
+    }
+    let prototype = read(&constructor, "prototype")?;
+    if !prototype.is_object() {
+        return Err(invalid_instance());
+    }
+    let is_prototype_of = read(Object::new().as_ref(), "isPrototypeOf")?
+        .dyn_into::<Function>()
+        .map_err(|_| invalid_instance())?;
+    let matches = Reflect::apply(&is_prototype_of, &prototype, &Array::of1(js_value))
+        .map_err(|err| {
+            WasmDppError::generic(format!(
+                "failed to check prototype membership for WASM class '{}': {}",
+                class_name,
+                err.error_message()
+            ))
+        })?
+        .as_bool();
+    if matches != Some(true) {
+        return Err(invalid_instance());
     }
 
     let ctor_name = get_class_type(js_value)?;
@@ -270,6 +332,34 @@ pub fn try_from_options_mut<T: RefMutFromWasmAbi<Abi = u32>>(
 
     let ptr = wasm_ptr_of_js_val(&value, class_name)?;
     Ok(unsafe { T::ref_mut_from_abi(ptr) })
+}
+
+/// [`try_from_options_mut`] for an optional property: `Ok(None)` when it is undefined or null.
+///
+/// The property is read once, so the object borrowed is the one checked, and an error reading
+/// it (a throwing getter) is returned rather than taken as an absent property.
+///
+/// # Example
+///
+/// ```ignore
+/// if let Some(mut signer) =
+///     try_from_options_optional_mut::<PlatformAddressSignerWasm>(&options, "signer", "PlatformAddressSigner")?
+/// {
+///     signer.add_key(&key)?;
+/// }
+/// ```
+pub fn try_from_options_optional_mut<T: RefMutFromWasmAbi<Abi = u32>>(
+    options: &JsValue,
+    property_name: &str,
+    class_name: &str,
+) -> WasmDppResult<Option<T::Anchor>> {
+    let value = read_property(options, property_name)?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+
+    let ptr = wasm_ptr_of_js_val(&value, class_name)?;
+    Ok(Some(unsafe { T::ref_mut_from_abi(ptr) }))
 }
 
 /// Extract an optional property from a JS object and convert it using TryFrom.
@@ -810,6 +900,11 @@ macro_rules! impl_wasm_type_info {
             #[wasm_bindgen::prelude::wasm_bindgen(getter = __struct)]
             pub fn struct_name() -> String {
                 stringify!($js_class).to_string()
+            }
+
+            #[wasm_bindgen::prelude::wasm_bindgen(getter = __wasm_dpp_module, skip_typescript)]
+            pub fn module_brand() -> wasm_bindgen::JsValue {
+                $crate::utils::wasm_module_brand()
             }
         }
     };

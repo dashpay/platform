@@ -10,6 +10,7 @@ x-default-logging: &default-logging
 services:
   gateway_rate_limiter_metrics:
     image: ${PLATFORM_GATEWAY_RATE_LIMITER_METRICS_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Gateway rate limiter metrics exporter"
       org.dashmate.config.name: "${CONFIG_NAME:?err}"
@@ -30,3 +31,5 @@ services:
       - 9125/udp
     ports:
       - ${PLATFORM_GATEWAY_RATE_LIMITER_METRICS_HOST:?err}:${PLATFORM_GATEWAY_RATE_LIMITER_METRICS_PORT:?err}:9102
+    profiles:
+      - platform

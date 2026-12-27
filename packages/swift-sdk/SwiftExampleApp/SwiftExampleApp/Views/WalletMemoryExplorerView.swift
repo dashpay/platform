@@ -501,7 +501,6 @@ struct WalletMemoryDetailView: View {
             if let s = coreState {
                 KVRow(label: "Synced Height", value: "\(s.syncedHeight)")
                 KVRow(label: "Last Processed", value: "\(s.lastProcessedHeight)")
-                KVRow(label: "Monitor Revision (max)", value: "\(s.monitorRevision)")
             } else {
                 Text("Unavailable")
                     .font(.caption)
@@ -918,7 +917,12 @@ struct WalletMemoryDetailView: View {
         coreState = walletManager.coreWalletState(for: walletId)
         identityWalletState = walletManager.identityWalletState(for: walletId)
         providerState = walletManager.platformAddressProviderState(for: walletId)
-        trackedAssetLocks = walletManager.trackedAssetLocks(for: walletId)
+        do {
+            trackedAssetLocks = try walletManager.trackedAssetLocks(for: walletId)
+        } catch {
+            errors.append("Tracked asset locks failed: \(error.localizedDescription)")
+            trackedAssetLocks = []
+        }
         instantSendLocks = walletManager.instantSendLockTxids(for: walletId)
         outOfWalletIds = walletManager.identityManagerOutOfWalletIds(for: walletId)
         walletIdentityRows = walletManager.identityManagerWalletIdentities(for: walletId)
@@ -1030,7 +1034,6 @@ struct AccountDrillDownView: View {
                     // 0 and add noise.
                     KVRow(label: "Total UTXOs", value: "\(m.totalUtxos)")
                 }
-                KVRow(label: "Monitor Revision", value: "\(m.monitorRevision)")
             } else {
                 Text("Unavailable")
                     .font(.caption)

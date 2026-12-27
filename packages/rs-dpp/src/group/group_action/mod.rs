@@ -59,16 +59,17 @@ use serde::{Deserialize, Serialize};
 // identifiers claim what they encode. A stored action copies its containers
 // from the transition that proposed it and is smaller than that transition
 // (which also carries its signature and the token id), and a transition is at
-// most `max_state_transition_size` bytes (20,480 at every protocol version),
-// so no stored action claims more than 20,480 / 13 * 80, about 126,000 bytes.
-// 262,144 (256 KiB) leaves more than twice that.
+// most `max_state_transition_size` bytes (65,535 from protocol version 16,
+// 20,480 before), so no stored action claims more than 65,535 / 13 * 80, about
+// 403,300 bytes. 1,048,576 (1 MiB) leaves more than twice that. It was 262,144
+// while a transition was at most 20,480 bytes.
 //
 // The derive takes the budget as a literal, so it cannot live in
 // `SystemLimits`. No consensus path reads it. It has to grow if
-// `max_state_transition_size` ever does, and
+// `max_state_transition_size` does again, and
 // `should_decode_the_largest_storable_action_of_each_container_shape` fails
 // until it does.
-#[platform_serialize(limit = 262144, unversioned)] //versioned directly, no need to use platform_version
+#[platform_serialize(limit = 1048576, unversioned)] //versioned directly, no need to use platform_version
 pub enum GroupAction {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
     V0(GroupActionV0),
@@ -129,6 +130,7 @@ mod deserialize_limit_tests {
     use crate::tokens::token_pricing_schedule::TokenPricingSchedule;
     use platform_version::version::{PlatformVersion, PLATFORM_VERSIONS};
     use std::collections::BTreeMap;
+    use platform_serialization::PLATFORM_BINCODE_CONFIG;
 
     /// The budget `GroupAction` decoded under before it was sized from
     /// memory claims.
@@ -218,9 +220,7 @@ mod deserialize_limit_tests {
     /// Whether `bytes` decode untrusted under the budget `GroupAction` had
     /// before.
     fn decodes_under_previous_budget(bytes: &[u8]) -> bool {
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_limit::<PREVIOUS_BUDGET>();
+        let config = PLATFORM_BINCODE_CONFIG.with_limit::<PREVIOUS_BUDGET>();
         bincode::decode_from_slice_untrusted::<GroupAction, _>(bytes, config).is_ok()
     }
 
@@ -265,8 +265,10 @@ mod deserialize_limit_tests {
     /// signature and the token id, so no stored action encodes in more than
     /// `max_state_transition_size` bytes.
     /// For each container a group action can hold, the one packing the most
-    /// entries into that size decodes with every decoder. Only the
-    /// localizations map claimed more than the previous budget.
+    /// entries into that size decodes with every decoder. At 65,535 bytes the
+    /// three maps each claim more than the budget of 100,000 that was sized
+    /// from bytes read, and more than the 262,144 that held while a transition
+    /// was at most 20,480 bytes; a note claims the bytes it encodes.
     #[test]
     fn should_decode_the_largest_storable_action_of_each_container_shape() {
         let max_bytes = PLATFORM_VERSIONS
@@ -276,8 +278,8 @@ mod deserialize_limit_tests {
             .expect("expected platform versions") as usize;
         let shapes: [(&str, ActionBuilder, bool); 4] = [
             ("localizations", localizations_action, false),
-            ("SetPrices", set_prices_action, true),
-            ("Stepwise", stepwise_action, true),
+            ("SetPrices", set_prices_action, false),
+            ("Stepwise", stepwise_action, false),
             ("note", note_action, true),
         ];
         for (shape, build, decoded_under_previous_budget) in shapes {
@@ -307,8 +309,7 @@ mod deserialize_limit_tests {
         let empty = encode(&localizations_action(0));
         let mut buf = empty[..empty.len() - 3].to_vec();
         buf.extend_from_slice(
-            &bincode::encode_to_vec(1_000_000u64, bincode::config::standard().with_big_endian())
-                .unwrap(),
+            &bincode::encode_to_vec(1_000_000u64, PLATFORM_BINCODE_CONFIG).unwrap(),
         );
 
         let err = GroupAction::deserialize_from_bytes_untrusted(&buf)
@@ -323,9 +324,7 @@ mod deserialize_limit_tests {
     /// rejected against the byte budget before it sizes an allocation.
     #[test]
     fn rejects_note_length_prefix_beyond_budget_without_allocating() {
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
         let mut buf = Vec::new();
         // GroupAction::V0, then GroupActionV0 { contract_id, proposer_id, position, event }
         buf.extend_from_slice(&bincode::encode_to_vec(0u32, config).unwrap());

@@ -7,6 +7,7 @@ mod address_funds;
 mod batch;
 mod contract;
 mod identity;
+mod in_the_owners_name;
 mod shielded;
 mod system;
 
@@ -135,6 +136,9 @@ impl DriveHighLevelOperationConverter for StateTransitionAction {
                 action.into_high_level_drive_operations(epoch, platform_version)
             }
             StateTransitionAction::TokenPurchaseFromShieldedPoolAction(action) => {
+                action.into_high_level_drive_operations(epoch, platform_version)
+            }
+            StateTransitionAction::PrivateDocumentCreateFromShieldedPoolAction(action) => {
                 action.into_high_level_drive_operations(epoch, platform_version)
             }
             StateTransitionAction::ShieldedTransferAction(shielded_transfer_action) => {

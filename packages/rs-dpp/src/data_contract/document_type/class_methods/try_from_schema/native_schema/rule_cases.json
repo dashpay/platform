@@ -1,0 +1,1840 @@
+{
+ "name": "ruled",
+ "schema": {
+  "type": "object",
+  "documentsMutable": true,
+  "canBeDeleted": true,
+  "properties": {
+   "label": {
+    "type": "string",
+    "maxLength": 20,
+    "position": 0
+   },
+   "other": {
+    "type": "string",
+    "maxLength": 20,
+    "position": 1
+   },
+   "owner": {
+    "type": "array",
+    "byteArray": true,
+    "minItems": 32,
+    "maxItems": 32,
+    "contentMediaType": "application/x.dash.dpp.identifier",
+    "position": 2
+   },
+   "peer": {
+    "type": "array",
+    "byteArray": true,
+    "minItems": 32,
+    "maxItems": 32,
+    "contentMediaType": "application/x.dash.dpp.identifier",
+    "position": 3
+   },
+   "blob": {
+    "type": "array",
+    "byteArray": true,
+    "maxItems": 16,
+    "position": 4
+   },
+   "blob2": {
+    "type": "array",
+    "byteArray": true,
+    "maxItems": 16,
+    "position": 5
+   },
+   "count": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 1000,
+    "position": 6
+   },
+   "total": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 1000,
+    "position": 7
+   },
+   "tags": {
+    "type": "array",
+    "maxItems": 4,
+    "items": {
+     "type": "string",
+     "maxLength": 10
+    },
+    "position": 8
+   },
+   "ids": {
+    "type": "array",
+    "maxItems": 4,
+    "items": {
+     "type": "array",
+     "byteArray": true,
+     "minItems": 32,
+     "maxItems": 32,
+     "contentMediaType": "application/x.dash.dpp.identifier"
+    },
+    "position": 9
+   },
+   "target": {
+    "type": "array",
+    "byteArray": true,
+    "minItems": 32,
+    "maxItems": 32,
+    "contentMediaType": "application/x.dash.dpp.identifier",
+    "position": 10,
+    "refersTo": {
+     "type": "permanentDocument",
+     "documentType": "ruled"
+    }
+   },
+   "flag": {
+    "type": "boolean",
+    "position": 11
+   }
+  },
+  "required": [
+   "label",
+   "count"
+  ],
+  "additionalProperties": false
+ },
+ "rules": [
+  {
+   "equal": [
+    "count",
+    10
+   ]
+  },
+  {
+   "notEqual": [
+    "count",
+    "total"
+   ]
+  },
+  {
+   "lessThan": [
+    "count",
+    10
+   ]
+  },
+  {
+   "lessThanOrEqual": [
+    "count",
+    "total"
+   ]
+  },
+  {
+   "greaterThan": [
+    10,
+    "count"
+   ]
+  },
+  {
+   "greaterThanOrEqual": [
+    "count",
+    -5
+   ]
+  },
+  {
+   "lessThan": [
+    "count",
+    10.0
+   ]
+  },
+  {
+   "lessThan": [
+    "count",
+    1e+40
+   ]
+  },
+  {
+   "lessThan": [
+    "count",
+    10.5
+   ]
+  },
+  {
+   "lessThan": [
+    1,
+    2
+   ]
+  },
+  {
+   "lessThan": [
+    "flag",
+    2
+   ]
+  },
+  {
+   "lessThan": [
+    "$createdAt",
+    "$updatedAt"
+   ]
+  },
+  {
+   "lessThan": [
+    "$old.count",
+    "count"
+   ]
+  },
+  {
+   "lessThan": [
+    "$old.$revision",
+    "$revision"
+   ]
+  },
+  {
+   "lessThan": [
+    "$referenced.target.count",
+    5
+   ]
+  },
+  {
+   "equal": [
+    "label",
+    {
+     "const": "a"
+    }
+   ]
+  },
+  {
+   "notEqual": [
+    {
+     "const": "a"
+    },
+    "label"
+   ]
+  },
+  {
+   "equal": [
+    "label",
+    "other"
+   ]
+  },
+  {
+   "equal": [
+    "label",
+    "label"
+   ]
+  },
+  {
+   "equal": [
+    {
+     "const": "a"
+    },
+    {
+     "const": "b"
+    }
+   ]
+  },
+  {
+   "lessThan": [
+    "label",
+    "other"
+   ]
+  },
+  {
+   "lessThan": [
+    "label",
+    {
+     "const": "a"
+    }
+   ]
+  },
+  {
+   "equal": [
+    {
+     "ifAbsent": [
+      "other",
+      "none"
+     ]
+    },
+    {
+     "const": "a"
+    }
+   ]
+  },
+  {
+   "equal": [
+    {
+     "ifAbsent": [
+      "other",
+      "none"
+     ]
+    },
+    "label"
+   ]
+  },
+  {
+   "equal": [
+    {
+     "length": "label"
+    },
+    {
+     "ifAbsent": [
+      "other",
+      "none"
+     ]
+    }
+   ]
+  },
+  {
+   "equal": [
+    "label",
+    {
+     "ifAbsent": [
+      {
+       "referenced": [
+        "target",
+        "label"
+       ]
+      },
+      "none"
+     ]
+    }
+   ]
+  },
+  {
+   "equal": [
+    "label",
+    "owner"
+   ]
+  },
+  {
+   "equal": [
+    "label",
+    {
+     "add": [
+      "count",
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "equal": [
+    "owner",
+    "$ownerId"
+   ]
+  },
+  {
+   "notEqual": [
+    "owner",
+    "peer"
+   ]
+  },
+  {
+   "equal": [
+    "owner",
+    {
+     "const": "11111111111111111111111111111111"
+    }
+   ]
+  },
+  {
+   "equal": [
+    {
+     "const": "11111111111111111111111111111112"
+    },
+    "owner"
+   ]
+  },
+  {
+   "equal": [
+    "owner",
+    {
+     "const": "not an id"
+    }
+   ]
+  },
+  {
+   "equal": [
+    "owner",
+    "owner"
+   ]
+  },
+  {
+   "lessThan": [
+    "owner",
+    "peer"
+   ]
+  },
+  {
+   "equal": [
+    "$old.$ownerId",
+    "$ownerId"
+   ]
+  },
+  {
+   "equal": [
+    "owner",
+    {
+     "ifAbsent": [
+      "peer",
+      "none"
+     ]
+    }
+   ]
+  },
+  {
+   "equal": [
+    {
+     "referenced": [
+      "target",
+      "$ownerId"
+     ]
+    },
+    "$ownerId"
+   ]
+  },
+  {
+   "equal": [
+    {
+     "referenced": [
+      "target",
+      "label"
+     ]
+    },
+    "label"
+   ]
+  },
+  {
+   "equal": [
+    {
+     "referenced": [
+      "target",
+      "label"
+     ]
+    },
+    {
+     "referenced": [
+      "target",
+      "other"
+     ]
+    }
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "referenced": [
+      "target",
+      "count"
+     ]
+    },
+    "count"
+   ]
+  },
+  {
+   "equal": [
+    {
+     "referenced": [
+      "bad name",
+      "label"
+     ]
+    },
+    "label"
+   ]
+  },
+  {
+   "equal": [
+    {
+     "referenced": [
+      "target",
+      "$bad"
+     ]
+    },
+    "label"
+   ]
+  },
+  {
+   "equal": [
+    {
+     "referenced": [
+      "target",
+      "$createdAt"
+     ]
+    },
+    "$createdAt"
+   ]
+  },
+  {
+   "equal": [
+    "blob",
+    {
+     "const": "0a"
+    }
+   ]
+  },
+  {
+   "equal": [
+    "blob",
+    "blob2"
+   ]
+  },
+  {
+   "startsWith": [
+    "blob",
+    {
+     "const": "0a0b"
+    }
+   ]
+  },
+  {
+   "endsWith": [
+    "blob",
+    "blob2"
+   ]
+  },
+  {
+   "startsWith": [
+    {
+     "const": "0A"
+    },
+    "blob"
+   ]
+  },
+  {
+   "startsWith": [
+    "blob",
+    "blob"
+   ]
+  },
+  {
+   "startsWith": [
+    "blob",
+    "label"
+   ]
+  },
+  {
+   "startsWith": [
+    "blob",
+    {
+     "const": "abc"
+    }
+   ]
+  },
+  {
+   "startsWith": [
+    "blob",
+    {
+     "ifAbsent": [
+      "blob2",
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "startsWith": [
+    "blob",
+    {
+     "add": [
+      1,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "startsWith": [
+    "label",
+    {
+     "const": "a"
+    }
+   ]
+  },
+  {
+   "endsWith": [
+    "label",
+    "other"
+   ]
+  },
+  {
+   "endsWith": [
+    {
+     "ifAbsent": [
+      "other",
+      "none"
+     ]
+    },
+    {
+     "const": "e"
+    }
+   ]
+  },
+  {
+   "endsWith": [
+    "label",
+    "label"
+   ]
+  },
+  {
+   "startsWith": [
+    {
+     "const": "a"
+    },
+    {
+     "const": "b"
+    }
+   ]
+  },
+  {
+   "startsWith": [
+    "label",
+    5
+   ]
+  },
+  {
+   "in": [
+    "count",
+    [
+     1,
+     2,
+     3
+    ]
+   ]
+  },
+  {
+   "notIn": [
+    "count",
+    [
+     1,
+     2.0
+    ]
+   ]
+  },
+  {
+   "in": [
+    {
+     "add": [
+      "count",
+      1
+     ]
+    },
+    [
+     1,
+     2
+    ]
+   ]
+  },
+  {
+   "in": [
+    "count",
+    [
+     1
+    ]
+   ]
+  },
+  {
+   "in": [
+    "count",
+    []
+   ]
+  },
+  {
+   "in": [
+    "count",
+    [
+     1,
+     1.0
+    ]
+   ]
+  },
+  {
+   "in": [
+    "count",
+    [
+     1,
+     "a"
+    ]
+   ]
+  },
+  {
+   "in": [
+    5,
+    [
+     1,
+     2
+    ]
+   ]
+  },
+  {
+   "in": [
+    "label",
+    [
+     "a",
+     "b"
+    ]
+   ]
+  },
+  {
+   "notIn": [
+    {
+     "ifAbsent": [
+      "other",
+      "none"
+     ]
+    },
+    [
+     "a",
+     "b"
+    ]
+   ]
+  },
+  {
+   "in": [
+    "label",
+    [
+     "a"
+    ]
+   ]
+  },
+  {
+   "in": [
+    "label",
+    [
+     "a",
+     "a"
+    ]
+   ]
+  },
+  {
+   "in": [
+    "label",
+    [
+     "a",
+     1
+    ]
+   ]
+  },
+  {
+   "in": [
+    {
+     "add": [
+      "count",
+      1
+     ]
+    },
+    [
+     "a",
+     "b"
+    ]
+   ]
+  },
+  {
+   "in": [
+    "owner",
+    [
+     "11111111111111111111111111111111",
+     "11111111111111111111111111111112"
+    ]
+   ]
+  },
+  {
+   "notIn": [
+    "$ownerId",
+    [
+     "11111111111111111111111111111111",
+     "11111111111111111111111111111112"
+    ]
+   ]
+  },
+  {
+   "in": [
+    "owner",
+    [
+     "11111111111111111111111111111111"
+    ]
+   ]
+  },
+  {
+   "in": [
+    "owner",
+    [
+     "11111111111111111111111111111111",
+     "11111111111111111111111111111111"
+    ]
+   ]
+  },
+  {
+   "in": [
+    "owner",
+    [
+     "11111111111111111111111111111111",
+     5
+    ]
+   ]
+  },
+  {
+   "in": [
+    "owner",
+    [
+     "11111111111111111111111111111111",
+     "zz"
+    ]
+   ]
+  },
+  {
+   "contains": [
+    "tags",
+    {
+     "const": "x"
+    }
+   ]
+  },
+  {
+   "contains": [
+    "tags",
+    "label"
+   ]
+  },
+  {
+   "contains": [
+    "tags",
+    {
+     "ifAbsent": [
+      "other",
+      "none"
+     ]
+    }
+   ]
+  },
+  {
+   "contains": [
+    "tags",
+    {
+     "add": [
+      1,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "contains": [
+    "ids",
+    "owner"
+   ]
+  },
+  {
+   "contains": [
+    "ids",
+    {
+     "const": "11111111111111111111111111111111"
+    }
+   ]
+  },
+  {
+   "contains": [
+    "ids",
+    {
+     "ifAbsent": [
+      "peer",
+      "none"
+     ]
+    }
+   ]
+  },
+  {
+   "contains": [
+    "ids",
+    {
+     "add": [
+      1,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "contains": [
+    "$ownerId",
+    "owner"
+   ]
+  },
+  {
+   "contains": [
+    "$old.tags",
+    "label"
+   ]
+  },
+  {
+   "contains": [
+    "blob",
+    {
+     "const": "a"
+    }
+   ]
+  },
+  {
+   "contains": [
+    "blob",
+    5
+   ]
+  },
+  {
+   "contains": [
+    {
+     "referenced": [
+      "target",
+      "tags"
+     ]
+    },
+    {
+     "const": "x"
+    }
+   ]
+  },
+  {
+   "contains": [
+    {
+     "referenced": [
+      "target",
+      "tags"
+     ]
+    },
+    "label"
+   ]
+  },
+  {
+   "contains": [
+    {
+     "referenced": [
+      "target",
+      "ids"
+     ]
+    },
+    "owner"
+   ]
+  },
+  {
+   "contains": [
+    {
+     "referenced": [
+      "target",
+      "tags"
+     ]
+    },
+    5
+   ]
+  },
+  {
+   "present": "other"
+  },
+  {
+   "absent": "total"
+  },
+  {
+   "present": {
+    "referenced": [
+     "target",
+     "other"
+    ]
+   }
+  },
+  {
+   "absent": "$referenced.target.other"
+  },
+  {
+   "anyOf": [
+    {
+     "lessThan": [
+      "count",
+      10
+     ]
+    },
+    {
+     "present": "other"
+    }
+   ]
+  },
+  {
+   "allOf": [
+    {
+     "lessThan": [
+      "count",
+      10
+     ]
+    },
+    {
+     "present": "other"
+    },
+    {
+     "absent": "total"
+    }
+   ]
+  },
+  {
+   "anyOf": [
+    {
+     "lessThan": [
+      "count",
+      10
+     ]
+    }
+   ]
+  },
+  {
+   "anyOf": [
+    {
+     "anyOf": [
+      {
+       "lessThan": [
+        "count",
+        10
+       ]
+      },
+      {
+       "present": "other"
+      }
+     ]
+    },
+    {
+     "absent": "total"
+    }
+   ]
+  },
+  {
+   "anyOf": [
+    {
+     "allOf": [
+      {
+       "lessThan": [
+        "count",
+        10
+       ]
+      },
+      {
+       "present": "other"
+      }
+     ]
+    },
+    {
+     "absent": "total"
+    }
+   ]
+  },
+  {
+   "not": {
+    "lessThan": [
+     "count",
+     10
+    ]
+   }
+  },
+  {
+   "not": {
+    "not": {
+     "lessThan": [
+      "count",
+      10
+     ]
+    }
+   }
+  },
+  {
+   "not": {
+    "notIn": [
+     "count",
+     [
+      1,
+      2
+     ]
+    ]
+   }
+  },
+  {
+   "not": {
+    "in": [
+     "count",
+     [
+      1,
+      2
+     ]
+    ]
+   }
+  },
+  {
+   "ifThen": [
+    {
+     "present": "other"
+    },
+    {
+     "lessThan": [
+      "count",
+      10
+     ]
+    }
+   ]
+  },
+  {
+   "ifThenElse": [
+    {
+     "present": "other"
+    },
+    {
+     "lessThan": [
+      "count",
+      10
+     ]
+    },
+    {
+     "absent": "total"
+    }
+   ]
+  },
+  {
+   "ifThen": [
+    {
+     "ifThen": [
+      {
+       "present": "other"
+      },
+      {
+       "lessThan": [
+        "count",
+        10
+       ]
+      }
+     ]
+    },
+    {
+     "not": {
+      "absent": "total"
+     }
+    }
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "add": [
+      "count",
+      "total",
+      1
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "add": [
+      "count"
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "multiply": [
+      "count",
+      2
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "subtract": [
+      "count",
+      "total"
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "divide": [
+      "count",
+      2
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "divide": [
+      "count",
+      0
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "modulo": [
+      "count",
+      3
+     ]
+    },
+    2
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "modulo": [
+      "count",
+      0.0
+     ]
+    },
+    2
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "power": [
+      "count",
+      2
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "power": [
+      "count",
+      -1
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "power": [
+      2,
+      "count"
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "min": [
+      "count",
+      "total"
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "max": [
+      "count",
+      "total",
+      5
+     ]
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "abs": {
+      "subtract": [
+       "count",
+       "total"
+      ]
+     }
+    },
+    100
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "length": "label"
+    },
+    10
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "byteLength": "label"
+    },
+    10
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "count": "tags"
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "count": {
+      "referenced": [
+       "target",
+       "tags"
+      ]
+     }
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countPresent": [
+      "label",
+      "other",
+      "total"
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countPresent": [
+      "label"
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countPresent": [
+      "label",
+      "label"
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "byteAt": [
+      "blob",
+      0
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "byteAt": [
+      "blob",
+      70000
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "byteAt": [
+      "blob",
+      -1
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "byteAt": [
+      "$ownerId",
+      0
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "byteAt": [
+      "$createdAt",
+      0
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "ifAbsent": [
+      "total",
+      0
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "ifAbsent": [
+      "total",
+      -7.0
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "ifAbsent": [
+      "$createdAt",
+      1
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "ifAbsent": [
+      "$old.$createdAt",
+      1
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "add": [
+      {
+       "ifAbsent": [
+        "total",
+        "none"
+       ]
+      },
+      1
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "add": [
+      {
+       "const": "a"
+      },
+      1
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "referenced": [
+      "target",
+      "count"
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "abs": {
+      "abs": {
+       "abs": {
+        "abs": {
+         "abs": {
+          "abs": {
+           "abs": {
+            "abs": {
+             "abs": {
+              "abs": {
+               "abs": {
+                "abs": {
+                 "abs": {
+                  "abs": {
+                   "abs": {
+                    "abs": {
+                     "abs": {
+                      "abs": {
+                       "abs": {
+                        "abs": {
+                         "abs": {
+                          "abs": {
+                           "abs": {
+                            "abs": {
+                             "abs": {
+                              "abs": {
+                               "abs": {
+                                "abs": {
+                                 "abs": {
+                                  "abs": {
+                                   "abs": {
+                                    "abs": {
+                                     "abs": {
+                                      "abs": {
+                                       "abs": {
+                                        "abs": {
+                                         "abs": {
+                                          "abs": {
+                                           "abs": {
+                                            "abs": "count"
+                                           }
+                                          }
+                                         }
+                                        }
+                                       }
+                                      }
+                                     }
+                                    }
+                                   }
+                                  }
+                                 }
+                                }
+                               }
+                              }
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled"
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "owner": "$ownerId"
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "owner": "$id",
+       "count": 5
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "label": "other",
+       "$ownerId": "$ownerId"
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "label": {
+        "const": "a"
+       }
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "label": {
+        "in": "tags"
+       }
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "label": {
+        "in": "tags"
+       },
+       "other": {
+        "in": "tags"
+       }
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "label": {
+        "in": "$tags"
+       }
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "label": {
+        "in": ""
+       }
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "other",
+      {
+       "owner": "owner"
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      ""
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {}
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "": 1
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "$id": 1
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "count": "$old.count"
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "count": "$createdAt"
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "blob": "blob2"
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "countOf": [
+      "ruled",
+      {
+       "count": 1e+40
+      }
+     ]
+    },
+    3
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "sumOf": [
+      "ruled",
+      "count"
+     ]
+    },
+    300
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "sumOf": [
+      "ruled",
+      "count",
+      {
+       "owner": "$ownerId"
+      }
+     ]
+    },
+    300
+   ]
+  },
+  {
+   "lessThan": [
+    {
+     "sumOf": [
+      "ruled",
+      ""
+     ]
+    },
+    300
+   ]
+  }
+ ]
+}

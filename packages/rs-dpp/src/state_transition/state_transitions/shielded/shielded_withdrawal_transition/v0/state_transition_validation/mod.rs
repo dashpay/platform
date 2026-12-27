@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::consensus::basic::unsupported_version_error::UnsupportedVersionError;
 use crate::consensus::basic::BasicError;
@@ -21,8 +22,9 @@ impl StateTransitionStructureValidation for ShieldedWithdrawalTransitionV0 {
         {
             0 => self.validate_structure_v0(platform_version),
             1 => self.validate_structure_v1(platform_version),
+            2 => self.validate_structure_v2(platform_version),
             version => SimpleConsensusValidationResult::new_with_error(
-                BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 1))
+                BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 2))
                     .into(),
             ),
         }
@@ -154,9 +156,12 @@ mod tests {
 
     #[test]
     fn should_pass_the_value_balance_bound_at_i64_max() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let mut transition = valid_shielded_withdrawal_transition();
         transition.unshielding_amount = i64::MAX as u64;
+        assert!(transition
+            .validate_structure(PlatformVersion::latest())
+            .is_valid());
 
         // The value-balance bound admits i64::MAX; what rejects it from v14 is the withdrawal
         // maximum on the amount reserved for Core.
@@ -352,5 +357,57 @@ mod tests {
                 BasicError::InvalidCreditWithdrawalTransitionCoreFeeError(_)
             )]
         );
+    }
+
+    /// The shared preflight and the structure validator, which both own the rules through the
+    /// same DPP functions, agree on every rate and reserve below: the validator's rate and range
+    /// verdicts are the preflight's, at the generation before the cap and the one with it.
+    #[test]
+    fn the_structure_validator_and_the_withdrawal_preflight_agree() {
+        for version in [13, 14] {
+            let platform_version = PlatformVersion::get(version).expect("protocol version");
+            let platform_fee =
+                compute_shielded_withdrawal_fee(1, platform_version).expect("platform fee");
+            let limits = &platform_version.system_limits;
+            let reserves = [
+                limits.min_withdrawal_amount,
+                limits.min_withdrawal_amount + core_fee_in_credits(1).expect("fee") - 1,
+                limits.min_withdrawal_amount + core_fee_in_credits(1).expect("fee"),
+                1_000_000_001,
+                2_000_000_999,
+                limits.max_withdrawal_amount,
+                limits.max_withdrawal_amount + 1,
+            ];
+            for rate in [0, 1, 4, 5, 6_765, 10_946] {
+                for reserve in reserves {
+                    let validated = transition(reserve + platform_fee, rate)
+                        .validate_structure(platform_version);
+                    let preflight = crate::withdrawal::preflight_shielded_withdrawal(
+                        reserve,
+                        rate,
+                        platform_version,
+                    );
+                    // Before the cap generation the validator leaves the reserve range to drive.
+                    let range_only = matches!(
+                        &preflight,
+                        Err(ConsensusError::BasicError(
+                            BasicError::WithdrawalBelowMinAmountError(_)
+                                | BasicError::InvalidIdentityCreditWithdrawalTransitionAmountError(
+                                    _
+                                )
+                        ))
+                    );
+                    if version == 13 && range_only {
+                        assert!(validated.is_valid(), "v{version} {rate} {reserve}");
+                        continue;
+                    }
+                    assert_eq!(
+                        validated.errors.first(),
+                        preflight.as_ref().err(),
+                        "v{version} rate {rate} reserve {reserve}"
+                    );
+                }
+            }
+        }
     }
 }

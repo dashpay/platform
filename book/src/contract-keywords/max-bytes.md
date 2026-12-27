@@ -1,12 +1,12 @@
 # maxBytes
 
-`maxBytes` caps how many bytes a string may take when it is encoded as UTF-8, which is how Platform stores it. JSON Schema's `maxLength` counts characters, and one character takes from one to four bytes, so `maxLength` alone does not bound the stored size. Reach for `maxBytes` when the size of a document matters: to keep storage fees predictable, or to stay under the 5120 bytes any one stored value may take.
+`maxBytes` caps how many bytes a string may take when it is encoded as UTF-8, which is how Platform stores it. JSON Schema's `maxLength` counts characters, and one character takes from one to four bytes, so `maxLength` alone does not bound the stored size. Reach for `maxBytes` when the size of a document matters: to keep storage fees predictable, or to stay under the cap on any one stored value: 5120 bytes, or 64,000 from protocol version 16 on a type an elected moderation team can clear (see [Contract Moderation](../data-model/contract-moderation.md#larger-values-on-elected-moderation)).
 
 | | |
 |---|---|
 | **Where** | A string property, at the top level or inside an object; or the `items` of a typed array of strings, where it bounds every element |
 | **Value** | An integer from 1 to 65535, no lower than the property's `minLength` |
-| **Default** | Absent: only `maxLength` and the 5120-byte cap on every value apply |
+| **Default** | Absent: only `maxLength` and the cap on every value apply: 5120 bytes, or 64,000 from protocol version 16 on a type an elected moderation team can clear |
 | **Since** | protocol version 14 |
 | **On update** | May be raised or removed; adding it or lowering it is refused (`IncompatibleDocumentTypeSchemaError`, 10246) |
 | **Errors** | `DocumentPropertyMaxBytesExceededError` (10421) on a document; at registration `JsonSchemaError` (10101) or `InvalidContractStructure` (10231) |

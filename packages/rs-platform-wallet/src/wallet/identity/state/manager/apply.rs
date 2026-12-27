@@ -1,18 +1,6 @@
 //! Replay path — apply persisted
 //! [`IdentityEntry`](crate::changeset::IdentityEntry) rows back onto
 //! an in-memory [`IdentityManager`].
-//!
-//! The mutation methods elsewhere emit changeset entries as they
-//! modify state; on restart, the persisted entries are replayed by
-//! calling [`IdentityManager::apply_identity_entry`] for each one.
-//!
-//! Contact state is deliberately NOT touched here — it lives in
-//! [`ContactChangeSet`](crate::changeset::ContactChangeSet) and is
-//! applied by a separate code path. Identity keys (public keys +
-//! private-key storage) are likewise NOT touched — they live in
-//! [`IdentityKeysChangeSet`](crate::changeset::IdentityKeysChangeSet)
-//! and are layered in by
-//! [`IdentityManager::apply_identity_key_entry`].
 
 use super::{IdentityLocation, IdentityManager};
 use crate::changeset::{IdentityEntry, IdentityKeyEntry};
@@ -26,27 +14,11 @@ use key_wallet::Network;
 use std::collections::BTreeMap;
 
 impl IdentityManager {
-    /// Restore a single [`IdentityEntry`] into the manager.
-    ///
-    /// The entry's `wallet_id` decides which bucket it lands in:
-    ///
-    /// - `Some(wallet_id)` → `wallet_identities[wallet_id][identity_index]`,
-    ///   denormalizing both keys onto the value.
-    /// - `None` → `out_of_wallet_identities[identity_id]`.
-    ///
-    /// Idempotent: applying the same entry twice produces the same state
-    /// as applying it once. If the identity already exists in either
-    /// bucket, the scalar fields are updated in place; balance/revision
-    /// are gated on `entry.revision >= existing.identity.revision()`
-    /// matching the merge policy on `IdentityChangeSet`. DPNS labels and
-    /// contested DPNS labels are complete canonical snapshots and are
-    /// assigned wholesale.
     pub(crate) fn apply_identity_entry(&mut self, entry: IdentityEntry) {
         use dpp::identity::accessors::IdentitySettersV0;
 
         let id = entry.id;
 
-        // Updating an existing identity — find it across both buckets.
         if let Some(existing) = self.locate_mut(&id) {
             if entry.revision >= existing.identity.revision() {
                 existing.restore_persisted_balance(
@@ -58,32 +30,21 @@ impl IdentityManager {
             existing.last_synced_keys_block_time = entry.last_synced_keys_block_time;
             existing.status = entry.status;
             *existing.dashpay_profile_mut() = entry.dashpay_profile;
-            // DPNS names: wholesale assign, matching the changeset's
-            // last-write-wins merge — entries carry the complete list
-            // (snapshotted via `from_managed`), and a sold/transferred
-            // name must be able to leave it.
             existing.dpns_names = entry.dpns_names;
             existing.contested_dpns_names = entry.contested_dpns_names;
             existing
                 .dashpay_payments_mut()
                 .extend(entry.dashpay_payments);
-            existing
-                .dashpay_contact_profiles_mut()
-                .extend(entry.contact_profiles);
-            // Ignored senders: union (un-ignore is carried by an explicit
-            // `ContactChangeSet::unignored` removal, applied separately).
+            // Restored through `restore_dashpay_contact_profile`.
+            for (contact_id, persisted) in entry.contact_profiles {
+                existing.restore_dashpay_contact_profile(contact_id, persisted);
+            }
             for sender in entry.ignored_senders {
                 existing.apply_ignored_sender(sender);
             }
             return;
         }
 
-        // Fresh insert — reconstruct a DPP `Identity` from scalars and
-        // wrap in a `ManagedIdentity`. Public keys arrive separately
-        // via `apply_identity_key_entry`. Bucket placement is decided by
-        // the entry's `wallet_id`; the corresponding `identity_index`
-        // (Some/None) on the managed value is set by the constructor
-        // we pick.
         let identity = Identity::V0(IdentityV0 {
             id: entry.id,
             public_keys: BTreeMap::new(),
@@ -117,9 +78,9 @@ impl IdentityManager {
                 managed.contested_dpns_names = entry.contested_dpns_names;
                 *managed.dashpay_profile_mut() = entry.dashpay_profile;
                 *managed.dashpay_payments_mut() = entry.dashpay_payments;
-                *managed.dashpay_contact_profiles_mut() = entry.contact_profiles;
-                // Fresh-constructed identity: the ignored set starts empty,
-                // so per-element apply reproduces the wholesale assign.
+                for (contact_id, persisted) in entry.contact_profiles {
+                    managed.restore_dashpay_contact_profile(contact_id, persisted);
+                }
                 for sender in entry.ignored_senders {
                     managed.apply_ignored_sender(sender);
                 }
@@ -143,15 +104,13 @@ impl IdentityManager {
                 managed.last_updated_balance_block_time = entry.last_updated_balance_block_time;
                 managed.last_synced_keys_block_time = entry.last_synced_keys_block_time;
                 managed.status = entry.status;
-                // `wallet_id` stays None — `new_out_of_wallet` already
-                // initialized it that way.
                 managed.dpns_names = entry.dpns_names;
                 managed.contested_dpns_names = entry.contested_dpns_names;
                 *managed.dashpay_profile_mut() = entry.dashpay_profile;
                 *managed.dashpay_payments_mut() = entry.dashpay_payments;
-                *managed.dashpay_contact_profiles_mut() = entry.contact_profiles;
-                // Fresh-constructed identity: the ignored set starts empty,
-                // so per-element apply reproduces the wholesale assign.
+                for (contact_id, persisted) in entry.contact_profiles {
+                    managed.restore_dashpay_contact_profile(contact_id, persisted);
+                }
                 for sender in entry.ignored_senders {
                     managed.apply_ignored_sender(sender);
                 }
@@ -162,27 +121,10 @@ impl IdentityManager {
         }
     }
 
-    /// Restore a single [`IdentityKeyEntry`] onto the matching
-    /// `ManagedIdentity`.
-    ///
-    /// Layers the public-key record into the DPP `Identity`'s
-    /// `public_keys` map (overwriting any existing slot with the same
-    /// `KeyID`). Private-key data is not kept on
-    /// `ManagedIdentity` (it lives in the iOS Keychain on the client
-    /// side); the `(wallet_id, derivation_indices)` breadcrumb on the
-    /// entry tells the client how to re-derive the scalar.
-    ///
-    /// If the owning identity isn't present in the manager (e.g. the
-    /// keys changeset was persisted without its scalar sibling, or the
-    /// owner was removed since), the entry is logged and skipped.
     pub(crate) fn apply_identity_key_entry(&mut self, entry: IdentityKeyEntry, _network: Network) {
-        // `add_public_key` lives on `IdentityFactory` / V0 setter trait;
-        // bring it into scope here.
         use dpp::identity::accessors::IdentitySettersV0;
 
         if let Some(managed) = self.locate_mut(&entry.identity_id) {
-            // Insert into the DPP `Identity`'s `public_keys` map by id;
-            // replay-safe (idempotent overwrite).
             let mut keys = managed.identity.public_keys().clone();
             keys.insert(entry.public_key.id(), entry.public_key.clone());
             managed.identity.set_public_keys(keys);
@@ -195,9 +137,6 @@ impl IdentityManager {
         }
     }
 
-    /// Remove a single identity-key slot on the matching
-    /// `ManagedIdentity`. Drops the public-key map entry. Silent if the
-    /// owner isn't present or the key id isn't known.
     pub(crate) fn apply_identity_key_removal(&mut self, identity_id: &Identifier, key_id: KeyID) {
         if let Some(managed) = self.locate_mut(identity_id) {
             managed.identity.public_keys_mut().remove(&key_id);
@@ -251,5 +190,107 @@ mod tests {
             .expect("identity must exist")
             .contested_dpns_names
             .is_empty());
+    }
+
+    /// A persisted entry that replaces a cached contact profile drops that
+    /// contact's proof-height watermark and keeps the others'.
+    #[test]
+    fn should_drop_the_proof_height_of_a_contact_profile_replaced_from_persistence() {
+        use crate::wallet::identity::{ContactProfileEntry, DashPayProfile};
+
+        let id = Identifier::from([0x53; 32]);
+        let replaced = Identifier::from([0x54; 32]);
+        let kept = Identifier::from([0x55; 32]);
+        let mut manager = IdentityManager::default();
+        manager.apply_identity_entry(entry(id, &[]));
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        cache.insert(
+            replaced,
+            ContactProfileEntry {
+                profile: Some(DashPayProfile {
+                    display_name: Some("Bobby".to_string()),
+                    ..DashPayProfile::default()
+                }),
+                checked_at_ms: 5,
+            },
+        );
+        heights.insert(replaced, 10);
+        heights.insert(kept, 11);
+
+        let mut persisted = entry(id, &[]);
+        persisted.contact_profiles.insert(
+            replaced,
+            ContactProfileEntry {
+                profile: Some(DashPayProfile::default()),
+                checked_at_ms: 1,
+            },
+        );
+        manager.apply_identity_entry(persisted);
+
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        assert_eq!(
+            cache.get(&replaced).map(|e| e.checked_at_ms),
+            Some(1),
+            "a changed profile comes with its own check time"
+        );
+        assert_eq!(heights.get(&replaced), None);
+        assert_eq!(heights.get(&kept), Some(&11));
+    }
+
+    /// A persisted entry that carries the cached contact profile unchanged
+    /// keeps that contact's proof-height watermark, so a lower proof cannot
+    /// revert the profile afterwards, and its later check time, so the
+    /// contact is not due again early.
+    #[test]
+    fn should_keep_the_proof_height_of_a_contact_profile_replayed_unchanged() {
+        use crate::wallet::identity::{ContactProfileEntry, DashPayProfile};
+
+        let id = Identifier::from([0x56; 32]);
+        let contact = Identifier::from([0x57; 32]);
+        let cached = DashPayProfile {
+            display_name: Some("Bobby".to_string()),
+            ..DashPayProfile::default()
+        };
+        let mut manager = IdentityManager::default();
+        manager.apply_identity_entry(entry(id, &[]));
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        cache.insert(
+            contact,
+            ContactProfileEntry {
+                profile: Some(cached.clone()),
+                checked_at_ms: 5,
+            },
+        );
+        heights.insert(contact, 10);
+
+        let mut persisted = entry(id, &[]);
+        persisted.contact_profiles.insert(
+            contact,
+            ContactProfileEntry {
+                profile: Some(cached.clone()),
+                checked_at_ms: 1,
+            },
+        );
+        manager.apply_identity_entry(persisted);
+
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        assert_eq!(heights.get(&contact), Some(&10));
+        assert_eq!(
+            cache.get(&contact).and_then(|e| e.profile.clone()),
+            Some(cached)
+        );
+        assert_eq!(cache.get(&contact).map(|e| e.checked_at_ms), Some(5));
     }
 }

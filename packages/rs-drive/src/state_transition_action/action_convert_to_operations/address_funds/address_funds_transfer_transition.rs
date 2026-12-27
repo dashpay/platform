@@ -1,5 +1,6 @@
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::state_transition_action::action_convert_to_operations::address_funds::store_input_public_keys_operations;
 use crate::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
 use crate::state_transition_action::address_funds::address_funds_transfer::AddressFundsTransferTransitionAction;
 use crate::util::batch::drive_op_batch::AddressFundsOperationType;
@@ -22,6 +23,7 @@ impl DriveHighLevelOperationConverter for AddressFundsTransferTransitionAction {
             .address_funds_transfer_transition
         {
             0 => {
+                let input_public_keys_to_store = self.input_public_keys_to_store().clone();
                 let (inputs, outputs) = self.inputs_with_remaining_balance_and_outputs_owned();
                 let mut drive_operations = vec![];
 
@@ -34,6 +36,10 @@ impl DriveHighLevelOperationConverter for AddressFundsTransferTransitionAction {
                         },
                     ));
                 }
+
+                drive_operations.extend(store_input_public_keys_operations(
+                    input_public_keys_to_store,
+                ));
 
                 for (address, balance_to_add) in outputs {
                     drive_operations.push(AddressFundsOperation(
@@ -58,6 +64,9 @@ impl DriveHighLevelOperationConverter for AddressFundsTransferTransitionAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state_transition_action::action_convert_to_operations::address_funds::test_helpers::{
+        key_to_store, stored_keys,
+    };
     use crate::state_transition_action::address_funds::address_funds_transfer::v0::AddressFundsTransferTransitionActionV0;
     use dpp::address_funds::PlatformAddress;
     use dpp::block::epoch::Epoch;
@@ -76,6 +85,7 @@ mod tests {
 
         AddressFundsTransferTransitionAction::V0(AddressFundsTransferTransitionActionV0 {
             inputs_with_remaining_balance: inputs,
+            input_public_keys_to_store: BTreeMap::new(),
             outputs,
             fee_strategy: vec![],
             user_fee_increase: 0,
@@ -147,6 +157,7 @@ mod tests {
         let action =
             AddressFundsTransferTransitionAction::V0(AddressFundsTransferTransitionActionV0 {
                 inputs_with_remaining_balance: BTreeMap::new(),
+                input_public_keys_to_store: BTreeMap::new(),
                 outputs: BTreeMap::new(),
                 fee_strategy: vec![],
                 user_fee_increase: 0,
@@ -159,5 +170,28 @@ mod tests {
             .expect("expected operations");
 
         assert!(ops.is_empty());
+    }
+
+    /// The key an input witness asked to have stored becomes one operation that stores it; an
+    /// action that carries none stores none.
+    #[test]
+    fn should_store_the_public_key_an_input_witness_asked_for() {
+        let epoch = Epoch::new(0).unwrap();
+        let platform_version = PlatformVersion::latest();
+        let without = make_action()
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&without), vec![]);
+
+        let (address, public_key) = key_to_store();
+        let mut action = make_action();
+        let AddressFundsTransferTransitionAction::V0(v0) = &mut action;
+        v0.input_public_keys_to_store
+            .insert(address, public_key.clone());
+        let with = action
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&with), vec![(address, public_key)]);
+        assert_eq!(with.len(), without.len() + 1);
     }
 }

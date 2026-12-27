@@ -2,6 +2,8 @@
 pub mod identity_create_from_shielded_pool;
 /// IdentityTopUpFromShieldedPool transition action
 pub mod identity_top_up_from_shielded_pool;
+/// PrivateDocumentCreateFromShieldedPool transition action
+pub mod private_document_create_from_shielded_pool;
 /// Shield transition action
 pub mod shield;
 /// Shield from asset lock transition action
@@ -24,7 +26,7 @@ pub mod unshield;
 use dpp::shielded::SerializedAction;
 
 /// One note from an Orchard action: the per-action fields that travel together.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShieldedActionNote {
     /// Nullifier (needed for Rho derivation in trial decryption)
     pub nullifier: [u8; 32],

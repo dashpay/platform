@@ -14,6 +14,7 @@ impl StateTransitionStructureValidation for ShieldFromAssetLockTransitionV1 {
             self.value_balance,
             &self.proof,
             &self.anchor,
+            self.surplus_output.as_ref(),
             platform_version,
         )
     }

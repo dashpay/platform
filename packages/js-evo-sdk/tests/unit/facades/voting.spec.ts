@@ -21,6 +21,15 @@ describe('VotingFacade', () => {
   let getVotePollsByEndDateStub: SinonStub;
   let getVotePollsByEndDateWithProofInfoStub: SinonStub;
   let masternodeVoteStub: SinonStub;
+  let getYesNoVotePollStateStub: SinonStub;
+  let getYesNoVotePollStateWithProofInfoStub: SinonStub;
+  let getMasternodeYesNoVoteStub: SinonStub;
+  let getMasternodeYesNoVoteWithProofInfoStub: SinonStub;
+  let getEmergencySwitchesStub: SinonStub;
+  let getEmergencySwitchesWithProofInfoStub: SinonStub;
+  let getEmergencySwitchFlipsStub: SinonStub;
+  let getEmergencySwitchFlipsWithProofInfoStub: SinonStub;
+  let emergencySwitchVoteStub: SinonStub;
   let recordedVote: wasmSDKPackage.Vote;
 
   beforeEach(async function setup() {
@@ -54,6 +63,21 @@ describe('VotingFacade', () => {
       metadata: {},
     });
     getVotePollsByEndDateStub = this.sinon.stub(wasmSdk, 'getVotePollsByEndDate').resolves([]);
+    getYesNoVotePollStateStub = this.sinon.stub(wasmSdk, 'getYesNoVotePollState').resolves(undefined);
+    getYesNoVotePollStateWithProofInfoStub = this.sinon.stub(wasmSdk, 'getYesNoVotePollStateWithProofInfo').resolves({
+      data: undefined,
+      proof: {},
+      metadata: {},
+    });
+    getMasternodeYesNoVoteStub = this.sinon.stub(wasmSdk, 'getMasternodeYesNoVote').resolves({
+      choice: 'no',
+      timesVoted: 2,
+    });
+    getMasternodeYesNoVoteWithProofInfoStub = this.sinon.stub(wasmSdk, 'getMasternodeYesNoVoteWithProofInfo').resolves({
+      data: undefined,
+      proof: {},
+      metadata: {},
+    });
     getVotePollsByEndDateWithProofInfoStub = this.sinon.stub(wasmSdk, 'getVotePollsByEndDateWithProofInfo').resolves({
       data: [],
       proof: {},
@@ -63,6 +87,27 @@ describe('VotingFacade', () => {
     // Stub transition method
     recordedVote = Object.create(wasmSDKPackage.Vote.prototype);
     masternodeVoteStub = this.sinon.stub(wasmSdk, 'masternodeVote').resolves(recordedVote);
+    getEmergencySwitchesStub = this.sinon.stub(wasmSdk, 'getEmergencySwitches').resolves([
+      {
+        emergencySwitch: 'stopTransfersToCore',
+        flippedEvonodes: 2,
+        totalEvonodes: 8,
+        pauseTiersFired: 1,
+        pausedUntilMs: 1800000000000n,
+        paused: true,
+        off: false,
+      },
+    ]);
+    getEmergencySwitchesWithProofInfoStub = this.sinon
+      .stub(wasmSdk, 'getEmergencySwitchesWithProofInfo')
+      .resolves({ data: [], proof: {}, metadata: {} });
+    getEmergencySwitchFlipsStub = this.sinon.stub(wasmSdk, 'getEmergencySwitchFlips').resolves([
+      { proTxHash: masternodeProTxHash, flipped: true, changes: 1 },
+    ]);
+    getEmergencySwitchFlipsWithProofInfoStub = this.sinon
+      .stub(wasmSdk, 'getEmergencySwitchFlipsWithProofInfo')
+      .resolves({ data: [], proof: {}, metadata: {} });
+    emergencySwitchVoteStub = this.sinon.stub(wasmSdk, 'emergencySwitchVote').resolves(recordedVote);
   });
 
   describe('contestedResourceVoteState()', () => {
@@ -114,6 +159,20 @@ describe('VotingFacade', () => {
 
       expect(getContestedResourceIdentityVotesStub).to.be.calledOnceWithExactly(query);
     });
+
+    it('should return each vote with its count by vote poll id', async () => {
+      const votes = new Map([
+        [
+          'AYjR8WFgxoQqeVqKhFNxQvPsaJSZPvzqDJdw4YrFBEhT',
+          Object.create(wasmSDKPackage.ResourceVoteWithCount.prototype),
+        ],
+      ]);
+      getContestedResourceIdentityVotesStub.resolves(votes);
+
+      const result = await client.voting.contestedResourceIdentityVotes({ identityId });
+
+      expect(result).to.equal(votes);
+    });
   });
 
   describe('contestedResourceIdentityVotesWithProof()', () => {
@@ -163,6 +222,103 @@ describe('VotingFacade', () => {
       await client.voting.votePollsByEndDateWithProof(query);
 
       expect(getVotePollsByEndDateWithProofInfoStub).to.be.calledOnceWithExactly(query);
+    });
+  });
+
+  describe('yes/no vote poll queries', () => {
+    const yesNoVotePoll = () => Object.create(wasmSDKPackage.VotePoll.prototype);
+
+    it('should fetch a yes/no vote poll state', async () => {
+      const votePoll = yesNoVotePoll();
+
+      const state = await client.voting.yesNoVotePollState(votePoll);
+
+      expect(getYesNoVotePollStateStub).to.be.calledOnceWithExactly(votePoll);
+      expect(state).to.equal(undefined);
+    });
+
+    it('should fetch a yes/no vote poll state with proof', async () => {
+      const votePoll = yesNoVotePoll();
+
+      await client.voting.yesNoVotePollStateWithProof(votePoll);
+
+      expect(getYesNoVotePollStateWithProofInfoStub).to.be.calledOnceWithExactly(votePoll);
+    });
+
+    it('should fetch a masternode yes/no vote', async () => {
+      const votePoll = yesNoVotePoll();
+
+      const vote = await client.voting.masternodeYesNoVote(masternodeProTxHash, votePoll);
+
+      expect(getMasternodeYesNoVoteStub).to.be.calledOnceWithExactly(masternodeProTxHash, votePoll);
+      expect(vote).to.deep.equal({ choice: 'no', timesVoted: 2 });
+    });
+
+    it('should fetch a masternode yes/no vote with proof', async () => {
+      const votePoll = yesNoVotePoll();
+
+      await client.voting.masternodeYesNoVoteWithProof(masternodeProTxHash, votePoll);
+
+      expect(getMasternodeYesNoVoteWithProofInfoStub).to.be.calledOnceWithExactly(
+        masternodeProTxHash,
+        votePoll,
+      );
+    });
+  });
+
+  describe('emergency switches', () => {
+    it('should fetch where each emergency switch stands', async () => {
+      const switches = await client.voting.emergencySwitches();
+
+      expect(getEmergencySwitchesStub).to.be.calledOnceWithExactly();
+      expect(switches).to.have.lengthOf(1);
+      expect(switches[0].emergencySwitch).to.equal('stopTransfersToCore');
+      expect(switches[0].off).to.equal(false);
+    });
+
+    it('should fetch where each emergency switch stands with proof', async () => {
+      await client.voting.emergencySwitchesWithProof();
+
+      expect(getEmergencySwitchesWithProofInfoStub).to.be.calledOnceWithExactly();
+    });
+
+    it('should fetch the flips of an emergency switch, page by page', async () => {
+      const flips = await client.voting.emergencySwitchFlips(
+        'stopTransfersToCore',
+        masternodeProTxHash,
+        10,
+      );
+
+      expect(getEmergencySwitchFlipsStub).to.be.calledOnceWithExactly(
+        'stopTransfersToCore',
+        masternodeProTxHash,
+        10,
+      );
+      expect(flips).to.deep.equal([{ proTxHash: masternodeProTxHash, flipped: true, changes: 1 }]);
+    });
+
+    it('should fetch the flips of an emergency switch with proof', async () => {
+      await client.voting.emergencySwitchFlipsWithProof('keyTypeBls12381');
+
+      expect(getEmergencySwitchFlipsWithProofInfoStub).to.be.calledOnceWithExactly(
+        'keyTypeBls12381',
+        undefined,
+        undefined,
+      );
+    });
+
+    it('should cast a vote on an emergency switch and return the recorded vote', async () => {
+      const options = {
+        masternodeProTxHash,
+        emergencySwitch: 'stopTransfersToCore',
+        flipped: true,
+        signer,
+      };
+
+      const vote = await client.voting.emergencySwitchVote(options);
+
+      expect(emergencySwitchVoteStub).to.be.calledOnceWithExactly(options);
+      expect(vote).to.equal(recordedVote);
     });
   });
 

@@ -45,6 +45,17 @@
 #![cfg_attr(test, allow(clippy::unnecessary_unwrap))]
 #![cfg_attr(test, allow(irrefutable_let_patterns))]
 
+// A node decides and replays the blocks of protocol versions 1 to 14, which hold a document
+// type's schema and its documents to JSON Schema. dpp builds those checks only with its
+// `legacy-schema-validation` feature, which its `abci` feature turns on: a build of dpp
+// without it gives no verdict on a document at those versions and takes a contract's schemas
+// there unchecked, so a node built against one would not decide as the others do.
+const _: () = assert!(
+    dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION,
+    "drive-abci needs dpp built with `legacy-schema-validation`, which dpp's `abci` feature \
+     turns on"
+);
+
 /// ABCI module
 pub mod abci;
 
@@ -87,6 +98,8 @@ pub mod query;
 /// Various utils
 pub mod utils;
 
+/// Where every emergency switch stands, as `drive-abci emergency-switches` prints it
+pub mod emergency_switch_report;
 /// Replay captured ABCI requests against drive-abci
 #[cfg(feature = "replay")]
 pub mod replay;

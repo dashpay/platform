@@ -122,6 +122,7 @@ fn build_document_with_ff_prefixed_bytes(_contract: &DataContract) -> Document {
         creator_id: None,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     }
     .into()
 }

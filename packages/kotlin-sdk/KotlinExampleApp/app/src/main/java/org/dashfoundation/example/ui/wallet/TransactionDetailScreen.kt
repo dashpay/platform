@@ -40,24 +40,28 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.formatDuffs
-import org.dashfoundation.example.util.toHex
+import org.dashfoundation.example.util.toDisplayHashHex
 import java.util.Date
 
 /**
- * One transaction's fields — port of `TransactionDetailView.swift`:
- * type/amount header, status/date/height/fee rows, and tap-to-copy
- * transaction id + block hash.
+ * One transaction as the wallet [walletIdHex] sees it: port of
+ * `TransactionDetailView.swift`: type/amount header, status/date/height/fee
+ * rows, and tap-to-copy transaction id + block hash. The type and amount read
+ * "unavailable" until Rust has accounted for it in this wallet; the fee row
+ * shows only for a wallet that knows the fee.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalStdlibApi::class)
 @Composable
 fun TransactionDetailScreen(
+    walletIdHex: String,
+    /** The txid in wire order, the key of the stored row; the screen shows it in display order. */
     txidHex: String,
     navController: NavHostController,
     /**
      * Locked duffs for asset-lock txs, passed from the list row (← the iOS
-     * view's `assetLockAmountDuffs`) — `netAmount` is ~0 for these, so the
-     * header substitutes the actual L1 burn. `null` for other tx types or
-     * when the tracking row is gone.
+     * view's `assetLockAmountDuffs`), which the header shows instead of the
+     * wallet's Core debit. `null` for other tx types or when the tracking
+     * row is gone.
      */
     assetLockAmountDuffs: Long? = null,
 ) {
@@ -65,10 +69,10 @@ fun TransactionDetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    val txid = remember(txidHex) { txidHex.hexToByteArray() }
 
-    val transaction by remember(txidHex) {
-        container.database.transactionDao().observeByTxid(txid)
+    val transaction by remember(walletIdHex, txidHex) {
+        container.database.transactionDao()
+            .observeWalletTransaction(walletIdHex.hexToByteArray(), txidHex.hexToByteArray())
     }.collectAsStateWithLifecycle(initialValue = null)
 
     fun copy(text: String) {
@@ -102,14 +106,9 @@ fun TransactionDetailScreen(
             return@Scaffold
         }
 
-        val confirmed = tx.context >= 2
-        val typeDescription = when {
-            tx.isAssetLock -> "Asset Lock"
-            tx.isAssetUnlock -> "Asset Unlock"
-            tx.netAmount > 0 -> "Received"
-            tx.netAmount < 0 -> "Sent"
-            else -> "Self-Transfer"
-        }
+        val record = tx.record
+        val displayTxid = record.txid.toDisplayHashHex()
+        val confirmed = record.context >= 2
 
         Column(
             modifier = Modifier
@@ -126,7 +125,7 @@ fun TransactionDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    typeDescription,
+                    typeDescription(tx),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -141,33 +140,30 @@ fun TransactionDetailScreen(
                 LabeledContent("Status", if (confirmed) "Confirmed" else "Pending")
                 LabeledContent(
                     "Date",
-                    if (tx.firstSeen > 0) formatDate(Date(tx.firstSeen * 1000)) else "—",
+                    if (record.firstSeen > 0) formatDate(Date(record.firstSeen * 1000)) else "—",
                 )
-                if (tx.blockHeight != 0) {
-                    LabeledContent("Block Height", tx.blockHeight.toString())
+                if (record.blockHeight != 0) {
+                    LabeledContent("Block Height", record.blockHeight.toString())
                 }
-                // netAmount is ~0 for asset locks (self-owned credit
-                // output), yet the wallet did pay the fee — keep the row.
-                tx.fee?.takeIf { tx.netAmount < 0 || tx.isAssetLock }?.let { fee ->
-                    LabeledContent("Network Fee", formatDuffs(fee))
-                }
-                LabeledContent("Type", tx.transactionType)
+                // Known only to a wallet that funded every input.
+                tx.fee?.let { fee -> LabeledContent("Network Fee", formatDuffs(fee)) }
+                LabeledContent("Type", record.transactionType)
             }
 
             FormSection(title = "Transaction ID") {
                 Text(
-                    txidHex,
+                    displayTxid,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { copy(txidHex) }
+                        .clickable { copy(displayTxid) }
                         .padding(vertical = 8.dp),
                 )
             }
 
-            tx.blockHash?.takeIf { it.isNotEmpty() }?.let { hash ->
-                val hashHex = hash.toHex()
+            record.blockHash?.takeIf { it.isNotEmpty() }?.let { hash ->
+                val hashHex = hash.toDisplayHashHex()
                 FormSection(title = "Block Hash") {
                     Text(
                         hashHex,

@@ -110,6 +110,86 @@ impl Value {
         })
     }
 
+    /// The error [`Self::try_into_validating_json`] refuses this value with, found without
+    /// converting it: `None` where the value converts. The values with no JSON form are a
+    /// 128-bit integer outside 64 bits (a `U128` above `u64::MAX`, an `I128` outside
+    /// `i64`), a float that is not finite, a map key that is not text, and an enum value.
+    ///
+    /// The value is read in the order the conversion reads it, an array's elements in turn
+    /// and each entry of a map by its key and then its value, so the error is the one the
+    /// conversion meets first. The traversal is iterative, so its stack use does not depend
+    /// on how deep the value nests.
+    pub fn validating_json_error(&self) -> Option<Error> {
+        enum Pending<'v> {
+            Key(&'v Value),
+            Value(&'v Value),
+        }
+        let mut pending = vec![Pending::Value(self)];
+        while let Some(next) = pending.pop() {
+            let value = match next {
+                Pending::Key(Value::Text(_)) => continue,
+                Pending::Key(_) => {
+                    return Some(Error::StructureError("value is not a string".to_string()))
+                }
+                Pending::Value(value) => value,
+            };
+            match value {
+                Value::U128(integer) if *integer > u64::MAX as u128 => {
+                    return Some(Error::IntegerSizeError)
+                }
+                Value::I128(integer)
+                    if *integer > i64::MAX as i128 || *integer < i64::MIN as i128 =>
+                {
+                    return Some(Error::IntegerSizeError)
+                }
+                Value::Float(float) if !float.is_finite() => {
+                    return Some(Error::Unsupported(
+                        "non-finite float (NaN/±∞) is not representable in JSON".into(),
+                    ))
+                }
+                Value::EnumU8(_) => {
+                    return Some(Error::Unsupported(
+                        "No support for conversion of EnumU8 to JSONValue".to_string(),
+                    ))
+                }
+                Value::EnumString(_) => {
+                    return Some(Error::Unsupported(
+                        "No support for conversion of EnumString to JSONValue".to_string(),
+                    ))
+                }
+                Value::Array(values) => pending.extend(values.iter().rev().map(Pending::Value)),
+                Value::Map(map) => {
+                    for (key, value) in map.iter().rev() {
+                        pending.push(Pending::Value(value));
+                        pending.push(Pending::Key(key));
+                    }
+                }
+                // Every kind the conversion writes, named: a kind added to `Value` does not
+                // compile here until it is said whether the conversion refuses it
+                Value::U128(_)
+                | Value::I128(_)
+                | Value::U64(_)
+                | Value::I64(_)
+                | Value::U32(_)
+                | Value::I32(_)
+                | Value::U16(_)
+                | Value::I16(_)
+                | Value::U8(_)
+                | Value::I8(_)
+                | Value::Float(_)
+                | Value::Text(_)
+                | Value::Bool(_)
+                | Value::Null
+                | Value::Bytes(_)
+                | Value::Bytes20(_)
+                | Value::Bytes32(_)
+                | Value::Bytes36(_)
+                | Value::Identifier(_) => {}
+            }
+        }
+        None
+    }
+
     pub fn try_into_validating_btree_map_json(self) -> Result<BTreeMap<String, JsonValue>, Error> {
         self.into_btree_string_map()?
             .into_iter()
@@ -1174,5 +1254,145 @@ mod tests {
             Value::Float(1.5).try_into_validating_json().unwrap(),
             json!(1.5)
         );
+    }
+
+    /// A small deterministic generator (xorshift64*), so the generated values are the same
+    /// on every run.
+    struct Cases(u64);
+
+    impl Cases {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+
+        /// A value up to `depth` containers deep. One in ten leaves has no JSON form.
+        fn value(&mut self, depth: usize) -> Value {
+            let kinds = if depth == 0 { 14 } else { 16 };
+            match self.below(kinds) {
+                0 => Value::Null,
+                1 => Value::Bool(true),
+                2 => Value::U64(self.next()),
+                3 => Value::I64(self.next() as i64),
+                4 => Value::Text("a".to_string()),
+                5 => Value::Float(1.5),
+                6 => Value::Bytes(vec![1, 2, 3]),
+                7 => Value::Identifier([7; 32]),
+                8 => Value::U128(u128::from(u64::MAX)),
+                9 => Value::I128(i128::from(i64::MIN)),
+                // The values with no JSON form
+                10 => match self.below(8) {
+                    0 => Value::U128(u128::from(u64::MAX) + 1),
+                    1 => Value::I128(i128::from(i64::MAX) + 1),
+                    2 => Value::I128(i128::from(i64::MIN) - 1),
+                    3 => Value::Float(f64::NAN),
+                    4 => Value::Float(f64::INFINITY),
+                    5 => Value::Float(f64::NEG_INFINITY),
+                    6 => Value::EnumU8(vec![1]),
+                    _ => Value::EnumString(vec!["a".to_string()]),
+                },
+                11 => Value::U8(9),
+                12 => Value::I8(-9),
+                13 => Value::Bytes32([3; 32]),
+                14 => {
+                    let length = self.below(4);
+                    Value::Array((0..length).map(|_| self.value(depth - 1)).collect())
+                }
+                _ => {
+                    let length = self.below(4);
+                    Value::Map(
+                        (0..length)
+                            .map(|index| {
+                                // One key in twelve is not text
+                                let key = match self.below(12) {
+                                    0 => Value::U8(index as u8),
+                                    1 => Value::Null,
+                                    _ => Value::Text(format!("k{index}")),
+                                };
+                                (key, self.value(depth - 1))
+                            })
+                            .collect(),
+                    )
+                }
+            }
+        }
+    }
+
+    /// The scan that converts nothing finds the error the conversion refuses a value with,
+    /// the first the conversion meets, and none for a value that converts: for every
+    /// generated value, with several values of no JSON form in one among them.
+    #[test]
+    fn should_find_the_error_of_the_validating_conversion_without_converting() {
+        let mut cases = Cases(0x5eed_0123_4567_89ab);
+        let (mut converted, mut refused) = (0, 0);
+        let mut errors = std::collections::BTreeSet::new();
+        for _ in 0..20_000 {
+            let value = cases.value(4);
+            let expected = value.clone().try_into_validating_json().err();
+            assert_eq!(value.validating_json_error(), expected, "{value:?}");
+            // The conversion that borrows refuses the same values
+            assert_eq!(
+                value.try_to_validating_json().is_err(),
+                expected.is_some(),
+                "{value:?}"
+            );
+            match expected {
+                Some(error) => {
+                    refused += 1;
+                    errors.insert(error.to_string());
+                }
+                None => converted += 1,
+            }
+        }
+        assert!(
+            converted > 10_000 && refused > 1_000,
+            "{converted} {refused}"
+        );
+        // Every kind of refusal was met: an integer of the wrong size, a float that is not
+        // finite, a key that is not text, and each of the two enum values
+        assert_eq!(errors.len(), 5, "{errors:?}");
+    }
+
+    #[test]
+    fn should_find_the_first_error_of_the_validating_conversion_in_its_order() {
+        // The key of an entry is read before its value, and an entry before the next
+        let value = Value::Map(vec![
+            (Value::Text("a".to_string()), Value::U8(1)),
+            (Value::U8(2), Value::Float(f64::NAN)),
+            (Value::Text("c".to_string()), Value::U128(u128::MAX)),
+        ]);
+        assert_eq!(
+            value.validating_json_error(),
+            Some(Error::StructureError("value is not a string".to_string()))
+        );
+        let value = Value::Array(vec![
+            Value::Array(vec![Value::U8(1), Value::EnumU8(vec![1])]),
+            Value::U128(u128::MAX),
+        ]);
+        assert_eq!(
+            value.validating_json_error(),
+            Some(Error::Unsupported(
+                "No support for conversion of EnumU8 to JSONValue".to_string()
+            ))
+        );
+        // A value nested far deeper than a recursive read could follow
+        let mut deep = Value::U128(u128::MAX);
+        for _ in 0..200_000 {
+            deep = Value::Array(vec![deep]);
+        }
+        assert_eq!(deep.validating_json_error(), Some(Error::IntegerSizeError));
+        // Dropped without recursion
+        let mut pending = vec![deep];
+        while let Some(value) = pending.pop() {
+            if let Value::Array(values) = value {
+                pending.extend(values);
+            }
+        }
     }
 }

@@ -134,6 +134,12 @@ impl DocumentV0Getters for Document {
             Document::V0(v0) => v0.moderated_by,
         }
     }
+
+    fn editor_id(&self) -> Option<Identifier> {
+        match self {
+            Document::V0(v0) => v0.editor_id,
+        }
+    }
 }
 
 impl DocumentV0Setters for Document {
@@ -249,6 +255,12 @@ impl DocumentV0Setters for Document {
             Document::V0(v0) => v0.moderated_by = moderated_by,
         }
     }
+
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>) {
+        match self {
+            Document::V0(v0) => v0.editor_id = editor_id,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -276,6 +288,7 @@ mod tests {
             creator_id: Some(Identifier::new([9u8; 32])),
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 

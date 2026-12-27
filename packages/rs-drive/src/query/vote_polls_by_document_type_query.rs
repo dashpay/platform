@@ -112,15 +112,15 @@ impl VotePollsByDocumentTypeQuery {
             limit,
             order_ascending,
         } = self;
+        // Through the contract cache: a contract stored as its schemas is parsed, every pattern
+        // it holds compiled, each time it is read from state
         let contract = drive
-            .fetch_contract(
+            .get_contract_with_fetch_info(
                 contract_id.to_buffer(),
-                None,
-                None,
+                true,
                 transaction,
                 platform_version,
-            )
-            .unwrap()?
+            )?
             .ok_or(Error::DataContract(DataContractError::MissingContract(
                 "data contract not found when resolving vote polls by document type query"
                     .to_string(),
@@ -233,13 +233,11 @@ impl VotePollsByDocumentTypeQuery {
         let result =
             self.execute_no_proof(drive, transaction, &mut drive_operations, platform_version)?;
         let cost = if let Some(block_info) = block_info {
-            let fee_result = Drive::calculate_fee(
+            let fee_result = drive.calculate_fee(
                 None,
                 Some(drive_operations),
                 &block_info.epoch,
-                drive.config.epochs_per_era,
                 platform_version,
-                None,
             )?;
             fee_result.processing_fee
         } else {
@@ -294,7 +292,7 @@ impl<'a> ResolvedVotePollsByDocumentTypeQuery<'a> {
     fn indexes_vectors<'b>(
         &self,
         index: &'b Index,
-        platform_version: &PlatformVersion,
+        _platform_version: &PlatformVersion,
     ) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>, &'b IndexProperty), Error> {
         let document_type = self.document_type()?;
         let properties_iter = index.properties.iter();
@@ -305,25 +303,23 @@ impl<'a> ResolvedVotePollsByDocumentTypeQuery<'a> {
         let mut end_values_vec = vec![];
         let mut ended_start_values = false;
         let mut middle_index_property = None;
+        // A poll keeps its generation-0 keys at every protocol version, here and in the
+        // start-at key and results below. Edited in place: before protocol version 14 these are
+        // what `serialize_value_for_key` and `deserialize_value_for_key` wrote and read, so the
+        // query and its results are the same there
         for index_property in properties_iter {
             if !ended_start_values {
                 if let Some(start_value) = start_values_iter.next() {
-                    let encoded = document_type.serialize_value_for_key(
-                        &index_property.name,
-                        start_value,
-                        platform_version,
-                    )?;
+                    let encoded = document_type
+                        .serialize_value_for_vote_poll_key(&index_property.name, start_value)?;
                     start_values_vec.push(encoded);
                 } else {
                     ended_start_values = true;
                     middle_index_property = Some(index_property);
                 }
             } else if let Some(end_value) = end_values_iter.next() {
-                let encoded = document_type.serialize_value_for_key(
-                    &index_property.name,
-                    end_value,
-                    platform_version,
-                )?;
+                let encoded = document_type
+                    .serialize_value_for_vote_poll_key(&index_property.name, end_value)?;
                 end_values_vec.push(encoded);
             } else {
                 break;
@@ -411,10 +407,11 @@ impl<'a> ResolvedVotePollsByDocumentTypeQuery<'a> {
                 query.insert_all();
             }
             Some((starts_at_key_bytes, start_at_included)) => {
-                let starts_at_key = self.document_type()?.serialize_value_for_key(
+                // A poll keeps its generation-0 keys at every protocol version (edited in
+                // place: what `serialize_value_for_key` wrote before protocol version 14)
+                let starts_at_key = self.document_type()?.serialize_value_for_vote_poll_key(
                     &middle_property.name,
                     starts_at_key_bytes,
-                    platform_version,
                 )?;
 
                 match self.order_ascending {
@@ -508,7 +505,9 @@ impl<'a> ResolvedVotePollsByDocumentTypeQuery<'a> {
                             // the result is in the key because we did not provide any end index values
                             // like this  <------ start index values (path) --->    Key
                             // properties ------- --------- --------- ----------  -------
-                            document_type.deserialize_value_for_key(property_name_being_searched.name.as_str(), key.as_slice(), platform_version).map_err(Error::from)
+                            // Generation 0 at every protocol version (edited in place: what
+                            // `deserialize_value_for_key` read before protocol version 14)
+                            document_type.deserialize_value_for_vote_poll_key(property_name_being_searched.name.as_str(), key.as_slice()).map_err(Error::from)
                         } else if path.len() < result_path_index.unwrap() {
 
                             Err(Error::Drive(DriveError::CorruptedCodeExecution("the path length should always be bigger or equal to the result path index")))
@@ -517,7 +516,7 @@ impl<'a> ResolvedVotePollsByDocumentTypeQuery<'a> {
                             // like this  <------ start index values (path) --->    Key
                             // properties ------- --------- --------- ----------  -------
                             let inner_path_value_bytes = path.remove(result_path_index.unwrap());
-                            document_type.deserialize_value_for_key(property_name_being_searched.name.as_str(), inner_path_value_bytes.as_slice(), platform_version).map_err(Error::from)
+                            document_type.deserialize_value_for_vote_poll_key(property_name_being_searched.name.as_str(), inner_path_value_bytes.as_slice()).map_err(Error::from)
                         }
                     }).collect::<Result<Vec<Value>, Error>>()
             }
@@ -570,6 +569,52 @@ mod tests {
         query
             .resolve_with_provided_borrowed_contract(contract)
             .expect("should resolve")
+    }
+
+    /// A contract stored as its schemas is parsed each time it is read from state, every
+    /// pattern it holds compiled, so the query reads it through the contract cache.
+    #[cfg(feature = "full")]
+    #[test]
+    fn should_resolve_the_contract_through_the_contract_cache() {
+        use crate::util::object_size_info::DataContractResolvedInfo;
+        use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+        use dpp::block::block_info::BlockInfo;
+
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(None);
+        let contract = get_dpns_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to apply the contract");
+        // What stored the contract cached it
+        drive.cache.data_contracts.clear();
+
+        let query = build_query(&contract, vec![], vec![], None, Some(10), true);
+        let resolve = || {
+            let resolved = query
+                .resolve(&drive, None, platform_version)
+                .expect("expected to resolve");
+            let DataContractResolvedInfo::ArcDataContractFetchInfo(fetch_info) = resolved.contract
+            else {
+                panic!("expected the fetched contract");
+            };
+            fetch_info
+        };
+
+        let read_from_state = resolve();
+        let read_again = resolve();
+        assert!(
+            std::sync::Arc::ptr_eq(&read_from_state, &read_again),
+            "the second resolve is answered with the cached contract"
+        );
     }
 
     // -----------------------------------------------------------------------

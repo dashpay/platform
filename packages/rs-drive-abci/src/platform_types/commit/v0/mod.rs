@@ -4,8 +4,8 @@ pub mod accessors;
 
 use crate::abci::AbciError;
 use crate::platform_types::cleaned_abci_messages::{cleaned_block_id, cleaned_commit_info};
-use dpp::bls_signatures;
-use dpp::bls_signatures::{Bls12381G2Impl, BlsError, Pairing, Signature};
+use dpp::bls;
+use dpp::bls::{BlsError, Signature};
 use dpp::dashcore_rpc::dashcore_rpc_json::QuorumType;
 use dpp::validation::{SimpleValidationResult, ValidationResult};
 use tenderdash_abci::proto;
@@ -82,7 +82,7 @@ impl CommitV0 {
     pub(super) fn verify_signature(
         &self,
         signature: &[u8; 96],
-        public_key: &bls_signatures::PublicKey<Bls12381G2Impl>,
+        public_key: &bls::PublicKey,
     ) -> SimpleValidationResult<AbciError> {
         if signature == &[0; 96] {
             return ValidationResult::new_with_error(AbciError::BadRequest(
@@ -91,23 +91,25 @@ impl CommitV0 {
         }
 
         // We could have received a fake commit, so signature validation needs to be returned if error as a simple validation result
-        let g2_element = match <Bls12381G2Impl as Pairing>::Signature::from_compressed(signature)
-            .into_option()
-            .ok_or(AbciError::BlsErrorOfTenderdashThresholdMechanism(
+        let signature = match Signature::from_compressed(signature).ok_or(
+            AbciError::BlsErrorOfTenderdashThresholdMechanism(
                 BlsError::InvalidSignature,
                 "verification of a commit signature".to_string(),
-            )) {
+            ),
+        ) {
             Ok(signature) => signature,
             Err(e) => return ValidationResult::new_with_error(e),
         };
 
-        let signature = Signature::Basic(g2_element);
-
         //todo: maybe cache this to lower the chance of a hashing based attack (forcing the
         // same calculation each time)
-        let quorum_hash = &self.inner.quorum_hash[..]
-            .try_into()
-            .expect("invalid quorum hash length");
+        // Always 32 bytes in a commit built by `new_from_cleaned`, which block finalization uses
+        let Ok(quorum_hash) = self.inner.quorum_hash.as_slice().try_into() else {
+            return ValidationResult::new_with_error(AbciError::BadRequestDataSize(format!(
+                "commit quorum hash has {} bytes, expected 32",
+                self.inner.quorum_hash.len()
+            )));
+        };
 
         let hash = match self
             .inner
@@ -138,8 +140,9 @@ impl CommitV0 {
 mod test {
 
     use super::CommitV0;
+    use crate::abci::AbciError;
     use crate::platform_types::cleaned_abci_messages::cleaned_commit_info::v0::CleanedCommitInfo;
-    use dpp::bls_signatures::PublicKey;
+    use dpp::bls::PublicKey;
     use dpp::dashcore_rpc::{
         dashcore::hashes::sha256, dashcore::hashes::Hash, dashcore_rpc_json::QuorumType,
     };
@@ -234,6 +237,20 @@ mod test {
                 &pubkey
             )
             .is_valid());
+
+        // a quorum hash of another size is an error of the commit
+        let mut commit_with_short_quorum_hash = commit.clone();
+        commit_with_short_quorum_hash.inner.quorum_hash.pop();
+        assert!(matches!(
+            commit_with_short_quorum_hash
+                .verify_signature(
+                    &signature.clone().try_into().expect("expected 96 bytes"),
+                    &pubkey
+                )
+                .errors
+                .as_slice(),
+            [AbciError::BadRequestDataSize(_)]
+        ));
 
         // mutate data and ensure it is invalid
         let mut commit = commit;

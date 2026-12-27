@@ -32,6 +32,7 @@ pub const DRIVE_CONTRACT_METHOD_VERSIONS_V1: DriveContractMethodVersions =
         },
         costs: DriveContractCostsMethodVersions {
             add_estimation_costs_for_contract_insertion: 0,
+            estimated_contract_fetch_cost: None,
         },
         get: DriveContractGetMethodVersions {
             fetch_contract: 0,
@@ -39,6 +40,7 @@ pub const DRIVE_CONTRACT_METHOD_VERSIONS_V1: DriveContractMethodVersions =
             fetch_contract_version: 0,
             fetch_contracts: 0,
             fetch_contract_with_history: 0,
+            fetch_serialized_contract_history: 0,
             get_cached_contract_with_fetch_info: 0,
             get_contract_with_fetch_info: 0,
             get_contracts_with_fetch_info: 0,

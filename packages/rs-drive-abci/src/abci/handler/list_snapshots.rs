@@ -8,7 +8,7 @@ use tenderdash_abci::proto::abci as proto;
 ///
 /// Snapshots are the rocksdb checkpoints Drive already keeps (`drive.checkpoints`).
 /// Only checkpoints that contain the reduced platform state are offered: a checkpoint
-/// taken before the protocol version that introduced it (v15) cannot be restored, since
+/// taken before the protocol version that introduced it (v17) cannot be restored, since
 /// a state-synced node would have no way to reconstruct its platform state.
 ///
 /// Takes the platform directly rather than an application trait so the gRPC serving
@@ -126,7 +126,7 @@ mod tests {
             .set_genesis_state();
         let platform_version = PlatformVersion::latest();
 
-        // A checkpoint taken before the reduced platform state exists (pre-v15
+        // A checkpoint taken before the reduced platform state exists (pre-v17
         // activation) is unrestorable and must not be offered.
         fast_forward_to_block(&platform, 1_000_000, 10, 42, 0, false);
         platform
@@ -142,7 +142,10 @@ mod tests {
 
         // Once the reduced platform state is in the replicated state, new checkpoints
         // are restorable and must be offered.
-        let reduced_platform_state = platform.state.load().to_reduced_platform_state(None, 42);
+        let reduced_platform_state = platform
+            .state
+            .load()
+            .to_reduced_platform_state(None, 42, None);
         platform
             .store_reduced_platform_state(&reduced_platform_state, None, platform_version)
             .expect("should store reduced platform state");

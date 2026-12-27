@@ -18,6 +18,7 @@ import RenewalRecordRepository from './ssl/renewalRecord/RenewalRecordRepository
 import createConfigFileFactory from './config/configFile/createConfigFileFactory.js';
 import migrateConfigFileFactory from './config/configFile/migrateConfigFileFactory.js';
 import DefaultConfigs from './config/DefaultConfigs.js';
+import analyseActivationFactory from './doctor/analyse/analyseActivationFactory.js';
 import analyseConfigFactory from './doctor/analyse/analyseConfigFactory.js';
 import analyseGatewayCertificateFactory from './doctor/analyse/analyseGatewayCertificateFactory.js';
 import analyseCoreFactory from './doctor/analyse/analyseCoreFactory.js';
@@ -38,6 +39,7 @@ import writeServiceConfigsFactory from './templates/writeServiceConfigsFactory.j
 import DockerCompose from './docker/DockerCompose.js';
 import StartedContainers from './docker/StartedContainers.js';
 import stopAllContainersFactory from './docker/stopAllContainersFactory.js';
+import { prepareDockerImageFactory } from './docker/inspectDockerImage.js';
 import dockerPullFactory from './docker/dockerPullFactory.js';
 import resolveDockerHostIpFactory from './docker/resolveDockerHostIpFactory.js';
 
@@ -89,6 +91,10 @@ import buildServicesTaskFactory from './listr/tasks/buildServicesTaskFactory.js'
 import reindexNodeTaskFactory from './listr/tasks/reindexNodeTaskFactory.js';
 
 import updateNodeFactory from './update/updateNodeFactory.js';
+import detectInstallMethod from './update/detectInstallMethod.js';
+import resolveUpdateCandidate from './update/resolveUpdateCandidate.js';
+import manualPackageUpgrade from './update/manualPackageUpgrade.js';
+import upgradePackage from './update/upgradePackage.js';
 
 import generateHDPrivateKeys from './util/generateHDPrivateKeys.js';
 import getOperatingSystemInfoFactory from './util/getOperatingSystemInfoFactory.js';
@@ -99,6 +105,7 @@ import VerificationServer from './listr/tasks/ssl/VerificationServer.js';
 import saveCertificateTaskFactory from './listr/tasks/ssl/saveCertificateTask.js';
 import installCertificateFilesTaskFactory from './listr/tasks/ssl/installCertificateFilesTaskFactory.js';
 import checkGatewayCertificateFactory from './ssl/checkGatewayCertificateFactory.js';
+import { waitForGatewayToServeBundle } from './ssl/probeGatewayCertificate.js';
 import gatewayCertificateTaskFactory from './listr/tasks/update/gatewayCertificateTaskFactory.js';
 
 import createZeroSSLCertificate from './ssl/zerossl/createZeroSSLCertificate.js';
@@ -139,13 +146,18 @@ import verifySystemRequirementsTaskFactory
 import collectSamplesTaskFactory from './listr/tasks/doctor/collectSamplesTaskFactory.js';
 import verifySystemRequirementsFactory from './doctor/verifySystemRequirementsFactory.js';
 import validateZeroSslCertificateFactory from './ssl/zerossl/validateZeroSslCertificateFactory.js';
+import findReusableZeroSslCertificateFactory from './ssl/zerossl/findReusableZeroSslCertificateFactory.js';
 import validateLetsEncryptCertificateFactory from './ssl/letsencrypt/validateLetsEncryptCertificateFactory.js';
+import setupPlatformTaskFactory from './listr/tasks/setup/platform/setupPlatformTaskFactory.js';
+import getPlatformArtefactsFactory from './config/getPlatformArtefactsFactory.js';
+import assertPlatformCanStartFactory from './config/assertPlatformCanStartFactory.js';
+import readPlatformRegistration from './core/readPlatformRegistration.js';
 
 /**
  * @param {Object} [options]
  * @returns {Promise<AwilixContainer<any>>}
  */
-export default async function createDIContainer(options = {}) {
+export default async function createDIContainer(options = {}, { signal } = {}) {
   const container = createAwilixContainer({
     injectionMode: InjectionMode.CLASSIC,
   });
@@ -203,6 +215,9 @@ export default async function createDIContainer(options = {}) {
    */
   container.register({
     updateNode: asFunction(updateNodeFactory).singleton(),
+    packageUpdater: asValue({
+      detectInstallMethod, resolveUpdateCandidate, upgradePackage, manualPackageUpgrade,
+    }),
   });
 
   /**
@@ -236,6 +251,7 @@ export default async function createDIContainer(options = {}) {
     listCertificates: asValue(listCertificates),
     cancelCertificate: asValue(cancelCertificate),
     createSelfSignedCertificate: asValue(createSelfSignedCertificate),
+    waitForGatewayToServeBundle: asValue(waitForGatewayToServeBundle),
     verificationServer: asClass(VerificationServer).singleton(),
   });
 
@@ -245,8 +261,9 @@ export default async function createDIContainer(options = {}) {
 
   const dockerOptions = {};
   try {
-    dockerOptions.socketPath = await resolveDockerSocketPath();
-  } catch (e) {
+    dockerOptions.socketPath = await resolveDockerSocketPath({ signal });
+  } catch {
+    signal?.throwIfAborted();
     // Here we skip possible error which is happening if docker is not installed or not running
     // It will be handled in the logic below
   }
@@ -260,6 +277,7 @@ export default async function createDIContainer(options = {}) {
       new StartedContainers()
     )).singleton(),
     stopAllContainers: asFunction(stopAllContainersFactory).singleton(),
+    prepareDockerImage: asFunction(prepareDockerImageFactory).singleton(),
     dockerPull: asFunction(dockerPullFactory).singleton(),
     resolveDockerHostIp: asFunction(resolveDockerHostIpFactory).singleton(),
   });
@@ -273,6 +291,7 @@ export default async function createDIContainer(options = {}) {
     waitForCoreSync: asValue(waitForCoreSync),
     waitForMasternodesSync: asValue(waitForMasternodesSync),
     startCore: asFunction(startCoreFactory).singleton(),
+    readPlatformRegistration: asValue(readPlatformRegistration),
     waitForBlocks: asValue(waitForBlocks),
     waitForConfirmations: asValue(waitForConfirmations),
     generateBlsKeys: asValue(generateBlsKeys),
@@ -323,6 +342,9 @@ export default async function createDIContainer(options = {}) {
     resetNodeTask: asFunction(resetNodeTaskFactory).singleton(),
     setupLocalPresetTask: asFunction(setupLocalPresetTaskFactory).singleton(),
     setupRegularPresetTask: asFunction(setupRegularPresetTaskFactory).singleton(),
+    setupPlatformTask: asFunction(setupPlatformTaskFactory).singleton(),
+    getPlatformArtefacts: asFunction(getPlatformArtefactsFactory).singleton(),
+    assertPlatformCanStart: asFunction(assertPlatformCanStartFactory).singleton(),
     configureCoreTask: asFunction(configureCoreTaskFactory).singleton(),
     configureTenderdashTask: asFunction(configureTenderdashTaskFactory).singleton(),
     waitForNodeToBeReadyTask: asFunction(waitForNodeToBeReadyTaskFactory).singleton(),
@@ -360,6 +382,7 @@ export default async function createDIContainer(options = {}) {
    */
   container.register({
     validateZeroSslCertificate: asFunction(validateZeroSslCertificateFactory).singleton(),
+    findReusableZeroSslCertificate: asFunction(findReusableZeroSslCertificateFactory).singleton(),
     validateLetsEncryptCertificate: asFunction(validateLetsEncryptCertificateFactory).singleton(),
     checkGatewayCertificate: asFunction(checkGatewayCertificateFactory).singleton(),
     getCertificate: asValue(getCertificate),
@@ -377,6 +400,7 @@ export default async function createDIContainer(options = {}) {
     analyseGatewayCertificate: asFunction(analyseGatewayCertificateFactory).singleton(),
     analyseCore: asFunction(analyseCoreFactory).singleton(),
     analysePlatform: asFunction(analysePlatformFactory).singleton(),
+    analyseActivation: asFunction(analyseActivationFactory).singleton(),
     unarchiveSamples: asFunction(unarchiveSamplesFactory).singleton(),
     archiveSamples: asValue(archiveSamples),
   });

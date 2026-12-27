@@ -1,0 +1,195 @@
+use crate::test_support::prelude::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use dash_async::WorkerStatus;
+
+use super::*;
+use crate::{manager::WalletWorker, test_support::NoopTestEventHandler};
+
+const MANAGER_PERSISTER_HOLDERS: usize = 3;
+
+/// Persister whose `load()` always fails.
+struct FailingLoadPersister;
+
+impl PlatformWalletPersistence for FailingLoadPersister {
+    noop_persistence!(store, flush);
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Err(PersistenceError::backend("simulated load failure"))
+    }
+}
+
+struct TransientOnceLoadPersister {
+    load_calls: AtomicUsize,
+}
+
+impl PlatformWalletPersistence for TransientOnceLoadPersister {
+    noop_persistence!(store, flush);
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        if self.load_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(PersistenceError::backend_with_kind(
+                PersistenceErrorKind::Transient,
+                "simulated transient load failure",
+            ));
+        }
+        Ok(ClientStartState::default())
+    }
+}
+
+/// Fails `load()` permanently once, then succeeds.
+#[derive(Default)]
+struct FatalOnceLoadPersister {
+    load_calls: AtomicUsize,
+}
+
+impl PlatformWalletPersistence for FatalOnceLoadPersister {
+    noop_persistence!(store, flush);
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        if self.load_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(PersistenceError::backend("simulated fatal load failure"));
+        }
+        Ok(ClientStartState::default())
+    }
+}
+
+fn make_manager<P: PlatformWalletPersistence + 'static>(
+    persister: Arc<P>,
+) -> PlatformWalletManager<P> {
+    let sdk = fixtures::mock_sdk();
+    let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
+    PlatformWalletManager::new(sdk, persister, handler)
+}
+
+#[tokio::test]
+async fn transient_load_failure_during_startup_rehydration_surfaces_immediately() {
+    let persister = Arc::new(TransientOnceLoadPersister {
+        load_calls: AtomicUsize::new(0),
+    });
+    let probe = Arc::clone(&persister);
+    let manager = make_manager(persister);
+
+    let err = manager.load_from_persistor().await.unwrap_err();
+
+    match err {
+        PlatformWalletError::PersisterLoad(source) => assert!(source.is_transient()),
+        other => panic!("expected transient PersisterLoad, got {other:?}"),
+    }
+    assert_eq!(probe.load_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adapter_holds_no_strong_persister_reference() {
+    let persister = Arc::new(FailingLoadPersister);
+    let probe = Arc::clone(&persister);
+    let _manager = make_manager(persister);
+
+    assert_eq!(
+        Arc::strong_count(&probe),
+        MANAGER_PERSISTER_HOLDERS + 1,
+        "expected exactly {} strong persister references — the manager's \
+         own `persister` field, the DashPayPaymentHandler on the event \
+         fan-out, the IdentitySyncManager, and this test's probe. The idle \
+         wallet-event adapter must not be among them: it holds a Weak<P> \
+         and upgrades it per batch",
+        MANAGER_PERSISTER_HOLDERS + 1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manager_stays_usable_after_a_failed_load() {
+    let manager = make_manager(Arc::new(FatalOnceLoadPersister::default()));
+
+    let err = manager.load_from_persistor().await.unwrap_err();
+    assert_matches!(err, PlatformWalletError::PersisterLoad(_));
+
+    manager.load_from_persistor().await.unwrap();
+
+    assert!(!manager.identity_sync_manager.sync_admission_closed());
+
+    let report = manager.shutdown().await;
+    assert_eq!(
+        report.per_worker.get(&WalletWorker::EventAdapter),
+        Some(&WorkerStatus::Ok)
+    );
+}
+
+// TODO: cover the composed open -> failed load -> reopen from
+// platform-wallet-storage; neither side asserts it today.
+// Multi-thread: dropping the manager runs upstream's `Drop`, whose
+// `ThreadRegistry::shutdown()` asserts a multi-thread runtime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_load_releases_persister_for_reconstruct() {
+    let persister = Arc::new(FailingLoadPersister);
+    let probe = Arc::clone(&persister);
+    let manager = make_manager(persister);
+
+    let err = manager.load_from_persistor().await.unwrap_err();
+    assert_matches!(err, PlatformWalletError::PersisterLoad(_));
+    assert_eq!(Arc::strong_count(&probe), MANAGER_PERSISTER_HOLDERS + 1);
+
+    drop(manager);
+    assert_eq!(Arc::strong_count(&probe), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_manager_releases_persister_synchronously_when_adapter_idle() {
+    let persister = Arc::new(FailingLoadPersister);
+    let probe = Arc::clone(&persister);
+    let manager = make_manager(persister);
+    assert_eq!(Arc::strong_count(&probe), MANAGER_PERSISTER_HOLDERS + 1);
+
+    drop(manager);
+
+    assert_eq!(Arc::strong_count(&probe), 1);
+}
+
+#[test]
+fn restored_address_validation_catches_a_row_another_xpub_derived() {
+    use key_wallet::account::derivation::AccountDerivation;
+    use key_wallet::account::AccountType;
+    use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+    use key_wallet::managed_account::address_pool::AddressPoolType;
+    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+    use key_wallet::managed_account::ManagedCoreFundsAccount;
+
+    let account = |seed: u8| key_wallet::Account {
+        parent_wallet_id: None,
+        account_type: AccountType::DashpayExternalAccount {
+            index: ChildIndex::ZERO,
+            user_identity_id: [0xAA; 32],
+            friend_identity_id: [0x01; 32],
+        },
+        network: Network::Testnet,
+        account_xpub: ExtendedPubKey::from_priv(
+            &ExtendedPrivKey::new_master(Network::Testnet, &[seed; 32]).unwrap(),
+        ),
+        is_watch_only: true,
+    };
+    let (current, previous) = (account(1), account(2));
+    let managed = ManagedCoreFundsAccount::from_account(&current).unwrap();
+    let pool = managed.managed_account_type().address_pools()[0].clone();
+    assert_eq!(pool.pool_type(), AddressPoolType::Absent);
+    assert!(super::pool_derives_from(&pool, &current));
+
+    let last = pool.highest_generated().unwrap();
+    let with_last_row_from = |from: &key_wallet::Account| {
+        let mut pool = pool.clone();
+        let mut info = pool.addresses()[&last].clone();
+        info.address = from
+            .derive_address_at(AddressPoolType::Absent, last, None)
+            .unwrap();
+        pool.insert(info).unwrap();
+        pool
+    };
+
+    assert!(super::pool_derives_from(
+        &with_last_row_from(&current),
+        &current
+    ));
+    assert!(!super::pool_derives_from(
+        &with_last_row_from(&previous),
+        &current
+    ));
+}

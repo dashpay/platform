@@ -4,7 +4,8 @@ import DashSDKFFI
 /// Information about a Platform address including its nonce and balance
 /// Note: This is distinct from KeyWallet's AddressInfo which contains local wallet address info
 public struct PlatformAddressInfo: Sendable, Equatable, Codable {
-    /// Address bytes (21 bytes: 1 byte type + 20 bytes hash)
+    /// The address in storage form: the type byte then the hash, 21 bytes
+    /// for P2PKH or P2SH and 33 for P2PQKH or P2PQSH
     public let addressBytes: Data
 
     /// Nonce associated with the address
@@ -41,8 +42,9 @@ public struct PlatformAddressInfo: Sendable, Equatable, Codable {
         return addressBytes.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Convert address bytes to bech32m string (requires network parameter)
-    /// Format: [type_byte][20_byte_hash]
+    /// Convert address bytes to bech32m string (requires network parameter).
+    /// Only a P2PKH or P2SH address (21 bytes) is encoded; `nil` for any
+    /// other, which callers show as `addressHex`.
     public func toBech32m(network: Network) -> String? {
         guard let payload = Bech32m.bech32mPayload(fromStorageBytes: addressBytes) else { return nil }
         let hrp = Bech32m.platformHrp(mainnet: network == .mainnet)

@@ -47,10 +47,19 @@ impl<C> Platform<C> {
 
             GetIdentityContractNonceResponseV0 {
                 result: Some(get_identity_contract_nonce_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let maybe_identity = self.drive.fetch_identity_contract_nonce(
@@ -65,7 +74,11 @@ impl<C> Platform<C> {
             let identity_contract_nonce = maybe_identity.unwrap_or_default();
 
             GetIdentityContractNonceResponseV0 {
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
                 result: Some(
                     get_identity_contract_nonce_response_v0::Result::IdentityContractNonce(
                         identity_contract_nonce,

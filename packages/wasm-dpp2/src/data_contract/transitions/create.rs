@@ -18,10 +18,7 @@ use dpp::state_transition::data_contract_create_transition::{
     DataContractCreateTransition, DataContractCreateTransitionV0, DataContractCreateTransitionV1,
 };
 use dpp::validation::operations::ProtocolValidationOperation;
-use dpp::version::{
-    FeatureVersion, PlatformVersion, ProtocolVersion, TryFromPlatformVersioned,
-    TryIntoPlatformVersioned,
-};
+use dpp::version::{FeatureVersion, PlatformVersion, ProtocolVersion};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -71,31 +68,40 @@ export interface ContractGroupMembershipJSON {
 /**
  * DataContractCreateTransition serialized as a plain object. Version 1 (protocol version 14)
  * adds `contractGroup` and `contractGroupMemberships`; both are absent on version 0 and
- * optional on version 1.
+ * optional on version 1. `signature` is always written, empty on a transition not yet signed.
  */
 export interface DataContractCreateTransitionObject {
-    $formatVersion?: string;
-    dataContract: DataContractObject;
+    $formatVersion: "0" | "1";
+    dataContract: CarriedDataContractObject;
     identityNonce: bigint;
     contractGroup?: ContractGroupRegistrationObject | null;
     contractGroupMemberships?: ContractGroupMembershipObject[];
     userFeeIncrease: number;
     signaturePublicKeyId: number;
-    signature?: Uint8Array;
+    signature: Uint8Array;
 }
 
 /**
- * DataContractCreateTransition serialized as JSON.
+ * What `DataContractCreateTransition.fromObject()` reads: a `DataContractCreateTransitionObject` whose carried contract may leave out
+ * what its reader defaults or takes as absent (`CarriedDataContractObjectInput`).
+ */
+export type DataContractCreateTransitionObjectInput = Omit<DataContractCreateTransitionObject, "dataContract"> & {
+    dataContract: CarriedDataContractObjectInput;
+};
+
+/**
+ * DataContractCreateTransition serialized as JSON. The nonce is a number, or a string when it
+ * is past what a JavaScript number holds exactly.
  */
 export interface DataContractCreateTransitionJSON {
-    $formatVersion?: string;
-    dataContract: DataContractJSON;
-    identityNonce: string;
+    $formatVersion: "0" | "1";
+    dataContract: CarriedDataContractJSON;
+    identityNonce: number | string;
     contractGroup?: ContractGroupRegistrationJSON | null;
     contractGroupMemberships?: ContractGroupMembershipJSON[];
     userFeeIncrease: number;
     signaturePublicKeyId: number;
-    signature?: string;
+    signature: string;
 }
 "#;
 
@@ -106,6 +112,9 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "DataContractCreateTransitionJSON")]
     pub type DataContractCreateTransitionJSONJs;
+
+    #[wasm_bindgen(typescript_type = "DataContractCreateTransitionObjectInput")]
+    pub type DataContractCreateTransitionObjectInputJs;
 }
 
 #[wasm_bindgen(js_name = "DataContractCreateTransition")]
@@ -125,7 +134,13 @@ impl DataContractCreateTransitionWasm {
 
         let platform_version = PlatformVersion::try_from(platform_version)?;
 
-        let data_contract = rs_data_contract.try_into_platform_versioned(&platform_version)?;
+        // The format a transition carries at this version: typed definitions from protocol
+        // version 16, the schemas before it
+        let data_contract =
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &rs_data_contract,
+                &platform_version,
+            )?;
 
         // The platform version decides the transition version, as the Rust SDK does: version 1
         // exists from protocol version 14 and carries the contract group fields.
@@ -275,9 +290,13 @@ impl DataContractCreateTransitionWasm {
         &self,
         #[wasm_bindgen(js_name = "protocolVersion")] protocol_version: ProtocolVersion,
     ) -> WasmDppResult<bool> {
-        self.0
-            .verify_protocol_version(protocol_version)
-            .map_err(Into::into)
+        // The transition's own generation, refusing an unknown protocol version, and the
+        // format of the contract it carries, which changes at protocol version 16
+        Ok(self.0.verify_protocol_version(protocol_version)?
+            && self
+                .0
+                .data_contract()
+                .is_carried_by_a_transition_at(protocol_version))
     }
 
     #[wasm_bindgen(js_name = "setDataContract")]
@@ -288,9 +307,10 @@ impl DataContractCreateTransitionWasm {
     ) -> WasmDppResult<()> {
         let platform_version = PlatformVersionWasm::try_from(platform_version)?;
 
+        // The format a transition carries at this version
         let data_contract_serialization_format =
-            DataContractInSerializationFormat::try_from_platform_versioned(
-                DataContract::from(data_contract.clone()),
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &DataContract::from(data_contract.clone()),
                 &platform_version.into(),
             )?;
 
@@ -353,7 +373,8 @@ impl_wasm_conversions_inner!(
     DataContractCreateTransition,
     DataContractCreateTransition,
     DataContractCreateTransitionObjectJs,
-    DataContractCreateTransitionJSONJs
+    DataContractCreateTransitionJSONJs,
+    DataContractCreateTransitionObjectInputJs
 );
 impl_wasm_type_info!(
     DataContractCreateTransitionWasm,

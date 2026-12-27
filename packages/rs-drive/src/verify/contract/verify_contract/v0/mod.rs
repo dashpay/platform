@@ -4,8 +4,8 @@ use crate::drive::contract::paths::{contract_keeping_history_root_path, contract
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
-use crate::verify::bounded_decode::decode_proof_data_contract;
 use crate::verify::contract::retry_contract_verification_with_history;
+use crate::verify::contract::ProvedContractBytes;
 use crate::verify::RootHash;
 use dpp::prelude::DataContract;
 use platform_version::version::PlatformVersion;
@@ -73,6 +73,50 @@ impl Drive {
         )
     }
 
+    /// The bytes of the contract the proof carries, checked against the root it computes to
+    /// and not read, so that a caller can check the root before a contract is built from
+    /// them. `contract_known_keeps_history` is resolved as [`Self::verify_contract_v0`]
+    /// resolves it, on whether the proof carries the contract rather than on whether its
+    /// bytes read as one.
+    #[inline(always)]
+    pub(in crate::verify::contract) fn verify_contract_bytes_v0(
+        proof: &[u8],
+        contract_known_keeps_history: Option<bool>,
+        is_proof_subset: bool,
+        in_multiple_contract_proof_form: bool,
+        contract_id: [u8; 32],
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, Option<ProvedContractBytes>), Error> {
+        let keeps_history = contract_known_keeps_history.unwrap_or(false);
+
+        let result = Self::verify_contract_bytes_v0_given_history(
+            proof,
+            keeps_history,
+            is_proof_subset,
+            in_multiple_contract_proof_form,
+            contract_id,
+            platform_version,
+        );
+
+        retry_contract_verification_with_history(
+            result,
+            contract_known_keeps_history,
+            contract_id,
+            in_multiple_contract_proof_form,
+            || {
+                Self::verify_contract_bytes_v0_given_history(
+                    proof,
+                    true,
+                    is_proof_subset,
+                    in_multiple_contract_proof_form,
+                    contract_id,
+                    platform_version,
+                )
+            },
+            |(_, contract)| contract.is_some(),
+        )
+    }
+
     fn verify_contract_v0_given_history(
         proof: &[u8],
         keeps_history: bool,
@@ -81,6 +125,34 @@ impl Drive {
         contract_id: [u8; 32],
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, Option<DataContract>), Error> {
+        let (root_hash, contract_bytes) = Self::verify_contract_bytes_v0_given_history(
+            proof,
+            keeps_history,
+            is_proof_subset,
+            in_multiple_contract_proof_form,
+            contract_id,
+            platform_version,
+        )?;
+
+        // The computed proof root is authenticated by the caller, after this returns: the
+        // contract is built before that, under the bounds of a proof's contract
+        let contract = contract_bytes
+            .map(|bytes| bytes.into_contract(platform_version))
+            .transpose()?;
+
+        Ok((root_hash, contract))
+    }
+
+    /// One attempt at the proof, for a contract that keeps its history or one that does not:
+    /// the root the proof computes to and the bytes of the contract it carries, not read.
+    pub(in crate::verify::contract) fn verify_contract_bytes_v0_given_history(
+        proof: &[u8],
+        keeps_history: bool,
+        is_proof_subset: bool,
+        in_multiple_contract_proof_form: bool,
+        contract_id: [u8; 32],
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, Option<ProvedContractBytes>), Error> {
         let path_query = match (in_multiple_contract_proof_form, keeps_history) {
             (true, true) => Self::fetch_historical_contracts_query(&[contract_id]),
             (true, false) => Self::fetch_non_historical_contracts_query(&[contract_id]),
@@ -131,20 +203,16 @@ impl Drive {
             };
             tracing::trace!(?maybe_element, "verify contract returns proved element");
 
-            let contract = maybe_element
+            let contract_bytes = maybe_element
                 .map(|element| {
                     element
                         .into_item_bytes()
+                        .map(ProvedContractBytes::new)
                         .map_err(Error::from)
-                        .and_then(|bytes| {
-                            // The computed proof root is authenticated by the caller. Keep
-                            // proof-derived object construction bounded until that happens.
-                            decode_proof_data_contract(&bytes, platform_version)
-                        })
                 })
                 .transpose()?;
 
-            Ok((root_hash, contract))
+            Ok((root_hash, contract_bytes))
         } else {
             Err(Error::Proof(ProofError::TooManyElements(
                 "expected one contract id",
@@ -262,17 +330,52 @@ impl Drive {
 
         Ok((returned_root_hash.unwrap(), contracts))
     }
+
+    /// Verifies that the contracts are included in the proof, as [`Self::verify_contracts`]
+    /// does, and gives the bytes of each, not read: a caller checks the root against a
+    /// signed one before it builds a contract from them
+    /// ([`ProvedContractBytes::into_contract`]).
+    #[allow(clippy::type_complexity)]
+    pub fn verify_contracts_bytes(
+        proof: &[u8],
+        contract_ids: &[[u8; 32]],
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, BTreeMap<[u8; 32], Option<ProvedContractBytes>>), Error> {
+        let mut returned_root_hash = None;
+        let mut contracts = BTreeMap::new();
+
+        for contract_id in contract_ids {
+            let (root_hash, contract_bytes) = Self::verify_contract_bytes(
+                proof,
+                None,
+                true,
+                true,
+                *contract_id,
+                platform_version,
+            )?;
+            returned_root_hash = Some(root_hash);
+            contracts.insert(*contract_id, contract_bytes);
+        }
+
+        let root_hash = returned_root_hash.ok_or(Error::Query(QuerySyntaxError::NoQueryItems(
+            "we didn't query anything",
+        )))?;
+
+        Ok((root_hash, contracts))
+    }
 }
 
 #[cfg(feature = "server")]
 #[cfg(test)]
 mod tests {
+    use crate::drive::contract::paths::contract_root_path;
     use crate::drive::Drive;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::tests::fixtures::get_dpns_data_contract_fixture;
     use dpp::version::PlatformVersion;
+    use grovedb::Element;
 
     #[test]
     fn should_prove_and_verify_existing_contract() {
@@ -341,6 +444,166 @@ mod tests {
         assert!(
             verified_contract.is_none(),
             "verified contract should be None for non-existent contract"
+        );
+    }
+
+    /// The verifier that builds nothing gives the root the building verifier gives, and the
+    /// bytes the contract is stored in: built, they are the contract the building verifier
+    /// gives. An absent contract has no bytes.
+    #[test]
+    fn should_give_the_bytes_of_a_proved_contract_and_the_same_root_without_building_it() {
+        let drive = setup_drive_with_initial_state_structure(None);
+        let platform_version = PlatformVersion::latest();
+        let contract = get_dpns_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        let contract_id = contract.id().to_buffer();
+        drive
+            .insert_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("should insert contract");
+        let proof = drive
+            .prove_contract(contract_id, None, platform_version)
+            .expect("should prove contract");
+
+        for known_keeps_history in [Some(false), None] {
+            let (root_hash, built) = Drive::verify_contract(
+                &proof,
+                known_keeps_history,
+                false,
+                false,
+                contract_id,
+                platform_version,
+            )
+            .expect("should verify contract");
+            let (bytes_root_hash, bytes) = Drive::verify_contract_bytes(
+                &proof,
+                known_keeps_history,
+                false,
+                false,
+                contract_id,
+                platform_version,
+            )
+            .expect("should verify contract");
+
+            assert_eq!(bytes_root_hash, root_hash);
+            let bytes = bytes.expect("expected the bytes of the contract");
+            let (from_bytes, stored_bytes) = bytes
+                .clone()
+                .into_contract_with_bytes(platform_version)
+                .expect("expected the bytes to build the contract");
+            assert_eq!(Some(&from_bytes), built.as_ref());
+            assert_eq!(stored_bytes, bytes.as_bytes());
+            assert_eq!(
+                bytes
+                    .into_contract(platform_version)
+                    .expect("expected the bytes to build the contract"),
+                from_bytes
+            );
+        }
+
+        let absent_id = [0xff; 32];
+        let absence_proof = drive
+            .prove_contract(absent_id, None, platform_version)
+            .expect("should prove the absence of a contract");
+        let (_, bytes) = Drive::verify_contract_bytes(
+            &absence_proof,
+            Some(false),
+            false,
+            false,
+            absent_id,
+            platform_version,
+        )
+        .expect("should verify the absence of a contract");
+        assert_eq!(bytes, None);
+    }
+
+    /// Bytes that are no contract verify, since verifying reads no contract: the proof is one
+    /// of state, and its root is the root of state. They are refused when a contract is built
+    /// from them, which the building verifier does before it returns.
+    #[test]
+    fn should_verify_bytes_that_are_no_contract_and_refuse_them_when_a_contract_is_built() {
+        let drive = setup_drive_with_initial_state_structure(None);
+        let platform_version = PlatformVersion::latest();
+        let contract = get_dpns_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        let contract_id = contract.id().to_buffer();
+        drive
+            .insert_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("should insert contract");
+        let no_contract = vec![0xff; 40];
+        drive
+            .grove_insert(
+                (&contract_root_path(&contract_id)).into(),
+                &[0],
+                Element::Item(no_contract.clone(), None),
+                None,
+                None,
+                &mut vec![],
+                &platform_version.drive,
+            )
+            .expect("expected to replace the stored contract");
+        let state_root_hash = drive
+            .grove
+            .root_hash(None, &platform_version.drive.grove_version)
+            .unwrap()
+            .expect("expected the root hash of state");
+        let proof = drive
+            .prove_contract(contract_id, None, platform_version)
+            .expect("should prove contract");
+
+        Drive::verify_contract(
+            &proof,
+            Some(false),
+            false,
+            false,
+            contract_id,
+            platform_version,
+        )
+        .expect_err("the building verifier refuses bytes that are no contract");
+
+        let (root_hash, bytes) = Drive::verify_contract_bytes(
+            &proof,
+            Some(false),
+            false,
+            false,
+            contract_id,
+            platform_version,
+        )
+        .expect("the proof verifies, no contract being read");
+        assert_eq!(root_hash, state_root_hash);
+        let bytes = bytes.expect("expected the bytes the proof carries");
+        assert_eq!(bytes.as_bytes(), no_contract.as_slice());
+        bytes
+            .into_contract(platform_version)
+            .expect_err("bytes that are no contract build no contract");
+
+        // The same where the contract is one of several asked for by id
+        let proof = drive
+            .prove_contracts(&[contract_id], None, platform_version)
+            .expect("should prove contracts");
+        Drive::verify_contracts(&proof, false, &[contract_id], platform_version)
+            .expect_err("the building verifier refuses bytes that are no contract");
+        let (root_hash, contracts) =
+            Drive::verify_contracts_bytes(&proof, &[contract_id], platform_version)
+                .expect("the proof of several contracts verifies, no contract being read");
+        assert_eq!(root_hash, state_root_hash);
+        assert_eq!(
+            contracts
+                .get(&contract_id)
+                .and_then(|bytes| bytes.as_ref())
+                .map(|bytes| bytes.as_bytes()),
+            Some(no_contract.as_slice())
         );
     }
 }

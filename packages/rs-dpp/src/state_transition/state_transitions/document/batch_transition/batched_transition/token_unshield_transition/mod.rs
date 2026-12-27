@@ -4,9 +4,11 @@ pub mod validate_structure;
 
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::{Display, From};
+use platform_serialization_derive::PlatformSplitContent;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 pub use v0::TokenUnshieldTransitionV0;
+use v0::TokenUnshieldTransitionV0SplitContent;
 
 /// Moves `amount` of a token out of the token's shielded pool into `recipient_id`'s identity
 /// token balance.
@@ -22,6 +24,8 @@ pub use v0::TokenUnshieldTransitionV0;
     derive(Serialize, Deserialize),
     serde(tag = "$formatVersion")
 )]
+#[derive(PlatformSplitContent)]
+#[platform_split(embedded)]
 pub enum TokenUnshieldTransition {
     #[display("V0({})", "_0")]
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]

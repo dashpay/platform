@@ -14,3 +14,6 @@ pub mod prove;
 #[cfg(any(feature = "server", feature = "verify"))]
 /// Queries module
 pub mod queries;
+#[cfg(any(feature = "server", feature = "verify"))]
+/// The keys of an identity that a request selects
+pub mod selection;

@@ -1,23 +1,22 @@
-use crate::util::batch::DriveOperation;
+use crate::util::batch::{DriveOperation, SystemOperationType};
+use crate::util::estimated_layers::EstimatedLayers;
 
 use crate::drive::Drive;
-use crate::error::Error;
+use crate::error::{fee::FeeError, Error};
 use crate::fees::op::LowLevelDriveOperation;
 
 use dpp::block::block_info::BlockInfo;
 use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
 
-use grovedb::{EstimatedLayerInformation, TransactionArg};
+use grovedb::TransactionArg;
 
 use dpp::version::PlatformVersion;
-use grovedb::batch::KeyInfoPath;
 use grovedb_costs::storage_cost::removal::StorageRemovedBytes;
 
 use crate::util::batch::drive_op_batch::finalize_task::{
     DriveOperationFinalizationTasks, DriveOperationFinalizeTask,
 };
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
-use std::collections::HashMap;
 
 impl Drive {
     /// Applies a list of high level DriveOperations to the drive, and calculates the fee for them.
@@ -85,11 +84,32 @@ impl Drive {
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-        previous_fee_versions: Option<&CachedEpochIndexFeeVersions>,
     ) -> Result<FeeResult, Error> {
         DriveOperation::refuse_repeated_token_balance_writes(&operations)?;
-        let operations = DriveOperation::merge_balance_writes(operations)?;
-        if operations.is_empty() {
+        self.refuse_repeated_counter_moves(&operations, block_info, transaction, platform_version)?;
+        let mut operations = DriveOperation::merge_balance_writes(operations)?;
+        let mut processing_pool_credits: Credits = 0;
+        for operation in operations.extract_if(.., |operation| {
+            matches!(
+                operation,
+                DriveOperation::SystemOperation(
+                    SystemOperationType::AddToCurrentEpochProcessingPool { .. }
+                )
+            )
+        }) {
+            if let DriveOperation::SystemOperation(
+                SystemOperationType::AddToCurrentEpochProcessingPool { amount },
+            ) = operation
+            {
+                processing_pool_credits =
+                    processing_pool_credits
+                        .checked_add(amount)
+                        .ok_or(Error::Fee(FeeError::Overflow(
+                            "overflow when accumulating processing pool credits",
+                        )))?;
+            }
+        }
+        if operations.is_empty() && (!apply || processing_pool_credits == 0) {
             return Ok(FeeResult::default());
         }
         let forfeits_storage_refunds = operations
@@ -119,11 +139,7 @@ impl Drive {
             )?;
         }
         let mut low_level_operations = vec![];
-        let mut estimated_costs_only_with_layer_info = if apply {
-            None::<HashMap<KeyInfoPath, EstimatedLayerInformation>>
-        } else {
-            Some(HashMap::new())
-        };
+        let mut estimated_costs_only_with_layer_info = (!apply).then(EstimatedLayers::new);
 
         // The document operations of a moderator's deletion, whose removals refund nobody
         let mut forfeited_low_level_operations = vec![];
@@ -140,6 +156,7 @@ impl Drive {
             let mut converted = drive_op.into_low_level_drive_operations_after_ttl_drain(
                 self,
                 &mut estimated_costs_only_with_layer_info,
+                None,
                 block_info,
                 transaction,
                 platform_version,
@@ -192,6 +209,23 @@ impl Drive {
             transaction,
             platform_version,
         )?;
+        // Read the pool after ordinary writes and debt repayment so neither can overwrite
+        // the returned allocation. This transfer shares their transaction and is not billed.
+        if apply && processing_pool_credits > 0 {
+            let pool_operation = self.add_epoch_processing_credits_for_distribution_operation(
+                &block_info.epoch,
+                processing_pool_credits,
+                transaction,
+                platform_version,
+            )?;
+            self.apply_batch_low_level_drive_operations(
+                None,
+                transaction,
+                vec![pool_operation],
+                &mut vec![],
+                &platform_version.drive,
+            )?;
+        }
         if let Some(owned_transaction) = owned_transaction {
             self.commit_transaction(owned_transaction, &platform_version.drive)?;
         }
@@ -206,13 +240,11 @@ impl Drive {
             }
         }
 
-        Drive::calculate_fee(
+        self.calculate_fee(
             None,
             Some(cost_operations),
             &block_info.epoch,
-            self.config.epochs_per_era,
             platform_version,
-            previous_fee_versions,
         )
     }
 }
@@ -222,7 +254,10 @@ impl Drive {
 /// for them. Given the costs of a batch in which only a moderator's deletion's document
 /// operations free bytes: the document's, whoever paid for it, its owner or an earlier one, and
 /// those of any index subtree the deletion empties, whoever created it.
-fn forfeit_storage_refunds(cost_operations: &mut [LowLevelDriveOperation]) {
+///
+/// `pub(super)` so that generation 2 (protocol version 15) reuses it; the body is generation 1's,
+/// unchanged, so protocol version 14 forfeits exactly as before.
+pub(super) fn forfeit_storage_refunds(cost_operations: &mut [LowLevelDriveOperation]) {
     for operation in cost_operations.iter_mut() {
         let LowLevelDriveOperation::CalculatedCostOperation(cost) = operation else {
             continue;
@@ -238,10 +273,431 @@ fn forfeit_storage_refunds(cost_operations: &mut [LowLevelDriveOperation]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::credit_pools::epochs::epoch_key_constants::KEY_POOL_PROCESSING_FEES;
+    use crate::drive::credit_pools::epochs::operations_factory::EpochOperations;
+    use crate::drive::credit_pools::epochs::paths::EpochProposers;
+    use crate::error::drive::DriveError;
+    use crate::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
+    use crate::util::batch::{GroveDbOpBatch, IdentityOperationType};
+    use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+    use crate::util::test_helpers::test_utils::identities::create_test_identity;
+    use dpp::block::epoch::Epoch;
+    use grovedb::Element;
     use grovedb_costs::storage_cost::removal::StorageRemovalPerEpochByIdentifier;
     use grovedb_costs::storage_cost::StorageCost;
     use grovedb_costs::OperationCost;
     use intmap::IntMap;
+
+    /// The protocol versions of the generations that apply a batch as this one does: 14 runs
+    /// generation 1, and the latest generation 2, which builds on it. The tests through the
+    /// dispatcher run at both, so each generation keeps its coverage.
+    fn generations() -> [&'static PlatformVersion; 2] {
+        let pv14 = PlatformVersion::get(14).expect("expected protocol version 14");
+        assert_eq!(
+            pv14.drive.methods.batch_operations.apply_drive_operations,
+            1
+        );
+        [pv14, PlatformVersion::latest()]
+    }
+
+    fn pool_credit(amount: Credits) -> DriveOperation<'static> {
+        DriveOperation::SystemOperation(SystemOperationType::AddToCurrentEpochProcessingPool {
+            amount,
+        })
+    }
+
+    fn debt_test_block_info() -> BlockInfo {
+        BlockInfo::default_with_epoch(Epoch::new(2).unwrap())
+    }
+
+    fn indebted_identity(
+        drive: &Drive,
+        id: [u8; 32],
+        owed: Credits,
+        platform_version: &PlatformVersion,
+    ) -> [u8; 32] {
+        create_test_identity(drive, id, Some(7), None, platform_version).unwrap();
+        let operation = drive
+            .update_identity_negative_credit_operation(id, owed, platform_version)
+            .unwrap();
+        drive
+            .apply_batch_low_level_drive_operations(
+                None,
+                None,
+                vec![operation],
+                &mut vec![],
+                &platform_version.drive,
+            )
+            .unwrap();
+        id
+    }
+
+    fn balance(drive: &Drive, id: [u8; 32], platform_version: &PlatformVersion) -> Credits {
+        drive
+            .fetch_identity_balance(id, None, platform_version)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn debt(drive: &Drive, id: [u8; 32], platform_version: &PlatformVersion) -> Credits {
+        drive
+            .fetch_identity_negative_balance_operations(
+                id,
+                true,
+                None,
+                &mut vec![],
+                platform_version,
+            )
+            .unwrap()
+            .unwrap()
+    }
+
+    fn processing_pool(drive: &Drive, platform_version: &PlatformVersion) -> Credits {
+        match drive.get_epoch_processing_credits_for_distribution(
+            &debt_test_block_info().epoch,
+            None,
+            platform_version,
+        ) {
+            Ok(credits) => credits,
+            Err(Error::GroveDB(error))
+                if matches!(error.as_ref(), grovedb::Error::PathKeyNotFound(_)) =>
+            {
+                0
+            }
+            Err(error) => panic!("processing pool read failed: {error}"),
+        }
+    }
+
+    #[test]
+    fn should_apply_processing_pool_credits_without_ordinary_operations_in_the_same_transaction() {
+        for platform_version in generations() {
+            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+            let block_info = debt_test_block_info();
+            let transaction = drive.grove.start_transaction();
+            let fees = drive
+                .apply_drive_operations(
+                    vec![pool_credit(11), pool_credit(13)],
+                    true,
+                    &block_info,
+                    Some(&transaction),
+                    platform_version,
+                )
+                .unwrap();
+            assert_eq!(
+                fees,
+                FeeResult::default(),
+                "internal pool returns are not billed"
+            );
+            assert_eq!(
+                drive
+                    .get_epoch_processing_credits_for_distribution(
+                        &block_info.epoch,
+                        Some(&transaction),
+                        platform_version
+                    )
+                    .unwrap(),
+                24
+            );
+            assert_eq!(
+                processing_pool(&drive, platform_version),
+                0,
+                "caller transaction is not committed"
+            );
+            drive
+                .commit_transaction(transaction, &platform_version.drive)
+                .unwrap();
+            drive
+                .apply_drive_operations(
+                    vec![pool_credit(7)],
+                    true,
+                    &block_info,
+                    None,
+                    platform_version,
+                )
+                .unwrap();
+            assert_eq!(processing_pool(&drive, platform_version), 31);
+        }
+    }
+
+    #[test]
+    fn should_add_processing_pool_returns_after_ordinary_pool_writes_and_debt_repayment() {
+        for platform_version in generations() {
+            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+            let block_info = debt_test_block_info();
+            let recipient = indebted_identity(&drive, [7; 32], 7, platform_version);
+            let pool_write = block_info
+                .epoch
+                .update_processing_fee_pool_operation(110)
+                .unwrap();
+            let batch = vec![
+                pool_credit(13),
+                DriveOperation::IdentityOperation(IdentityOperationType::AddToIdentityBalance {
+                    identity_id: recipient,
+                    added_balance: 20,
+                }),
+                pool_credit(11),
+                DriveOperation::GroveDBOpBatch(GroveDbOpBatch::from_operations(vec![pool_write])),
+            ];
+            drive
+                .apply_drive_operations(batch, true, &block_info, None, platform_version)
+                .unwrap();
+            assert_eq!(balance(&drive, recipient, platform_version), 13);
+            assert_eq!(debt(&drive, recipient, platform_version), 0);
+            assert_eq!(processing_pool(&drive, platform_version), 110 + 7 + 24);
+        }
+    }
+
+    #[test]
+    fn should_estimate_processing_pool_returns_without_reading_or_writing_the_pool() {
+        for platform_version in generations() {
+            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+            let block_info = debt_test_block_info();
+            let recipient = indebted_identity(&drive, [7; 32], 7, platform_version);
+            // An invalid pool would reject an applied return. An estimate must never read it.
+            drive
+                .grove
+                .insert(
+                    &block_info.epoch.get_path(),
+                    KEY_POOL_PROCESSING_FEES,
+                    Element::new_item(vec![1]),
+                    None,
+                    None,
+                    &platform_version.drive.grove_version,
+                )
+                .unwrap()
+                .unwrap();
+            let before = drive
+                .grove
+                .root_hash(None, &platform_version.drive.grove_version)
+                .unwrap()
+                .unwrap();
+            let ordinary =
+                DriveOperation::IdentityOperation(IdentityOperationType::AddToIdentityBalance {
+                    identity_id: recipient,
+                    added_balance: 20,
+                });
+            let expected = drive
+                .apply_drive_operations(
+                    vec![ordinary.clone()],
+                    false,
+                    &block_info,
+                    None,
+                    platform_version,
+                )
+                .unwrap();
+            let actual = drive
+                .apply_drive_operations(
+                    vec![pool_credit(24), ordinary],
+                    false,
+                    &block_info,
+                    None,
+                    platform_version,
+                )
+                .unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(
+                drive
+                    .apply_drive_operations(
+                        vec![pool_credit(24)],
+                        false,
+                        &block_info,
+                        None,
+                        platform_version
+                    )
+                    .unwrap(),
+                FeeResult::default()
+            );
+            assert_eq!(
+                drive
+                    .apply_drive_operations(
+                        vec![pool_credit(0)],
+                        true,
+                        &block_info,
+                        None,
+                        platform_version
+                    )
+                    .unwrap(),
+                FeeResult::default()
+            );
+            assert_eq!(
+                drive
+                    .grove
+                    .root_hash(None, &platform_version.drive.grove_version)
+                    .unwrap()
+                    .unwrap(),
+                before
+            );
+            assert_eq!(balance(&drive, recipient, platform_version), 0);
+            assert_eq!(debt(&drive, recipient, platform_version), 7);
+        }
+    }
+
+    #[test]
+    fn should_refuse_processing_pool_credit_accumulation_overflow_before_writing() {
+        for platform_version in generations() {
+            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+            let recipient = indebted_identity(&drive, [7; 32], 0, platform_version);
+            let before = drive
+                .grove
+                .root_hash(None, &platform_version.drive.grove_version)
+                .unwrap()
+                .unwrap();
+            for apply in [false, true] {
+                let result = drive.apply_drive_operations(
+                    vec![
+                        DriveOperation::IdentityOperation(
+                            IdentityOperationType::AddToIdentityBalance {
+                                identity_id: recipient,
+                                added_balance: 9,
+                            },
+                        ),
+                        pool_credit(u64::MAX),
+                        pool_credit(1),
+                    ],
+                    apply,
+                    &debt_test_block_info(),
+                    None,
+                    platform_version,
+                );
+                assert!(matches!(result, Err(Error::Fee(FeeError::Overflow(_)))));
+                assert_eq!(
+                    drive
+                        .grove
+                        .root_hash(None, &platform_version.drive.grove_version)
+                        .unwrap()
+                        .unwrap(),
+                    before
+                );
+            }
+            assert_eq!(balance(&drive, recipient, platform_version), 0);
+        }
+    }
+
+    #[test]
+    fn should_roll_back_owned_transaction_when_a_post_batch_processing_pool_return_fails() {
+        for platform_version in generations() {
+            for corrupted in [true, false] {
+                let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+                let block_info = debt_test_block_info();
+                let recipient = indebted_identity(&drive, [7; 32], 0, platform_version);
+                let pool = if corrupted {
+                    Element::new_item(vec![1])
+                } else {
+                    Element::new_sum_item(i64::MAX)
+                };
+                drive
+                    .grove
+                    .insert(
+                        &block_info.epoch.get_path(),
+                        KEY_POOL_PROCESSING_FEES,
+                        pool,
+                        None,
+                        None,
+                        &platform_version.drive.grove_version,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let before = drive
+                    .grove
+                    .root_hash(None, &platform_version.drive.grove_version)
+                    .unwrap()
+                    .unwrap();
+                let batch = vec![
+                    DriveOperation::IdentityOperation(
+                        IdentityOperationType::AddToIdentityBalance {
+                            identity_id: recipient,
+                            added_balance: 9,
+                        },
+                    ),
+                    pool_credit(1),
+                ];
+                let result = drive.apply_drive_operations(
+                    batch.clone(),
+                    true,
+                    &block_info,
+                    None,
+                    platform_version,
+                );
+                if corrupted {
+                    assert!(matches!(
+                        result,
+                        Err(Error::Drive(DriveError::UnexpectedElementType(_)))
+                    ));
+                } else {
+                    assert!(matches!(result, Err(Error::Protocol(_))));
+                }
+                assert_eq!(
+                    drive
+                        .grove
+                        .root_hash(None, &platform_version.drive.grove_version)
+                        .unwrap()
+                        .unwrap(),
+                    before
+                );
+                assert_eq!(balance(&drive, recipient, platform_version), 0);
+                // A caller-owned transaction retains writes until its caller rolls back/drops it.
+                let transaction = drive.grove.start_transaction();
+                assert!(drive
+                    .apply_drive_operations(
+                        batch,
+                        true,
+                        &block_info,
+                        Some(&transaction),
+                        platform_version
+                    )
+                    .is_err());
+                assert_eq!(
+                    drive
+                        .fetch_identity_balance(recipient, Some(&transaction), platform_version)
+                        .unwrap(),
+                    Some(9)
+                );
+                drop(transaction);
+                assert_eq!(
+                    drive
+                        .grove
+                        .root_hash(None, &platform_version.drive.grove_version)
+                        .unwrap()
+                        .unwrap(),
+                    before
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_processing_pool_returns_in_legacy_apply_and_generic_conversion() {
+        let platform_version = PlatformVersion::latest();
+        let legacy = PlatformVersion::get(13).unwrap();
+        let drive = setup_drive_with_initial_state_structure(None);
+        let block_info = debt_test_block_info();
+        for amount in [0, 1] {
+            for apply in [false, true] {
+                assert!(matches!(
+                    drive.apply_drive_operations(
+                        vec![pool_credit(amount)],
+                        apply,
+                        &block_info,
+                        None,
+                        legacy
+                    ),
+                    Err(Error::Drive(DriveError::NotSupported(_)))
+                ));
+            }
+            for version in [legacy, PlatformVersion::get(14).unwrap(), platform_version] {
+                assert!(matches!(
+                    drive.convert_drive_operations_to_grove_operations(
+                        vec![pool_credit(amount)],
+                        &block_info,
+                        None,
+                        version
+                    ),
+                    Err(Error::Drive(DriveError::NotSupported(_)))
+                ));
+            }
+        }
+        assert_eq!(processing_pool(&drive, platform_version), 0);
+    }
 
     #[test]
     fn should_attribute_a_forfeited_removal_to_nobody() {

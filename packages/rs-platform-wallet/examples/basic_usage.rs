@@ -8,7 +8,7 @@ use std::sync::Arc;
 use dash_sdk::Sdk;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use key_wallet::Network;
+use key_wallet::{ChildIndex, Network};
 use platform_wallet::changeset::PlatformWalletPersistence;
 use platform_wallet::events::PlatformEventHandler;
 use platform_wallet::PlatformWalletManager;
@@ -90,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .map(|a| a.spendable_utxos(synced_height))
             .unwrap_or_default();
         let tx_count = state.core_wallet.transaction_history().len();

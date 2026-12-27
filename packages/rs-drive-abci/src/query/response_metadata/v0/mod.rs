@@ -7,9 +7,10 @@ use crate::query::response_metadata::CheckpointUsed;
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
 use drive::error::drive::DriveError;
 use drive::util::grove_operations::GroveDBToUse;
+use std::sync::atomic::Ordering;
 
 impl<C> Platform<C> {
-    /// Refuses to build a proof from a state that has no block proof metadata.
+    /// Refuses to build a proof from the state a state sync restore left.
     ///
     /// A state restored via state sync has an all-zero block id hash and quorum signature
     /// at the snapshot height: the reduced platform state is written into grovedb BEFORE
@@ -20,8 +21,8 @@ impl<C> Platform<C> {
     /// retryable error instead. The first block finalized after the restore stores real
     /// metadata and reopens proof serving.
     ///
-    /// Height 0 is exempt: a chain that has not committed a block yet has no signature
-    /// either, which predates state sync and is left as is.
+    /// Only the state at the height the node was restored at is refused. Any other state
+    /// without a signature is left as it was before state sync existed.
     fn ensure_block_proof_metadata_is_available(&self, state: &PlatformState) -> Result<(), Error> {
         // A test chain running with block signing disabled finalizes every block with an
         // all-zero signature; its proofs were never verifiable, and gating them would
@@ -31,14 +32,15 @@ impl<C> Platform<C> {
             return Ok(());
         }
 
-        if state.last_committed_block_height() > 0
+        let height = state.last_committed_block_height();
+        if height > 0
+            && height == self.restored_snapshot_height.load(Ordering::Relaxed)
             && state.last_committed_block_signature() == [0u8; 96]
         {
             return Err(AbciError::StateSyncProofMetadataUnavailable(format!(
-                "the state at height {} was restored via state sync and its block signature \
-                 only becomes known when the next block is finalized; retry shortly, or \
-                 repeat the query without requesting a proof",
-                state.last_committed_block_height()
+                "the state at height {height} was restored via state sync and its block \
+                 signature only becomes known when the next block is finalized; retry \
+                 shortly, or repeat the query without requesting a proof",
             ))
             .into());
         }
@@ -51,7 +53,7 @@ impl<C> Platform<C> {
     ///
     /// This function should be called with the `GroveDBUsed` returned from `response_proof_v0`
     /// to ensure consistency between the proof and metadata.
-    pub(in crate::query) fn response_metadata_v0(
+    pub(super) fn response_metadata_v0(
         &self,
         platform_state: &PlatformState,
         grovedb_used: CheckpointUsed,
@@ -77,7 +79,7 @@ impl<C> Platform<C> {
     /// to `response_metadata_v0` for consistency.
     ///
     /// Returns an error if a checkpoint was requested but not found.
-    pub(in crate::query) fn response_proof_v0(
+    pub(super) fn response_proof_v0(
         &self,
         platform_state: &PlatformState,
         proof: Vec<u8>,
@@ -187,6 +189,10 @@ mod tests {
 
         let mut state = platform.state.load().as_ref().clone();
         state.set_last_committed_block_info(Some(block_info_with_signature(10, [0u8; 96])));
+        // What the restore records when it publishes the rebuilt state.
+        platform
+            .restored_snapshot_height
+            .store(10, Ordering::Relaxed);
 
         let result = platform.response_proof_v0(&state, vec![], GroveDBToUse::Current);
         let error = result.expect_err("a zero-signature state must not produce a proof");
@@ -197,6 +203,29 @@ mod tests {
             ),
             "expected StateSyncProofMetadataUnavailable, got: {error}"
         );
+    }
+
+    /// Only the state a restore left is refused. A state without a signature at any other
+    /// height is served as it was before state sync existed.
+    #[test]
+    fn should_serve_a_proof_from_an_unsigned_state_that_was_not_restored() {
+        let platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+
+        let mut state = platform.state.load().as_ref().clone();
+        state.set_last_committed_block_info(Some(block_info_with_signature(10, [0u8; 96])));
+        platform
+            .response_proof_v0(&state, vec![], GroveDBToUse::Current)
+            .expect("a node that was not restored serves the proof");
+
+        // Nor the next block of a restored node.
+        platform
+            .restored_snapshot_height
+            .store(9, Ordering::Relaxed);
+        platform
+            .response_proof_v0(&state, vec![], GroveDBToUse::Current)
+            .expect("a block after the restored one is served");
     }
 
     /// A normally finalized block always carries a real signature; proofs must be served.

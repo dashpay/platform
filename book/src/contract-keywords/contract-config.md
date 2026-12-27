@@ -46,7 +46,7 @@ A first version of a small social contract. Its config states the defaults expli
 
 | Key | Value | What it is | Since |
 |---|---|---|---|
-| `$formatVersion` | `"0"` or `"1"` | The contract's serialization format. Format 1 is the default from protocol version 9 and is the one that carries `groups`, `tokens`, `keywords`, `description` and the timestamps. | 1 |
+| `$formatVersion` | `"0"`, `"1"` or `"3"` | The contract's serialization format. Format 1 is the default from protocol version 9 and is the one that carries `groups`, `tokens`, `keywords`, `description` and the timestamps. Format 3 holds what format 1 holds, with typed definitions (`documentDefinitions`, `definitions`) in place of `documentSchemas` and `schemaDefs`. A create or update transition carries format 3 from protocol version 16, and formats 0 and 1 only before it. From the same version a contract registered or updated is stored as format 3, the contracts stored before it are rewritten to it where that leaves them unchanged, and a query gives a contract held as definitions in format 3 and one still held with its schemas in format 1 (see [What a contract transition carries](../data-model/data-contracts.md#what-a-contract-transition-carries)). | 1 |
 | `id` | identifier | The contract's id: a hash of `ownerId` and the identity nonce of the create transition. A create whose id is not that hash is refused (`InvalidDataContractIdError`, 10204). | 1 |
 | `ownerId` | identifier | The identity that registers the contract, and the only one that can update it. | 1 |
 | `version` | integer | 1 when the contract is created; each update must raise it by exactly one (`InvalidDataContractVersionError`, 10212). | 1 |
@@ -87,7 +87,13 @@ The keyword search system contract indexes each contract by its keywords and des
 - At most 50 keywords (10262).
 - Each keyword is 3 to 50 bytes of UTF-8 (10270) and contains no whitespace or control character (10269).
 - No keyword appears twice (10263).
-- A description is 3 to 100 bytes of UTF-8 (10264).
+- A description is 3 to 100 characters (10264). Before protocol version 16 a new contract's description is counted in bytes of UTF-8 instead, which differs for text that is not ASCII; an update counts characters at every version.
+
+An update that lists keywords sets the whole list: keywords it leaves out are removed from the search index. Before protocol version 16 the only keyword of a contract cannot be replaced in one update: add one of the new keywords beside the old one, then set the whole new list in a second update. From protocol version 16 one update does it.
+
+From protocol version 16 an update that lists no keywords removes the contract's keywords from the search index, and one without a description removes its description. This also removes what an earlier update left there. Before protocol version 16 both stay in the search index. The search contract holds a description twice, as `shortDescription` and `fullDescription`. Both are written when the contract is registered and removed together. An update that changes or adds a description writes the `shortDescription` alone.
+
+A document of another contract may refer to a search entry, which can disappear this way. From protocol version 16 the reference has to say so: it is a [`deletableDocument`](refers-to.md#deletabledocument) one, and a `permanentDocument` reference to a `contractKeywords`, `shortDescription` or `fullDescription` document is refused (40122). Before protocol version 16 the search contract declared its documents permanent, though dropping a keyword already deleted its document.
 
 ## `config`
 
@@ -100,7 +106,7 @@ The keyword search system contract indexes each contract by its keywords and des
 | **On update** | The keys below are fixed, with the exceptions each one names (`DataContractConfigUpdateError`, 40002) |
 | **Errors** | `DataContractConfigUpdateError` (40002), `DataContractIsReadonlyError` (40001) |
 
-`$formatVersion` is the config's own version: `"0"` before protocol version 9, `"1"` from 9, and `"2"` from 14, which adds `moderation`. From protocol version 14 every new contract carries config version 2, moderated or not, and an older contract moves to it with its next update.
+`$formatVersion` is the config's own version: `"0"` before protocol version 9, `"1"` from 9, `"2"` from 14, which adds `moderation`, and `"3"` from 16, which adds `roles`, the shared roles that document types' `permissions` name. From protocol version 14 version 2 is the default, the version a contract built at the running protocol version (by a client SDK or the contract factory) gives a config that names none, moderated or not, and version 1 stays admitted; a `config` in a serialized contract always names its `$formatVersion`. From protocol version 16 a config declaring `roles` is version 3, and the default stays version 2. From that version an update never lowers a contract's config version.
 
 ### `canBeDeleted`
 
@@ -125,7 +131,7 @@ Whether the contract itself may ever be deleted. No transition deletes a contrac
 | **On update** | Cannot be set by an update (40002) |
 | **Errors** | `DataContractIsReadonlyError` (40001) |
 
-`true` freezes the contract at its first version: every update of it is refused with `DataContractIsReadonlyError` (40001). Only a create can set it, so a contract is read-only from the start or never. A document reference can require its target contract to be read-only (`contractRequirements.readonly`, see [References](refers-to.md)).
+`true` freezes the contract at its first version: every update of it is refused with `DataContractIsReadonlyError` (40001). Only a create can set it, so a contract is read-only from the start or never. Its tokens' configurations are part of it, so from protocol version 15 a `TokenConfigUpdate` of one of its tokens is refused with the same error, charged and checked in check_tx, a group member's vote included; before that a performed update (one with no group, or the vote that closes the group action) passed validation and was left out of its block when executed. A token on a read-only contract keeps the configuration it was created with. A document reference can require its target contract to be read-only (`contractRequirements.readonly`, see [References](refers-to.md)).
 
 ### `keepsHistory`
 
@@ -173,7 +179,9 @@ Let identities add encryption, or decryption, keys bound to the whole contract, 
 | **Since** | protocol version 9 |
 | **On update** | May be turned on, not off (40002) |
 
-With `true`, each integer property is stored in the smallest width its `minimum`, `maximum` or `enum` allow: `"minimum": 0, "maximum": 100` takes one byte. With `false`, every integer is a signed 8-byte value. Turning it off would make stored documents unreadable, so it is refused. Turning it on is allowed by the config check, but it changes the width of every bounded integer of the existing document types, and an update that changes how an existing property's values are stored is refused (`DocumentTypeUpdateError`, 40212); in practice it can only be turned on when it leaves the width of every existing integer property unchanged.
+From protocol version 16 a property names its integer type (`"type": "u16"`; see [Integer types](property-schemas.md#integer-types)), and this key no longer decides anything for a contract registered or updated from that version: the type is the one named, with the key on or off. The key stays in the config, and may still be turned on and not off.
+
+Before protocol version 16, with `true`, each integer property was stored in the smallest width its `minimum`, `maximum` or `enum` allow: `"minimum": 0, "maximum": 100` took one byte. With `false`, every integer was a signed 8-byte value. The first block of protocol version 16 writes into each registered contract the type each of its integer properties is stored as under this rule, so an `integer` of a contract with the key off becomes an `i64`. Turning the key off would have made stored documents unreadable, so it is refused. Turning it on was allowed by the config check, but it changed the width of every bounded integer of the existing document types, and an update that changes how an existing property's values are stored is refused (`DocumentTypeUpdateError`, 40212).
 
 The width also decides what a summed property may be: see [Counts, Sums and Averages](aggregates.md#documentssummable).
 
@@ -181,7 +189,7 @@ The width also decides what a summed property may be: see [Counts, Sums and Aver
 
 | | |
 |---|---|
-| **Where** | `config` (config version 2) |
+| **Where** | `config` (config version 2 or later) |
 | **Value** | object: `banlist`, `suspensions`, `warnings` (booleans, default `false`) and `moderators` |
 | **Default** | absent: the contract is not moderated |
 | **Since** | protocol version 14 |
@@ -197,6 +205,19 @@ Declares which moderation lists the contract keeps and who edits them. An identi
 A declaration keeps at least one list, unless a document type gives its moderators an ability (`moderatorAbilities`: deleting its documents or writing the fields it keeps for them), and is refused otherwise (`InvalidContractModerationConfigError`, 10900). An unknown key is refused rather than ignored, so a misspelled list name cannot silently leave the contract without it. Because the lists are fixed, a contract that will ever need moderation declares it when it is created.
 
 `moderation` is what [`moderatorAbilities`](moderator-abilities.md) and the moderators' share of [`actionFees`](action-fees.md) require.
+
+### `roles`
+
+| | |
+|---|---|
+| **Where** | `config` (config version 3) |
+| **Value** | object: role name → a role, each a lookup in the grammar of `ownerRefersTo` with its own `"$formatVersion": "0"` |
+| **Default** | absent: no roles |
+| **Since** | protocol version 16 |
+| **On update** | Fixed: adding, removing or changing a role is refused (40002); an update resends every role unchanged (see [`config.roles`](permissions.md#configroles)) |
+| **Errors** | `InvalidContractStructure` (10231) |
+
+The contract's shared roles, which the [`permissions`](permissions.md) of its document types name as `@<name>`: whoever a lookup into a membership document type finds for the identity acting holds the role. See [`config.roles`](permissions.md#configroles).
 
 ## See also
 

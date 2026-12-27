@@ -25,14 +25,16 @@ impl DriveHighLevelBatchOperationConverter for TokenMintToPoolTransitionAction {
         owner_id: Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<DriveOperation<'b>>, Error> {
-        match platform_version
+        let version = platform_version
             .drive
             .methods
             .state_transitions
             .convert_to_high_level_operations
-            .token_mint_to_pool_transition
-        {
-            0 => {
+            .token_mint_to_pool_transition;
+        // Admission estimates fees from a witnessed V0 action. Only a group action
+        // executed without its witness carries the signed digest separately.
+        match (version, &self) {
+            (0, _) | (1, Self::V0(_)) => {
                 let data_contract_id = self.base().data_contract_id();
                 let identity_contract_nonce = self.base().identity_contract_nonce();
                 let token_id = self.token_id();
@@ -92,10 +94,70 @@ impl DriveHighLevelBatchOperationConverter for TokenMintToPoolTransitionAction {
 
                 Ok(ops)
             }
-            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            (1, Self::V1(_, digest)) => {
+                let data_contract_id = self.base().data_contract_id();
+                let identity_contract_nonce = self.base().identity_contract_nonce();
+                let token_id = self.token_id();
+
+                let mut ops = vec![IdentityOperation(
+                    IdentityOperationType::UpdateIdentityContractNonce {
+                        identity_id: owner_id.into_buffer(),
+                        contract_id: data_contract_id.into_buffer(),
+                        nonce: identity_contract_nonce,
+                    },
+                )];
+
+                if let Some(GroupStateTransitionResolvedInfo {
+                    group_contract_position,
+                    action_id,
+                    action_is_proposer,
+                    signer_power,
+                    ..
+                }) = self.base().store_in_group()
+                {
+                    let event = TokenEvent::MintToPool(
+                        self.amount(),
+                        (*digest).into(),
+                        self.public_note().cloned(),
+                    );
+
+                    let initialize_with_insert_action_info = if *action_is_proposer {
+                        Some(GroupAction::V0(GroupActionV0 {
+                            contract_id: self.base().data_contract_id(),
+                            proposer_id: owner_id,
+                            token_contract_position: self.base().token_position(),
+                            event: GroupActionEvent::TokenEvent(event),
+                        }))
+                    } else {
+                        None
+                    };
+
+                    ops.push(GroupOperation(GroupOperationType::AddGroupAction {
+                        contract_id: data_contract_id,
+                        group_contract_position: *group_contract_position,
+                        initialize_with_insert_action_info,
+                        action_id: *action_id,
+                        signer_identity_id: owner_id,
+                        signer_power: *signer_power,
+                        closes_group_action: self.base().perform_action(),
+                    }));
+                }
+
+                if self.base().perform_action() {
+                    ops.push(TokenOperation(TokenOperationType::TokenMintToPool {
+                        token_id,
+                        amount: self.amount(),
+                        allow_first_mint: false,
+                        notes: self.notes(),
+                    }));
+                }
+
+                Ok(ops)
+            }
+            (version, _) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "TokenMintToPoolTransitionAction::into_high_level_batch_drive_operations"
                     .to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

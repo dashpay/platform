@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -8,7 +9,7 @@ use dpp::version::PlatformVersion;
 
 impl DriveDocumentSumQuery<'_> {
     /// Verifies a **carrier** `AggregateSumOnRange` proof and returns
-    /// `(root_hash, per_key_sums)` — one `(in_key, i64)` pair per
+    /// `(root_hash, per_key_sums)` — one `(in_key, i128)` pair per
     /// resolved In branch. Order depends on `left_to_right`:
     /// `true` returns serialized lex-ascending, `false` returns
     /// serialized lex-descending.
@@ -43,7 +44,7 @@ impl DriveDocumentSumQuery<'_> {
         limit: Option<u16>,
         left_to_right: bool,
         platform_version: &PlatformVersion,
-    ) -> Result<(RootHash, Vec<(Vec<u8>, i64)>), Error> {
+    ) -> Result<(RootHash, Vec<(Vec<u8>, i128)>), Error> {
         match platform_version
             .drive
             .methods
@@ -57,9 +58,15 @@ impl DriveDocumentSumQuery<'_> {
                 left_to_right,
                 platform_version,
             ),
+            1 => self.verify_carrier_aggregate_sum_proof_v1(
+                proof,
+                limit,
+                left_to_right,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "DriveDocumentSumQuery::verify_carrier_aggregate_sum_proof".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

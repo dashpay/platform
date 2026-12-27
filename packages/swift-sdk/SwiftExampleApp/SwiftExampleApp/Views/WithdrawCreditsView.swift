@@ -23,9 +23,13 @@
 // On the L1 side there is NO immediate transaction id: Platform
 // withdrawals are pooled and processed asynchronously by the network,
 // and the withdraw FFI path returns only the void / new balance. The
-// success screen therefore shows the destination address + amount plus
-// a note that the L1 payout is processed asynchronously, rather than a
-// (non-existent) txid.
+// success screen therefore shows the destination address + amount and
+// a "View withdrawals" link to `IdentityWithdrawalsView`, this
+// identity's withdrawal history as the withdrawals system contract
+// records it; the new withdrawal appears there once Platform has
+// recorded it. Platform state stores only the asset unlock index of
+// the Core transaction, never its txid, so no txid is shown there
+// either.
 
 import SwiftUI
 import SwiftDashSDK
@@ -62,6 +66,7 @@ struct WithdrawCreditsView: View {
 
     private struct SubmitError: Identifiable {
         let id = UUID()
+        var title = "Withdrawal failed"
         let message: String
     }
 
@@ -87,7 +92,7 @@ struct WithdrawCreditsView: View {
             }
             .alert(item: $submitError) { err in
                 Alert(
-                    title: Text("Withdrawal failed"),
+                    title: Text(err.title),
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
@@ -219,12 +224,23 @@ struct WithdrawCreditsView: View {
                 }
                 // Platform withdrawals are pooled and broadcast to L1 by
                 // the network asynchronously, so there is no immediate
-                // L1 transaction id to show here. The credit-balance
-                // decrease reflects automatically via the
-                // persister → SwiftData → @Query path.
-                Text("The Layer 1 payout is processed asynchronously by the network and may take a while to appear on-chain.")
+                // L1 transaction id to show here; "View withdrawals" opens
+                // this identity's withdrawal history, where the new one
+                // appears once Platform has recorded it.
+                // The credit-balance decrease reflects automatically via
+                // the persister → SwiftData → @Query path.
+                Text("The Layer 1 payout is processed asynchronously by the network and may take a while to appear on-chain. View withdrawals opens this identity's withdrawal history, where this withdrawal appears once Platform has recorded it.")
                     .font(.caption)
                     .foregroundColor(.secondary)
+                NavigationLink {
+                    IdentityWithdrawalsView(identity: identity)
+                } label: {
+                    Label("View withdrawals", systemImage: "list.bullet.rectangle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .padding(.top, 4)
+                .accessibilityIdentifier("withdrawCredits.trackWithdrawal")
                 Button {
                     dismiss()
                 } label: {
@@ -320,7 +336,7 @@ struct WithdrawCreditsView: View {
         // `TransferCreditsView`: the address signer trampoline derives
         // the identity-state-transition signing key on demand — no
         // bytes leave Rust.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         // `Identifier` is a typealias for `Data`, so the 32-byte
         // `identityId` value passes straight through with no conversion.
         let fromId = identity.identityId
@@ -345,7 +361,15 @@ struct WithdrawCreditsView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    // Rust's class of the error says whether anything was
+                    // sent. A withdrawal that may have been sent stays in
+                    // the wallet's pending operations, and the wallet
+                    // refuses a second one until it is settled.
+                    if let failure = PaymentFailure.ofPayment(error) {
+                        self.submitError = .init(title: failure.title, message: failure.message)
+                    } else {
+                        self.submitError = .init(message: error.localizedDescription)
+                    }
                     self.isSubmitting = false
                 }
             }

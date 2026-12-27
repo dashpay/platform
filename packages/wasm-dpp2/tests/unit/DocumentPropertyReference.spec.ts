@@ -59,11 +59,16 @@ const schemas = {
       paidWith: identifierProperty(2, { type: 'token' }),
       // `contractId` omitted: targets the declaring contract itself.
       // `where` binds the referenced document's property to the
-      // referring document's (write-time equality, PV14 #4505).
+      // referring document's (write-time equality, PV14 #4505), and holds
+      // the parent's recipient key id to at most this note's signer key id
+      // (a condition, an ordering by a referring property)
       parentNoteId: identifierProperty(3, {
         type: 'permanentDocument',
         documentType: 'note',
-        where: { signerKeyId: 'signerKeyId' },
+        where: {
+          signerKeyId: 'signerKeyId',
+          recipientKeyId: { lessThanOrEqual: 'signerKeyId' },
+        },
       }),
       otherDoc: identifierProperty(4, {
         type: 'permanentDocument',
@@ -152,9 +157,16 @@ type Reference = {
     string,
     string | { function: string; params: Array<string | { const: string }> }
   >;
-  where?: Record<string, string>;
-  minimumAgeBlocks?: number;
+  where?: Record<string, string | Record<string, unknown>>;
   consume?: boolean;
+  constraints?: {
+    minimumAgeBlocks?: number;
+    chooseFirst?: {
+      among: string;
+      validWhen: Record<string, { function: string; params: Array<string | { const: string }> }>;
+      by: Array<Record<string, 'asc' | 'desc'>>;
+    };
+  };
   inList?: string;
 };
 
@@ -280,7 +292,10 @@ describe('DataContract — refersTo declarations (v14)', () => {
       const references = contract.documentTypeReferences('note') as Reference[];
       const parent = references.find((reference) => reference.path === 'parentNoteId')!;
 
-      expect(parent.where).to.deep.equal({ signerKeyId: 'signerKeyId' });
+      expect(parent.where).to.deep.equal({
+        signerKeyId: 'signerKeyId',
+        recipientKeyId: { lessThanOrEqual: 'signerKeyId' },
+      });
     });
 
     /**
@@ -475,7 +490,7 @@ describe('DataContract — refersTo declarations (v14)', () => {
                     },
                   },
                   where: { $ownerId: '$ownerId' },
-                  minimumAgeBlocks: 1,
+                  constraints: { minimumAgeBlocks: 1 },
                   consume: true,
                 },
               },
@@ -502,8 +517,136 @@ describe('DataContract — refersTo declarations (v14)', () => {
         },
       });
       expect(salted.where).to.deep.equal({ $ownerId: '$ownerId' });
-      expect(salted.minimumAgeBlocks).to.equal(1);
+      expect(salted.constraints).to.deep.equal({ minimumAgeBlocks: 1 });
       expect(salted.consume).to.equal(true);
+    });
+
+    const nameParams = ['normalizedLabel', { const: '.' }, 'normalizedParentDomainName'];
+
+    // A name registration whose preorders hold the hash of the writer and the
+    // name, and that of the name alone, ordered by `orderProperty`: their
+    // creation height, or a required integer property of that name
+    const chooseFirstSchemas = (orderProperty = '$createdAtBlockHeight') => {
+      const hash = {
+        type: 'array',
+        byteArray: true,
+        minItems: 32,
+        maxItems: 32,
+      };
+      const ordersBySchemaProperty = !orderProperty.startsWith('$');
+      return {
+        namePreorder: {
+          type: 'object',
+          documentsMutable: false,
+          canBeDeleted: true,
+          ttl: 3600,
+          properties: {
+            ownerNameHash: { ...hash, position: 0 },
+            nameHash: { ...hash, position: 1 },
+            ...(ordersBySchemaProperty
+              ? { [orderProperty]: { type: 'integer', minimum: 0, position: 2 } }
+              : {}),
+          },
+          indices: [
+            {
+              name: 'ownerAndNameHash',
+              properties: [{ $ownerId: 'asc' }, { ownerNameHash: 'asc' }],
+              unique: true,
+            },
+            {
+              name: 'ownerAndName',
+              properties: [{ $ownerId: 'asc' }, { nameHash: 'asc' }],
+              unique: true,
+            },
+            {
+              name: 'nameHashInOrder',
+              properties: [{ nameHash: 'asc' }, { [orderProperty]: 'asc' }],
+            },
+          ],
+          required: [
+            '$createdAt',
+            '$createdAtBlockHeight',
+            'ownerNameHash',
+            'nameHash',
+            ...(ordersBySchemaProperty ? [orderProperty] : []),
+          ],
+          additionalProperties: false,
+        },
+        name: {
+          type: 'object',
+          documentsMutable: false,
+          transferable: 1,
+          properties: {
+            normalizedLabel: { type: 'string', maxLength: 63, position: 0 },
+            normalizedParentDomainName: { type: 'string', maxLength: 63, position: 1 },
+          },
+          required: ['normalizedLabel', 'normalizedParentDomainName'],
+          creatorRefersTo: {
+            type: 'deletableDocument',
+            documentType: 'namePreorder',
+            findBy: {
+              $ownerId: '$ownerId',
+              nameHash: { function: 'sys.hash.sha256d', params: nameParams },
+            },
+            constraints: {
+              minimumAgeBlocks: 1,
+              chooseFirst: {
+                among: 'nameHash',
+                validWhen: {
+                  ownerNameHash: {
+                    function: 'sys.hash.sha256d',
+                    params: ['$ownerId', ...nameParams],
+                  },
+                },
+                by: [{ [orderProperty]: 'asc' }],
+              },
+            },
+          },
+          additionalProperties: false,
+        },
+      };
+    };
+
+    const chooseFirstContract = (typeSchemas: Record<string, unknown>) => new wasm.DataContract({
+      ownerId,
+      identityNonce: BigInt(2),
+      schemas: typeSchemas,
+      definitions: null,
+      fullValidation: true,
+      platformVersion: new PlatformVersion(14),
+    });
+
+    it('should report chooseFirst in the constraints beside findBy', () => {
+      const contract = chooseFirstContract(chooseFirstSchemas());
+      const [creator] = contract.documentTypeReferences('name') as Reference[];
+
+      // The constraints are reported as the schema spells them, the writer
+      // being the "$ownerId" param of validWhen
+      expect(creator.path).to.equal('$creatorId');
+      expect(creator.findBy).to.deep.equal({
+        $ownerId: '$ownerId',
+        nameHash: { function: 'sys.hash.sha256d', params: nameParams },
+      });
+      expect(creator.constraints).to.deep.equal({
+        minimumAgeBlocks: 1,
+        chooseFirst: {
+          among: 'nameHash',
+          validWhen: {
+            ownerNameHash: { function: 'sys.hash.sha256d', params: ['$ownerId', ...nameParams] },
+          },
+          by: [{ $createdAtBlockHeight: 'asc' }],
+        },
+      });
+    });
+
+    it('should report a chooseFirst order by a property named __proto__ as an own entry', () => {
+      // A computed key, unlike a literal `__proto__:`, makes an own property
+      const contract = chooseFirstContract(chooseFirstSchemas('__proto__'));
+      const [creator] = contract.documentTypeReferences('name') as Reference[];
+      const { by } = creator.constraints!.chooseFirst!;
+
+      expect(Object.keys(by[0])).to.deep.equal(['__proto__']);
+      expect(JSON.stringify(by)).to.equal('[{"__proto__":"asc"}]');
     });
 
     it('should refuse findBy naming exactly the properties of an index that is not unique', () => {
@@ -847,6 +990,51 @@ describe('DataContract — refersTo declarations (v14)', () => {
       }
     });
 
+    /**
+     * A property of the referenced type may be named `__proto__`: the `where`
+     * entry naming it is an own key of the listing, not its prototype. The
+     * schemas come from JSON, where `__proto__` is an ordinary key.
+     */
+    it('should keep a where entry named __proto__ as an own key', () => {
+      const protoSchemas = JSON.parse(`{
+        "post": {
+          "type": "object",
+          "canBeDeleted": false,
+          "properties": {
+            "__proto__": { "type": "string", "maxLength": 10, "position": 0 }
+          },
+          "additionalProperties": false
+        },
+        "reply": {
+          "type": "object",
+          "properties": {
+            "postId": {
+              "type": "array",
+              "byteArray": true,
+              "minItems": 32,
+              "maxItems": 32,
+              "contentMediaType": "application/x.dash.dpp.identifier",
+              "position": 0,
+              "refersTo": {
+                "type": "moderatedDocument",
+                "documentType": "post",
+                "where": { "__proto__": { "const": "open" } }
+              }
+            }
+          },
+          "required": ["postId"],
+          "additionalProperties": false
+        }
+      }`);
+      const [postId] = buildModeratedContract(protoSchemas).documentTypeReferences(
+        'reply',
+      ) as Reference[];
+
+      expect(Object.keys(postId.where!)).to.deep.equal(['__proto__']);
+      expect(Object.getPrototypeOf(postId.where)).to.equal(Object.prototype);
+      expect(JSON.stringify(postId.where)).to.equal('{"__proto__":{"const":"open"}}');
+    });
+
     it('should refuse a writer gate a removal record can not answer', () => {
       const refersTo = {
         type: 'moderatedDocument',
@@ -858,6 +1046,371 @@ describe('DataContract — refersTo declarations (v14)', () => {
           () => buildModeratedContract(withPostIdRefersTo(refersTo), fullValidation),
         ).to.throw(/compares the writer/);
       }
+    });
+  });
+
+  describe('a target the document names', () => {
+    /**
+     * A note described by a document of whichever contract and document type
+     * the note itself names (protocol version 15): `contractId` and
+     * `documentType` are read from the note, written `$self.<property>`, and
+     * `documentTypeRequirements` says what the named type must look like.
+     */
+    type NamedReference = {
+      path: string;
+      type: string | string[];
+      contractId: string;
+      documentType: string;
+      documentTypeRequirements?: {
+        properties: Record<string, Record<string, unknown>>;
+        require?: unknown;
+        when?: unknown;
+      };
+    };
+
+    const namedSchemas = {
+      note: {
+        type: 'object',
+        properties: {
+          descriptionId: identifierProperty(0, {
+            type: 'moderatedDocument',
+            contractId: '$self.descriptionContractId',
+            documentType: '$self.descriptionDocumentType',
+            documentTypeRequirements: {
+              properties: {
+                title: { name: '$any', type: 'string', maxBytes: 256 },
+                body: { name: '$self.bodyProperty', type: 'string', distinctFrom: 'title' },
+                bodyBytes: { name: '$any', type: 'array', byteArray: true },
+              },
+              require: { allOf: ['title', { anyOf: ['body', 'bodyBytes'] }] },
+            },
+          }),
+          descriptionContractId: { ...plainIdentifier, position: 1 },
+          descriptionDocumentType: {
+            type: 'string', minLength: 1, maxLength: 64, position: 2,
+          },
+          bodyProperty: {
+            type: 'string', minLength: 1, maxLength: 64, position: 3,
+          },
+        },
+        required: [
+          'descriptionId',
+          'descriptionContractId',
+          'descriptionDocumentType',
+          'bodyProperty',
+        ],
+        additionalProperties: false,
+      },
+    };
+
+    function buildNamedContract(
+      documentSchemas: object,
+      platformVersion = 15,
+      fullValidation = true,
+    ) {
+      return new wasm.DataContract({
+        ownerId,
+        identityNonce: BigInt(4),
+        schemas: documentSchemas,
+        definitions: null,
+        fullValidation,
+        platformVersion: new PlatformVersion(platformVersion),
+      });
+    }
+
+    it('should report the target and its requirements as the schema declares them', () => {
+      const references = buildNamedContract(namedSchemas).documentTypeReferences(
+        'note',
+      ) as unknown as NamedReference[];
+
+      expect(references.map((reference) => reference.path)).to.deep.equal(['descriptionId']);
+      const [descriptionId] = references;
+      expect(descriptionId.type).to.equal('moderatedDocument');
+      // Read from the note, not literals: no contract id object, no type name
+      expect(descriptionId.contractId).to.equal('$self.descriptionContractId');
+      expect(descriptionId.documentType).to.equal('$self.descriptionDocumentType');
+      expect(descriptionId.documentTypeRequirements).to.deep.equal({
+        properties: {
+          title: { name: '$any', type: 'string', maxBytes: 256 },
+          // `distinctFrom` is always reported as a list
+          body: { name: '$self.bodyProperty', type: 'string', distinctFrom: ['title'] },
+          bodyBytes: { name: '$any', type: 'array', byteArray: true },
+        },
+        require: { allOf: ['title', { anyOf: ['body', 'bodyBytes'] }] },
+      });
+      expect(descriptionId).to.not.have.property('where');
+      expect(descriptionId).to.not.have.property('findBy');
+    });
+
+    it('should leave out requirements a declaration does not have', () => {
+      const withoutRequirements = structuredClone(namedSchemas);
+      delete (
+        withoutRequirements.note.properties.descriptionId as {
+          refersTo: { documentTypeRequirements?: object };
+        }
+      ).refersTo.documentTypeRequirements;
+      const [descriptionId] = buildNamedContract(withoutRequirements).documentTypeReferences(
+        'note',
+      ) as unknown as NamedReference[];
+
+      expect(descriptionId.type).to.equal('moderatedDocument');
+      expect(descriptionId).to.not.have.property('documentTypeRequirements');
+    });
+
+    /**
+     * A slot may be named `__proto__`: it is an own key of `properties`, not
+     * its prototype. The schemas come from JSON, where `__proto__` is an
+     * ordinary key.
+     */
+    it('should keep a slot named __proto__ as an own key', () => {
+      const declared = JSON.stringify(
+        (namedSchemas.note.properties.descriptionId as { refersTo: object }).refersTo,
+      );
+      // A replacer function: the text holds `$`, which a replacement string interprets
+      const protoSchemas = JSON.parse(JSON.stringify(namedSchemas).replace(
+        declared,
+        () => `{
+          "type": "moderatedDocument",
+          "contractId": "$self.descriptionContractId",
+          "documentType": "$self.descriptionDocumentType",
+          "documentTypeRequirements": {
+            "properties": { "__proto__": { "name": "$any", "type": "string" } }
+          }
+        }`,
+      ));
+      const [descriptionId] = buildNamedContract(protoSchemas).documentTypeReferences(
+        'note',
+      ) as unknown as NamedReference[];
+      const slots = descriptionId.documentTypeRequirements!.properties;
+
+      expect(Object.keys(slots)).to.deep.equal(['__proto__']);
+      expect(Object.getPrototypeOf(slots)).to.equal(Object.prototype);
+      expect(JSON.stringify(slots)).to.equal('{"__proto__":{"name":"$any","type":"string"}}');
+    });
+
+    /**
+     * `type` may list both kinds, reported as the list in its declared order
+     * of kinds, and a slot may carry a `when`, reported as declared: nested
+     * conditions, constants and listed strings (in order) included.
+     */
+    it('should report a type listing both kinds and a slot condition as declared', () => {
+      const when = {
+        ifThen: [
+          { equal: ['$kind', { const: 'moderatedDocument' }] },
+          {
+            allOf: [
+              { not: { contains: ['$moderatorAbilities.deleteKeepsFields', '$property'] } },
+              { not: { contains: ['$moderatorAbilities.changeFields', '$property'] } },
+            ],
+          },
+        ],
+      };
+      // A condition on the type as a whole, beside the slots
+      const ofTheType = {
+        allOf: [
+          { contains: ['$electedAbilities', { const: 'deleteDocuments' }] },
+          {
+            anyOf: [
+              { absent: '$moderatorAbilities.deleteWithin' },
+              {
+                allOf: [
+                  { present: '$moderatorAbilities.deleteSettled' },
+                  { absent: '$moderatorAbilities.deleteSettled.approversPredateDocument' },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const eitherKind = structuredClone(namedSchemas);
+      (eitherKind.note.properties.descriptionId as { refersTo: object }).refersTo = {
+        // Given the other way round: reported permanent first
+        type: ['moderatedDocument', 'permanentDocument'],
+        contractId: '$self.descriptionContractId',
+        documentType: '$self.descriptionDocumentType',
+        documentTypeRequirements: {
+          when: ofTheType,
+          properties: {
+            body: { name: '$any', type: 'string', when },
+            code: {
+              name: '$any',
+              type: 'string',
+              distinctFrom: 'body',
+              when: { notIn: ['$property', ['label', 'tags']] },
+            },
+          },
+        },
+      };
+      const [descriptionId] = buildNamedContract(eitherKind).documentTypeReferences(
+        'note',
+      ) as unknown as NamedReference[];
+
+      expect(descriptionId.type).to.deep.equal(['permanentDocument', 'moderatedDocument']);
+      expect(descriptionId.documentTypeRequirements).to.deep.equal({
+        when: ofTheType,
+        properties: {
+          body: { name: '$any', type: 'string', when },
+          code: {
+            name: '$any',
+            type: 'string',
+            distinctFrom: ['body'],
+            when: { notIn: ['$property', ['label', 'tags']] },
+          },
+        },
+      });
+    });
+
+    it('should keep a slot named __proto__ with its condition as an own key', () => {
+      const declared = JSON.stringify(
+        (namedSchemas.note.properties.descriptionId as { refersTo: object }).refersTo,
+      );
+      const slot = '{"name":"$any","type":"string","when":{"notEqual":["$property",{"const":"title"}]}}';
+      const protoSchemas = JSON.parse(JSON.stringify(namedSchemas).replace(
+        declared,
+        () => `{
+          "type": "moderatedDocument",
+          "contractId": "$self.descriptionContractId",
+          "documentType": "$self.descriptionDocumentType",
+          "documentTypeRequirements": { "properties": { "__proto__": ${slot} } }
+        }`,
+      ));
+      const [descriptionId] = buildNamedContract(protoSchemas).documentTypeReferences(
+        'note',
+      ) as unknown as NamedReference[];
+      const slots = descriptionId.documentTypeRequirements!.properties;
+
+      expect(Object.keys(slots)).to.deep.equal(['__proto__']);
+      expect(Object.getPrototypeOf(slots)).to.equal(Object.prototype);
+      expect(JSON.stringify(slots)).to.equal(`{"__proto__":${slot}}`);
+    });
+
+    it('should refuse a list of kinds on a target the schema names', () => {
+      const listed = structuredClone(namedSchemas);
+      (listed.note.properties.descriptionId as { refersTo: object }).refersTo = {
+        type: ['permanentDocument', 'moderatedDocument'],
+        documentType: 'note',
+      };
+      for (const fullValidation of [true, false]) {
+        expect(
+          () => buildNamedContract(listed, 15, fullValidation),
+          `full validation ${fullValidation}`,
+        ).to.throw();
+      }
+    });
+
+    it('should not read a target through the document before protocol version 15', () => {
+      for (const fullValidation of [true, false]) {
+        expect(
+          () => buildNamedContract(namedSchemas, 14, fullValidation),
+          `full validation ${fullValidation}`,
+        ).to.throw();
+      }
+    });
+
+    it('should refuse a target named half in the schema and half through the document', () => {
+      const halfNamed = structuredClone(namedSchemas);
+      (
+        halfNamed.note.properties.descriptionId as { refersTo: { documentType: string } }
+      ).refersTo.documentType = 'post';
+      for (const fullValidation of [true, false]) {
+        expect(
+          () => buildNamedContract(halfNamed, 15, fullValidation),
+          `full validation ${fullValidation}`,
+        ).to.throw();
+      }
+    });
+  });
+
+  describe('where over typed arrays', () => {
+    const tags = (position: number) => ({
+      type: 'array',
+      items: { type: 'string', minLength: 1, maxLength: 63 },
+      maxItems: 4,
+      uniqueItems: true,
+      position,
+    });
+
+    /**
+     * A like copying its post's tags, and a note naming one of them, written
+     * only by one of the post's members.
+     */
+    const listSchemas = {
+      post: {
+        type: 'object',
+        canBeDeleted: false,
+        documentsMutable: false,
+        properties: {
+          tags: tags(0),
+          members: {
+            type: 'array',
+            items: {
+              type: 'array',
+              byteArray: true,
+              minItems: 32,
+              maxItems: 32,
+              contentMediaType: 'application/x.dash.dpp.identifier',
+            },
+            maxItems: 4,
+            position: 1,
+          },
+        },
+        additionalProperties: false,
+      },
+      like: {
+        type: 'object',
+        properties: {
+          postId: identifierProperty(0, {
+            type: 'permanentDocument',
+            documentType: 'post',
+            where: { tags: 'tags' },
+          }),
+          tags: tags(1),
+        },
+        required: ['postId'],
+        additionalProperties: false,
+      },
+      note: {
+        type: 'object',
+        properties: {
+          postId: identifierProperty(0, {
+            type: 'permanentDocument',
+            documentType: 'post',
+            where: {
+              members: { contains: '$ownerId' },
+              tags: { containsAll: 'tags' },
+            },
+          }),
+          tags: tags(1),
+        },
+        required: ['postId'],
+        additionalProperties: false,
+      },
+    };
+
+    function buildListContract() {
+      return new wasm.DataContract({
+        ownerId,
+        identityNonce: BigInt(4),
+        schemas: listSchemas,
+        definitions: null,
+        fullValidation: true,
+        platformVersion: new PlatformVersion(14),
+      });
+    }
+
+    it('should carry an equality between typed arrays as an equality', () => {
+      const [postId] = buildListContract().documentTypeReferences('like') as Reference[];
+
+      expect(postId.where).to.deep.equal({ tags: 'tags' });
+    });
+
+    it('should carry contains and containsAll as the schema writes them', () => {
+      const [postId] = buildListContract().documentTypeReferences('note') as Reference[];
+
+      expect(postId.where).to.deep.equal({
+        members: { contains: '$ownerId' },
+        tags: { containsAll: 'tags' },
+      });
     });
   });
 
@@ -1027,10 +1580,15 @@ describe('DataContract — refersTo declarations (v14)', () => {
       expect(wasm.DocumentReferenceErrorCode.ReferencedIdentityKeyRequirementNotMet).to.equal(40136);
       expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentLookupInvalid).to.equal(40137);
       expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentListInvalid).to.equal(40138);
+      expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentRequirementNotMet).to.equal(40142);
       expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentTypeNotModerated).to.equal(40143);
       expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentTypeModerated).to.equal(40144);
       expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentRemoved).to.equal(40145);
       expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentTypeIndexOnly).to.equal(40146);
+      expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentRuleReadInvalid).to.equal(40148);
+      expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentPreceded).to.equal(40149);
+      expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentTypePrivate).to.equal(40150);
+      expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentTypeRequirementNotMet).to.equal(40153);
     });
 
     it('should resolve a code back to its name', () => {

@@ -21,6 +21,7 @@ mod withdraw;
 pub use create::dash_sdk_identity_create;
 pub use create_from_addresses::{
     dash_sdk_identity_create_from_addresses, dash_sdk_identity_create_from_addresses_result_free,
+    dash_sdk_identity_create_from_addresses_with_wait_result,
     DashSDKIdentityCreateFromAddressesResult,
 };
 pub use create_from_components::{dash_sdk_identity_create_from_components, DashSDKPublicKeyData};
@@ -35,23 +36,27 @@ pub use parse::dash_sdk_identity_parse_json;
 pub use put::{
     dash_sdk_identity_put_to_platform_with_chain_lock,
     dash_sdk_identity_put_to_platform_with_chain_lock_and_wait,
+    dash_sdk_identity_put_to_platform_with_chain_lock_and_wait_with_wait_result,
     dash_sdk_identity_put_to_platform_with_instant_lock,
     dash_sdk_identity_put_to_platform_with_instant_lock_and_wait,
+    dash_sdk_identity_put_to_platform_with_instant_lock_and_wait_with_wait_result,
 };
 pub use test_transfer::dash_sdk_test_identity_transfer_crash;
 pub use top_up_from_addresses::{
     dash_sdk_identity_top_up_from_addresses, dash_sdk_identity_top_up_from_addresses_result_free,
+    dash_sdk_identity_top_up_from_addresses_with_wait_result,
     DashSDKIdentityTopUpFromAddressesResult,
 };
 pub use transfer::{
-    dash_sdk_identity_transfer_credits, dash_sdk_transfer_credits_result_free,
-    DashSDKTransferCreditsResult,
+    dash_sdk_identity_transfer_credits, dash_sdk_identity_transfer_credits_with_wait_result,
+    dash_sdk_transfer_credits_result_free, DashSDKTransferCreditsResult,
 };
 pub use transfer_to_addresses::{
     dash_sdk_identity_transfer_credits_to_addresses,
+    dash_sdk_identity_transfer_credits_to_addresses_with_wait_result,
     dash_sdk_identity_transfer_to_addresses_result_free, DashSDKIdentityTransferToAddressesResult,
 };
-pub use withdraw::dash_sdk_identity_withdraw;
+pub use withdraw::{dash_sdk_identity_withdraw, dash_sdk_identity_withdraw_with_wait_result};
 
 // Re-export query functions
 pub use queries::contract_nonce::dash_sdk_identity_fetch_contract_nonce;

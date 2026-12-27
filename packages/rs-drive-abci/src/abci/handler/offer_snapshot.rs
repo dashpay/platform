@@ -7,7 +7,6 @@ use crate::platform_types::snapshot::{
     SUPPORTED_STATE_SYNC_PROTOCOL_VERSIONS,
 };
 use crate::rpc::core::CoreRPCLike;
-use dpp::version::v15::PROTOCOL_VERSION_15;
 use dpp::version::PlatformVersion;
 use tenderdash_abci::proto::abci as proto;
 use tenderdash_abci::proto::abci::response_offer_snapshot;
@@ -62,11 +61,19 @@ where
     // version and would hand grovedb the wrong (much older) version table than the one the
     // serving node generated the chunks with.
     //
-    // Only versions that write the reduced platform state can be restored at all, so
-    // anything below v15 is refused here rather than after a full transfer.
+    // Only versions that write the reduced platform state can be restored at all, so a
+    // version whose tables have no such write is refused here rather than after a full
+    // transfer.
     let snapshot_platform_version = decode_snapshot_metadata(&offered_snapshot.metadata)
-        .filter(|protocol_version| *protocol_version >= PROTOCOL_VERSION_15)
-        .and_then(|protocol_version| PlatformVersion::get(protocol_version).ok());
+        .and_then(|protocol_version| PlatformVersion::get(protocol_version).ok())
+        .filter(|platform_version| {
+            platform_version
+                .drive_abci
+                .methods
+                .platform_state_storage
+                .store_reduced_platform_state
+                .is_some()
+        });
     let Some(snapshot_platform_version) = snapshot_platform_version else {
         tracing::warn!(
             height = offered_snapshot.height,
@@ -119,6 +126,12 @@ where
         ))
     })?;
 
+    // Readers stay out from here until the rebuilt platform state is published, or until
+    // the restore is given up for a chain started from genesis. This waits for the queries
+    // and check tx calls already running, so none of them reads the database while it is
+    // replaced or caches what it read from the one being wiped.
+    app.platform().restore_fence.raise();
+
     // Both the fresh-session and the replace-session paths wipe grovedb (dropping the
     // caches derived from it), start a new grovedb sync session, and answer Accept.
     wipe_drive_for_restore(&app.platform().drive).map_err(|e| {
@@ -163,12 +176,13 @@ mod tests {
     use crate::test::helpers::setup::TestPlatformBuilder;
 
     use crate::platform_types::snapshot::encode_snapshot_metadata;
+    use dpp::version::v17::PROTOCOL_VERSION_17;
 
     fn offer_at(height: u64, version: u32) -> proto::RequestOfferSnapshot {
         offer_at_with_metadata(
             height,
             version,
-            encode_snapshot_metadata(PROTOCOL_VERSION_15),
+            encode_snapshot_metadata(PROTOCOL_VERSION_17),
         )
     }
 
@@ -202,9 +216,9 @@ mod tests {
         for metadata in [
             vec![],                                            // absent
             vec![0u8; 3],                                      // wrong length
-            encode_snapshot_metadata(1),                       // pre-v15, cannot be restored
+            encode_snapshot_metadata(1),                       // pre-v17, cannot be restored
             encode_snapshot_metadata(u32::MAX),                // unknown version
-            encode_snapshot_metadata(PROTOCOL_VERSION_15 - 1), // last version before v15
+            encode_snapshot_metadata(PROTOCOL_VERSION_17 - 1), // last version before v17
         ] {
             let response = offer_snapshot(&app, offer_at_with_metadata(100, 1, metadata.clone()))
                 .expect("should not error");
@@ -294,7 +308,7 @@ mod tests {
         assert_eq!(session.snapshot.height, 200);
         assert_eq!(session.wire_version, 1);
         assert_eq!(
-            session.platform_version.protocol_version, PROTOCOL_VERSION_15,
+            session.platform_version.protocol_version, PROTOCOL_VERSION_17,
             "the session must run under the SNAPSHOT's platform version",
         );
     }

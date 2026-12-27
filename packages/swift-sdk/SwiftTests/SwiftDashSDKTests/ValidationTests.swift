@@ -28,6 +28,18 @@ final class ValidationTests: XCTestCase {
         XCTAssertFalse(AddressValidator.validateHexAddress("00 aabb"))
     }
 
+    func testValidateRecipientAddressHex_everyAddressType() {
+        let hash20 = String(repeating: "11", count: 20)
+        let hash32 = String(repeating: "22", count: 32)
+        for address in ["00" + hash20, "01" + hash20, "02" + hash32, "03" + hash32] {
+            XCTAssertTrue(AddressValidator.validateRecipientAddressHex(address), address)
+        }
+        for text in ["", "zz", "0", "04" + hash20, "00" + hash32, "02" + hash20, "00" + hash20 + "11",
+                     "+0" + hash20] {
+            XCTAssertFalse(AddressValidator.validateRecipientAddressHex(text), text)
+        }
+    }
+
     func testValidatePrivateKey_valid64CharHex() {
         // 64 hex characters = 32 bytes (valid private key)
         let validKey = "aaff11223344556677889900aabbccddeeff0011223344556677889900112233"
@@ -116,7 +128,7 @@ final class ValidationTests: XCTestCase {
         let result = TransferInputValidator.validate(
             inputAddressHex: "00aaff11223344556677889900aabbccddeeff0011",
             inputPrivateKeyHex: "aaff11223344556677889900aabbccddeeff0011223344556677889900112233",
-            outputAddressHex: "11bbcc22334455667788990011aabbccddeeff0022",
+            outputAddressHex: "01bbcc22334455667788990011aabbccddeeff0022",
             inputAmount: "1000",
             outputAmount: "500"
         )
@@ -128,7 +140,7 @@ final class ValidationTests: XCTestCase {
         let result = TransferInputValidator.validate(
             inputAddressHex: "invalid",
             inputPrivateKeyHex: "aaff11223344556677889900aabbccddeeff0011223344556677889900112233",
-            outputAddressHex: "11bbcc22334455667788990011aabbccddeeff0022",
+            outputAddressHex: "01bbcc22334455667788990011aabbccddeeff0022",
             inputAmount: "1000",
             outputAmount: "500"
         )
@@ -140,7 +152,7 @@ final class ValidationTests: XCTestCase {
         let result = TransferInputValidator.validate(
             inputAddressHex: "00aaff11223344556677889900aabbccddeeff0011",
             inputPrivateKeyHex: "tooshort",
-            outputAddressHex: "11bbcc22334455667788990011aabbccddeeff0022",
+            outputAddressHex: "01bbcc22334455667788990011aabbccddeeff0022",
             inputAmount: "1000",
             outputAmount: "500"
         )
@@ -152,7 +164,7 @@ final class ValidationTests: XCTestCase {
         let result = TransferInputValidator.validate(
             inputAddressHex: "00aaff11223344556677889900aabbccddeeff0011",
             inputPrivateKeyHex: "aaff11223344556677889900aabbccddeeff0011223344556677889900112233",
-            outputAddressHex: "11bbcc22334455667788990011aabbccddeeff0022",
+            outputAddressHex: "01bbcc22334455667788990011aabbccddeeff0022",
             inputAmount: "500",
             outputAmount: "1000"
         )
@@ -194,7 +206,7 @@ final class ValidationTests: XCTestCase {
             coreAddress: "yXdMkHQZwWqtQNzCLXWPWrZvJT4RCJGxkp",
             inputAmount: "1000",
             useChangeAddress: true,
-            changeAddressHex: "22ccdd33445566778899001122aabbccddeeff0033"
+            changeAddressHex: "01ccdd33445566778899001122aabbccddeeff0033"
         )
         XCTAssertTrue(result.isValid)
     }
@@ -304,6 +316,30 @@ final class ValidationTests: XCTestCase {
             amount: "1000"
         )
         XCTAssertTrue(result.isValid)
+    }
+
+    func testIdentityTransferValidator_postQuantumAddress() {
+        let result = IdentityTransferToAddressesValidator.validate(
+            identityId: "someIdentityId",
+            outputAddressHex: "02" + String(repeating: "22", count: 32),
+            identityPrivateKeyHex: "aaff11223344556677889900aabbccddeeff0011223344556677889900112233",
+            amount: "1000"
+        )
+        XCTAssertTrue(result.isValid)
+    }
+
+    func testIdentityTransferValidator_keyIsNeededOnlyWhenNoWalletSigns() {
+        func isValid(key: String?) -> Bool {
+            IdentityTransferToAddressesValidator.validate(
+                identityId: "someIdentityId",
+                outputAddressHex: "02" + String(repeating: "22", count: 32),
+                identityPrivateKeyHex: key,
+                amount: "1000"
+            ).isValid
+        }
+        XCTAssertTrue(isValid(key: nil))
+        XCTAssertFalse(isValid(key: ""))
+        XCTAssertFalse(isValid(key: "tooshort"))
     }
 
     // MARK: - IdentityCreateFromAddressesValidator Tests

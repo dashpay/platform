@@ -1,6 +1,11 @@
 mod checkpoint_attempt;
+mod consensus_params;
 #[cfg(any(feature = "mocks", test))]
 mod mock;
+
+pub(crate) use self::consensus_params::{
+    validate_activation_params, validate_consensus_params_record,
+};
 
 use crate::config::PlatformConfig;
 use crate::error::execution::ExecutionError;
@@ -11,10 +16,12 @@ use std::fmt::{Debug, Formatter};
 
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
+use crate::platform_types::quorum_key_share_cache::QuorumKeyShareCache;
 use crate::platform_types::snapshot::{
     clear_restore_sentinel, restore_sentinel_exists, wipe_drive_for_restore,
-    wipe_marked_database_before_open,
+    wipe_marked_database_before_open, RestoreFence,
 };
+use crate::platform_types::state_transition_execution_proofs::StateTransitionExecutionProofs;
 use arc_swap::ArcSwap;
 use dpp::prelude::BlockHeight;
 use dpp::serialization::PlatformDeserializableFromVersionedStructureTrusted;
@@ -58,6 +65,18 @@ pub struct Platform<C> {
     pub core_rpc: C,
     /// CheckTx-only proof-verification admission control
     pub(crate) check_tx_proof_verifier: CheckTxProofVerifier,
+    /// The state transitions this node was asked to prove the state before and after, and
+    /// the proofs it has made of them
+    pub(crate) state_transition_execution_proofs: StateTransitionExecutionProofs,
+    /// Validator quorum member key shares Core has given, sent to Tenderdash for sets Drive
+    /// first saw without them
+    pub(crate) quorum_key_shares: QuorumKeyShareCache,
+    /// Keeps queries and check tx off the database while a state sync restore replaces it
+    pub restore_fence: RestoreFence,
+    /// The height of the snapshot this node's state was restored from by state sync, until
+    /// the node finalizes a block of its own; 0 otherwise. The state at that height has no
+    /// block signature, so no proof can be made of it.
+    pub(crate) restored_snapshot_height: AtomicU64,
 }
 
 // @append_only
@@ -147,6 +166,8 @@ impl<C> Platform<C> {
         self.state.store(Arc::new(state));
         self.committed_block_height_guard
             .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.restored_snapshot_height
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         self.checkpoint_platform_states
             .store(Arc::new(BTreeMap::new()));
         Ok(())
@@ -204,15 +225,27 @@ impl<C> Platform<C> {
         // when no records exist; a failure leaves the records for the
         // per-block flush to retry.
         if let Some(platform_version) = current_platform_version {
-            if let Err(error) = drive
+            match drive
                 .grove
                 .flush_pending_prefix_drops(&platform_version.drive.grove_version)
             {
-                tracing::warn!(
-                    ?error,
-                    "failed to flush pending prefix drops at startup; records persist and \
-                     will be retried after the next block"
-                );
+                Ok(report) => {
+                    if report.unresolved_records > 0 {
+                        tracing::warn!(
+                            unresolved_records = report.unresolved_records,
+                            first_unresolved_error = report.first_unresolved_error.as_deref(),
+                            "pending prefix drops left unresolved at startup; records persist \
+                             and will be retried after the next block"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        ?error,
+                        "failed to flush pending prefix drops at startup; records persist and \
+                         will be retried after the next block"
+                    );
+                }
             }
         }
 
@@ -330,6 +363,17 @@ impl<C> Platform<C> {
         C: CoreRPCLike,
     {
         let height = platform_state.last_committed_block_height();
+        // A node restored by state sync and restarted before it finalized a block: the
+        // restore leaves the block id hash and the signature zero, which no finalized
+        // block has.
+        let restored_snapshot_height = if height > 0
+            && platform_state.last_committed_block_signature() == [0u8; 96]
+            && platform_state.last_committed_block_id_hash() == [0u8; 32]
+        {
+            height
+        } else {
+            0
+        };
         let platform_version =
             PlatformVersion::get(platform_state.current_protocol_version_in_consensus())
                 .map_err(Error::from)?;
@@ -348,6 +392,10 @@ impl<C> Platform<C> {
             config,
             core_rpc,
             check_tx_proof_verifier: CheckTxProofVerifier::default(),
+            state_transition_execution_proofs: StateTransitionExecutionProofs::new(height),
+            quorum_key_shares: QuorumKeyShareCache::default(),
+            restore_fence: RestoreFence::default(),
+            restored_snapshot_height: AtomicU64::from(restored_snapshot_height),
         };
 
         Ok(platform)
@@ -371,6 +419,8 @@ impl<C> Platform<C> {
         )?;
 
         let height = platform_state.last_committed_block_height();
+        // A node without saved state was not restored from a snapshot.
+        let restored_snapshot_height = 0;
 
         PlatformVersion::set_current(PlatformVersion::get(current_protocol_version_in_consensus)?);
 
@@ -386,6 +436,10 @@ impl<C> Platform<C> {
             config,
             core_rpc,
             check_tx_proof_verifier: CheckTxProofVerifier::default(),
+            state_transition_execution_proofs: StateTransitionExecutionProofs::new(height),
+            quorum_key_shares: QuorumKeyShareCache::default(),
+            restore_fence: RestoreFence::default(),
+            restored_snapshot_height: AtomicU64::from(restored_snapshot_height),
         })
     }
 }

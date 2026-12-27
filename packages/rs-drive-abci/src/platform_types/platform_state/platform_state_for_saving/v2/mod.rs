@@ -19,6 +19,7 @@ use dpp::dashcore::{ProTxHash, QuorumHash};
 use dpp::dashcore_rpc::dashcore_rpc_json::{MasternodeListItem, MasternodeType};
 use dpp::fee::default_costs::EpochIndexFeeVersionsForStorage;
 use dpp::platform_serialization::de::Decode;
+use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::platform_value::Bytes32;
 use dpp::util::deserializer::ProtocolVersion;
 use dpp::version::fee::FeeVersion;
@@ -91,7 +92,7 @@ fn corrupted(message: impl Into<String>) -> Error {
 }
 
 fn entry_config() -> config::Configuration<config::BigEndian, config::Varint, config::NoLimit> {
-    config::standard().with_big_endian().with_no_limit()
+    PLATFORM_BINCODE_CONFIG
 }
 
 fn hash_from_entry_key<H: Hash<Bytes = [u8; 32]>>(
@@ -233,19 +234,16 @@ impl PlatformStateForSavingV2 {
                 .previous_fee_versions
                 .into_iter()
                 .map(|(epoch_index, fee_version_number)| {
-                    (
-                        epoch_index,
-                        FeeVersion::get(fee_version_number)
-                            .expect("expected fee version number to exist"),
-                    )
+                    Ok((epoch_index, FeeVersion::get(fee_version_number)?))
                 })
-                .collect(),
+                .collect::<Result<_, Error>>()?,
             // The record was written under structure 1, so its entries are on
             // disk and match it: nothing is pending. The flag only drives the
             // structure 0 store, which starts from a full write after a restart.
             heavy_fields_dirty: true,
             masternode_changes: EntryChanges::default(),
             validator_set_changes: EntryChanges::default(),
+            emergency_switch_statuses: Default::default(),
         })
     }
 }

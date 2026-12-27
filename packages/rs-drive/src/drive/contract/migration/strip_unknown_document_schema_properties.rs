@@ -6,6 +6,7 @@ use crate::query::QueryResultType;
 use crate::util::grove_operations::DirectQueryType;
 use dpp::data_contract::document_type::schema::allowed_top_level_properties::strip_unknown_properties_from_document_schema;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::version::drive_versions::DriveVersion;
 use grovedb::{Element, PathQuery, Query, SizedQuery, Transaction};
 use grovedb_path::SubtreePath;
@@ -37,9 +38,7 @@ impl Drive {
             "Checking contracts for unknown document schema properties"
         );
 
-        let bincode_config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let bincode_config = PLATFORM_BINCODE_CONFIG;
 
         // 2. For each contract, read the raw element, check, and possibly update.
         for contract_id_bytes in &contract_ids {
@@ -171,8 +170,20 @@ impl Drive {
                 }
             };
 
+        // A contract in the stored format keeps the document types it was compiled with: the
+        // later parse this migration guards against never reads its schemas, so it is left as
+        // it is. One stored as typed definitions (format version 3, from protocol version 16)
+        // holds no schema to strip, and is left as it is too. Only a block that activates this
+        // version and one of those formats at once, after storing contracts in it, meets one.
+        if matches!(
+            serialization_format,
+            DataContractInSerializationFormat::V2(_) | DataContractInSerializationFormat::V3(_)
+        ) {
+            return Ok(());
+        }
+
         let mut contract_modified = false;
-        for (doc_type_name, schema_value) in serialization_format.document_schemas_mut().iter_mut()
+        for (doc_type_name, schema_value) in serialization_format.document_schemas_mut()?.iter_mut()
         {
             if strip_unknown_properties_from_document_schema(schema_value) {
                 tracing::info!(
@@ -220,5 +231,93 @@ impl Drive {
         );
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::drive::Drive;
+    use crate::util::test_helpers::held_as_definitions::held_as_definitions;
+    use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+    use dpp::block::block_info::BlockInfo;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::data_contract::config::v0::DataContractConfigSettersV0;
+    use dpp::data_contract::DataContract;
+    use dpp::tests::fixtures::get_data_contract_fixture;
+    use dpp::version::PlatformVersion;
+
+    fn root_hash(drive: &Drive) -> [u8; 32] {
+        drive
+            .grove
+            .root_hash(None, &PlatformVersion::latest().drive.grove_version)
+            .value
+            .expect("expected the root hash")
+    }
+
+    /// The migration leaves a contract stored as its typed definitions (format version 3,
+    /// from protocol version 16) as it is, as it leaves one stored compiled (format version
+    /// 2): the first holds no schema to strip, and the second keeps the document types it was
+    /// compiled with. Both with and without history, the state after it is the state before,
+    /// and each contract is read back as it was applied.
+    #[test]
+    fn should_leave_a_contract_stored_as_definitions_or_compiled_as_it_is() {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(None);
+        let mut applied: Vec<DataContract> = Vec::new();
+        for keeps_history in [false, true] {
+            for as_definitions in [false, true] {
+                let mut fixture =
+                    get_data_contract_fixture(None, 0, platform_version.protocol_version)
+                        .data_contract_owned();
+                fixture.config_mut().set_keeps_history(keeps_history);
+                let contract = if as_definitions {
+                    held_as_definitions(&fixture, platform_version)
+                } else {
+                    fixture
+                };
+                assert_eq!(contract.is_held_as_definitions(), as_definitions);
+                drive
+                    .apply_contract(
+                        &contract,
+                        BlockInfo {
+                            time_ms: 1_000,
+                            ..Default::default()
+                        },
+                        true,
+                        None,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to apply the contract");
+                applied.push(contract);
+            }
+        }
+        let before = root_hash(&drive);
+
+        let transaction = drive.grove.start_transaction();
+        drive
+            .strip_unknown_document_schema_properties(&transaction, &platform_version.drive)
+            .expect("expected the migration to pass over every stored contract");
+        drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit");
+
+        assert_eq!(root_hash(&drive), before);
+        for contract in applied {
+            let fetched = drive
+                .fetch_contract(
+                    contract.id().to_buffer(),
+                    None,
+                    None,
+                    None,
+                    platform_version,
+                )
+                .value
+                .expect("expected the fetch to succeed")
+                .expect("expected the contract");
+            assert_eq!(fetched.contract, contract);
+        }
     }
 }

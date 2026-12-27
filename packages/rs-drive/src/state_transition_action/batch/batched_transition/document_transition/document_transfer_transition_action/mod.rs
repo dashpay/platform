@@ -1,8 +1,11 @@
 mod v0;
 
 use derive_more::From;
-use dpp::data_contract::document_type::property_constraints::AggregateRead;
-use dpp::document::Document;
+use dpp::data_contract::document_type::property_constraints::{
+    AggregateRead, StoredSystemValues,
+};
+use crate::state_transition_action::batch::batched_transition::document_transition::property_constraint_reads::PropertyConstraintReads;
+use dpp::document::{Document, DocumentV0Setters};
 use std::collections::BTreeMap;
 
 use dpp::platform_value::Identifier;
@@ -21,9 +24,6 @@ pub enum DocumentTransferTransitionAction {
     /// v0
     V0(DocumentTransferTransitionActionV0),
 }
-
-/// What `property_constraint_aggregates` returns for an action holding none.
-static NO_PROPERTY_CONSTRAINT_AGGREGATES: BTreeMap<AggregateRead, i128> = BTreeMap::new();
 
 impl DocumentTransferTransitionActionAccessorsV0 for DocumentTransferTransitionAction {
     fn base(&self) -> &DocumentBaseTransitionAction {
@@ -52,19 +52,57 @@ impl DocumentTransferTransitionActionAccessorsV0 for DocumentTransferTransitionA
 
     fn property_constraint_aggregates(&self) -> &BTreeMap<AggregateRead, i128> {
         match self {
-            DocumentTransferTransitionAction::V0(v0) => v0
-                .property_constraint_aggregates
-                .as_deref()
-                .unwrap_or(&NO_PROPERTY_CONSTRAINT_AGGREGATES),
+            DocumentTransferTransitionAction::V0(v0) => {
+                PropertyConstraintReads::aggregates_of(&v0.property_constraint_reads)
+            }
         }
     }
 
     fn set_property_constraint_aggregates(&mut self, aggregates: BTreeMap<AggregateRead, i128>) {
         match self {
+            DocumentTransferTransitionAction::V0(v0) => PropertyConstraintReads::set_aggregates(
+                &mut v0.property_constraint_reads,
+                aggregates,
+            ),
+        }
+    }
+
+    fn stored_system_values(&self) -> Option<&StoredSystemValues> {
+        match self {
             DocumentTransferTransitionAction::V0(v0) => {
-                v0.property_constraint_aggregates =
-                    (!aggregates.is_empty()).then(|| Box::new(aggregates))
+                PropertyConstraintReads::stored_system_values_of(&v0.property_constraint_reads)
             }
+        }
+    }
+
+    fn set_stored_system_values(&mut self, values: StoredSystemValues) {
+        match self {
+            DocumentTransferTransitionAction::V0(v0) => {
+                PropertyConstraintReads::set_stored_system_values(
+                    &mut v0.property_constraint_reads,
+                    values,
+                )
+            }
+        }
+    }
+
+    fn stored_document(&self) -> Option<&Document> {
+        match self {
+            DocumentTransferTransitionAction::V0(v0) => v0.stored_document.as_deref(),
+        }
+    }
+
+    fn set_stored_document(&mut self, stored_document: Document) {
+        match self {
+            DocumentTransferTransitionAction::V0(v0) => {
+                v0.stored_document = Some(Box::new(stored_document))
+            }
+        }
+    }
+
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>) {
+        match self {
+            DocumentTransferTransitionAction::V0(v0) => v0.document.set_editor_id(editor_id),
         }
     }
 }

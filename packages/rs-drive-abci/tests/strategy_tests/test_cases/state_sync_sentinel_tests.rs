@@ -5,7 +5,7 @@
 //! therefore leave a node holding a database its platform state knows nothing about:
 //!
 //! * the process dies between `commit_session` and `reconstruct_platform_state`;
-//! * the restored snapshot turns out to be unusable (a pre-v15 snapshot with no reduced
+//! * the restored snapshot turns out to be unusable (a pre-v17 snapshot with no reduced
 //!   platform state, or one that fails verification) — which any peer can cause.
 //!
 //! Both used to wedge the node permanently, because the `info` handler panics on an
@@ -25,7 +25,8 @@ mod tests {
     use crate::test_cases::state_sync_tests::tests::{
         install_reconstruction_core_mocks, recent_start_time_ms, sync_snapshot, SnapshotSyncOutcome,
     };
-    use dpp::version::v15::PROTOCOL_VERSION_15;
+    use dash_platform_macros::stack_size;
+    use dpp::version::v17::PROTOCOL_VERSION_17;
     use dpp::version::PlatformVersion;
     use drive_abci::abci::app::FullAbciApplication;
     use drive_abci::config::{
@@ -151,7 +152,8 @@ mod tests {
 
     /// `offer_snapshot` must record the sentinel BEFORE it wipes, so there is no window in
     /// which the database has been destroyed and nothing says so.
-    #[tokio::test]
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
     async fn offer_snapshot_records_the_restore_sentinel_before_wiping() {
         let config = sentinel_platform_config();
         let mut platform = TestPlatformBuilder::new()
@@ -181,7 +183,7 @@ mod tests {
                     height: 1000,
                     version: 1,
                     hash: vec![7u8; 32],
-                    metadata: encode_snapshot_metadata(PROTOCOL_VERSION_15),
+                    metadata: encode_snapshot_metadata(PROTOCOL_VERSION_17),
                 }),
                 app_hash: vec![7u8; 32],
             })
@@ -212,7 +214,8 @@ mod tests {
     /// wipe, a node that discarded a chain would keep advertising snapshots of it, and a
     /// peer state-syncing from those would restore a chain this node no longer has and
     /// cannot vouch for.
-    #[tokio::test]
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
     async fn a_wiped_node_stops_serving_snapshots_of_the_discarded_chain() {
         let config = sentinel_platform_config();
         let mut platform = TestPlatformBuilder::new()
@@ -244,7 +247,7 @@ mod tests {
                 height: 1000,
                 version: 1,
                 hash: vec![7u8; 32],
-                metadata: encode_snapshot_metadata(PROTOCOL_VERSION_15),
+                metadata: encode_snapshot_metadata(PROTOCOL_VERSION_17),
             }),
             app_hash: vec![7u8; 32],
         })
@@ -267,7 +270,8 @@ mod tests {
     /// A rejected offer must not record a sentinel — nothing was wiped, so nothing needs
     /// recovering. Without this, any peer could make a healthy node wipe itself on the next
     /// restart just by offering a snapshot in a format it cannot speak.
-    #[tokio::test]
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
     async fn a_rejected_offer_records_no_sentinel() {
         let config = sentinel_platform_config();
         let mut platform = TestPlatformBuilder::new()
@@ -313,7 +317,8 @@ mod tests {
     /// The database here is deliberately a healthy, fully populated chain — the strongest
     /// form of "grovedb holds state the platform state will not describe". Recovery must
     /// throw it away, because there is no way to tell how far an interrupted restore got.
-    #[tokio::test]
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
     async fn a_node_restarting_mid_restore_wipes_and_comes_up_empty() {
         let config = sentinel_platform_config();
         let mut platform = TestPlatformBuilder::new()
@@ -372,7 +377,8 @@ mod tests {
     /// aux (with the stored protocol version) pointing at data that is gone. Recovery
     /// runs before `Drive::open` reads that version and queries the protocol vote
     /// counters, so it does not depend on those reads tolerating such a database.
-    #[tokio::test]
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
     async fn a_node_killed_during_the_restore_wipe_recovers_on_restart() {
         let config = sentinel_platform_config();
         let mut platform = TestPlatformBuilder::new()
@@ -426,7 +432,8 @@ mod tests {
     /// The complement, and the regression that matters most: a node WITHOUT a sentinel
     /// must never be wiped. If startup recovery ever fires unconditionally it would
     /// silently destroy every node's chain on restart.
-    #[tokio::test]
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
     async fn a_normal_restart_keeps_its_state() {
         let config = sentinel_platform_config();
         let mut platform = TestPlatformBuilder::new()
@@ -467,7 +474,8 @@ mod tests {
     /// where the node becomes self-consistent again, so it must clear a sentinel left over
     /// from the abandoned restore — otherwise the NEXT restart would wipe a perfectly good
     /// chain.
-    #[tokio::test]
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
     async fn init_chain_clears_a_sentinel_left_by_an_abandoned_restore() {
         let config = sentinel_platform_config();
         let mut platform = TestPlatformBuilder::new()
@@ -519,8 +527,8 @@ mod tests {
     /// End to end for the remotely-triggerable case: a peer offers a snapshot this node
     /// cannot use, and the node must end up able to sync rather than wedged.
     ///
-    /// The snapshot here is a pre-v15 one (a v14 chain's checkpoint, which carries no
-    /// reduced platform state). Nothing stops a peer from advertising it: `proto::Snapshot`
+    /// The snapshot here is one from before state sync (the checkpoint of a chain at
+    /// protocol version 16, which carries no reduced platform state). Nothing stops a peer from advertising it: `proto::Snapshot`
     /// carries a height, a wire version and a hash, and no protocol version at all.
     ///
     /// This test is pin-agnostic on purpose. With grovedb #840 the refusal comes from the
@@ -528,13 +536,14 @@ mod tests {
     /// the post-restore verification fail first. Either way the snapshot is refused AFTER
     /// the session was committed, which is precisely the path that has to leave the node
     /// recoverable.
-    #[tokio::test]
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
     async fn an_unusable_snapshot_leaves_the_node_able_to_sync() {
         let config = sentinel_platform_config();
 
         let mut source_platform = TestPlatformBuilder::new()
             .with_config(config.clone())
-            .with_initial_protocol_version(14)
+            .with_initial_protocol_version(PROTOCOL_VERSION_17 - 1)
             .build_with_mock_rpc();
         let ChainExecutionOutcome {
             abci_app: source_app,

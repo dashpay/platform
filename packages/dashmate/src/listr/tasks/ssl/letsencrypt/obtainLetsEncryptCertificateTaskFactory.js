@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { PassThrough } from 'stream';
+import { utilityImage } from '../../../../update/images/direct.js';
 
 import { ERRORS } from '../../../../ssl/letsencrypt/validateLetsEncryptCertificateFactory.js';
 import LegoCertificate from '../../../../ssl/letsencrypt/LegoCertificate.js';
@@ -13,8 +14,6 @@ import LegoResultNotObservedError from '../../../../ssl/errors/LegoResultNotObse
 import promptOrThrow from '../../../../util/promptOrThrow.js';
 import renderConfigFlag from '../../../../util/renderConfigFlag.js';
 
-const LEGO_IMAGE = 'goacme/lego:v4.31.0';
-
 /**
  * How long to wait for a container's output after it has already exited.
  *
@@ -23,6 +22,16 @@ const LEGO_IMAGE = 'goacme/lego:v4.31.0';
  * unattended, and one that never returns reports nothing at all.
  */
 const OUTPUT_DRAIN_TIMEOUT_MS = 10000;
+
+/**
+ * How long to wait for Docker to finish removing the container an earlier run
+ * left behind.
+ *
+ * Removal usually finishes within a second. The bound is for a daemon that
+ * never answers: a renewal runs unattended, and one that hangs here reports
+ * nothing at all.
+ */
+const STALE_CONTAINER_REMOVAL_TIMEOUT_MS = 30000;
 
 /**
  * Start collecting a container's output while it is still running.
@@ -130,6 +139,21 @@ export const PORT_80_PERMANENCE = 'Keep inbound port 80 reachable from the inter
   + ' for certificate reissue.';
 
 /**
+ * The command that asks for the certificate again
+ *
+ * The entry point that ran the obtain may give its own. Platform setup does:
+ * `ssl obtain` there would record a provider and enable TLS behind setup's
+ * back, and setup would then refuse to run again.
+ *
+ * @param {Config} config
+ * @param {string} [retryCommand]
+ * @return {string}
+ */
+function renderRetryCommand(config, retryCommand) {
+  return retryCommand ?? `dashmate ssl obtain ${renderConfigFlag(config.getName())} --provider letsencrypt`;
+}
+
+/**
  * What to tell an operator who has run out of attempts.
  *
  * No claim about when to come back: a long-failing address may be paused rather
@@ -138,9 +162,10 @@ export const PORT_80_PERMANENCE = 'Keep inbound port 80 reachable from the inter
  *
  * @param {Config} config
  * @param {number} attempts
+ * @param {string} [retryCommand]
  * @return {string}
  */
-function renderGiveUpGuidance(config, attempts) {
+function renderGiveUpGuidance(config, attempts, retryCommand) {
   const cfg = renderConfigFlag(config.getName());
 
   return `No certificate after ${attempts} attempt${attempts === 1 ? '' : 's'}.
@@ -151,7 +176,7 @@ Do not keep retrying - Let's Encrypt limits how often this node may fail.
 
 Open inbound port 80, on the machine's firewall and your hosting provider's.
 Then:
-    dashmate ssl obtain ${cfg} --provider letsencrypt
+    ${renderRetryCommand(config, retryCommand)}
 
 ${PORT_80_PERMANENCE}
 
@@ -170,9 +195,10 @@ Still stuck? Send a report to Dash support:
  * @param {Config} config
  * @param {Error} cause
  * @param {boolean} [neverRan] - whether the helper is known not to have run
+ * @param {string} [retryCommand]
  * @return {string}
  */
-function renderHelperDidNotStartGuidance(config, cause, neverRan = true) {
+function renderHelperDidNotStartGuidance(config, cause, neverRan = true, retryCommand = undefined) {
   // Nothing is claimed about this node's allowance unless it is known.
   return `dashmate could not start the certificate helper.${neverRan
     ? " It never contacted Let's Encrypt."
@@ -186,7 +212,7 @@ Common causes: another process already using port 80, Docker not running, or
 this user not permitted to use it.
 
     sudo ss -lntp 'sport = :80'
-    dashmate ssl obtain ${renderConfigFlag(config.getName())} --provider letsencrypt`;
+    ${renderRetryCommand(config, retryCommand)}`;
 }
 
 /**
@@ -197,9 +223,10 @@ this user not permitted to use it.
  *
  * @param {Config} config
  * @param {string} missingPath
+ * @param {string} [retryCommand]
  * @return {string}
  */
-function renderArtifactsMissingGuidance(config, missingPath) {
+function renderArtifactsMissingGuidance(config, missingPath, retryCommand) {
   return `Let's Encrypt issued a certificate, but dashmate could not find the
 file it should have written:
 
@@ -213,7 +240,7 @@ requests a replacement, which spends the limit a second time.
 So fix the local cause first. Check the disk for space and for permissions, and
 that the helper is allowed to write there. Only then:
 
-    dashmate ssl obtain ${renderConfigFlag(config.getName())} --provider letsencrypt`;
+    ${renderRetryCommand(config, retryCommand)}`;
 }
 
 /**
@@ -225,9 +252,10 @@ that the helper is allowed to write there. Only then:
  *
  * @param {Config} config
  * @param {Error} cause
+ * @param {string} [retryCommand]
  * @return {string}
  */
-function renderResultNotObservedGuidance(config, cause) {
+function renderResultNotObservedGuidance(config, cause, retryCommand) {
   return `The certificate helper started, but dashmate could not read how it
 finished:
 
@@ -238,14 +266,14 @@ one arrived before trying again - a request that did reach Let's Encrypt
 counts against this node's limits whether or not dashmate saw the answer:
 
     dashmate doctor ${renderConfigFlag(config.getName())}
-    dashmate ssl obtain ${renderConfigFlag(config.getName())} --provider letsencrypt`;
+    ${renderRetryCommand(config, retryCommand)}`;
 }
 
 const LEGO_CA_CERTIFICATE_MOUNT_PATH = '/acme-ca.pem';
 
 /**
  * @param {Docker} docker
- * @param {dockerPull} dockerPull
+ * @param {prepareDockerImage} prepareDockerImage
  * @param {StartedContainers} startedContainers
  * @param {HomeDir} homeDir
  * @param {validateLetsEncryptCertificate} validateLetsEncryptCertificate
@@ -259,7 +287,7 @@ const LEGO_CA_CERTIFICATE_MOUNT_PATH = '/acme-ca.pem';
  */
 export default function obtainLetsEncryptCertificateTaskFactory(
   docker,
-  dockerPull,
+  prepareDockerImage,
   startedContainers,
   homeDir,
   validateLetsEncryptCertificate,
@@ -267,6 +295,68 @@ export default function obtainLetsEncryptCertificateTaskFactory(
   legoCaCertificatePath,
   legoContainerOptions,
 ) {
+  /**
+   * Free the container name for this run, waiting out a removal Docker has
+   * already started.
+   *
+   * Every run auto-removes its container, but Docker does that just after it
+   * reports the exit. So a run that starts right after another one - the retry
+   * below, an operator running the command again, the helper's renewal - can
+   * find the previous container half removed. Docker then refuses to remove it
+   * a second time (409, "removal ... is already in progress") and refuses a new
+   * container under the same name until the first one is gone.
+   *
+   * @param {string} containerName
+   * @return {Promise<void>}
+   */
+  async function clearStaleLegoContainer(containerName) {
+    let existingContainer;
+
+    try {
+      existingContainer = await docker.getContainer(containerName);
+
+      await existingContainer.remove({ force: true });
+    } catch (e) {
+      // Nothing holds the name.
+      if (e.statusCode === 404) {
+        return;
+      }
+
+      // A forced removal conflicts only with a removal already in progress,
+      // which is waited for below like one this call made.
+      if (e.statusCode !== 409) {
+        throw e;
+      }
+    }
+
+    const abortController = new AbortController();
+    let timer;
+
+    try {
+      await Promise.race([
+        existingContainer.wait({ condition: 'removed', abortSignal: abortController.signal }),
+        new Promise((resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(
+              `Docker did not finish removing the ${containerName} container left by an earlier run`
+              + ` within ${STALE_CONTAINER_REMOVAL_TIMEOUT_MS / 1000} seconds`,
+            ));
+
+            // Drops the request still waiting on the daemon.
+            abortController.abort();
+          }, STALE_CONTAINER_REMOVAL_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (e) {
+      // Already gone: removed by the call above, or by Docker in between.
+      if (e.statusCode !== 404) {
+        throw e;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
    * Create and start the lego container, reporting a failure to do either as
    * distinct from a failure the certificate authority returned.
@@ -407,10 +497,11 @@ export default function obtainLetsEncryptCertificateTaskFactory(
         },
       },
       {
-        title: `Pull lego Docker image (${LEGO_IMAGE})`,
+        title: 'Pull lego Docker image',
         skip: (ctx) => ctx.certificateValid,
-        task: async () => {
-          await dockerPull(LEGO_IMAGE);
+        task: async (ctx) => {
+          ctx.legoImage = utilityImage('lego');
+          ctx.legoPlatform = await prepareDockerImage(ctx.legoImage);
         },
       },
       {
@@ -480,22 +571,9 @@ export default function obtainLetsEncryptCertificateTaskFactory(
             // lego exists, so a failure here is as far from a response by the
             // certificate authority as a refused port binding is.
             try {
-              const existingContainer = await docker.getContainer(containerName);
-              await existingContainer.remove({ force: true });
-
-              try {
-                await existingContainer.wait();
-              } catch (waitError) {
-                // Skip error if container is already removed
-                if (waitError.statusCode !== 404) {
-                  throw waitError;
-                }
-              }
+              await clearStaleLegoContainer(containerName);
             } catch (e) {
-              // Container doesn't exist, that's fine
-              if (e.statusCode !== 404) {
-                throw new LegoDidNotStartError(e);
-              }
+              throw new LegoDidNotStartError(e);
             }
 
             const binds = [`${ctx.legoDir}:/data`];
@@ -514,7 +592,8 @@ export default function obtainLetsEncryptCertificateTaskFactory(
             const container = await startLegoContainer(
               {
               name: containerName,
-              Image: LEGO_IMAGE,
+              Image: ctx.legoImage,
+              platform: ctx.legoPlatform,
               Cmd: legoArgs,
               Env: env,
               User: `${uid}:${gid}`,
@@ -608,20 +687,28 @@ export default function obtainLetsEncryptCertificateTaskFactory(
               // tell us and nothing to retry against - the fix is local.
               if (e instanceof LegoDidNotStartError) {
                 throw new Error(
-                  renderHelperDidNotStartGuidance(config, e.cause, e.neverRan),
+                  renderHelperDidNotStartGuidance(
+                    config,
+                    e.cause,
+                    e.neverRan,
+                    ctx.certificateRetryCommand,
+                  ),
                   { cause: e },
                 );
               }
 
               if (e instanceof LegoResultNotObservedError) {
-                throw new Error(renderResultNotObservedGuidance(config, e.cause), { cause: e });
+                throw new Error(
+                  renderResultNotObservedGuidance(config, e.cause, ctx.certificateRetryCommand),
+                  { cause: e },
+                );
               }
 
               // A certificate exists. Retrying would ask for another one for a
               // problem that is entirely local to this machine.
               if (e instanceof LegoArtifactsMissingError) {
                 throw new Error(
-                  renderArtifactsMissingGuidance(config, e.missingPath),
+                  renderArtifactsMissingGuidance(config, e.missingPath, ctx.certificateRetryCommand),
                   { cause: e },
                 );
               }
@@ -653,7 +740,11 @@ export default function obtainLetsEncryptCertificateTaskFactory(
               }, { interactive: ctx.interactive });
 
               if (!retry) {
-                throw new Error(`${e.message}\n\n${renderGiveUpGuidance(config, attempt)}`);
+                throw new Error(`${e.message}\n\n${renderGiveUpGuidance(
+                  config,
+                  attempt,
+                  ctx.certificateRetryCommand,
+                )}`);
               }
             }
           }

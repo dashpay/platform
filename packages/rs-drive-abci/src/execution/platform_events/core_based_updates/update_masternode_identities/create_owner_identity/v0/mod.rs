@@ -1,4 +1,7 @@
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore_rpc::dashcore_rpc_json::MasternodeListItem;
@@ -15,10 +18,21 @@ where
         masternode: &MasternodeListItem,
         platform_version: &PlatformVersion,
     ) -> Result<Identity, Error> {
+        // Inert for every protocol version selecting this generation: the 20 bytes of the
+        // payout address are what Core's RPC client gave here before it gave the address.
+        let payout_address =
+            payout_hash(masternode.state.payout_address.as_ref()).ok_or_else(|| {
+                Error::Execution(ExecutionError::DashCoreBadResponseError(format!(
+                    "masternode {} has no payout address",
+                    masternode.pro_tx_hash
+                )))
+            })?;
         let owner_identifier = Self::get_owner_identifier(masternode)?;
         let mut identity = Identity::create_basic_identity(owner_identifier, platform_version)?;
         identity.add_public_keys([Self::get_owner_identity_withdrawal_key(
-            masternode.state.payout_address,
+            // Inert for every protocol version selecting this generation: generation 0 of the key
+            // builder takes the 20 bytes back out.
+            MasternodePayout::P2pkh(payout_address),
             0,
             platform_version,
         )?]);
@@ -35,6 +49,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform::Platform;
     use crate::rpc::core::MockCoreRPCLike;
     use dpp::dashcore::hashes::Hash;
@@ -52,7 +67,7 @@ mod tests {
             pro_tx_hash: ProTxHash::from_byte_array(pro_tx),
             collateral_hash: Txid::from_byte_array([0u8; 32]),
             collateral_index: 0,
-            collateral_address: [0u8; 20],
+            collateral_address: Some([0u8; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.2.3.4:1234").unwrap(),
@@ -60,14 +75,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: [0u8; 20],
+                owner_address: Some([0u8; 20]),
                 voting_address: [0u8; 20],
-                payout_address,
+                payout_address: Some(stored_payout_address(payout_address)),
+                payouts: None,
                 pub_key_operator: vec![0u8; 48],
                 operator_payout_address: None,
                 platform_node_id: None,
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         }
     }
@@ -89,7 +108,7 @@ mod tests {
     /// and its id must match `get_owner_identifier`.
     #[test]
     fn v0_create_owner_identity_has_single_key_and_matches_identifier() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(3).expect("PV3");
         let pro_tx = [0xabu8; 32];
         let mn = make_masternode(pro_tx, [0x12u8; 20]);
 
@@ -107,7 +126,7 @@ mod tests {
     /// Different pro_tx_hash must produce different owner identity ids.
     #[test]
     fn v0_distinct_pro_tx_hashes_yield_distinct_owner_identities() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(3).expect("PV3");
         let a = make_masternode([0x01u8; 32], [0u8; 20]);
         let b = make_masternode([0x02u8; 32], [0u8; 20]);
 

@@ -26,9 +26,30 @@ struct RegisterNameView: View {
   @State private var errorMessage = ""
   @State private var showingError = false
   @State private var checkTimer: Timer? = nil
-  @State private var lastCheckedName = ""
+  @State private var availabilityGate = AvailabilityRequestGate()
   @State private var isRegistering = false
   @State private var registrationSuccess = false
+  @State private var contestFund = ContestFundState.idle
+  /// The normalized name `contestFund` was read for.
+  @State private var contestFundName = ""
+  /// Raised to read the fund of the same name again.
+  @State private var contestFundReadCount = 0
+
+  /// What a read of the contest fund is keyed by: the name, and how many
+  /// times its fund was asked for again.
+  private struct ContestFundRead: Hashable {
+    let name: String
+    let count: Int
+  }
+
+  /// The read of what joining the typed name's contest costs now.
+  private enum ContestFundState: Equatable {
+    case idle
+    case loading
+    /// The fund in credits; `nil` when Platform says the name joins no contest.
+    case loaded(UInt64?)
+    case failed(String)
+  }
 
   private var normalizedUsername: String {
     // Use the FFI function to normalize the username
@@ -156,6 +177,50 @@ struct RegisterNameView: View {
     }
   }
 
+  /// Reads the fund to join the contest of `name` from Platform
+  /// (`SDK.dpnsContestFundToJoin`), after a short pause so a name still
+  /// being typed is not read letter by letter.
+  private func loadContestFund(for name: String) async {
+    contestFund = .loading
+    contestFundName = name
+    guard let sdk = appState.sdk else {
+      contestFund = .failed("SDK not initialized")
+      return
+    }
+    do {
+      try await Task.sleep(nanoseconds: 500_000_000)
+      let credits = try await sdk.dpnsContestFundToJoin(name: name)
+      guard !Task.isCancelled else { return }
+      contestFund = .loaded(credits)
+    } catch is CancellationError {
+      return
+    } catch {
+      guard !Task.isCancelled else { return }
+      contestFund = .failed(error.localizedDescription)
+    }
+  }
+
+  /// The fund shown for the name now typed, which a registration states as
+  /// the most it pays into the contest (`maxContestFund`): what is paid never
+  /// exceeds what the form shows. `nil` while no fund is shown for this name.
+  private var shownContestFund: UInt64? {
+    guard contestFundName == normalizedUsername, case .loaded(let credits?) = contestFund else {
+      return nil
+    }
+    return credits
+  }
+
+  /// A contested name is not registered before its fund is shown: without a
+  /// stated maximum Rust would pay whatever the contest costs at signing.
+  private var isWaitingForContestFund: Bool {
+    isContested && shownContestFund == nil
+  }
+
+  /// 1 DASH is 100,000,000,000 credits.
+  private static func formatDash(credits: UInt64) -> String {
+    String(format: "%.4f DASH", Double(credits) / 100_000_000_000)
+  }
+
   var body: some View {
     NavigationView {
       Form {
@@ -168,8 +233,10 @@ struct RegisterNameView: View {
               // Cancel any existing timer
               checkTimer?.invalidate()
 
-              // Reset availability if name changed
-              if normalizedUsername != lastCheckedName {
+              // Reset availability if name changed — and drop any lookup
+              // still in flight for the old name, so it cannot land later.
+              if availabilityGate.needsLookup(for: normalizedUsername) {
+                availabilityGate.cancel()
                 isAvailable = nil
                 isChecking = false
               }
@@ -179,7 +246,7 @@ struct RegisterNameView: View {
               isContested = isNameContested
 
               // Start new timer if name is valid
-              if isValidUsername && normalizedUsername != lastCheckedName {
+              if isValidUsername && availabilityGate.needsLookup(for: normalizedUsername) {
                 checkTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { _ in
                   Task {
                     await checkAvailabilityAutomatically()
@@ -289,6 +356,37 @@ struct RegisterNameView: View {
               }
             }
             .padding(.vertical, 4)
+
+            HStack {
+              Text("Fund to join")
+              Spacer()
+              switch contestFund {
+              case .idle, .loading:
+                ProgressView()
+              case .loaded(let credits?):
+                VStack(alignment: .trailing, spacing: 2) {
+                  Text(Self.formatDash(credits: credits))
+                  Text("\(credits) credits")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                }
+              case .loaded(nil):
+                Text("None")
+                  .foregroundColor(.secondary)
+              case .failed(let message):
+                Text(message)
+                  .font(.caption)
+                  .foregroundColor(.red)
+                  .multilineTextAlignment(.trailing)
+              }
+            }
+            .accessibilityIdentifier("dpnsContestFundToJoin")
+          }
+          // Re-read whenever the contested name changes, or a registration
+          // failed; a read for a name the user has typed past is cancelled
+          // and its result dropped.
+          .task(id: ContestFundRead(name: normalizedUsername, count: contestFundReadCount)) {
+            await loadContestFund(for: normalizedUsername)
           }
         }
 
@@ -311,7 +409,8 @@ struct RegisterNameView: View {
             .background(isValidUsername && isAvailable == true && !isRegistering ? Color.blue : Color.gray)
             .cornerRadius(10)
           }
-          .disabled(!isValidUsername || isAvailable != true || isRegistering)
+          .disabled(
+            !isValidUsername || isAvailable != true || isRegistering || isWaitingForContestFund)
           .listRowInsets(EdgeInsets())
           .listRowBackground(Color.clear)
         }
@@ -339,8 +438,10 @@ struct RegisterNameView: View {
   }
 
   private func checkAvailabilityAutomatically() async {
-    // Store the name we're checking
-    lastCheckedName = normalizedUsername
+    // Store the name we're checking, and tag this lookup: lookups run
+    // concurrently, so an older one can finish after a newer one.
+    let name = normalizedUsername
+    let requestID = availabilityGate.begin(name: name)
 
     // Start showing the checking indicator
     await MainActor.run {
@@ -358,9 +459,10 @@ struct RegisterNameView: View {
     }
 
     do {
-      let available = try await sdk.dpnsCheckAvailability(name: normalizedUsername)
+      let available = try await sdk.dpnsCheckAvailability(name: name)
 
       await MainActor.run {
+        guard availabilityGate.accepts(id: requestID, name: normalizedUsername) else { return }
         isAvailable = available
         isChecking = false
         if !available {
@@ -369,6 +471,7 @@ struct RegisterNameView: View {
       }
     } catch {
       await MainActor.run {
+        guard availabilityGate.accepts(id: requestID, name: normalizedUsername) else { return }
         // If we get an error, assume unavailable
         isAvailable = false
         isChecking = false
@@ -405,7 +508,7 @@ struct RegisterNameView: View {
     // the `PersistentPublicKey` → Keychain lookup on a private
     // background `ModelContext` derived from
     // `modelContext.container`.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     // The DPNS document stores `label` (display form, what the user
     // typed) and `normalizedLabel` (homograph-safe lowercase, used
@@ -417,6 +520,16 @@ struct RegisterNameView: View {
     // subsequent display.
     let displayLabel = username.trimmingCharacters(in: .whitespacesAndNewlines)
 
+    // The most the registration pays into its contest is the fund the form
+    // shows. If the contest grew past it meanwhile, Platform refuses the
+    // registration instead of charging more, and the form reads the fund again.
+    let maxContestFund = isContested ? shownContestFund : nil
+    guard !isWaitingForContestFund else {
+      errorMessage = "The fund to join this name's contest is not known yet"
+      showingError = true
+      return
+    }
+
     isRegistering = true
 
     Task {
@@ -424,7 +537,8 @@ struct RegisterNameView: View {
         let registeredName = try await wallet.registerDpnsName(
           identityId: identity.identityId,
           name: displayLabel,
-          signer: signer
+          signer: signer,
+          maxContestFund: maxContestFund
         )
 
         await MainActor.run {
@@ -464,6 +578,11 @@ struct RegisterNameView: View {
           errorMessage = "Registration failed: \(error.localizedDescription)"
           showingError = true
           isRegistering = false
+          // The contest may have grown past the fund this attempt stated,
+          // which Platform refuses for a fee. Drop the shown fund and read
+          // it again, so another attempt states a fund the user has seen.
+          contestFund = .loading
+          contestFundReadCount += 1
         }
       }
     }
@@ -488,3 +607,43 @@ private struct UsernameChangeHandler: ViewModifier {
 // this dev example app. Restore via `#Preview { … }` with a
 // `.modelContainer(for: PersistentIdentity.self, inMemory: true)`
 // if/when previews become load-bearing.
+
+/// Tags each availability lookup so only the newest one, for the name still
+/// in the field, may update the view. `dpnsCheckAvailability` runs off the
+/// main actor, so lookups overlap: a slow "available" answer for an earlier
+/// name must not overwrite a "taken" answer for the name being edited now.
+struct AvailabilityRequestGate {
+  private var nextID = 0
+  private var current: (id: Int, name: String)?
+  /// The name the newest lookup was for, in flight or answered. Kept apart
+  /// from `current` because an answered lookup still means "no need to ask
+  /// again"; cleared on `cancel()`, since a cancelled lookup answers nothing.
+  private var checkedName = ""
+
+  /// Start a lookup for `name`; any earlier lookup stops being accepted.
+  mutating func begin(name: String) -> Int {
+    nextID += 1
+    current = (nextID, name)
+    checkedName = name
+    return nextID
+  }
+
+  /// The name changed: nothing in flight may land anymore, and the name it
+  /// was for must be asked about again if the user types it back.
+  mutating func cancel() {
+    current = nil
+    checkedName = ""
+  }
+
+  /// Whether `name` still needs a lookup — false only while the newest
+  /// lookup, in flight or answered, is for this exact name.
+  func needsLookup(for name: String) -> Bool {
+    name != checkedName
+  }
+
+  /// Whether a lookup's result still describes what the user is editing.
+  func accepts(id: Int, name: String) -> Bool {
+    guard let current else { return false }
+    return current.id == id && current.name == name
+  }
+}

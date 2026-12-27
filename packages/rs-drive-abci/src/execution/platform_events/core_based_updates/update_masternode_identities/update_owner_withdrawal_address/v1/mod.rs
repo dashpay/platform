@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 
 use crate::rpc::core::CoreRPCLike;
@@ -16,7 +17,7 @@ use drive::grovedb::Transaction;
 use drive::util::batch::DriveOperation;
 use drive::util::batch::DriveOperation::IdentityOperation;
 use drive::util::batch::IdentityOperationType::{
-    AddNewKeysToIdentity, DisableIdentityKeys, ReEnableIdentityKeys,
+    AddNewKeysToMasternodeIdentity, DisableIdentityKeys, ReEnableIdentityKeys,
 };
 impl<C> Platform<C>
 where
@@ -112,7 +113,9 @@ where
 
             // add the new key
             let new_owner_withdrawal_key = Self::get_owner_identity_withdrawal_key(
-                new_withdrawal_address,
+                // Inert for every protocol version selecting this generation: generation 0 of the
+                // key builder takes the 20 bytes back out.
+                MasternodePayout::P2pkh(new_withdrawal_address),
                 last_key_id + 1,
                 platform_version,
             )?;
@@ -124,9 +127,8 @@ where
                 "add new withdrawal key to owner identity"
             );
 
-            drive_operations.push(IdentityOperation(AddNewKeysToIdentity {
+            drive_operations.push(IdentityOperation(AddNewKeysToMasternodeIdentity {
                 identity_id: owner_identifier,
-                unique_keys_to_add: vec![],
                 non_unique_keys_to_add: vec![new_owner_withdrawal_key],
             }));
         }

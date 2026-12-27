@@ -23,4 +23,15 @@ impl IdentityPublicKeyHashMethodsV0 for IdentityPublicKey {
             IdentityPublicKey::V1(v1) => v1.validate_private_key_bytes(private_key_bytes, network),
         }
     }
+
+    fn validate_private_key_slice(
+        &self,
+        private_key: &[u8],
+        network: Network,
+    ) -> Result<bool, ProtocolError> {
+        match self {
+            IdentityPublicKey::V0(v0) => v0.validate_private_key_slice(private_key, network),
+            IdentityPublicKey::V1(v1) => v1.validate_private_key_slice(private_key, network),
+        }
+    }
 }

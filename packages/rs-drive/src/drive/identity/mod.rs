@@ -48,6 +48,7 @@ pub mod update;
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod identity_and_non_unique_public_key_hash_double_proof;
 
+#[cfg(any(feature = "server", feature = "verify"))]
 use crate::drive::identity::contract_info::ContractInfoStructure;
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -272,7 +273,7 @@ pub(crate) fn identity_query_keys_purpose_tree_path<'a>(
 }
 
 /// identity query keys purpose tree path vec
-#[cfg(feature = "server")]
+#[cfg(any(feature = "server", feature = "verify"))]
 /// Identity query keys purpose tree path vec
 pub(crate) fn identity_query_keys_purpose_tree_path_vec(
     identity_id: &[u8],

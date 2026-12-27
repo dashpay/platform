@@ -1,0 +1,103 @@
+/**
+ * How the app shows what a call returned or threw: as JSON, unchanged.
+ *
+ * A success is `{"call": n, "ok": true, "value": ...}`, with the value as
+ * native resolved it: left out for `undefined`, `null` for `null`. A call
+ * that returns nothing (`Promise<void>`) differs by platform: the iOS module
+ * resolves `nil`, which reaches JavaScript as `undefined`, and the Android
+ * module resolves `null`. A failure is `{"call": n, "ok": false, "error": {...}}`.
+ * `call` counts the presses of that one button, so a result can be told from
+ * an earlier one.
+ */
+import { isDashSdkError } from '@dashevo/react-native-sdk';
+
+/** Every field a `DashSdkError` carries, as the package set them. */
+export interface DashSdkErrorJson {
+  kind: 'DashSdkError';
+  domain: unknown;
+  code: unknown;
+  consensusCode: unknown;
+  consensusKind: unknown;
+  delivery: unknown;
+  /** Only when the error names a held asset lock (`delivery` `lockHeld`). */
+  heldAssetLock?: unknown;
+  retryable: unknown;
+  /** Only when the error carries a batch record. */
+  batchIntent?: unknown;
+  /** Only for a batch error. */
+  batchMayStillExecute?: unknown;
+  message: string;
+}
+
+/**
+ * Anything else that was thrown: a plain JavaScript `Error` (for example the
+ * one React Native throws on Android for a top-level argument of the wrong
+ * type), or a native rejection without the module's error fields.
+ */
+export interface OtherErrorJson {
+  kind: 'other';
+  name: unknown;
+  message: unknown;
+  /** The rejection's `code`, when it has one (React Native puts the native code there). */
+  code: unknown;
+  /** The rejection's `userInfo`, when it has one. */
+  userInfo: unknown;
+  /** `String(error)`. */
+  text: string;
+}
+
+export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
+  if (isDashSdkError(error)) {
+    return {
+      kind: 'DashSdkError',
+      domain: error.domain,
+      code: error.code,
+      consensusCode: error.consensusCode,
+      consensusKind: error.consensusKind,
+      delivery: error.delivery,
+      ...(error.heldAssetLock === null
+        ? {}
+        : { heldAssetLock: error.heldAssetLock }),
+      retryable: error.retryable,
+      ...(error.batchIntent === null ? {} : { batchIntent: error.batchIntent }),
+      ...(error.batchMayStillExecute === null
+        ? {}
+        : { batchMayStillExecute: error.batchMayStillExecute }),
+      message: error.message,
+    };
+  }
+  const fields =
+    typeof error === 'object' && error !== null
+      ? (error as {
+          name?: unknown;
+          message?: unknown;
+          code?: unknown;
+          userInfo?: unknown;
+        })
+      : {};
+  return {
+    kind: 'other',
+    name: fields.name ?? null,
+    message: fields.message ?? null,
+    code: fields.code ?? null,
+    userInfo: fields.userInfo ?? null,
+    text: String(error),
+  };
+}
+
+/** JSON text, two-space indented. Falls back to `String(value)` for what JSON cannot hold (a cycle). */
+export function toJsonText(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+export function successText(call: number, value: unknown): string {
+  return toJsonText({ call, ok: true, value });
+}
+
+export function failureText(call: number, error: unknown): string {
+  return toJsonText({ call, ok: false, error: errorToJson(error) });
+}

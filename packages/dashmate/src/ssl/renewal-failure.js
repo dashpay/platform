@@ -6,6 +6,7 @@ import VerificationServerUnreachableError from './errors/VerificationServerUnrea
 import ProviderUnreachableError from './errors/ProviderUnreachableError.js';
 import CertificateFileMissingError from './errors/CertificateFileMissingError.js';
 import ProviderCredentialsRejectedError from './errors/ProviderCredentialsRejectedError.js';
+import ConfigFileFormatTooNewError from '../config/errors/ConfigFileFormatTooNewError.js';
 
 /**
  * Why a scheduled renewal did not produce a certificate.
@@ -41,6 +42,8 @@ export const RENEWAL_FAILURE_CODES = {
   PROVIDER_UNREACHABLE: 'PROVIDER_UNREACHABLE',
   CERTIFICATE_FILE_MISSING: 'CERTIFICATE_FILE_MISSING',
   RENEWAL_INTERRUPTED: 'RENEWAL_INTERRUPTED',
+  HELPER_OUTDATED: 'HELPER_OUTDATED',
+  HELPER_OUTDATED_MID_RENEWAL: 'HELPER_OUTDATED_MID_RENEWAL',
   UNKNOWN: 'UNKNOWN',
 };
 
@@ -66,6 +69,13 @@ export const REMEDY_CLASS = {
   WAIT: 'WAIT',
   /** Nothing actionable was established. */
   SUPPORT: 'SUPPORT',
+  /**
+   * The helper runs an older dashmate than the configuration and asked for
+   * nothing. It renews by itself once the node runs the newer dashmate; until
+   * then a certificate that has stopped working may be obtained with the newer
+   * dashmate, and has to be before anything restarts the gateway onto it.
+   */
+  REPLACE_HELPER: 'REPLACE_HELPER',
 };
 
 /**
@@ -157,6 +167,24 @@ const DESCRIPTIONS = {
   [RENEWAL_FAILURE_CODES.RENEWAL_INTERRUPTED]: {
     sentence: 'another dashmate command was changing configuration, so renewal stopped part way',
     remedy: REMEDY_CLASS.WAIT,
+  },
+  // Nothing was asked of the authority. Replacing the helper is what repairs
+  // it, and that restarts the node - which reloads the gateway from the files
+  // on disk, so it is left to the checks that can gate it. Worded as what
+  // happened on that attempt: a later start can run a helper that matches the
+  // config.
+  [RENEWAL_FAILURE_CODES.HELPER_OUTDATED]: {
+    sentence: 'the dashmate helper that last tried to renew ran an older dashmate than the one'
+      + ' that had saved the configuration, so it stopped rather than overwrite the newer settings',
+    remedy: REMEDY_CLASS.REPLACE_HELPER,
+  },
+  // The same refusal met at a save after the renewal started. The lock was
+  // taken over while it ran, so a certificate may already have been asked for,
+  // and the refusal itself says nothing about how that request ended.
+  [RENEWAL_FAILURE_CODES.HELPER_OUTDATED_MID_RENEWAL]: {
+    sentence: 'a newer dashmate saved the configuration while the dashmate helper was renewing,'
+      + ' so the helper stopped rather than overwrite the newer settings',
+    remedy: REMEDY_CLASS.DO_NOT_RETRY,
   },
   [RENEWAL_FAILURE_CODES.UNKNOWN]: {
     sentence: 'dashmate could not work out why',
@@ -432,7 +460,16 @@ function classifyCode(error, message, provider) {
     || candidate instanceof VerificationServerUnreachableError
     || candidate instanceof ProviderUnreachableError
     || candidate instanceof CertificateFileMissingError
-    || candidate instanceof ProviderCredentialsRejectedError);
+    || candidate instanceof ProviderCredentialsRejectedError
+    || candidate instanceof ConfigFileFormatTooNewError);
+
+  // Only a refusal made when the lock was taken asked the authority for
+  // nothing. Any later save comes after the renewal started.
+  if (carried instanceof ConfigFileFormatTooNewError) {
+    return carried.isBeforeAnyWork
+      ? RENEWAL_FAILURE_CODES.HELPER_OUTDATED
+      : RENEWAL_FAILURE_CODES.HELPER_OUTDATED_MID_RENEWAL;
+  }
 
   if (carried instanceof ConfigurationLockLostError) {
     return RENEWAL_FAILURE_CODES.RENEWAL_INTERRUPTED;

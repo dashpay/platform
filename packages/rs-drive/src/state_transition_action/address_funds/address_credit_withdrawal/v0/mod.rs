@@ -1,6 +1,6 @@
 mod transformer;
 
-use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressPublicKey, PlatformAddress};
 use dpp::document::Document;
 use dpp::fee::Credits;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 pub struct AddressCreditWithdrawalTransitionActionV0 {
     /// inputs with remaining balance after withdrawal
     pub inputs_with_remaining_balance: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    /// The public keys to store for input addresses: the key each `P2pqkh` witness that asked
+    /// for it carries (protocol version 16). Empty before that version, where no such witness
+    /// decodes.
+    pub input_public_keys_to_store: BTreeMap<PlatformAddress, AddressPublicKey>,
     /// optional output for change
     pub output: Option<(PlatformAddress, Credits)>,
     /// fee strategy

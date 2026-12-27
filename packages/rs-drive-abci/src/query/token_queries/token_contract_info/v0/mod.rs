@@ -28,41 +28,51 @@ impl<C> Platform<C> {
                 )
             }));
 
-        let response = if prove {
-            let proof = check_validation_result_with_data!(self.drive.prove_token_contract_info(
-                token_id,
-                None,
-                platform_version
-            ));
+        let response =
+            if prove {
+                let proof = check_validation_result_with_data!(self
+                    .drive
+                    .prove_token_contract_info(token_id, None, platform_version));
 
-            GetTokenContractInfoResponseV0 {
-                result: Some(get_token_contract_info_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
+                GetTokenContractInfoResponseV0 {
+                    result: Some(get_token_contract_info_response_v0::Result::Proof(
+                        self.response_proof(
+                            platform_state,
+                            proof,
+                            GroveDBToUse::Current,
+                            platform_version,
+                        )
                         .map(|(_, proof)| proof)?,
-                )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
-            }
-        } else {
-            let result = check_validation_result_with_data!(self.drive.fetch_token_contract_info(
-                token_id,
-                None,
-                platform_version
-            ))
-            .map(|token_contract_info| {
-                get_token_contract_info_response_v0::Result::Data(
-                    get_token_contract_info_response_v0::TokenContractInfoData {
-                        contract_id: token_contract_info.contract_id().to_vec(),
-                        token_contract_position: token_contract_info.token_contract_position()
-                            as u32,
-                    },
-                )
-            });
+                    )),
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        CheckpointUsed::Current,
+                        platform_version,
+                    )?),
+                }
+            } else {
+                let result = check_validation_result_with_data!(self
+                    .drive
+                    .fetch_token_contract_info(token_id, None, platform_version))
+                .map(|token_contract_info| {
+                    get_token_contract_info_response_v0::Result::Data(
+                        get_token_contract_info_response_v0::TokenContractInfoData {
+                            contract_id: token_contract_info.contract_id().to_vec(),
+                            token_contract_position: token_contract_info.token_contract_position()
+                                as u32,
+                        },
+                    )
+                });
 
-            GetTokenContractInfoResponseV0 {
-                result,
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
-            }
-        };
+                GetTokenContractInfoResponseV0 {
+                    result,
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        CheckpointUsed::Current,
+                        platform_version,
+                    )?),
+                }
+            };
 
         Ok(QueryValidationResult::new_with_data(response))
     }

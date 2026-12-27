@@ -257,8 +257,8 @@ pub struct ThreadRegistry<K: RegistryKey> {
     /// an un-joined worker behind.
     closing: AtomicBool,
     /// Per-key clearing latch — refcounted live-holder count per key
-    /// whose owner is mid clear-then-wipe (e.g. shielded
-    /// `clear_shielded`). `start_thread`/`start_task` refuse a (re)start
+    /// whose owner is mid clear-then-wipe (e.g. a platform address
+    /// sync-state reset). `start_thread`/`start_task` refuse a (re)start
     /// for any key with `count > 0`, so a fresh worker cannot slip past
     /// the "no new pass" barrier and re-persist into the store the
     /// clear is about to wipe. Resettable (mirror of
@@ -490,8 +490,7 @@ impl<K: RegistryKey> ThreadRegistry<K> {
     /// increments a per-key counter; `Drop` decrements it and removes the
     /// entry only when the count reaches zero. This composes safely with
     /// re-entrant or concurrent clears on the same key (e.g. a host
-    /// driving two FFI `shielded_clear` invocations through a read-locked
-    /// handle).
+    /// driving two FFI resets through a read-locked handle).
     ///
     /// Returns a guard, not a `begin/end` pair, so the latch is released
     /// on every drop path — including panic unwinding — and a caller
@@ -1008,9 +1007,11 @@ impl<K: RegistryKey> Drop for ClearingGuard<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
+    use std::task::{Context, Waker};
     use tokio::runtime::{Builder, Handle};
 
     type Reg = Arc<ThreadRegistry<&'static str>>;
@@ -1514,38 +1515,55 @@ mod tests {
     /// quiesce takes the prior's cancel must not have its fresh, live handle
     /// parked or reported `Timeout`: the superseded quiesce returns
     /// `NotRunning` and the new generation survives.
+    ///
+    /// The test polls the quiesce future by hand, so its steps happen in one
+    /// order whatever the runner's load. The first poll takes gen-1's cancel
+    /// token and leaves quiesce waiting in its poll loop. gen-1 is then
+    /// released and the key restarted while quiesce is not polled, so it
+    /// cannot see gen-1 finish on gen-1's generation. The next poll checks the
+    /// generation before the deadline, so a stalled runner cannot turn the
+    /// result into `Timeout` either. Ordered by sleeps, the test failed once
+    /// on a loaded CI runner with `Ok` instead of `NotRunning`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn quiesce_generation_guard_spares_concurrent_restart() {
         let reg = ThreadRegistry::<&str>::new();
-        // gen-1: a worker that ignores cancellation (wedged on a channel),
-        // with a tiny join budget so a non-guarded quiesce would Timeout
-        // quickly.
+        // gen-1: a worker that ignores cancellation (wedged on a channel). A
+        // non-guarded quiesce would report Timeout once the join budget runs
+        // out; the budget is long enough that the first poll below cannot
+        // reach it.
         let (gen1_release_tx, gen1_release_rx) = mpsc::channel::<()>();
         reg.start_thread(
             "k",
             WorkerConfig {
-                join_budget: Duration::from_millis(150),
+                join_budget: Duration::from_secs(5),
                 ..WorkerConfig::default()
             },
             wedged_body(gen1_release_rx),
         );
 
-        // Drive quiesce concurrently; it snapshots gen=1, cancels (ignored),
-        // and enters the poll loop with cancel already taken.
-        let reg_q = Arc::clone(&reg);
-        let q = tokio::spawn(async move { reg_q.quiesce("k").await });
-
-        // Let quiesce pass cancel.take() so a restart can proceed.
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        // First poll: quiesce snapshots gen-1, takes its cancel token (which
+        // gen-1 ignores) and waits for gen-1 to finish.
+        let mut q = std::pin::pin!(reg.quiesce("k"));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            q.as_mut().poll(&mut cx).is_pending(),
+            "quiesce waits for the wedged gen-1"
+        );
+        assert!(
+            reg.lock_slots()
+                .get("k")
+                .is_some_and(|slot| slot.cancel.is_none()),
+            "quiesce took gen-1's cancel token"
+        );
 
         // Restart: cancel is now None, so this proceeds — it takes gen-1's
-        // live handle as its prior (parked) and installs gen-2. Release the
-        // wedge first so the restart's bounded prior-reap can join it.
+        // live handle as its prior (parked) and installs gen-2. gen-1 is
+        // released first so the restart's bounded prior-reap can join it.
         gen1_release_tx.send(()).expect("release gen-1");
         start_clean(&reg, "k", WorkerConfig::default());
 
         // The superseded quiesce must NOT park gen-2 / report Timeout.
-        let status = q.await.unwrap();
+        let status = q.await;
         assert_eq!(
             status,
             WorkerStatus::NotRunning,

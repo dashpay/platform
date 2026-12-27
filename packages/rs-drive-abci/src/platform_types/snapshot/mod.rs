@@ -4,6 +4,10 @@
 //! (`drive.checkpoints`, populated by `create_grovedb_checkpoint` after each qualifying
 //! block is committed); there is no separate snapshot store.
 
+mod fence;
+
+pub use fence::{RestoreFence, RestoreFenceGuard};
+
 use dpp::util::deserializer::ProtocolVersion;
 use dpp::version::PlatformVersion;
 use drive::drive::{Checkpoint, Drive};
@@ -193,7 +197,7 @@ pub const MAX_STATE_SYNC_CHUNK_ID_SIZE: usize = 64 * 1024;
 /// counts after `decode_vec_ops` has collected every operation into a `Vec<Op>` and
 /// `verify_chunk` has cloned it: a 16 MiB chunk of one-byte `Parent` opcodes is about 16
 /// million enum slots, gigabytes of memory, before anything is refused. See
-/// [`chunk_exceeds_op_budget`], which applies this bound without allocating.
+/// [`check_chunk_envelope`], which applies this bound without allocating.
 pub const MAX_STATE_SYNC_CHUNK_OPS: usize = 50_000;
 
 /// How many proof operations `bytes` decodes to, stopping at the first decoding error
@@ -221,48 +225,174 @@ fn looks_like_indexed_header(section: &[u8]) -> bool {
         && section.len() == 33 + 33 * section[32] as usize
 }
 
-/// Whether a peer-supplied snapshot chunk would make grovedb decode more than
-/// [`MAX_STATE_SYNC_CHUNK_OPS`] proof operations from any one local chunk.
-///
-/// Mirrors how grovedb's `MultiStateSyncSession::apply_chunk` takes the payload apart
-/// (it is the same for the root chunk and every later one): the payload is a packed
-/// list of global chunks, each global chunk a packed list of local chunks. A Merk local
-/// chunk is decoded as proof operations whole; an indexed tree's header page is a
-/// packed `[header, root_chunk_ops]` pair whose second section is decoded. Both are
-/// counted. Wherever grovedb's own unpacking fails it fails before decoding anything,
-/// so a payload this cannot take apart the same way needs no bound.
-///
-/// No honest chunk is refused: grovedb rejects any chunk over the bound anyway, and the
-/// other payloads cannot reach it. A non-Merk page starts with a packed section count
-/// below 2^24, so its first byte is 0x00, which is not a proof opcode; a Merk chunk
-/// cannot start with that byte either, so it never takes apart into a header pair.
-pub fn chunk_exceeds_op_budget(chunk: &[u8]) -> bool {
-    let Ok(global_chunks) = unpack_nested_chunk_ids(chunk) else {
-        return false;
-    };
-    for global_chunk in global_chunks {
-        let Ok(local_chunks) = unpack_nested_chunk_ids(&global_chunk) else {
-            continue;
-        };
-        for local_chunk in local_chunks {
-            if count_proof_ops_up_to(&local_chunk, MAX_STATE_SYNC_CHUNK_OPS)
-                > MAX_STATE_SYNC_CHUNK_OPS
-            {
-                return true;
+/// GroveDB's length-prefixed list (`count(4) ‖ (len(4) ‖ bytes)*count`, big endian), read
+/// in place: the elements are slices of the input and nothing is allocated for them.
+struct NestedSlices<'a> {
+    rest: &'a [u8],
+    remaining: usize,
+}
+
+impl<'a> NestedSlices<'a> {
+    /// Reads the element count, which the input must be able to hold, as grovedb's
+    /// `unpack_nested_bytes` requires.
+    fn new(input: &'a [u8]) -> Option<Self> {
+        let (count, rest) = input.split_first_chunk::<4>()?;
+        let remaining = u32::from_be_bytes(*count) as usize;
+        (remaining <= rest.len() / 4).then_some(Self { rest, remaining })
+    }
+
+    /// How many elements the list declares.
+    fn declared(&self) -> usize {
+        self.remaining
+    }
+}
+
+impl<'a> Iterator for NestedSlices<'a> {
+    type Item = Option<&'a [u8]>;
+
+    /// `Some(None)` for an element the input does not hold; nothing follows it.
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        let element = self
+            .rest
+            .split_first_chunk::<4>()
+            .and_then(|(len, rest)| rest.split_at_checked(u32::from_be_bytes(*len) as usize));
+        match element {
+            Some((element, rest)) => {
+                self.rest = rest;
+                Some(Some(element))
             }
-            if let Ok(sections) = unpack_nested_chunk_ids(&local_chunk) {
-                if let [header, root_chunk_ops] = sections.as_slice() {
+            None => {
+                self.remaining = 0;
+                Some(None)
+            }
+        }
+    }
+}
+
+/// How many local chunks grovedb expects for one requested global chunk id, as its
+/// `decode_global_chunk_id` reads the id: the root request, which is the app hash, and an
+/// id without local ids stand for one chunk. `None` for an id grovedb cannot decode.
+fn expected_local_chunks(global_chunk_id: &[u8], app_hash: &[u8; 32]) -> Option<usize> {
+    if global_chunk_id == app_hash {
+        return Some(1);
+    }
+    let (_prefix, rest) = global_chunk_id.split_first_chunk::<32>()?;
+    let (root_key_len, rest) = rest.split_first_chunk::<2>()?;
+    let (_root_key, rest) = rest.split_at_checked(u16::from_be_bytes(*root_key_len) as usize)?;
+    let (_tree_type, packed_local_ids) = rest.split_first()?;
+    Some(NestedSlices::new(packed_local_ids)?.declared().max(1))
+}
+
+/// Why a peer's response to a chunk request is refused before grovedb sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkEnvelopeFault {
+    /// The requested chunk id cannot be read the way grovedb reads it, so no response to
+    /// it can be applied.
+    UnreadableChunkId,
+    /// The response does not hold exactly the chunks the id asks for.
+    CountMismatch,
+    /// A local chunk decodes to more than [`MAX_STATE_SYNC_CHUNK_OPS`] proof operations.
+    TooManyProofOperations,
+}
+
+/// Checks a peer's response against the chunk id it answers, before grovedb allocates
+/// or decodes anything from it.
+///
+/// `MultiStateSyncSession::apply_chunk` takes the payload apart the same way for the
+/// root chunk and every later one: the id is a packed list of global chunk ids (or the
+/// app hash, for the root request), the payload a packed list of global chunks, and each
+/// global chunk a packed list of local chunks, one per local id of its global id. The
+/// counts are checked here on the declared counts alone, read in place, before any
+/// element is looked at. A response with more or fewer chunks than requested is refused
+/// without being scanned, so what is scanned below is bounded by what this node asked
+/// for, not by what fits in a 16 MiB payload.
+///
+/// Then every local chunk is counted against [`MAX_STATE_SYNC_CHUNK_OPS`]. A Merk local
+/// chunk is decoded as proof operations whole; an indexed tree's header page is a packed
+/// `[header, root_chunk_ops]` pair, recognised by a declared count of exactly two and
+/// the header's layout, whose second section is decoded.
+///
+/// No honest response is refused: grovedb refuses the same count mismatches and any
+/// chunk over the operation bound. A non-Merk page starts with a packed section count
+/// below 2^24, so its first byte is 0x00, which is not a proof opcode; a Merk chunk
+/// cannot start with that byte either, so it never reads as a header pair.
+pub fn check_chunk_envelope(
+    chunk_id: &[u8],
+    chunk: &[u8],
+    app_hash: &[u8; 32],
+) -> Result<(), ChunkEnvelopeFault> {
+    scan_chunk_envelope(chunk_id, chunk, app_hash).map(|_| ())
+}
+
+/// [`check_chunk_envelope`], returning how many local chunks were scanned.
+fn scan_chunk_envelope(
+    chunk_id: &[u8],
+    chunk: &[u8],
+    app_hash: &[u8; 32],
+) -> Result<usize, ChunkEnvelopeFault> {
+    use ChunkEnvelopeFault::{CountMismatch, TooManyProofOperations, UnreadableChunkId};
+
+    let global_chunks = NestedSlices::new(chunk).ok_or(CountMismatch)?;
+    if chunk_id == app_hash {
+        if global_chunks.declared() != 1 {
+            return Err(CountMismatch);
+        }
+        return scan_global_chunks(std::iter::once(Some(chunk_id)), global_chunks, app_hash);
+    }
+    let global_chunk_ids = NestedSlices::new(chunk_id).ok_or(UnreadableChunkId)?;
+    if global_chunk_ids.declared() != global_chunks.declared() {
+        return Err(CountMismatch);
+    }
+    return scan_global_chunks(global_chunk_ids, global_chunks, app_hash);
+
+    fn scan_global_chunks<'a>(
+        global_chunk_ids: impl Iterator<Item = Option<&'a [u8]>>,
+        global_chunks: NestedSlices<'_>,
+        app_hash: &[u8; 32],
+    ) -> Result<usize, ChunkEnvelopeFault> {
+        let mut scanned = 0usize;
+        for (global_chunk_id, global_chunk) in global_chunk_ids.zip(global_chunks) {
+            let expected = global_chunk_id
+                .and_then(|id| expected_local_chunks(id, app_hash))
+                .ok_or(UnreadableChunkId)?;
+            let local_chunks = global_chunk
+                .and_then(NestedSlices::new)
+                .ok_or(CountMismatch)?;
+            if local_chunks.declared() != expected {
+                return Err(CountMismatch);
+            }
+            for local_chunk in local_chunks {
+                let local_chunk = local_chunk.ok_or(CountMismatch)?;
+                scanned += 1;
+                if count_proof_ops_up_to(local_chunk, MAX_STATE_SYNC_CHUNK_OPS)
+                    > MAX_STATE_SYNC_CHUNK_OPS
+                {
+                    return Err(TooManyProofOperations);
+                }
+                // The header page of an indexed tree: exactly two sections.
+                let Some(mut sections) =
+                    NestedSlices::new(local_chunk).filter(|sections| sections.declared() == 2)
+                else {
+                    continue;
+                };
+                if let (Some(Some(header)), Some(Some(root_chunk_ops))) =
+                    (sections.next(), sections.next())
+                {
                     if looks_like_indexed_header(header)
                         && count_proof_ops_up_to(root_chunk_ops, MAX_STATE_SYNC_CHUNK_OPS)
                             > MAX_STATE_SYNC_CHUNK_OPS
                     {
-                        return true;
+                        return Err(TooManyProofOperations);
                     }
                 }
             }
         }
+        Ok(scanned)
     }
-    false
 }
 
 /// Keep each load request bounded to one global and one local chunk. GroveDB generates
@@ -602,10 +732,24 @@ fn remove_expired_pins(pins: &mut BTreeMap<u64, ServingPin>, now: Instant) -> Ve
 
 #[cfg(test)]
 mod tests {
+    const APP_HASH: [u8; 32] = [7u8; 32];
+
+    fn pack(items: &[Vec<u8>]) -> Vec<u8> {
+        pack_nested_chunk_ids(items).expect("pack")
+    }
+
+    /// A global chunk id of a subtree, asking for `local_ids` local chunks.
+    fn global_chunk_id(local_ids: usize) -> Vec<u8> {
+        let mut id = vec![1u8; 32];
+        id.extend([0, 0, 0]);
+        id.extend(pack(&vec![vec![1u8]; local_ids]));
+        id
+    }
+
     #[test]
-    fn chunk_op_budget_counts_merk_chunks_and_indexed_header_pages() {
-        let pack = |items: &[Vec<u8>]| pack_nested_chunk_ids(items).expect("pack");
-        let wrap = |local: Vec<u8>| pack(&[pack(&[local])]);
+    fn should_count_merk_chunks_and_indexed_header_pages_against_the_operation_bound() {
+        let check =
+            |local: Vec<u8>| check_chunk_envelope(&APP_HASH, &pack(&[pack(&[local])]), &APP_HASH);
         let header = {
             let mut header = vec![0u8; 32];
             header.push(1);
@@ -614,31 +758,133 @@ mod tests {
         };
 
         // At the bound: what grovedb itself still accepts
-        assert!(!chunk_exceeds_op_budget(&wrap(vec![
-            0x10;
-            MAX_STATE_SYNC_CHUNK_OPS
-        ])));
+        assert_eq!(check(vec![0x10; MAX_STATE_SYNC_CHUNK_OPS]), Ok(()));
         // Over it, as a Merk chunk and as an indexed header page's root chunk
-        assert!(chunk_exceeds_op_budget(&wrap(vec![
-            0x10;
-            MAX_STATE_SYNC_CHUNK_OPS
-                + 1
-        ])));
-        assert!(chunk_exceeds_op_budget(&wrap(pack(&[
-            header.clone(),
-            vec![0x10; MAX_STATE_SYNC_CHUNK_OPS + 1]
-        ]))));
-        assert!(!chunk_exceeds_op_budget(&wrap(pack(&[
-            header,
-            vec![0x10; MAX_STATE_SYNC_CHUNK_OPS]
-        ]))));
+        assert_eq!(
+            check(vec![0x10; MAX_STATE_SYNC_CHUNK_OPS + 1]),
+            Err(ChunkEnvelopeFault::TooManyProofOperations)
+        );
+        assert_eq!(
+            check(pack(&[
+                header.clone(),
+                vec![0x10; MAX_STATE_SYNC_CHUNK_OPS + 1]
+            ])),
+            Err(ChunkEnvelopeFault::TooManyProofOperations)
+        );
+        assert_eq!(
+            check(pack(&[header, vec![0x10; MAX_STATE_SYNC_CHUNK_OPS]])),
+            Ok(())
+        );
         // Operations after a decoding error are never decoded, by grovedb either
         let mut stops_early = vec![0x10; 10];
         stops_early.push(0x00);
         stops_early.extend(vec![0x10; MAX_STATE_SYNC_CHUNK_OPS + 1]);
-        assert!(!chunk_exceeds_op_budget(&wrap(stops_early)));
-        // Payloads grovedb cannot take apart are refused by it before any decoding
-        assert!(!chunk_exceeds_op_budget(&[0x10; 64]));
+        assert_eq!(check(stops_early), Ok(()));
+    }
+
+    #[test]
+    fn should_accept_a_response_holding_exactly_the_requested_chunks() {
+        // The root request stands for one global chunk of one local chunk.
+        assert_eq!(
+            scan_chunk_envelope(&APP_HASH, &pack(&[pack(&[vec![0x10]])]), &APP_HASH),
+            Ok(1)
+        );
+        // Two global ids, of three and of no local ids: three local chunks and one.
+        let ids = pack(&[global_chunk_id(3), global_chunk_id(0)]);
+        let chunks = pack(&[pack(&vec![vec![0x10]; 3]), pack(&[vec![0x10]])]);
+        assert_eq!(scan_chunk_envelope(&ids, &chunks, &APP_HASH), Ok(4));
+        // The app hash as one id of a packed list is the root chunk too.
+        let ids = pack(&[APP_HASH.to_vec()]);
+        assert_eq!(
+            scan_chunk_envelope(&ids, &pack(&[pack(&[vec![0x10]])]), &APP_HASH),
+            Ok(1)
+        );
+    }
+
+    /// A response may declare far more chunks than were asked for and still fit the byte
+    /// cap. None of them may be looked at.
+    #[test]
+    fn should_refuse_a_response_with_other_counts_than_requested_without_scanning_it() {
+        let mismatch = Err(ChunkEnvelopeFault::CountMismatch);
+
+        // Two million short KV sections, each of which would make the proof decoder
+        // allocate a 65,535 byte value buffer before it fails.
+        let tiny = vec![0x03, 0x00, 0xff, 0xff];
+        let flood = pack(&[pack(&vec![tiny; 2_000_000])]);
+        assert!(flood.len() <= MAX_STATE_SYNC_CHUNK_SIZE);
+        assert_eq!(scan_chunk_envelope(&APP_HASH, &flood, &APP_HASH), mismatch);
+        let ids = pack(&[global_chunk_id(1)]);
+        assert_eq!(scan_chunk_envelope(&ids, &flood, &APP_HASH), mismatch);
+
+        // Four million empty sections, as global chunks and as local chunks.
+        let empty_globals = pack(&vec![vec![]; 4_000_000]);
+        assert!(empty_globals.len() <= MAX_STATE_SYNC_CHUNK_SIZE);
+        assert_eq!(
+            scan_chunk_envelope(&APP_HASH, &empty_globals, &APP_HASH),
+            mismatch
+        );
+        assert_eq!(
+            scan_chunk_envelope(&ids, &empty_globals, &APP_HASH),
+            mismatch
+        );
+        let empty_locals = pack(&[pack(&vec![vec![]; 4_000_000 - 2])]);
+        assert!(empty_locals.len() <= MAX_STATE_SYNC_CHUNK_SIZE);
+        assert_eq!(
+            scan_chunk_envelope(&APP_HASH, &empty_locals, &APP_HASH),
+            mismatch
+        );
+
+        // A declared count the payload cannot hold, and fewer chunks than asked for.
+        let mut oversized = pack(&[pack(&[vec![0x10]])]);
+        oversized[..4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(
+            scan_chunk_envelope(&APP_HASH, &oversized, &APP_HASH),
+            mismatch
+        );
+        let ids = pack(&[global_chunk_id(3)]);
+        assert_eq!(
+            scan_chunk_envelope(&ids, &pack(&[pack(&[vec![0x10]])]), &APP_HASH),
+            mismatch
+        );
+        assert_eq!(scan_chunk_envelope(&ids, &pack(&[]), &APP_HASH), mismatch);
+        // A payload that is not a packed list at all.
+        assert_eq!(
+            scan_chunk_envelope(&APP_HASH, &[0x10; 64], &APP_HASH),
+            mismatch
+        );
+        assert_eq!(scan_chunk_envelope(&APP_HASH, &[], &APP_HASH), mismatch);
+    }
+
+    /// A malformed short section among the requested ones is scanned once and costs one
+    /// decoder attempt; it cannot be repeated beyond the requested count.
+    #[test]
+    fn should_scan_no_more_local_chunks_than_were_requested() {
+        let tiny = vec![0x03, 0x00, 0xff, 0xff];
+        let ids = pack(&[global_chunk_id(2)]);
+        assert_eq!(
+            scan_chunk_envelope(&ids, &pack(&[pack(&[tiny.clone(), tiny])]), &APP_HASH),
+            Ok(2)
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_chunk_id_grovedb_cannot_decode() {
+        let unreadable = Err(ChunkEnvelopeFault::UnreadableChunkId);
+        let chunk = pack(&[pack(&[vec![0x10]])]);
+        // Not a packed list, a global id shorter than a prefix, and one cut before its
+        // tree type.
+        assert_eq!(
+            scan_chunk_envelope(&[1u8; 3], &chunk, &APP_HASH),
+            unreadable
+        );
+        assert_eq!(
+            scan_chunk_envelope(&pack(&[vec![1u8; 31]]), &chunk, &APP_HASH),
+            unreadable
+        );
+        assert_eq!(
+            scan_chunk_envelope(&pack(&[vec![1u8; 34]]), &chunk, &APP_HASH),
+            unreadable
+        );
     }
 
     use super::*;

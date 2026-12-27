@@ -27,6 +27,18 @@ pub struct DriveIdentityWithdrawalMethodVersions {
     /// tree the net daily withdrawal limit reads back. The subtree exists from protocol
     /// version 14.
     pub record_credit_inflows: OptionalFeatureVersion,
+    /// Record Core blocks' credit pool balances for the Core-anchored withdrawal limit. The
+    /// subtree exists from protocol version 14.
+    pub record_core_credit_pool_blocks: OptionalFeatureVersion,
+    /// Read the recorded Core credit pool balances. Exists from protocol version 14.
+    pub fetch_core_credit_pool_balances: OptionalFeatureVersion,
+    /// Sum what the queued and broadcast withdrawal transactions take out of Core's credit
+    /// pool once mined. Exists from protocol version 14.
+    pub fetch_in_flight_withdrawal_amount: OptionalFeatureVersion,
+    /// Remove what the withdrawal limits no longer read: expired withdrawal reservations and
+    /// credit inflows, and old Core credit pool balances. The last two subtrees exist from
+    /// protocol version 14.
+    pub remove_expired_withdrawal_limit_entries: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -53,6 +65,7 @@ pub struct DriveIdentityWithdrawalTransactionQueueMethodVersions {
     pub dequeue_untied_withdrawal_transactions: FeatureVersion,
     pub remove_broadcasted_withdrawal_transactions_after_completion_operations: FeatureVersion,
     pub move_broadcasted_withdrawal_transactions_back_to_queue_operations: FeatureVersion,
+    pub has_queued_untied_withdrawal_transactions: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -123,6 +136,9 @@ pub struct DriveIdentityFetchAttributesMethodVersions {
 pub struct DriveIdentityFetchFullIdentityMethodVersions {
     pub fetch_full_identity: OptionalFeatureVersion,
     pub fetch_full_identities: OptionalFeatureVersion,
+    /// Reads an identity's balance and revision with the keys a request selects, without a
+    /// proof. `None` before protocol version 16.
+    pub fetch_identity_with_keys: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -146,6 +162,10 @@ pub struct DriveIdentityProveMethodVersions {
     pub prove_identity_id_by_unique_public_key_hash: FeatureVersion,
     pub prove_identity_ids_by_unique_public_key_hashes: FeatureVersion,
     pub prove_full_identity_by_non_unique_public_key_hash: FeatureVersion,
+    pub prove_full_identity_by_non_unique_public_key_hash_two_proofs: FeatureVersion,
+    /// Proves an identity's balance and revision with the keys a request selects, in one
+    /// proof. `None` before protocol version 16.
+    pub prove_identity_with_keys: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -179,6 +199,8 @@ pub struct DriveIdentityKeysBudgetMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveIdentityKeysFetchMethodVersions {
+    /// Resolve the payout key of a withdrawal without an output script.
+    pub fetch_withdrawal_destination_key: FeatureVersion,
     pub fetch_all_current_identity_keys: FeatureVersion,
     pub fetch_all_identity_keys: FeatureVersion,
     pub fetch_identities_all_keys: FeatureVersion,
@@ -229,6 +251,10 @@ pub struct DriveIdentityUpdateMethodVersions {
     pub add_new_non_unique_keys_to_identity: FeatureVersion,
     pub add_new_unique_keys_to_identity: FeatureVersion,
     pub add_new_keys_to_identity: FeatureVersion,
+    /// Adds keys to a masternode identity. Version 1 (protocol version 15) adds a key whose hash
+    /// the identity already holds a non-unique key hash reference for, or that an earlier key of
+    /// the same call has, without a second reference.
+    pub add_new_keys_to_masternode_identity: FeatureVersion,
     pub insert_identity_balance: FeatureVersion,
     pub initialize_negative_identity_balance: FeatureVersion,
     pub add_to_identity_balance: FeatureVersion,

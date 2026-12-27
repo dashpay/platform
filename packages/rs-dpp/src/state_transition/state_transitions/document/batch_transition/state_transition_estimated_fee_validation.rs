@@ -2,23 +2,31 @@ use crate::consensus::basic::overflow_error::OverflowError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::state::identity::IdentityInsufficientBalanceError;
 use crate::consensus::ConsensusError;
+use crate::decision_proposal::{
+    is_multiple_choice_proposal, multiple_choice_proposal_processing_fee,
+};
+use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
 use crate::fee::Credits;
+use crate::identity::KeyType;
+use crate::shielded::archive_fee::legacy_bytes;
 use crate::shielded::compute_shielded_verification_fee;
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use crate::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
 use crate::state_transition::batch_transition::BatchTransition;
+use crate::state_transition::split_form::{fill_proof_lengths, StateTransitionForm};
 use crate::state_transition::StateTransitionHasUserFeeIncrease;
+use crate::state_transition::{StateTransition, StateTransitionSingleSigned};
 use crate::state_transition::{
     StateTransitionEstimatedFeeValidation, StateTransitionIdentityEstimatedFeeValidation,
     StateTransitionOwned,
 };
 use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use crate::tokens::token_payment_info::v0::v0_accessors::TokenPaymentInfoAccessorsV0;
-use crate::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
+use crate::util::witness_signature::identity_entry_len;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
@@ -43,11 +51,83 @@ impl StateTransitionIdentityEstimatedFeeValidation for BatchTransition {
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let base_fees = self.calculate_min_required_fee(platform_version)?;
-        self.validate_estimated_principal_and_fees(identity_known_balance, base_fees)
+        // Edited in place: the proposal fee is 0 before protocol version 15
+        self.validate_estimated_principal_and_fees(
+            identity_known_balance,
+            base_fees.saturating_add(self.multiple_choice_proposal_fees(platform_version)?),
+        )
     }
 }
 
 impl BatchTransition {
+    /// Measure the legacy envelope before signing. The key scheme and action counts
+    /// determine the final signature and proof lengths, including their wire prefixes.
+    pub fn legacy_archive_bytes(&self, key_type: KeyType) -> Result<ArchiveBytes, ProtocolError> {
+        let size = identity_entry_len(key_type).ok_or_else(|| {
+            ProtocolError::NotSupported(format!("unsupported signing key type {key_type:?}"))
+        })?;
+        let mut batch = self.clone();
+        batch.set_signature(vec![0; size].into());
+        let mut transition = StateTransition::Batch(batch);
+        fill_proof_lengths(&mut transition, StateTransitionForm::Legacy);
+        legacy_bytes(&transition)
+    }
+
+    /// Generation 2 of the signer floor. A single item keeps its sponsorship exemption.
+    /// For a longer batch the signer alone must fund a refusal, even if every item
+    /// requests sponsorship. The envelope lengths belong to the entire signed batch.
+    pub fn validate_batch_fee_floor_v2(
+        &self,
+        balance: Credits,
+        bytes: ArchiveBytes,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        if self.transitions_len() <= 1 {
+            return if self.requests_gas_sponsorship() {
+                self.validate_estimated_principal_with_shielded_compute(balance, platform_version)
+            } else {
+                self.validate_estimated_fee_with_shielded_compute(balance, platform_version)
+            };
+        }
+        let processing = self
+            .calculate_min_required_fee(platform_version)?
+            .saturating_add(self.shielded_bundle_compute_fee(platform_version)?);
+        let fees = self
+            .fees_raised_by_the_chosen_increase(processing)
+            .saturating_add(self.multiple_choice_proposal_fees(platform_version)?)
+            .saturating_add(platform_version.fee_version.batch_rewind_fee)
+            .saturating_add(archive_fee(bytes, platform_version)?);
+        self.validate_estimated_principal_and_fees(balance, fees)
+    }
+
+    /// The flat processing fee of the multiple choice proposals the batch creates (protocol
+    /// version 15): `multiple_choice_proposal_processing_fee` for each. A block adds it to the
+    /// batch's processing fee after raising that by the user fee increase, so it is not raised
+    /// here either. 0 before protocol version 15, whose fee schedules carry 0.
+    pub fn multiple_choice_proposal_fees(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        let proposals = self
+            .transitions_iter()
+            .filter(|transition| match transition {
+                BatchedTransitionRef::Document(document_transition) => {
+                    transition.as_transition_create().is_some()
+                        && is_multiple_choice_proposal(
+                            &document_transition.data_contract_id(),
+                            document_transition.document_type_name(),
+                        )
+                }
+                BatchedTransitionRef::Token(_) => false,
+            })
+            .count();
+        multiple_choice_proposal_processing_fee(platform_version)
+            .checked_mul(proposals as u64)
+            .ok_or(ProtocolError::Overflow(
+                "multiple choice proposal fees overflow",
+            ))
+    }
+
     /// Whether every transition of the batch asks the contract owner to pay its gas: each one is
     /// a document transition whose token payment info requests `ContractOwner` or
     /// `PreferContractOwner`. Only the data contracts can say whether that request is honoured,
@@ -130,18 +210,7 @@ impl BatchTransition {
     ) -> Result<Credits, ProtocolError> {
         let mut total: Credits = 0;
         for transition in self.transitions_iter() {
-            let actions = match transition {
-                BatchedTransitionRef::Token(token_transition) => {
-                    token_transition.shielded_pool_actions()
-                }
-                BatchedTransitionRef::Document(document_transition) => document_transition
-                    .base()
-                    .token_payment_info_ref()
-                    .as_ref()
-                    .and_then(|info| info.shielded_payment())
-                    .map(|payment| payment.actions.as_slice()),
-            };
-            let Some(actions) = actions else {
+            let Some(actions) = transition.shielded_actions() else {
                 continue;
             };
             total = total.saturating_add(compute_shielded_verification_fee(
@@ -187,9 +256,12 @@ impl BatchTransition {
         let base_fees = self
             .calculate_min_required_fee(platform_version)?
             .saturating_add(self.shielded_bundle_compute_fee(platform_version)?);
+        // The proposal fee is added after the increase, as a block adds it. Edited in place:
+        // it is 0 before protocol version 15
         self.validate_estimated_principal_and_fees(
             identity_known_balance,
-            self.fees_raised_by_the_chosen_increase(base_fees),
+            self.fees_raised_by_the_chosen_increase(base_fees)
+                .saturating_add(self.multiple_choice_proposal_fees(platform_version)?),
         )
     }
 

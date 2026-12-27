@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import os.log
@@ -72,6 +73,13 @@ public final class KeychainManager: Sendable {
     /// Optional access group for sharing keys between apps
     public let accessGroup: String?
 
+    /// The `SecItemCopyMatching` the stored-key reads that keep their status
+    /// go through (`storedKeyItems(account:)`,
+    /// `storedIdentityKeyItems(identityId:keyIndex:)`, `readStoredKeyItem(_:)`). Always
+    /// `SecItemCopyMatching` outside tests; a test injects a failing one to
+    /// show a read the Keychain refused is never taken for a missing item.
+    let copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+
     /// Initialize with the unified keychain service name shared
     /// with `WalletStorage` (`org.dashfoundation.wallet`). All app
     /// key material — identity private keys, special masternode
@@ -81,11 +89,12 @@ public final class KeychainManager: Sendable {
     ///
     /// `nonisolated` so the `shared` singleton — also `nonisolated` —
     /// can be constructed lazily from any isolation domain. The
-    /// initializer only writes the two `let` fields; no actor-isolated
+    /// initializer only writes the `let` fields; no actor-isolated
     /// state is touched.
     public nonisolated init() {
         self.serviceName = WalletStorage.keychainService
         self.accessGroup = nil
+        self.copyMatching = { SecItemCopyMatching($0, $1) }
     }
 
     /// Initialize with custom service name and optional access group
@@ -95,6 +104,19 @@ public final class KeychainManager: Sendable {
     public nonisolated init(serviceName: String, accessGroup: String? = nil) {
         self.serviceName = serviceName
         self.accessGroup = accessGroup
+        self.copyMatching = { SecItemCopyMatching($0, $1) }
+    }
+
+    /// `init(serviceName:accessGroup:)` with the `SecItemCopyMatching` the
+    /// stored-key reads go through replaced, for tests.
+    nonisolated init(
+        serviceName: String,
+        accessGroup: String? = nil,
+        copyMatching: @escaping @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    ) {
+        self.serviceName = serviceName
+        self.accessGroup = accessGroup
+        self.copyMatching = copyMatching
     }
 
     // MARK: - Private Key Storage
@@ -162,11 +184,27 @@ public final class KeychainManager: Sendable {
             query[kSecAttrAccessGroup as String] = accessGroup
         }
 
-        // Delete any existing item first
-        SecItemDelete(query as CFDictionary)
-
-        // Add the new item
-        let status = SecItemAdd(query as CFDictionary, nil)
+        // Delete any existing item first, matched by its identity only
+        // (class, service, account and access group). The add query also
+        // carries the key bytes and a metadata blob with a fresh
+        // `createdAt`, so deleting with it matched no stored item and the
+        // add below then failed as a duplicate: storing a key into an
+        // occupied slot, even the same key again on a retried load, always
+        // returned nil.
+        var existingItem: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName,
+            kSecAttrAccount as String: keyIdentifier,
+        ]
+        if let accessGroup = accessGroup {
+            existingItem[kSecAttrAccessGroup as String] = accessGroup
+        }
+        // Replace under the stored-key write lock, so the replacement never
+        // lands between `deleteStoredKeyItem`'s last read and its delete.
+        let status = storedKeyItemWriteLock.withLock {
+            SecItemDelete(existingItem as CFDictionary)
+            return SecItemAdd(query as CFDictionary, nil)
+        }
 
         if status == errSecSuccess {
             return keyIdentifier
@@ -289,6 +327,172 @@ public final class KeychainManager: Sendable {
         return storeKeyData(keyData, identifier: keyIdentifier)
     }
 
+    /// What `storeSpecialKeyIfAbsent(_:identityId:keyType:)` did.
+    public enum SpecialKeyStoreOutcome: Sendable, Equatable {
+        /// The slot was empty and now holds the key.
+        case stored(identifier: String)
+        /// The slot already held these exact bytes; nothing was written.
+        case alreadyStored(identifier: String)
+        /// The slot holds a different key, which was kept; nothing was written.
+        /// `storedKeyDigest` is the SHA-256 digest of that kept key, so a
+        /// caller can name the key a user agrees to replace without keeping
+        /// the key itself.
+        case conflicting(storedKeyDigest: Data)
+        /// The slot could not be read or written.
+        case failed
+        /// `replaceSpecialKey(_:identityId:keyType:replacing:)` only: the
+        /// slot no longer holds the key the user confirmed replacing (it
+        /// holds a different key, or none), so nothing was changed.
+        case changedSinceConfirmation
+    }
+
+    /// Store a special key only into an empty slot. An existing key is never
+    /// replaced or deleted, so an import cannot lose a stored credential:
+    /// the same bytes are reported as already stored, different bytes as
+    /// conflicting, and an unreadable slot as failed.
+    /// - Parameters:
+    ///   - keyData: The key data
+    ///   - identityId: The identity ID (32 bytes)
+    ///   - keyType: The type of special key
+    public func storeSpecialKeyIfAbsent(
+        _ keyData: Data,
+        identityId: Data,
+        keyType: SpecialKeyType
+    ) -> SpecialKeyStoreOutcome {
+        storeSpecialKeyIfAbsent(keyData, identityId: identityId, keyType: keyType, afterEmptyRead: {})
+    }
+
+    /// `storeSpecialKeyIfAbsent(_:identityId:keyType:)` with a hook that
+    /// runs after the slot was read as empty and before the add, so a test
+    /// can fill the slot in between.
+    func storeSpecialKeyIfAbsent(
+        _ keyData: Data,
+        identityId: Data,
+        keyType: SpecialKeyType,
+        afterEmptyRead: () -> Void
+    ) -> SpecialKeyStoreOutcome {
+        let identifier = generateSpecialKeyIdentifier(identityId: identityId, keyType: keyType)
+        switch readKeyData(identifier: identifier) {
+        case .success(nil):
+            afterEmptyRead()
+            // Add only, with no delete first: if another writer filled the
+            // slot since the read, the add reports a duplicate and the slot
+            // is compared again instead of being overwritten.
+            var add: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceName,
+                kSecAttrAccount as String: identifier,
+                kSecValueData as String: keyData,
+                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                kSecAttrSynchronizable as String: false,
+            ]
+            if let accessGroup = accessGroup {
+                add[kSecAttrAccessGroup as String] = accessGroup
+            }
+            switch SecItemAdd(add as CFDictionary, nil) {
+            case errSecSuccess:
+                return .stored(identifier: identifier)
+            case errSecDuplicateItem:
+                return compareStoredKey(keyData, identifier: identifier)
+            default:
+                return .failed
+            }
+        case .success(let existing?):
+            return existing == keyData
+                ? .alreadyStored(identifier: identifier)
+                : .conflicting(storedKeyDigest: Data(SHA256.hash(data: existing)))
+        case .failure:
+            return .failed
+        }
+    }
+
+    /// Replace the key in one special-key slot. Used only after the user
+    /// confirmed replacing a conflicting key, which is why the slot is
+    /// deleted before the add: the user chose to give up the old key.
+    ///
+    /// The replacement is bound to the key the user saw: when the slot no
+    /// longer holds the key whose digest is `expectedDigest` (another
+    /// window replaced or removed it since), nothing is changed and the
+    /// result is `.changedSinceConfirmation`. Returns `.failed` with the
+    /// old key untouched when the slot cannot be read or the Keychain
+    /// refuses the delete. Once the delete succeeded the result is that of
+    /// `storeSpecialKeyIfAbsent(_:identityId:keyType:)`, so `.failed` there
+    /// leaves the slot empty and `.conflicting` means another writer filled
+    /// it in between.
+    ///
+    /// Limits: the check and the delete are two Keychain calls, so a writer
+    /// outside the main actor (another process sharing an access group, or
+    /// a `nonisolated` sweep such as `deleteAllKeychainItems(forIdentityId:)`
+    /// running on another thread) can change the slot between them. With `accessGroup == nil` on a host
+    /// entitled to several access groups, the read names one item but the
+    /// delete removes every match; construct the manager with an explicit
+    /// access group on such a host. If the process ends between the delete
+    /// and the add, the slot is left empty and the next store fills it.
+    /// - Parameters:
+    ///   - keyData: The key data
+    ///   - identityId: The identity ID (32 bytes)
+    ///   - keyType: The type of special key
+    ///   - expectedDigest: the `storedKeyDigest` of the `.conflicting`
+    ///     outcome the user was asked about
+    public func replaceSpecialKey(
+        _ keyData: Data,
+        identityId: Data,
+        keyType: SpecialKeyType,
+        replacing expectedDigest: Data
+    ) -> SpecialKeyStoreOutcome {
+        replaceSpecialKey(
+            keyData,
+            identityId: identityId,
+            keyType: keyType,
+            replacing: expectedDigest,
+            afterDelete: {}
+        )
+    }
+
+    /// `replaceSpecialKey(_:identityId:keyType:replacing:)` with a hook that
+    /// runs after the delete and before the add, so a test can fill the
+    /// emptied slot in between.
+    func replaceSpecialKey(
+        _ keyData: Data,
+        identityId: Data,
+        keyType: SpecialKeyType,
+        replacing expectedDigest: Data,
+        afterDelete: () -> Void
+    ) -> SpecialKeyStoreOutcome {
+        let identifier = generateSpecialKeyIdentifier(identityId: identityId, keyType: keyType)
+        switch readKeyData(identifier: identifier) {
+        case .success(let stored?):
+            guard Data(SHA256.hash(data: stored)) == expectedDigest else {
+                return .changedSinceConfirmation
+            }
+        case .success(nil):
+            return .changedSinceConfirmation
+        case .failure:
+            return .failed
+        }
+        guard deleteSpecialKey(identityId: identityId, keyType: keyType) else {
+            return .failed
+        }
+        return storeSpecialKeyIfAbsent(
+            keyData,
+            identityId: identityId,
+            keyType: keyType,
+            afterEmptyRead: afterDelete
+        )
+    }
+
+    /// The outcome for `keyData` against what the slot holds now.
+    private func compareStoredKey(_ keyData: Data, identifier: String) -> SpecialKeyStoreOutcome {
+        switch readKeyData(identifier: identifier) {
+        case .success(let existing?):
+            return existing == keyData
+                ? .alreadyStored(identifier: identifier)
+                : .conflicting(storedKeyDigest: Data(SHA256.hash(data: existing)))
+        case .success(nil), .failure:
+            return .failed
+        }
+    }
+
     /// Retrieve a special key from the keychain
     /// - Parameters:
     ///   - identityId: The identity ID (32 bytes)
@@ -297,6 +501,26 @@ public final class KeychainManager: Sendable {
     public func retrieveSpecialKey(identityId: Data, keyType: SpecialKeyType) -> Data? {
         let keyIdentifier = generateSpecialKeyIdentifier(identityId: identityId, keyType: keyType)
         return retrieveKeyData(identifier: keyIdentifier)
+    }
+
+    /// Read a special key from the keychain, telling a missing key apart
+    /// from a Keychain that could not be read.
+    ///
+    /// `retrieveSpecialKey` returns `nil` for every failed lookup, so a
+    /// locked device looks like a key that was never stored. This read
+    /// keeps the status: `errSecItemNotFound` is `.success(nil)`, any
+    /// other failure is `.failure(.retrieveFailed(status))`, and an item
+    /// that holds no data is `.failure(.invalidData)`.
+    ///
+    /// `nonisolated` for the same reason as `retrieveKeyData(identifier:)`.
+    /// - Parameters:
+    ///   - identityId: The identity ID (32 bytes)
+    ///   - keyType: The type of special key
+    public nonisolated func readSpecialKey(
+        identityId: Data,
+        keyType: SpecialKeyType
+    ) -> Result<Data?, KeychainError> {
+        readKeyData(identifier: generateSpecialKeyIdentifier(identityId: identityId, keyType: keyType))
     }
 
     /// Delete a special key from the keychain
@@ -380,9 +604,11 @@ public final class KeychainManager: Sendable {
             query[kSecAttrAccessGroup as String] = accessGroup
         }
 
-        SecItemDelete(query as CFDictionary)
-
-        let status = SecItemAdd(query as CFDictionary, nil)
+        // Under the stored-key write lock, as `storePrivateKeyNonisolated`.
+        let status = storedKeyItemWriteLock.withLock {
+            SecItemDelete(query as CFDictionary)
+            return SecItemAdd(query as CFDictionary, nil)
+        }
         return status == errSecSuccess ? identifier : nil
     }
 
@@ -395,6 +621,39 @@ public final class KeychainManager: Sendable {
     /// - Parameter identifier: The identifier for the stored data
     /// - Returns: The stored data, or nil if not found
     public nonisolated func retrieveKeyData(identifier: String) -> Data? {
+        (try? readKeyData(identifier: identifier).get()) ?? nil
+    }
+
+    /// Whether an item is stored under `identifier`, without reading its
+    /// bytes: the query asks for no data, so the secret is never copied
+    /// out. `nonisolated` for the same reason as
+    /// `retrieveKeyData(identifier:)`. Any status other than success,
+    /// including a Keychain that cannot be read right now, answers false.
+    public nonisolated func hasKeyData(identifier: String) -> Bool {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName,
+            kSecAttrAccount as String: identifier,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+
+        if let accessGroup = accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
+
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    /// The one lookup behind `retrieveKeyData(identifier:)` and
+    /// `readSpecialKey(identityId:keyType:)`, keeping the status:
+    /// `errSecItemNotFound` is `.success(nil)`, any other failure is
+    /// `.failure(.retrieveFailed(status))`, and an item that holds no data
+    /// is `.failure(.invalidData)`.
+    ///
+    /// Public as the variant of `retrieveKeyData(identifier:)` that does not
+    /// take a Keychain it could not read (a locked device's
+    /// `errSecInteractionNotAllowed`) for a missing item.
+    public nonisolated func readKeyData(identifier: String) -> Result<Data?, KeychainError> {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
@@ -409,15 +668,29 @@ public final class KeychainManager: Sendable {
 
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-
-        return status == errSecSuccess ? result as? Data : nil
+        switch status {
+        case errSecSuccess:
+            guard let data = result as? Data else { return .failure(.invalidData) }
+            return .success(data)
+        case errSecItemNotFound:
+            return .success(nil)
+        default:
+            return .failure(.retrieveFailed(status))
+        }
     }
 
     /// Delete data from the keychain by identifier
+    ///
+    /// Deletes every item stored under `identifier` that the query reaches:
+    /// with `accessGroup == nil` on a host entitled to several access groups,
+    /// that is each group's item with this account. Never use it to delete
+    /// the one item a check read; `deleteStoredKeyItem` deletes exactly that
+    /// item. `nonisolated`: `SecItemDelete` is thread-safe and this type's
+    /// state is `let`.
     /// - Parameter identifier: The identifier for the stored data
     /// - Returns: true if deletion succeeded or data didn't exist
     @discardableResult
-    public func deleteKeyData(identifier: String) -> Bool {
+    public nonisolated func deleteKeyData(identifier: String) -> Bool {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
@@ -456,10 +729,20 @@ public final class KeychainManager: Sendable {
     /// shared between the `@MainActor` wrapper methods and the
     /// off-actor `storePrivateKeyNonisolated` path.
     private nonisolated func generateKeyIdentifier(identityId: Data, keyIndex: Int32) -> String {
-        return "privkey_\(identityId.toHexString())_\(keyIndex)"
+        return Self.privateKeyAccount(identityId: identityId, keyIndex: keyIndex)
     }
 
-    private func generateSpecialKeyIdentifier(identityId: Data, keyType: SpecialKeyType) -> String {
+    /// The account `storePrivateKey(_:identityId:keyIndex:)` writes key
+    /// `keyIndex` of identity `identityId` under,
+    /// `privkey_<identity hex>_<key index>`: where a private key imported on
+    /// Key Detail or stored by Load Identity is.
+    nonisolated static func privateKeyAccount(identityId: Data, keyIndex: Int32) -> String {
+        "privkey_\(identityId.toHexString())_\(keyIndex)"
+    }
+
+    /// Nonisolated for the same reason as `generateKeyIdentifier`: it is
+    /// shared with the off-actor `readSpecialKey`.
+    private nonisolated func generateSpecialKeyIdentifier(identityId: Data, keyType: SpecialKeyType) -> String {
         return "specialkey_\(identityId.toHexString())_\(keyType.rawValue)"
     }
 }
@@ -594,8 +877,9 @@ extension KeychainManager {
         }
     }
 
-    /// Store a 32-byte ECDSA private key derived from a wallet
-    /// mnemonic at `derivationPath`. The keychain item's account is
+    /// Store an identity key's private key derived from a wallet
+    /// mnemonic at `derivationPath`, of whatever size Rust handed back for
+    /// the key's type (32, 48, 64 or 80 bytes). The keychain item's account is
     /// namespaced as `identity_privkey.<derivationPath>` so the
     /// explorer can categorise it under "Identity Private Keys"
     /// without scanning metadata, and the `metadata` encodes into
@@ -683,9 +967,11 @@ extension KeychainManager {
         if let accessGroup = accessGroup {
             deleteQuery[kSecAttrAccessGroup as String] = accessGroup
         }
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        let status = SecItemAdd(query as CFDictionary, nil)
+        // Under the stored-key write lock, as `storePrivateKeyNonisolated`.
+        let status = storedKeyItemWriteLock.withLock {
+            SecItemDelete(deleteQuery as CFDictionary)
+            return SecItemAdd(query as CFDictionary, nil)
+        }
         return status == errSecSuccess ? account : nil
     }
 
@@ -920,8 +1206,8 @@ extension KeychainManager {
     /// caller can distinguish "nothing to do" from "tried + failed".
     ///
     /// Shared by both `deleteIdentityPrivateKey` (per-key delete)
-    /// and `WalletKeyHealthSheet.cleanupLegacyKeychainEntry`
-    /// (post-rederive cleanup) so both call sites apply the same
+    /// and `PlatformWalletManager.repairIdentityKey`
+    /// (post-repair cleanup) so both call sites apply the same
     /// safety guard.
     public nonisolated func deleteLegacyKeychainEntryIfOwnedByWallet(
         walletIdHex: String,
@@ -1003,6 +1289,31 @@ extension KeychainManager {
     /// (`identity_privkey.<path>`) accounts uniformly. Idempotent;
     /// no-op when nothing matches.
     public nonisolated func deleteAllIdentityPrivateKeys(forIdentityIdBase58 identityIdBase58: String) throws {
+        try deleteIdentityPrivateKeys(owners: [identityIdBase58], pendingPublicKeys: [])
+    }
+
+    /// Owner tags written into the metadata before the identity id is
+    /// known: `pending` (`MnemonicResolverAndPersister`) and the empty
+    /// string (the DashPay key pair written by Create Identity and by an
+    /// invitation claim). Confirmation links such a key to its public-key
+    /// row without rewriting the owner.
+    private nonisolated static let unattributedIdentityOwners: Set<String> = ["pending", ""]
+
+    /// Deletes the `identity_privkey.*` items whose metadata owner is one
+    /// of `owners`, and the unattributed items (owner `pending` or empty)
+    /// whose full metadata public key is one of `pendingPublicKeys`. An
+    /// item that names another owner is never matched by its public key:
+    /// Platform lets identities share some keys (for example a HASH160
+    /// payout key), so an explicit owner decides. Empty entries in
+    /// `owners` and `pendingPublicKeys` never match.
+    private nonisolated func deleteIdentityPrivateKeys(
+        owners: Set<String>,
+        pendingPublicKeys: [Data]
+    ) throws {
+        let owners = owners.filter { !$0.isEmpty }
+        let pendingPublicKeyHexes = Set(
+            pendingPublicKeys.filter { !$0.isEmpty }.map { $0.toHexString().lowercased() }
+        )
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
@@ -1055,11 +1366,44 @@ extension KeychainManager {
                 )
                 continue
             }
-            guard metadata.identityId == identityIdBase58 else {
+            let ownedHere = owners.contains(metadata.identityId)
+            let pendingHere = Self.unattributedIdentityOwners.contains(metadata.identityId)
+                && !metadata.publicKey.isEmpty
+                && pendingPublicKeyHexes.contains(metadata.publicKey.lowercased())
+            guard ownedHere || pendingHere else {
                 continue
             }
             try deleteGenericPassword(account: account)
         }
+    }
+
+    /// Delete every Keychain item that holds a private key of one
+    /// identity, whatever format it was written in:
+    ///  * `privkey_<identityHex>_*` and `specialkey_<identityHex>_*`
+    ///    (keys imported or loaded directly, and the voting / owner /
+    ///    payout slots), via `deleteAllKeychainItems(forIdentityId:)`;
+    ///  * `identity_privkey.*` items whose metadata names the identity,
+    ///    by its Base58 id or its hex id (Add Key writes the hex id);
+    ///  * unattributed `identity_privkey.*` items (owner `pending` or
+    ///    empty, as registration and the DashPay key pair write them) whose
+    ///    full metadata public key is one of `publicKeys`; confirmation
+    ///    links such a key without rewriting the owner.
+    ///    An item naming another identity is left alone even when its
+    ///    public key matches, since identities can share some keys.
+    ///
+    /// Used when an identity is removed from the device. Idempotent;
+    /// no-op when nothing matches.
+    public nonisolated func deleteAllPrivateKeys(
+        ofIdentityId identityId: Data,
+        publicKeys: [Data]
+    ) throws {
+        try deleteAllKeychainItems(forIdentityId: identityId)
+        // Both owner encodings come from the one binary id, so a caller
+        // cannot mix in another identity's id.
+        try deleteIdentityPrivateKeys(
+            owners: [identityId.toBase58String(), identityId.toHexString().lowercased()],
+            pendingPublicKeys: publicKeys
+        )
     }
 
     /// Subsystem-tagged logger for Keychain operations. Surfaces
@@ -1132,6 +1476,207 @@ extension KeychainManager {
 
             try deleteGenericPassword(account: account)
         }
+    }
+}
+
+// MARK: - A stored private key, addressed as the exact item a check read
+
+/// Serializes this process's replacements of a stored private key
+/// (`storeKeyData`, `storePrivateKeyNonisolated`, `storeIdentityPrivateKey`,
+/// each a delete then an add) with
+/// `deleteStoredKeyItem(_:ifItStillHolds:andStillBelongs:)`. One lock for
+/// every manager: two managers on the same service write the same items.
+private let storedKeyItemWriteLock = NSLock()
+
+extension KeychainManager {
+    /// One Keychain item that may hold an identity key's private key, as a
+    /// lookup found it, without its secret: its account, the access group the
+    /// Keychain reports it in, its persistent reference (the item's own
+    /// identity, which `readStoredKeyItem(_:)` and
+    /// `deleteStoredKeyItem(_:ifItStillHolds:andStillBelongs:)` address it
+    /// by, so neither reaches another access group's item with the same
+    /// account), and the metadata blob stamped on it (`kSecAttrGeneric`).
+    struct StoredKeyItem: Sendable, Equatable {
+        let account: String
+        let accessGroup: String?
+        let persistentRef: Data
+        let metadata: Data?
+    }
+
+    /// The items stored under `account`, in every access group this manager
+    /// reaches (only `accessGroup` when it is set). Attributes only: no secret
+    /// is read. Keeps the status: no item is `.success([])`, and any other
+    /// failure (a locked device's `errSecInteractionNotAllowed` among them) is
+    /// `.failure(.retrieveFailed(status))`, never an empty answer.
+    nonisolated func storedKeyItems(account: String) -> Result<[StoredKeyItem], KeychainError> {
+        storedKeyItems(matching: [kSecAttrAccount as String: account])
+    }
+
+    /// The items that may hold the private key of key `keyIndex` of identity
+    /// `identityId`, in both account schemes an identity key's private key is
+    /// stored under: every `identity_privkey.*` item of this service, and the
+    /// item(s) under that key's `privateKeyAccount(identityId:keyIndex:)`
+    /// (an import from Key Detail or Load Identity). Attributes only, in one
+    /// read that keeps the status as `storedKeyItems(account:)` does. Which of
+    /// them, if any, is the key's own is the caller's decision, from each
+    /// item's metadata.
+    nonisolated func storedIdentityKeyItems(
+        identityId: Data,
+        keyIndex: Int32
+    ) -> Result<[StoredKeyItem], KeychainError> {
+        let importAccount = Self.privateKeyAccount(identityId: identityId, keyIndex: keyIndex)
+        return storedKeyItems(matching: [:]).map { items in
+            items.filter { $0.account.hasPrefix("identity_privkey.") || $0.account == importAccount }
+        }
+    }
+
+    private nonisolated func storedKeyItems(
+        matching attributes: [String: Any]
+    ) -> Result<[StoredKeyItem], KeychainError> {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+            kSecReturnPersistentRef as String: true,
+        ]
+        query.merge(attributes) { _, given in given }
+        if let accessGroup = accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
+
+        var result: CFTypeRef?
+        let status = copyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            guard let found = result as? [[String: Any]] else { return .failure(.invalidData) }
+            var items: [StoredKeyItem] = []
+            for attributes in found {
+                guard let account = attributes[kSecAttrAccount as String] as? String,
+                    let persistentRef = attributes[kSecValuePersistentRef as String] as? Data
+                else {
+                    return .failure(.invalidData)
+                }
+                items.append(StoredKeyItem(
+                    account: account,
+                    accessGroup: attributes[kSecAttrAccessGroup as String] as? String,
+                    persistentRef: persistentRef,
+                    metadata: attributes[kSecAttrGeneric as String] as? Data
+                ))
+            }
+            return .success(items)
+        case errSecItemNotFound:
+            return .success([])
+        default:
+            return .failure(.retrieveFailed(status))
+        }
+    }
+
+    /// The secret `item` holds now, read by its persistent reference, which
+    /// names that one item, and only while the item there still has the
+    /// listed service, account and access group. `.success(nil)` when it is
+    /// gone; any other failure keeps its status.
+    nonisolated func readStoredKeyItem(_ item: StoredKeyItem) -> Result<Data?, KeychainError> {
+        readStoredKeyItemAndAttributes(item).map { $0?.data }
+    }
+
+    private nonisolated func readStoredKeyItemAndAttributes(
+        _ item: StoredKeyItem
+    ) -> Result<(data: Data, item: StoredKeyItem)?, KeychainError> {
+        var result: CFTypeRef?
+        let status = copyMatching(
+            storedKeyItemQuery(item, [
+                kSecReturnData as String: true,
+                kSecReturnAttributes as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]) as CFDictionary,
+            &result
+        )
+        switch status {
+        case errSecSuccess:
+            guard let attributes = result as? [String: Any],
+                let data = attributes[kSecValueData as String] as? Data
+            else {
+                return .failure(.invalidData)
+            }
+            // The reference must still name the item that was listed: this
+            // service, the same account, the same access group. Anything
+            // else is another item now, and the listed one is gone.
+            let account = attributes[kSecAttrAccount as String] as? String
+            let accessGroup = attributes[kSecAttrAccessGroup as String] as? String
+            guard attributes[kSecAttrService as String] as? String == serviceName,
+                account == item.account,
+                item.accessGroup == nil || accessGroup == item.accessGroup
+            else {
+                return .success(nil)
+            }
+            let current = StoredKeyItem(
+                account: item.account,
+                accessGroup: accessGroup ?? item.accessGroup,
+                persistentRef: item.persistentRef,
+                metadata: attributes[kSecAttrGeneric as String] as? Data
+            )
+            return .success((data, current))
+        case errSecItemNotFound:
+            return .success(nil)
+        default:
+            return .failure(.retrieveFailed(status))
+        }
+    }
+
+    /// Deletes `item`, the exact item a check read, and nothing else: only
+    /// while it still holds `checked`, the bytes the check judged, and
+    /// `stillBelongs` still accepts it as read now (its metadata may have
+    /// changed). Returns `true` only when that one item was deleted.
+    ///
+    /// The guarantee: the last read and the delete run under the lock every
+    /// replacement this process makes through `KeychainManager` takes
+    /// (`storeKeyData`, `storePrivateKeyNonisolated`,
+    /// `storeIdentityPrivateKey`), so no such replacement lands between them,
+    /// and a replacement that landed earlier holds other bytes or other
+    /// metadata, so it is kept. The delete names the item by its persistent
+    /// reference alone (the Keychain refuses a persistent reference combined
+    /// with attributes, `errSecParam`), which names exactly one item, in one
+    /// access group, never by its account, so another access group's item
+    /// with the same account is never touched; the read under the lock checks
+    /// that reference still names an item with the listed service, account
+    /// and access group. Limit: a writer outside this process (another app or
+    /// extension sharing the access group) does not take this lock; its
+    /// replacement can land only in the instant between that read and the
+    /// delete, and only as an item the Keychain gives the same persistent
+    /// reference.
+    nonisolated func deleteStoredKeyItem(
+        _ item: StoredKeyItem,
+        ifItStillHolds checked: Data,
+        andStillBelongs stillBelongs: (StoredKeyItem) -> Bool
+    ) -> Bool {
+        storedKeyItemWriteLock.withLock {
+            guard case .success(var current?) = readStoredKeyItemAndAttributes(item) else {
+                return false
+            }
+            defer { current.data.resetBytes(in: 0..<current.data.count) }
+            guard current.data == checked, stillBelongs(current.item) else {
+                return false
+            }
+            return SecItemDelete(storedKeyItemQuery(item, [:]) as CFDictionary) == errSecSuccess
+        }
+    }
+
+    /// The query that names `item` alone: its class and persistent
+    /// reference. No attribute goes with the reference: the iOS Keychain
+    /// answers `errSecParam` to a persistent reference combined with an
+    /// account, a service or an access group, so the read checks those
+    /// against the listed item instead.
+    private nonisolated func storedKeyItemQuery(
+        _ item: StoredKeyItem,
+        _ extra: [String: Any]
+    ) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecValuePersistentRef as String: item.persistentRef,
+        ]
+        query.merge(extra) { _, given in given }
+        return query
     }
 }
 

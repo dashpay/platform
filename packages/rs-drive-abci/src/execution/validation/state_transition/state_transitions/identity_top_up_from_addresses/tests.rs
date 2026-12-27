@@ -754,7 +754,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = signer.add_p2pkh([2u8; 32]);
+            let output_address = signer.add_p2pqkh([2u8; 32]);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
             let mut inputs = BTreeMap::new();
@@ -2004,7 +2004,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = signer.add_p2pkh([2u8; 32]); // Different address for output
+            let output_address = signer.add_p2pqkh([2u8; 32]); // Different address for output
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
             let input_amount = dash_to_credits!(1.5);
@@ -2048,9 +2048,13 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn test_topup_with_output_to_p2sh_address_succeeds() {
-            let platform_version = PlatformVersion::latest();
+        /// Tops up an identity from a P2PKH input at `protocol_version`, with a change output
+        /// to a P2SH address, and returns that address and the result.
+        async fn top_up_with_output_to_p2sh_address(
+            protocol_version: u32,
+        ) -> (PlatformAddress, Vec<StateTransitionExecutionResult>) {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected a known protocol version");
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -2061,7 +2065,7 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -2116,8 +2120,29 @@ mod tests {
                 )
                 .expect("expected to process state transition");
 
+            (output_address, processing_result.into_execution_results())
+        }
+
+        #[tokio::test]
+        async fn should_refuse_a_topup_with_output_to_p2sh_address_unpaid() {
+            let (output_address, results) =
+                top_up_with_output_to_p2sh_address(PlatformVersion::latest().protocol_version)
+                    .await;
+
             assert_matches!(
-                processing_result.execution_results().as_slice(),
+                results.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(e))
+                )] if e.address() == &output_address
+            );
+        }
+
+        #[tokio::test]
+        async fn should_top_up_with_output_to_p2sh_address_protocol_version_15() {
+            let (_, results) = top_up_with_output_to_p2sh_address(15).await;
+
+            assert_matches!(
+                results.as_slice(),
                 [StateTransitionExecutionResult::SuccessfulExecution { .. }]
             );
         }
@@ -2216,7 +2241,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = signer.add_p2pkh([2u8; 32]);
+            let output_address = signer.add_p2pqkh([2u8; 32]);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(5.0));
 
             let mut inputs = BTreeMap::new();
@@ -3320,7 +3345,7 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
-            let output_address = signer.add_p2pkh([2u8; 32]);
+            let output_address = signer.add_p2pqkh([2u8; 32]);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
             let mut inputs = BTreeMap::new();

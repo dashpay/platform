@@ -93,4 +93,9 @@ pub struct ReducedPlatformStateV0 {
     /// The superseded instant lock validating quorums, if any. See
     /// [`ReducedPreviousQuorumsV0`] for why this cannot be left to reconstruction.
     pub previous_instant_lock_quorums: Option<ReducedPreviousQuorumsV0>,
+    /// The consensus parameter record in force after this block, as the protobuf bytes the
+    /// aux record holds, so the presence of its optional fields survives. `None` on a chain
+    /// that has no record. The record itself lives in aux storage, which a snapshot does
+    /// not carry; a restored node writes these bytes there.
+    pub consensus_params_record: Option<Vec<u8>>,
 }

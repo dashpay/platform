@@ -22,11 +22,15 @@ impl Drive {
             .platform_state
             .fetch_reduced_platform_state_bytes
         {
-            0 => self.fetch_reduced_platform_state_bytes_v0(transaction, platform_version),
-            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            Some(0) => self.fetch_reduced_platform_state_bytes_v0(transaction, platform_version),
+            Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "fetch_reduced_platform_state_bytes".to_string(),
                 known_versions: vec![0],
                 received: version,
+            })),
+            None => Err(Error::Drive(DriveError::VersionNotActive {
+                method: "fetch_reduced_platform_state_bytes".to_string(),
+                known_versions: vec![0],
             })),
         }
     }

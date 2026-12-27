@@ -15,11 +15,13 @@ use crate::state_transition::batch_transition::document_create_transition::v0::D
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::{Display, From};
+use platform_serialization_derive::PlatformSplitContent;
 use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 pub use v0::DocumentCreateTransitionV0;
+use v0::DocumentCreateTransitionV0SplitContent;
 
 #[derive(Debug, Clone, Encode, Decode, PartialEq, Display, From, DecodeUntrusted)]
 #[cfg_attr(
@@ -27,6 +29,8 @@ pub use v0::DocumentCreateTransitionV0;
     derive(Serialize, Deserialize),
     serde(tag = "$formatVersion")
 )]
+#[derive(PlatformSplitContent)]
+#[platform_split(embedded)]
 pub enum DocumentCreateTransition {
     #[display("V0({})", "_0")]
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]

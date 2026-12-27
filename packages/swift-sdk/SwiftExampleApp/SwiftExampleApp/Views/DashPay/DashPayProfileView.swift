@@ -19,6 +19,7 @@ struct DashPayProfileView: View {
     @State private var qrImage: UIImage?
     @State private var qrURI: String?
     @State private var qrError: String?
+    @State private var showTipSheet = false
 
     private var displayName: String {
         if let name = profile?.displayName?
@@ -26,7 +27,7 @@ struct DashPayProfileView: View {
            !name.isEmpty {
             return name
         }
-        if let dpns = identity.mainDpnsName ?? identity.dpnsName {
+        if let dpns = identity.ownedMainDpnsName ?? identity.dpnsName {
             return dpns
         }
         return String(identity.identityIdBase58.prefix(12)) + "…"
@@ -45,7 +46,7 @@ struct DashPayProfileView: View {
                         Text(displayName)
                             .font(.title2)
                             .fontWeight(.semibold)
-                        if let dpns = identity.mainDpnsName ?? identity.dpnsName {
+                        if let dpns = identity.ownedMainDpnsName ?? identity.dpnsName {
                             Text(dpns)
                                 .font(.subheadline)
                                 .foregroundColor(.blue)
@@ -69,6 +70,27 @@ struct DashPayProfileView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .textSelection(.enabled)
+                }
+
+                DashPayPublishedPaymentAddressesSection(
+                    profile: profile,
+                    network: identity.network,
+                    identifierPrefix: "dashpay.profile.paymentAddress",
+                    showsUnpublished: true
+                )
+
+                Section {
+                    ShieldedTipBalanceRow(identity: identity)
+                    Button {
+                        showTipSheet = true
+                    } label: {
+                        Label("Tip a username", systemImage: "eye.slash.fill")
+                    }
+                    .accessibilityIdentifier("dashpay.tip.profileEntry")
+                } header: {
+                    Text("Shielded tips")
+                } footer: {
+                    Text("Tips are paid from this identity's own shielded account, to the shielded address a username's DashPay profile publishes.")
                 }
 
                 Section("Add me (DIP-15 QR)") {
@@ -124,6 +146,10 @@ struct DashPayProfileView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showTipSheet) {
+                ShieldedTipSheet(identity: identity, username: nil)
+                    .environmentObject(walletManager)
+            }
             .navigationTitle("Your Profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -158,7 +184,7 @@ struct DashPayProfileView: View {
         // on-chain when the cache is empty (imported/restored identities carry
         // the name on-chain but not in the local field). If no name is
         // registered at all, the Rust call surfaces a clear error.
-        let username = (identity.mainDpnsName ?? identity.dpnsName)?
+        let username = (identity.ownedMainDpnsName ?? identity.dpnsName)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         do {
             let uri = try await wallet.buildAutoAcceptQR(

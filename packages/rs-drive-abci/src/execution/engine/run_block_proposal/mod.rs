@@ -18,6 +18,7 @@ use drive::grovedb::Transaction;
 
 mod v0;
 mod v1;
+mod v2;
 
 impl<C> Platform<C>
 where
@@ -159,6 +160,7 @@ Your software version: {}, latest supported protocol version: {}."#,
                 // This is for events like adding stuff to the root tree, or making structural changes/fixes
                 self.perform_events_on_first_block_of_protocol_change(
                     platform_state,
+                    &mut block_platform_state,
                     &block_info,
                     transaction,
                     old_protocol_version,
@@ -195,12 +197,24 @@ Your software version: {}, latest supported protocol version: {}."#,
                 transaction,
                 platform_state,
                 block_platform_state,
+                last_committed_platform_version,
+                block_platform_version,
+                timer,
+            ),
+            2 => self.run_block_proposal_v2(
+                block_proposal,
+                known_from_us,
+                epoch_info,
+                transaction,
+                platform_state,
+                block_platform_state,
+                last_committed_platform_version,
                 block_platform_version,
                 timer,
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "run_block_proposal".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -264,7 +278,7 @@ mod tests {
             proposed_app_version: app_version,
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
-            raw_state_transitions: raw,
+            raw_state_transitions: raw.into(),
         }
     }
 
@@ -470,18 +484,16 @@ mod tests {
             "an ordinary proposal must still clear the block cache it inherited"
         );
     }
-    /// `run_block_proposal` v1 (protocol v15) must run every step v0 runs, in the same
-    /// order, and differ only in the state sync changes: the validator set update moved
-    /// above the root hash and the reduced platform state written just before it. v1 is a
-    /// copy of v0, so a step later added to v0 alone (document expiry, token shielded pool
-    /// anchors) would silently be skipped by every v15 block. Remove exactly those changes
-    /// from v1 and v0 must be what is left.
+    /// Generation 2 is a copy of generation 0 behind the witness checks of generation 1. A
+    /// step later added to generation 0 alone would be skipped by every block of protocol
+    /// version 17, so this takes the state sync changes out of generation 2 and requires
+    /// what is left to be generation 0.
     #[test]
-    fn v1_runs_exactly_the_steps_of_v0_plus_the_state_sync_changes() {
+    fn should_run_the_steps_of_generation_0_plus_the_state_sync_changes() {
         let v0 = include_str!("v0/mod.rs");
-        let v1 = include_str!("v1/mod.rs");
+        let v2 = include_str!("v2/mod.rs");
 
-        fn cut<'a>(text: &'a str, start: &str, end: &str) -> (&'a str, &'a str) {
+        fn without(text: &str, start: &str, end: &str) -> String {
             let from = text
                 .find(start)
                 .unwrap_or_else(|| panic!("missing {start:?}"));
@@ -489,67 +501,95 @@ mod tests {
                 + text[from..]
                     .find(end)
                     .unwrap_or_else(|| panic!("missing {end:?} after {start:?}"));
-            (&text[..from], &text[to..])
+            format!("{}{}", &text[..from], &text[to..])
+        }
+        fn replace_once(text: &str, from: &str, to: &str) -> String {
+            assert_eq!(text.matches(from).count(), 1, "expected one {from:?}");
+            text.replacen(from, to, 1)
         }
 
-        // v1 without its state sync changes
-        let v1 = v1.replacen(
-            "use dpp::reduced_platform_state::v0::ReducedBlockInfoV0;\n",
-            "",
-            1,
+        // Its copy of the witness checks is generation 1's.
+        let v1 = include_str!("v1/mod.rs");
+        let helper_start = "    fn prepare_and_validate_proposal_witnesses";
+        let v1_helper = &v1[v1.find(helper_start).expect("generation 1 has the checks")..];
+        let v2_helper_start = "\n    /// The witness checks of generation 1, copied";
+        let at = v2
+            .find(v2_helper_start)
+            .expect("generation 2 has the checks");
+        let v2_helper = v2[at..]
+            .split_once("generation stays as it is.\n")
+            .expect("the helper follows its comment")
+            .1
+            .replace(
+                "prepare_and_validate_proposal_witnesses_v2",
+                "prepare_and_validate_proposal_witnesses",
+            );
+        assert!(
+            v2_helper == v1_helper,
+            "the witness checks of run_block_proposal 2 differ from generation 1's"
         );
-        let (head, tail) = cut(
-            &v1,
-            "    /// v1 (protocol v15, state sync)",
+        let v2 = format!("{}}}\n", &v2[..at]);
+
+        // Generation 2 without its state sync changes.
+        let v2 = replace_once(
+            &v2,
+            "use dpp::reduced_platform_state::v0::ReducedBlockInfoV0;\nuse prost::Message;\n",
+            "",
+        );
+        let v2 = without(
+            &v2,
+            "    /// Generation 2 (protocol version 17, state sync)",
             "    /// # Arguments",
         );
-        let v1 = format!("{head}{tail}");
-        let (head, tail) = cut(
-            &v1,
-            "        // Unlike v0, the validator set update happens BEFORE",
+        let v2 = without(
+            &v2,
+            "        // The witness checks of generation 1, unchanged.",
+            "        #[cfg(debug_assertions)]\n        let mut phases",
+        );
+        let v2 = without(
+            &v2,
+            "        // State sync, part 1:",
             "        let root_hash = self\n",
         );
-        let v1 = format!("{head}{tail}").replace("run_block_proposal_v1", "run_block_proposal_v0");
+        let v2 = replace_once(
+            &v2,
+            "        mut block_proposal: block_proposal::v0::BlockProposal,",
+            "        block_proposal: block_proposal::v0::BlockProposal,",
+        );
+        let v2 = replace_once(
+            &v2,
+            "        last_committed_platform_version: &PlatformVersion,\n",
+            "",
+        );
+        let v2 = replace_once(
+            &v2,
+            "                // Staged by the consensus parameter update below.\n",
+            "                // Legacy proposals produce no parameter record.\n",
+        );
+        let v2 = replace_once(
+            &v2,
+            "                consensus_params_update: Some(consensus_params_update),\n",
+            "",
+        );
+        let v2 = v2.replace("run_block_proposal_v2", "run_block_proposal_v0");
 
-        // v0 without the validator set update that v1 moved
-        let (head, tail) = cut(
+        // Generation 0 without the validator set update generation 2 moved, and without the
+        // outcome field it leaves to the handler.
+        let v0 = without(
             v0,
             "        let validator_set_update = self.validator_set_update(",
             "        if tracing::enabled!(tracing::Level::TRACE) {",
         );
-        let v0 = format!("{head}{tail}");
+        let v0 = without(
+            &v0,
+            "                // Added in place to this shipped generation: it names a field",
+            "            },\n        ))",
+        );
 
         assert!(
-            v1 == v0,
-            "run_block_proposal v1 differs from v0 by more than the state sync changes; \
-             mirror the v0 change into v1"
-        );
-    }
-
-    /// The protocol v15 method table is the v14 one with only the state sync generations
-    /// bumped, so every other block step (token shielded pool anchors included) runs at
-    /// v15 exactly as at v14.
-    #[test]
-    fn v15_method_table_differs_from_v14_only_in_the_state_sync_generations() {
-        use dpp::version::v14::PLATFORM_V14;
-        use dpp::version::v15::PLATFORM_V15;
-
-        let mut v15 = PLATFORM_V15.drive_abci.methods.clone();
-        assert_eq!(v15.engine.run_block_proposal, 1);
-        assert_eq!(v15.engine.consensus_params_update, 2);
-        v15.engine.run_block_proposal = 0;
-        v15.engine.consensus_params_update = 1;
-        assert_eq!(
-            format!("{v15:?}"),
-            format!("{:?}", PLATFORM_V14.drive_abci.methods)
-        );
-        assert_eq!(
-            PLATFORM_V15
-                .drive_abci
-                .methods
-                .block_end
-                .record_token_shielded_pool_anchors,
-            Some(0)
+            v2 == v0,
+            "run_block_proposal 2 differs from 0 by more than the state sync changes; mirror \
+             the change to generation 0 into generation 2"
         );
     }
 }

@@ -8,19 +8,22 @@ use crate::platform_types::withdrawal::unsigned_withdrawal_txs::v0::UnsignedWith
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use tenderdash_abci::proto::abci::ResponsePrepareProposal;
+use tenderdash_abci::proto::types::{ConsensusParams, PartSetHeader};
 
-/// What our own `PrepareProposal` left behind for a later `ProcessProposal` to answer from.
+/// A prepared proposal or the accepted verdict for a proposal with a sidecar.
 ///
 /// Tenderdash computes the block hash only once `PrepareProposal` has returned, so the context
 /// left behind carries no block hash and `ProcessProposal` has to recognise the prepared block
 /// by the inputs it executed instead. Most of those are kept elsewhere already — height, round,
 /// block time, proposer and core chain locked height in the block state info, the transactions
-/// and the core chain lock update in the response — and the two below are the ones nothing else
-/// retains.
+/// and the core chain lock update in the response. The remaining inputs identify the vote,
+/// validator set and witness context.
 #[derive(Debug, Clone)]
 pub struct ProposerResults {
-    /// The response `PrepareProposal` returned, replayed verbatim when the block coming back
-    /// through `ProcessProposal` is the one that was prepared.
+    /// Archive fees of the prepared results before ABCI folds them into gas.
+    #[cfg(any(test, feature = "mocks"))]
+    pub archive_fees: Credits,
+    /// Execution results and the corresponding records in proposal order.
     pub response: ResponsePrepareProposal,
     /// The app version this node voted for in the block it prepared.
     /// `update_validator_proposed_app_version` writes it to state, so it moves the app hash.
@@ -28,6 +31,10 @@ pub struct ProposerResults {
     /// The quorum the prepared block's unsigned withdrawal transactions were built against,
     /// and which is asked to sign them on extend vote.
     pub validator_set_quorum_hash: [u8; 32],
+    /// Whether Tenderdash withheld the sidecar on committed replay.
+    pub witnesses_omitted: bool,
+    /// Part-set commitment, which the block hash does not cover.
+    pub witness_part_set_header: Option<PartSetHeader>,
 }
 
 /// V0 of the Block execution context
@@ -43,8 +50,11 @@ pub struct BlockExecutionContextV0 {
     pub block_address_balance_changes: BTreeMap<PlatformAddress, Credits>,
     /// Block state
     pub block_platform_state: PlatformState,
-    /// The prepare proposal results if proposed by us
+    /// Reusable proposal results, bound to the execution inputs and sidecar.
     pub proposer_results: Option<ProposerResults>,
+    /// The full effective set after this block's update. Discarded with the proposal
+    /// unless FinalizeBlock commits this context.
+    pub consensus_params_record: Option<Box<ConsensusParams>>,
 }
 /// A trait defining getter methods for interacting with a BlockExecutionContextV0.
 pub trait BlockExecutionContextV0Getters {
@@ -62,6 +72,9 @@ pub trait BlockExecutionContextV0Getters {
 
     /// Returns a reference of the proposer_results field.
     fn proposer_results(&self) -> Option<&ProposerResults>;
+
+    /// The complete set to persist on commit, if this proposal changes it.
+    fn consensus_params_record(&self) -> Option<&ConsensusParams>;
 }
 
 /// A trait defining setter methods for interacting with a BlockExecutionContextV0.
@@ -80,6 +93,9 @@ pub trait BlockExecutionContextV0Setters {
 
     /// Sets the proposer_results field.
     fn set_proposer_results(&mut self, results: Option<ProposerResults>);
+
+    /// Attach the effective set to this proposal without changing committed state.
+    fn set_consensus_params_record(&mut self, params: ConsensusParams);
 }
 
 /// A trait defining methods for interacting with a BlockExecutionContextV0.
@@ -140,6 +156,10 @@ impl BlockExecutionContextV0Getters for BlockExecutionContextV0 {
     fn proposer_results(&self) -> Option<&ProposerResults> {
         self.proposer_results.as_ref()
     }
+
+    fn consensus_params_record(&self) -> Option<&ConsensusParams> {
+        self.consensus_params_record.as_deref()
+    }
 }
 
 impl BlockExecutionContextV0Setters for BlockExecutionContextV0 {
@@ -162,6 +182,10 @@ impl BlockExecutionContextV0Setters for BlockExecutionContextV0 {
     /// Sets the proposer_results field.
     fn set_proposer_results(&mut self, results: Option<ProposerResults>) {
         self.proposer_results = results;
+    }
+
+    fn set_consensus_params_record(&mut self, params: ConsensusParams) {
+        self.consensus_params_record = Some(Box::new(params));
     }
 }
 

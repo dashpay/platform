@@ -1,3 +1,7 @@
+use crate::data_contract::document_type::definition::v0::index::{
+    Countable as DefinedCountable, CountableMode as DefinedCountableMode, Index as DefinedIndex,
+    Ranked as DefinedRanked, SkipIfAbsent as DefinedSkipIfAbsent, SortOrder as DefinedSortOrder,
+};
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
 use crate::serialization::JsonConvertible;
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
@@ -14,6 +18,7 @@ pub enum OrderBy {
     Desc,
 }
 
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::errors::DataContractError;
 
 use crate::ProtocolError;
@@ -23,13 +28,17 @@ use crate::data_contract::document_type::property_names;
 use crate::data_contract::document_type::ContestedIndexResolution::MasternodeVote;
 #[cfg(feature = "validation")]
 use crate::data_contract::errors::DataContractError::RegexError;
-use platform_value::{Value, ValueMap};
+use platform_value::{Identifier, Value, ValueMap};
+use platform_version::version::PlatformVersion;
 use regex::Regex;
 use std::cmp::Ordering;
+use std::mem;
 use std::sync::OnceLock;
 use std::{collections::BTreeMap, convert::TryFrom};
 
 mod bucketing;
+mod contest_decided_by_values;
+mod contest_keyed_by_top_level_properties;
 mod derived_index_property;
 mod extract_contested_values;
 pub mod integer_range;
@@ -38,17 +47,21 @@ mod integer_range_parse_tests;
 mod outlives_delete;
 pub mod preallocation;
 pub mod random_index;
+pub mod summable_off_count_index;
 pub mod time_range;
+mod typed_arrays;
 
 pub use bucketing::IndexBucketing;
 pub(crate) use derived_index_property::{
-    parse_derived_index_property_name, DerivedIndexPropertyName,
+    parse_derived_index_property_name, reads_through_reference, DerivedIndexPropertyName,
 };
 pub use derived_index_property::{DerivedIndexField, DerivedIndexProperty};
 pub use extract_contested_values::contested_index_identifier;
 pub use integer_range::{IntegerRangeKeyType, IntegerRangeTransform};
 pub use outlives_delete::index_only_row_commits_created_at;
-pub use preallocation::{PreallocatedKeySource, PreallocationBinding};
+pub use preallocation::{
+    referenced_value_kept_on_removal, PreallocatedKeySource, PreallocationBinding,
+};
 pub use time_range::TimeRangeTransform;
 
 /// Index-level keyword opting the index's terminal property-name tree into the
@@ -119,7 +132,10 @@ pub const TERMINAL: &str = "terminal";
 /// property must be either the referring property itself (it equals the
 /// referenced document's `$id`) or a referring value of that property's
 /// `refersTo` `where` (consensus-enforced equal to a referenced-document
-/// property, its `$ownerId` and `$creatorId` included). Only allowed on
+/// property, its `$ownerId` and `$creatorId` included). A typed array the
+/// `where` makes equal to a referenced typed array holds exactly the
+/// referenced document's list, so its level takes one key per element of that
+/// list. Only allowed on
 /// indexOnly document types with a same-contract `permanentDocument`
 /// reference, or a `moderatedDocument` one whose removal record keeps every
 /// key of the path; the doc-type-level and whole-contract validation reject
@@ -159,6 +175,40 @@ pub const OUTLIVES_DELETE: &str = "outlivesDelete";
 /// layout. The doc-type-level validation enforces all of this. Meta-schema
 /// v3+ (protocol version 14).
 pub const SKIP_IF_ABSENT: &str = "skipIfAbsent";
+/// Index-level keyword making the index sum **the count of another index**:
+/// it names an index of the same indexOnly document type, the *source*, and
+/// keeps, per group of its own properties, one counter holding the number of
+/// the source's entries in that group, with no entry per document. The source
+/// keeps the members; this index keeps their count at another grouping.
+///
+/// Each counter is a `SumItem` in the tree of the index's last property,
+/// rewritten in place by every create and delete. In that tree a group counts
+/// one and adds its counter to the sum, so the trees count groups and sum the
+/// source's entries in them. A count query over the index reads those sums,
+/// the source's entries, as does a sum query (which names the source index
+/// for the summed value), and the average is the entries per group.
+///
+/// The sums are lossless: the source must hold every document exactly once
+/// (it keeps entries, skips nothing, outlives no delete and involves no
+/// `$createdAt`), every source property must be a property of this index, and
+/// every other property of this index must be fixed by the source's values
+/// (a `where` referring value of a reference a source property holds, to a
+/// value that can never change). A group here therefore holds exactly the
+/// documents of one source group, and its counter always equals that group's
+/// entry count. A typed array fixed so (a `where` equality with a referenced
+/// typed array) puts every document of a source group under each element of
+/// one list: each element's group holds the whole source group, and its
+/// counter moves with every document of it. Needs `rangeSummable: true` (the level holding the counters
+/// must be a sum tree); takes no `terminal`, `summable` or `averageable`. The
+/// parser checks the index-local rules, `apply_index_only` the ones that need
+/// the document type, and the contract-level validation the ones that need
+/// the referenced type. Meta-schema v3+ (protocol version 14).
+pub const SUMMABLE_OFF_COUNT_INDEX: &str = "summableOffCountIndex";
+
+/// A conversion of the `resolution` a contested index declares, one generation of
+/// [`ContestedIndexResolution::try_from_schema_value`].
+pub(crate) type ContestedResolutionReader =
+    fn(u8) -> Result<ContestedIndexResolution, ProtocolError>;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd)]
@@ -172,6 +222,83 @@ pub enum ContestedIndexResolution {
     /// single contender is awarded at once, without the vote window. Meta-schema v3+
     /// (protocol version 14).
     MasternodeVoteNoLocking = 1,
+    /// Masternodes and evonodes vote for a contender, abstain, or lock, as under
+    /// [`MasternodeVote`](Self::MasternodeVote), but each document entered for the index
+    /// values is a contender of its own, kept and named by its document id where the other
+    /// resolutions keep and name a contender by its owner's id. An identity may therefore
+    /// enter several documents, and a vote towards a contender names a document. Read from
+    /// a schema by [`try_from_schema_value`](Self::try_from_schema_value) version 0
+    /// (protocol version 15); [`TryFrom<u8>`] does not know it.
+    MasternodeVoteOnDocuments = 2,
+}
+
+impl ContestedIndexResolution {
+    /// Reads the `resolution` a contested index declares in a document schema, as
+    /// `platform_version` reads it (`parse_contested_documents_resolution`). `None`, every
+    /// protocol version before 15, converts the value as [`TryFrom<u8>`] always did, with
+    /// its error for a value it does not know. Version 0 (protocol version 15) also reads
+    /// 2 as [`MasternodeVoteOnDocuments`](Self::MasternodeVoteOnDocuments).
+    ///
+    /// # Errors
+    ///
+    /// The conversion's own error for an unknown resolution, and
+    /// [`ProtocolError::UnknownVersionMismatch`] for a version of the method this build
+    /// does not have.
+    pub fn try_from_schema_value(
+        value: u8,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::schema_value_reader(platform_version)?(value)
+    }
+
+    /// The conversion [`try_from_schema_value`](Self::try_from_schema_value) dispatches to
+    /// for `platform_version`, for a parser that reads the version table once and then the
+    /// resolution of each index.
+    pub(crate) fn schema_value_reader(
+        platform_version: &PlatformVersion,
+    ) -> Result<ContestedResolutionReader, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .parse_contested_documents_resolution
+        {
+            None => Ok(Self::try_from),
+            Some(0) => Ok(Self::try_from_schema_value_v0),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "ContestedIndexResolution::try_from_schema_value".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// Version 0: the resolutions [`TryFrom<u8>`] knows, and 2, the vote among documents.
+    fn try_from_schema_value_v0(value: u8) -> Result<Self, ProtocolError> {
+        match value {
+            2 => Ok(ContestedIndexResolution::MasternodeVoteOnDocuments),
+            value => Self::try_from(value),
+        }
+    }
+
+    /// Whether each document entered is a contender of its own, named by its document id
+    /// ([`MasternodeVoteOnDocuments`](Self::MasternodeVoteOnDocuments)), instead of each
+    /// identity being one, named by its id.
+    pub fn contenders_are_documents(&self) -> bool {
+        matches!(self, ContestedIndexResolution::MasternodeVoteOnDocuments)
+    }
+
+    /// The id a contest keeps and names a contender by: the document's under
+    /// [`MasternodeVoteOnDocuments`](Self::MasternodeVoteOnDocuments), its owner's under
+    /// every other resolution.
+    pub fn contender_id(&self, owner_id: Identifier, document_id: Identifier) -> Identifier {
+        if self.contenders_are_documents() {
+            document_id
+        } else {
+            owner_id
+        }
+    }
 }
 
 impl TryFrom<u8> for ContestedIndexResolution {
@@ -246,6 +373,25 @@ impl From<ContestedIndexFieldMatchRepr> for ContestedIndexFieldMatch {
     }
 }
 
+/// When the build of a document type from its typed definition compiles the patterns its
+/// contested indexes match values against.
+///
+/// A build with the `validation` feature compiles each pattern as it reads the index and
+/// refuses one that does not compile, whether or not it applies the rules of registration:
+/// that is the build of a contract a transition carries, in a mempool and in a block, and of
+/// a contract a node reads from its state. A reader of stored bytes nothing has authenticated
+/// yet, a proof's item before the proof is checked against a signed root, must compile
+/// nothing they name, since no rule has bounded how many patterns such bytes hold or what
+/// each takes to compile. It leaves every pattern to its first match ([`LazyRegex`]), where
+/// one that does not compile matches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContestedPatterns {
+    /// Compiled as the index is read, and refused where one does not compile.
+    CompiledOnBuild,
+    /// Left uncompiled until a value is first matched against one.
+    CompiledOnFirstMatch,
+}
+
 #[derive(Debug, Clone)]
 #[cfg_attr(
     feature = "serde-conversion",
@@ -253,7 +399,8 @@ impl From<ContestedIndexFieldMatchRepr> for ContestedIndexFieldMatch {
     serde(from = "String", into = "String")
 )]
 pub struct LazyRegex {
-    regex: OnceLock<Regex>,
+    /// The compiled pattern, or `None` for a pattern that does not compile.
+    regex: OnceLock<Option<Regex>>,
     regex_str: String,
 }
 
@@ -279,16 +426,25 @@ impl LazyRegex {
         }
     }
 
+    /// Whether `string` matches the pattern, compiled on first use. A pattern that does not
+    /// compile matches nothing: consensus never holds one, since registration refuses it, so
+    /// only a contract registration never checked reaches it, one parsed without validation by
+    /// a client or read back from a forged proof, and the network refuses what that contract's
+    /// contested documents would need.
     pub fn is_match(&self, string: &str) -> bool {
-        let regexp = self
-            .regex
-            .get_or_init(|| Regex::new(&self.regex_str).expect("valid regexp"));
-
-        regexp.is_match(string)
+        self.regex
+            .get_or_init(|| Regex::new(&self.regex_str).ok())
+            .as_ref()
+            .is_some_and(|regex| regex.is_match(string))
     }
 
     pub fn as_str(&self) -> &str {
         self.regex_str.as_str()
+    }
+
+    /// Whether the pattern has been compiled yet, which happens on its first match.
+    pub fn is_compiled(&self) -> bool {
+        self.regex.get().is_some_and(|compiled| compiled.is_some())
     }
 }
 
@@ -456,6 +612,224 @@ impl IndexCountability {
     /// enabling future range / offset support).
     pub fn allows_offset(&self) -> bool {
         matches!(self, Self::CountableAllowingOffset)
+    }
+}
+
+/// The levels a ranking keyword's object form names: `{ "at": <property
+/// name> }` or `{ "at": [<property names>] }`. `None` for any other value
+/// (the boolean form), which the caller reads itself.
+fn parse_ranked_at_levels(
+    keyword: &str,
+    value: &Value,
+) -> Result<Option<Vec<String>>, DataContractError> {
+    let Some(ranked_map) = value.as_map() else {
+        return Ok(None);
+    };
+    let mut at_levels: Option<Vec<String>> = None;
+    for (key_value, field_value) in ranked_map {
+        let key = key_value
+            .to_str()
+            .map_err(|e| DataContractError::ValueDecodingError(e.to_string()))?;
+        match key {
+            "at" => {
+                let levels = if let Some(text) = field_value.as_text() {
+                    vec![text.to_owned()]
+                } else if let Some(array) = field_value.as_array() {
+                    array
+                        .iter()
+                        .map(|element| {
+                            element.as_text().map(|text| text.to_owned()).ok_or(
+                                DataContractError::ValueWrongType(format!(
+                                    "{keyword}.at array elements should be strings naming \
+                                     index properties"
+                                )),
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                } else {
+                    return Err(DataContractError::ValueWrongType(format!(
+                        "{keyword}.at should be a string naming an index property, or an \
+                         array of them"
+                    )));
+                };
+                at_levels = Some(levels);
+            }
+            other => {
+                return Err(DataContractError::InvalidContractStructure(format!(
+                    "unexpected {keyword} field: {other}"
+                )));
+            }
+        }
+    }
+    let at_levels = at_levels.ok_or(DataContractError::InvalidContractStructure(format!(
+        "{keyword}'s object form requires an `at` field naming the index property (or \
+         properties) whose levels carry the ranking"
+    )))?;
+    checked_ranked_at_levels(keyword, at_levels).map(Some)
+}
+
+/// The levels the object form of a ranked keyword names, refused when it names none or names
+/// one by an empty string.
+fn checked_ranked_at_levels(
+    keyword: &str,
+    at_levels: Vec<String>,
+) -> Result<Vec<String>, DataContractError> {
+    if at_levels.is_empty() {
+        return Err(DataContractError::InvalidContractStructure(format!(
+            "{keyword}.at must name at least one property; an empty array names nothing"
+        )));
+    }
+    if at_levels.iter().any(|at| at.is_empty()) {
+        return Err(DataContractError::InvalidContractStructure(format!(
+            "{keyword}.at must name a property; an empty string names nothing"
+        )));
+    }
+    Ok(at_levels)
+}
+
+/// The refusal of a contested index resolved by a masternode vote without locking, in a grammar
+/// that does not admit that resolution.
+fn no_locking_resolution_not_admitted() -> DataContractError {
+    DataContractError::InvalidContractStructure(
+        "contested index resolution 1 (masternode vote without locking) requires document type schema generation 3 (protocol version 14)"
+            .to_string(),
+    )
+}
+
+/// The components of a `terminal`, refused when it names none, names one by an empty string
+/// or names one twice.
+fn checked_terminal(components: Vec<String>) -> Result<Vec<String>, DataContractError> {
+    if components.is_empty() {
+        return Err(DataContractError::InvalidContractStructure(
+            "terminal must name at least one property".to_string(),
+        ));
+    }
+    if components.iter().any(|component| component.is_empty()) {
+        return Err(DataContractError::InvalidContractStructure(
+            "terminal must name a property; an empty string names nothing".to_string(),
+        ));
+    }
+    for (position, component) in components.iter().enumerate() {
+        if components[..position].contains(component) {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "terminal lists property \"{}\" twice",
+                component
+            )));
+        }
+    }
+    Ok(components)
+}
+
+/// Resolves the levels a ranking keyword's `at` names against the index's
+/// properties: whether it names the last property (the terminal ranking,
+/// folded into the keyword's boolean), and the other levels in
+/// index-property order, so two spellings of one declaration parse alike.
+fn resolve_ranked_at_levels(
+    keyword: &str,
+    levels: Vec<String>,
+    index_properties: &[IndexProperty],
+) -> Result<(bool, Vec<String>), DataContractError> {
+    for (position, at) in levels.iter().enumerate() {
+        if levels[..position].contains(at) {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "{keyword}.at names \"{at}\" twice; each level is one ranking"
+            )));
+        }
+    }
+    let mut ranks_terminal = false;
+    let mut at_positions: Vec<(usize, String)> = Vec::new();
+    for at in levels {
+        let Some(position) = index_properties
+            .iter()
+            .position(|property| property.name == at)
+        else {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "{keyword}.at (\"{at}\") must name one of the index's properties; the ranking \
+                 is placed at that property's level"
+            )));
+        };
+        if position + 1 == index_properties.len() {
+            ranks_terminal = true;
+        } else {
+            at_positions.push((position, at));
+        }
+    }
+    at_positions.sort_by_key(|(position, _)| *position);
+    Ok((
+        ranks_terminal,
+        at_positions.into_iter().map(|(_, at)| at).collect(),
+    ))
+}
+
+/// The keywords of an index as they are read, each on its own and none yet weighed against
+/// another: what [`Index::parse_value_map`] reads off a schema, in the order the schema writes
+/// its keys, and what a typed definition holds in its fields. [`Index::from_declared`] makes
+/// the index of it.
+struct DeclaredIndex {
+    unique: bool,
+    null_searchable: bool,
+    name: Option<String>,
+    contested_index: Option<ContestedIndexInformation>,
+    index_properties: Vec<IndexProperty>,
+    countable: IndexCountability,
+    countable_was_explicit: bool,
+    range_countable: bool,
+    range_countable_was_explicit: bool,
+    summable: Option<String>,
+    range_summable: bool,
+    range_summable_was_explicit: bool,
+    averageable: Option<String>,
+    range_averageable: bool,
+    ranked_countable: Ranking,
+    ranked_summable: Ranking,
+    ranked_averageable: Ranking,
+    time_range: Option<TimeRangeTransform>,
+    integer_range: Option<IntegerRangeTransform>,
+    terminal: Option<Vec<String>>,
+    preallocated: bool,
+    outlives_delete: bool,
+    skip_if_absent: bool,
+    skip_if_absent_properties: Vec<String>,
+    summable_off_count_index: Option<String>,
+}
+
+/// One ranking keyword's declaration: its boolean form, or the levels its
+/// `{ "at": … }` object form names, held raw until the property list is
+/// parsed. A repeated key keeps its last spelling, as the meta-schema's JSON
+/// view does: each parse replaces the whole value.
+enum Ranking {
+    Flag(bool),
+    At(Vec<String>),
+}
+
+impl Ranking {
+    fn parse(keyword: &str, value: &Value) -> Result<Self, DataContractError> {
+        if let Some(at_levels) = parse_ranked_at_levels(keyword, value)? {
+            return Ok(Ranking::At(at_levels));
+        }
+        value.as_bool().map(Ranking::Flag).ok_or_else(|| {
+            DataContractError::ValueWrongType(format!(
+                "{keyword} value must be a boolean or a map with an `at` field"
+            ))
+        })
+    }
+
+    fn is_object_form(&self) -> bool {
+        matches!(self, Ranking::At(_))
+    }
+
+    /// Whether the ranking covers the last property, and the other levels it
+    /// names in index-property order ([`resolve_ranked_at_levels`]); the
+    /// boolean form names no other level.
+    fn resolve(
+        self,
+        keyword: &str,
+        index_properties: &[IndexProperty],
+    ) -> Result<(bool, Vec<String>), DataContractError> {
+        match self {
+            Ranking::Flag(ranks_terminal) => Ok((ranks_terminal, Vec::new())),
+            Ranking::At(levels) => resolve_ranked_at_levels(keyword, levels, index_properties),
+        }
     }
 }
 
@@ -628,7 +1002,8 @@ pub struct Index {
     ///   so their sums don't pollute the value tree's running sum.
     ///
     /// `range_summable: true` requires `summable` to be `Some` (it's
-    /// additive on top of summable, not a replacement). Mutually
+    /// additive on top of summable, not a replacement), or the index to be a
+    /// `summableOffCountIndex` index, whose counters are what it sums. Mutually
     /// compatible with `countable` and `range_countable` — combining
     /// the flags promotes the tree to a `ProvableCountSumTree` so a
     /// single tree carries both metrics. The dispatcher in
@@ -645,8 +1020,9 @@ pub struct Index {
     /// proof instead of enumerating every group.
     ///
     /// The indexed primary is a byte-compatible mirror of the tree it replaces,
-    /// so every existing range aggregate (`AggregateCountOnRange` &co.) keeps
-    /// working against it unchanged.
+    /// so per-value range reads keep working against it; a range total
+    /// (`AggregateCountOnRange` &co.) does not, so Drive refuses one through
+    /// any index whose path passes through a ranked level.
     ///
     /// `ranked_countable: true` requires [`Index::range_countable`] (which in
     /// turn requires [`Index::countable`]): the ranking secondary is built from
@@ -682,7 +1058,12 @@ pub struct Index {
     /// flowing up through every ranked level above it. Mutually exclusive
     /// with the other ranking axes (`rankedSummable` / `rankedAverageable`)
     /// — the subtree count chain the prefix levels rank by cannot carry a
-    /// sum axis.
+    /// sum axis — except on a `summableOffCountIndex` index, whose counters
+    /// carry sums up every ranked level (and counts too where an average
+    /// ranking lays a count-and-sum chain). There a document count is its
+    /// sums, so the parser merges `rankedCountable` into the Sum ranking
+    /// ([`Index::ranked_summable`] / [`Index::ranked_summable_at`]): on such
+    /// an index this field and its boolean stay empty.
     ///
     /// Requires [`Index::range_countable`], like the terminal form. Levels
     /// from the named property down to the terminal are laid out
@@ -702,11 +1083,13 @@ pub struct Index {
     pub ranked_countable_at: Vec<String>,
     /// Sum-axis counterpart of [`Index::ranked_countable`]: the terminal
     /// property-name tree gains an ordered secondary keyed by each group's sum
-    /// of the [`Index::summable`] property, making "top / bottom K groups by
-    /// sum" O(log n + k) with a proof.
+    /// of the [`Index::summable`] property (on a `summableOffCountIndex`
+    /// index, of the source index's entries, which is also where its
+    /// `rankedCountable` lands), making "top / bottom K groups by sum"
+    /// O(log n + k) with a proof.
     ///
     /// Requires [`Index::range_summable`] (which in turn requires
-    /// [`Index::summable`]).
+    /// [`Index::summable`], or a `summableOffCountIndex` index).
     ///
     /// See `book/src/drive/document-ranked-trees.md` and
     /// `book/src/drive/ranked-index-examples.md` for the worked example.
@@ -730,6 +1113,19 @@ pub struct Index {
     /// `book/src/drive/ranked-index-examples.md` for the worked example.
     #[cfg_attr(feature = "serde-conversion", serde(default))]
     pub ranked_averageable: bool,
+    /// The non-terminal levels the Sum axis ranks at: `rankedSummable`'s
+    /// object form `{ "at": … }`, with the terminal level folded into
+    /// [`Self::ranked_summable`], exactly as [`Self::ranked_countable_at`]
+    /// does for the Count axis. Only a [`Self::summable_off_count_index`]
+    /// index takes it: its chain carries the counters' sums up to each named
+    /// level. In index-property order.
+    #[cfg_attr(feature = "serde-conversion", serde(default))]
+    pub ranked_summable_at: Vec<String>,
+    /// The non-terminal levels the Avg axis ranks at, as
+    /// [`Self::ranked_summable_at`] is for the Sum axis. Only a
+    /// [`Self::summable_off_count_index`] index takes it.
+    #[cfg_attr(feature = "serde-conversion", serde(default))]
+    pub ranked_averageable_at: Vec<String>,
     /// When set, the index's first property is a timestamp that is bucketed
     /// into fixed-length, regularly-spaced (possibly overlapping) time
     /// ranges. The stored key for that property is the range *start* (a
@@ -767,9 +1163,11 @@ pub struct Index {
     /// clean key range. An index with no `properties` at all is a *flat*
     /// index: its entries live directly under a level keyed by the terminal's
     /// names ([`flat_level_key_for`]). The doc-type-level validation
-    /// (`apply_index_only`) normalizes an omitted value to `["$ownerId"]` and
-    /// rejects the keyword entirely on non-indexOnly document types, so on a
-    /// parsed non-indexOnly type this is always `None`.
+    /// (`apply_index_only`) normalizes an omitted value to `["$ownerId"]`,
+    /// except on a `summableOffCountIndex` index, which keeps a counter
+    /// instead of member entries and takes no terminal, and rejects the
+    /// keyword entirely on non-indexOnly document types, so on a parsed
+    /// non-indexOnly type this is always `None`.
     //
     // `serde(default)`: added after the struct's serde shape was in the wild
     // (see the note on `countable` above), so pre-existing JSON must still
@@ -815,8 +1213,12 @@ pub struct Index {
     pub skip_if_absent: bool,
     /// The skip set of a `skipIfAbsent` index, in index-property order: a
     /// document takes part in the index exactly when it carries every one of
-    /// these properties. On a parsed document type this is empty exactly when
-    /// `skip_if_absent` is `false`. The index parser alone cannot resolve
+    /// these properties. An indexed typed array (protocol version 14) is in
+    /// the skip set of every index naming it, declared or not: a document
+    /// whose list is empty or absent has no element to be keyed by. On a
+    /// parsed document type the set is therefore empty exactly when
+    /// `skip_if_absent` is `false` and the index names no typed array. The
+    /// index parser alone cannot resolve
     /// `skipIfAbsent: true` (the set is the index's optional properties, and
     /// optionality is a document-type fact), so it leaves the set empty for
     /// that spelling and the document type parser fills it in before the
@@ -826,6 +1228,29 @@ pub struct Index {
     // `serde(default)`: see `skip_if_absent`.
     #[cfg_attr(feature = "serde-conversion", serde(default))]
     pub skip_if_absent_properties: Vec<String>,
+    /// The source index of a `summableOffCountIndex` index (see
+    /// [`SUMMABLE_OFF_COUNT_INDEX`]): this index keeps, per group, the number
+    /// of the source's entries in that group, and no entry per document.
+    /// `None` on every other index.
+    //
+    // `serde(default)`: see `skip_if_absent`.
+    #[cfg_attr(feature = "serde-conversion", serde(default))]
+    pub summable_off_count_index: Option<String>,
+    /// The typed array this index keys a document by the elements of
+    /// (protocol version 14), stamped by the document type parser on every
+    /// parse, which alone knows the property types. The array is also in
+    /// [`Self::skip_if_absent_properties`], declared or not; this says which
+    /// member of that set it is, since an element binds the array while a
+    /// declared skip property is bound only by a value no missing one can
+    /// meet (`index_admissible_for_skip_if_absent`). `None` on every index
+    /// that names no typed array.
+    //
+    // `serde(default)`: see `skip_if_absent`.
+    #[cfg_attr(
+        feature = "serde-conversion",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub indexed_array: Option<String>,
 }
 
 /// Which grammar keywords a document meta-schema generation admits for
@@ -855,6 +1280,9 @@ pub(crate) struct IndexGrammarAdmissions {
     /// The `skipIfAbsent` keyword (indexOnly document types; generation 3
     /// and later).
     pub(crate) skip_if_absent: bool,
+    /// The `summableOffCountIndex` keyword (indexOnly document types;
+    /// generation 3 and later).
+    pub(crate) summable_off_count_index: bool,
     /// Whether `rangeCountable: true` promotes an omitted `countable` to
     /// `"countable"`, as the doctype-level `rangeCountable` has always
     /// implied `documentsCountable` (generation 3 and later). Earlier
@@ -871,7 +1299,7 @@ impl IndexGrammarAdmissions {
     /// flags currently move together; they stay separate fields because
     /// they are separate grammar admissions — a future generation may
     /// admit one without the other, and then only this mapping changes.
-    pub(crate) fn for_schema_generation(generation: u16) -> Self {
+    pub(crate) const fn for_schema_generation(generation: u16) -> Self {
         Self {
             ranked: generation >= 3,
             time_range: generation >= 3,
@@ -880,6 +1308,7 @@ impl IndexGrammarAdmissions {
             preallocated: generation >= 3,
             outlives_delete: generation >= 3,
             skip_if_absent: generation >= 3,
+            summable_off_count_index: generation >= 3,
             range_countable_implies_countable: generation >= 3,
             no_locking_resolution: generation >= 3,
         }
@@ -1113,6 +1542,13 @@ impl Index {
         }
     }
 
+    /// How many windows of the index's `timeRange` or `integerRange` grid
+    /// hold one document: 1 for an index without one.
+    pub fn windows_per_document(&self) -> u64 {
+        self.bucketing()
+            .map_or(1, |bucketing| bucketing.overlap_factor().max(1))
+    }
+
     /// Whether this index buckets its first property (`timeRange` or
     /// `integerRange`). A bucketed index stores window starts, not the
     /// property's values, so only a resolved window selection may read it.
@@ -1138,6 +1574,21 @@ impl Index {
             (None, None) => None,
         }
     }
+
+    /// The first property named a second time, comparing whole paths exactly.
+    /// An index has at most ten properties, so the scan needs no allocation.
+    pub fn repeated_property(&self) -> Option<&str> {
+        for (position, property) in self.properties.iter().enumerate() {
+            if self.properties[..position]
+                .iter()
+                .any(|earlier| earlier.name == property.name)
+            {
+                return Some(&property.name);
+            }
+        }
+        None
+    }
+
     /// The field names of the index
     pub fn property_names(&self) -> Vec<String> {
         self.properties
@@ -1164,6 +1615,21 @@ impl Index {
             }
         }
         property_name.to_string()
+    }
+
+    /// Whether `other`'s first `depth` levels occupy the same GroveDB subtrees
+    /// as this index's. Level identity is [`Self::level_key`] — the
+    /// grid-qualified storage key for a bucketed first property, the bare name
+    /// otherwise — so a bucketed sibling whose declared names match a plain
+    /// index's does NOT share its levels. `false` when either index has fewer
+    /// than `depth` properties.
+    pub fn shares_leading_levels(&self, other: &Index, depth: usize) -> bool {
+        self.properties.len() >= depth
+            && other.properties.len() >= depth
+            && (0..depth).all(|position| {
+                self.level_key(position, &self.properties[position].name)
+                    == other.level_key(position, &other.properties[position].name)
+            })
     }
 
     /// Name-keyed variant of [`Self::level_key`] for callers that hold a
@@ -1207,6 +1673,25 @@ impl Index {
         self.terminal_contains(name) || self.properties.iter().any(|property| property.name == name)
     }
 
+    /// Whether the index keeps exactly one entry for every live document,
+    /// keyed by values the document carries: it keeps entries (it is no
+    /// `summableOffCountIndex` index), skips no document (no `skipIfAbsent`),
+    /// drops a deleted document's entry (no `outlivesDelete`), keys none
+    /// by `$createdAt`, a timestamp the block assigns, and names no typed
+    /// array, whose index enters a document once per element and not at all
+    /// for an empty list. An indexOnly type's proof index, a counter's source
+    /// index and the index an indexOnly array index's key must hold all need
+    /// it. Only indexOnly rules read it, and an indexOnly type names no typed
+    /// array before this check admitted one, so the array term changes the
+    /// answer for no earlier contract.
+    pub fn keys_each_live_document_by_its_values(&self) -> bool {
+        !self.is_summable_off_count_index()
+            && !self.skip_if_absent
+            && !self.outlives_delete
+            && !self.involves(property_names::CREATED_AT)
+            && self.indexed_array.is_none()
+    }
+
     /// The terminal's single component; `None` on a composite terminal or a
     /// non-indexOnly index.
     pub fn single_terminal(&self) -> Option<&str> {
@@ -1221,6 +1706,105 @@ impl Index {
     /// [`Self::flat_level_key`].
     pub fn is_flat(&self) -> bool {
         self.properties.is_empty() && self.terminal.is_some()
+    }
+
+    /// Whether the index declares any ranking: its last property ranked on
+    /// any axis, or an `at` level on any axis. Every level it names is then
+    /// an indexed tree.
+    pub fn declares_any_ranking(&self) -> bool {
+        self.ranks_its_last_property() || self.ranked_at_levels().next().is_some()
+    }
+
+    /// The properties the index ranks at through a `{ "at": ... }` form, on
+    /// every axis: count, then sum, then average (a property ranked on several
+    /// axes repeats).
+    pub fn ranked_at_levels(&self) -> impl Iterator<Item = &String> {
+        self.ranked_countable_at
+            .iter()
+            .chain(self.ranked_summable_at.iter())
+            .chain(self.ranked_averageable_at.iter())
+    }
+
+    /// The positions of the properties `at_levels` names, skipping a name that
+    /// is no property of the index (a hand-built `Index` may carry one).
+    pub fn at_level_positions<'a>(
+        &'a self,
+        at_levels: impl IntoIterator<Item = &'a String> + 'a,
+    ) -> impl Iterator<Item = usize> + 'a {
+        at_levels
+            .into_iter()
+            .filter_map(|at| self.properties.iter().position(|p| &p.name == at))
+    }
+
+    /// Whether the index ranks its last property on any axis, making that
+    /// property's tree an indexed tree.
+    pub fn ranks_its_last_property(&self) -> bool {
+        self.ranked_countable || self.ranked_summable || self.ranked_averageable
+    }
+
+    /// Whether this is an index of an indexOnly type: one carrying a terminal,
+    /// or a `summableOffCountIndex` index, which keeps counters instead of
+    /// entries (only an indexOnly type may declare either).
+    pub fn is_index_only(&self) -> bool {
+        self.terminal.is_some() || self.is_summable_off_count_index()
+    }
+
+    /// Whether this is a `summableOffCountIndex` index: one counter per
+    /// group, no entry per document.
+    pub fn is_summable_off_count_index(&self) -> bool {
+        self.summable_off_count_index.is_some()
+    }
+
+    /// Whether this index is `rangeSummable` and ends with `property`. The
+    /// tree holding `property`'s values then keeps a signed sum in every node,
+    /// so `serialize_value_for_key` 1 keys such a property, when unsigned, as
+    /// generation 0 at every protocol version: values of both signs whose
+    /// sums fit every node in the earlier key order can leave the signed
+    /// 64-bit range in every balanced tree of value order, and a summed
+    /// property's type does not tell its stored values are never negative
+    /// (an update before protocol version 14 can make a property holding
+    /// negative values unsigned).
+    pub fn ends_range_summable_with(&self, property: &str) -> bool {
+        self.range_summable
+            && self
+                .properties
+                .last()
+                .is_some_and(|last| last.name == property)
+    }
+
+    /// The position of the shallowest level of this index's count chain: the
+    /// shallowest property its count or average ranking names in `at`.
+    /// Every value tree from that level down counts its whole subtree. `None`
+    /// without a prefix-level count or average ranking.
+    pub fn shallowest_count_chain_position(&self) -> Option<usize> {
+        self.at_level_positions(
+            self.ranked_countable_at
+                .iter()
+                .chain(self.ranked_averageable_at.iter()),
+        )
+        .min()
+    }
+
+    /// Sum-chain counterpart of [`Self::shallowest_count_chain_position`]:
+    /// the shallowest property a sum or average ranking names in `at`, from
+    /// which every value tree down sums its whole subtree. Only a
+    /// `summableOffCountIndex` index has one.
+    pub fn shallowest_sum_chain_position(&self) -> Option<usize> {
+        self.at_level_positions(
+            self.ranked_summable_at
+                .iter()
+                .chain(self.ranked_averageable_at.iter()),
+        )
+        .min()
+    }
+
+    /// The name a sum, average or ranking query addresses this index's summed
+    /// value by: its `summable` property, or the source index a
+    /// `summableOffCountIndex` index sums the entries of (`sum(byPost)`).
+    pub fn summed_value_name(&self) -> Option<&str> {
+        self.summable
+            .as_deref()
+            .or(self.summable_off_count_index.as_deref())
     }
 
     /// The storage key of a flat index's level (see [`flat_level_key_for`]);
@@ -1644,6 +2228,7 @@ impl TryFrom<&[(Value, Value)]> for Index {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -1675,9 +2260,308 @@ impl Index {
     ///
     /// `terminal_allowed` gates the `terminal` keyword (indexOnly document
     /// types), which also joined the grammar at meta-schema v3.
+    ///
+    /// A contested index's `resolution` is converted as [`TryFrom<u8>`] always converted
+    /// it. A parse made for a platform version goes through
+    /// [`try_from_value_map_for_platform_version`](Self::try_from_value_map_for_platform_version)
+    /// instead, which reads it as that version's tables say.
     pub(crate) fn try_from_value_map(
         index_type_value_map: &[(Value, Value)],
         admissions: IndexGrammarAdmissions,
+    ) -> Result<Self, DataContractError> {
+        Self::parse_value_map(
+            index_type_value_map,
+            admissions,
+            ContestedIndexResolution::try_from,
+        )
+    }
+
+    /// [`try_from_value_map`](Self::try_from_value_map) for a platform version: a contested
+    /// index's `resolution` is read by
+    /// [`ContestedIndexResolution::try_from_schema_value`], so by the generation of it the
+    /// version's tables select.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtocolError::UnknownVersionMismatch`] when the tables select a generation this
+    /// build does not have, before anything is parsed; the grammar's own refusals as the
+    /// consensus error (or, without validation, the data contract error) every index parse
+    /// gives.
+    pub(crate) fn try_from_value_map_for_platform_version(
+        index_type_value_map: &[(Value, Value)],
+        admissions: IndexGrammarAdmissions,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let read_contested_resolution =
+            ContestedIndexResolution::schema_value_reader(platform_version)?;
+        Self::parse_value_map(index_type_value_map, admissions, read_contested_resolution)
+            .map_err(consensus_or_protocol_data_contract_error)
+    }
+
+    /// The index grammar, reading a contested index's `resolution` with
+    /// `read_contested_resolution`.
+    /// The index a typed definition declares, in the grammar `admissions` admits and with a
+    /// contested index's `resolution` read as the platform version's tables say: what
+    /// [`Self::try_from_value_map_for_platform_version`] makes of the index's schema.
+    /// `contested_patterns` says whether the patterns of a contested index are compiled, and
+    /// one that does not compile refused, as the index is read ([`ContestedPatterns`]).
+    pub(crate) fn try_from_definition_for_platform_version(
+        index: &DefinedIndex,
+        admissions: IndexGrammarAdmissions,
+        contested_patterns: ContestedPatterns,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let read_contested_resolution =
+            ContestedIndexResolution::schema_value_reader(platform_version)?;
+        let range_countable_implies_countable = admissions.range_countable_implies_countable;
+        Self::declared_from_definition(
+            index,
+            admissions,
+            contested_patterns,
+            read_contested_resolution,
+        )
+        .and_then(|declared| Self::from_declared(declared, range_countable_implies_countable))
+        .map_err(consensus_or_protocol_data_contract_error)
+    }
+
+    /// The keywords of an index a typed definition declares, read in the order the definition
+    /// holds them, which is the order of the keys of the schema it writes back: each keyword
+    /// as [`Self::parse_value_map`] reads it off that schema, held to the rules that reader
+    /// holds a keyword to on its own. A keyword the grammar does not admit is refused as an
+    /// unexpected one, as there.
+    #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
+    fn declared_from_definition(
+        index: &DefinedIndex,
+        admissions: IndexGrammarAdmissions,
+        contested_patterns: ContestedPatterns,
+        read_contested_resolution: ContestedResolutionReader,
+    ) -> Result<DeclaredIndex, DataContractError> {
+        let IndexGrammarAdmissions {
+            ranked: ranked_aggregates_allowed,
+            time_range: time_range_allowed,
+            integer_range: integer_range_allowed,
+            terminal: terminal_allowed,
+            preallocated: preallocated_allowed,
+            outlives_delete: outlives_delete_allowed,
+            skip_if_absent: skip_if_absent_allowed,
+            summable_off_count_index: summable_off_count_index_allowed,
+            range_countable_implies_countable: _,
+            no_locking_resolution: no_locking_resolution_allowed,
+        } = admissions;
+        let admitted = |allowed: bool| {
+            if allowed {
+                Ok(())
+            } else {
+                Err(DataContractError::ValueWrongType(
+                    "unexpected property name".to_string(),
+                ))
+            }
+        };
+        let aggregated = |keyword: &str, property: &str| {
+            if property.is_empty() {
+                Err(DataContractError::ValueWrongType(format!(
+                    "{keyword} value must be a non-empty string naming an integer property, or \
+                     null"
+                )))
+            } else {
+                Ok(Some(property.to_string()))
+            }
+        };
+        let ranking = |keyword: &str, ranked: &DefinedRanked| match ranked {
+            DefinedRanked::Flag(flag) => Ok(Ranking::Flag(*flag)),
+            DefinedRanked::At(at) => {
+                checked_ranked_at_levels(keyword, at.at.as_slice().to_vec()).map(Ranking::At)
+            }
+        };
+
+        let mut declared = DeclaredIndex {
+            unique: false,
+            null_searchable: true,
+            name: Some(index.name.clone()),
+            contested_index: None,
+            index_properties: Vec::new(),
+            countable: IndexCountability::NotCountable,
+            countable_was_explicit: false,
+            range_countable: false,
+            range_countable_was_explicit: false,
+            summable: None,
+            range_summable: false,
+            range_summable_was_explicit: false,
+            averageable: None,
+            range_averageable: false,
+            ranked_countable: Ranking::Flag(false),
+            ranked_summable: Ranking::Flag(false),
+            ranked_averageable: Ranking::Flag(false),
+            time_range: None,
+            integer_range: None,
+            terminal: None,
+            preallocated: false,
+            outlives_delete: false,
+            skip_if_absent: false,
+            skip_if_absent_properties: Vec::new(),
+            summable_off_count_index: None,
+        };
+
+        if let Some(properties) = &index.properties {
+            declared.index_properties = properties
+                .iter()
+                .map(|property| IndexProperty {
+                    name: property.name.clone(),
+                    ascending: match property.value {
+                        DefinedSortOrder::Asc => true,
+                    },
+                })
+                .collect();
+        }
+        if let Some(unique) = index.unique {
+            declared.unique = unique;
+        }
+        if let Some(null_searchable) = index.null_searchable {
+            declared.null_searchable = null_searchable;
+        }
+        if let Some(contested) = &index.contested {
+            let mut contested_index_information = ContestedIndexInformation {
+                resolution: read_contested_resolution(contested.resolution.code())
+                    .map_err(|e: ProtocolError| DataContractError::ValueWrongType(e.to_string()))?,
+                ..Default::default()
+            };
+            if contested_index_information.resolution
+                == ContestedIndexResolution::MasternodeVoteNoLocking
+                && !no_locking_resolution_allowed
+            {
+                return Err(no_locking_resolution_not_admitted());
+            }
+            for field_match in contested.field_matches.iter().flatten() {
+                // A build of bytes nothing has authenticated compiles no pattern they name
+                #[cfg(feature = "validation")]
+                if contested_patterns == ContestedPatterns::CompiledOnBuild {
+                    Regex::new(&field_match.regex_pattern)
+                        .map_err(|e| RegexError(format!("invalid field match regex: {}", e)))?;
+                }
+                contested_index_information.field_matches.insert(
+                    field_match.field.clone(),
+                    ContestedIndexFieldMatch::Regex(LazyRegex::new(
+                        field_match.regex_pattern.clone(),
+                    )),
+                );
+            }
+            declared.contested_index = Some(contested_index_information);
+        }
+        if let Some(countable) = &index.countable {
+            declared.countable_was_explicit = true;
+            declared.countable = match countable {
+                DefinedCountable::Flag(true) => IndexCountability::Countable,
+                DefinedCountable::Flag(false) => IndexCountability::NotCountable,
+                DefinedCountable::Mode(DefinedCountableMode::NotCountable) => {
+                    IndexCountability::NotCountable
+                }
+                DefinedCountable::Mode(DefinedCountableMode::Countable) => {
+                    IndexCountability::Countable
+                }
+                DefinedCountable::Mode(DefinedCountableMode::CountableAllowingOffset) => {
+                    IndexCountability::CountableAllowingOffset
+                }
+            };
+        }
+        if let Some(range_countable) = index.range_countable {
+            declared.range_countable_was_explicit = true;
+            declared.range_countable = range_countable;
+        }
+        if let Some(summable) = &index.summable {
+            declared.summable = aggregated("summable", summable)?;
+        }
+        if let Some(range_summable) = index.range_summable {
+            declared.range_summable_was_explicit = true;
+            declared.range_summable = range_summable;
+        }
+        if let Some(averageable) = &index.averageable {
+            declared.averageable = aggregated("averageable", averageable)?;
+        }
+        if let Some(range_averageable) = index.range_averageable {
+            declared.range_averageable = range_averageable;
+        }
+        if let Some(ranked) = &index.ranked_countable {
+            admitted(ranked_aggregates_allowed)?;
+            declared.ranked_countable = ranking(RANKED_COUNTABLE, ranked)?;
+        }
+        if let Some(ranked) = &index.ranked_summable {
+            admitted(ranked_aggregates_allowed)?;
+            declared.ranked_summable = ranking(RANKED_SUMMABLE, ranked)?;
+        }
+        if let Some(ranked) = &index.ranked_averageable {
+            admitted(ranked_aggregates_allowed)?;
+            declared.ranked_averageable = ranking(RANKED_AVERAGEABLE, ranked)?;
+        }
+        if let Some(time_range) = &index.time_range {
+            admitted(time_range_allowed)?;
+            declared.time_range = Some(TimeRangeTransform {
+                source: time_range.on.clone(),
+                range_seconds: time_range.range,
+                step_seconds: time_range.step,
+                phase_seconds: time_range.phase.unwrap_or(0),
+                ttl_seconds: time_range.ttl,
+            });
+        }
+        if let Some(integer_range) = &index.integer_range {
+            admitted(integer_range_allowed)?;
+            declared.integer_range = Some(IntegerRangeTransform {
+                source: integer_range.on.clone(),
+                range: integer_range.range,
+                step: integer_range.step,
+                phase: integer_range.phase.unwrap_or(0),
+                key_type: IntegerRangeKeyType::default(),
+            });
+        }
+        if let Some(terminal) = &index.terminal {
+            admitted(terminal_allowed)?;
+            declared.terminal = Some(checked_terminal(terminal.as_slice().to_vec())?);
+        }
+        if let Some(preallocated) = index.preallocated {
+            admitted(preallocated_allowed)?;
+            declared.preallocated = preallocated;
+        }
+        if let Some(outlives_delete) = index.outlives_delete {
+            admitted(outlives_delete_allowed)?;
+            declared.outlives_delete = outlives_delete;
+        }
+        match &index.skip_if_absent {
+            None => {}
+            Some(skip_if_absent) => {
+                admitted(skip_if_absent_allowed)?;
+                match skip_if_absent {
+                    DefinedSkipIfAbsent::Flag(flag) => {
+                        declared.skip_if_absent = *flag;
+                    }
+                    DefinedSkipIfAbsent::Properties(names) => {
+                        if names.is_empty() {
+                            return Err(DataContractError::InvalidContractStructure(
+                                "skipIfAbsent must name at least one property, or be a boolean"
+                                    .to_string(),
+                            ));
+                        }
+                        declared.skip_if_absent = true;
+                        declared.skip_if_absent_properties = names.clone();
+                    }
+                }
+            }
+        }
+        if let Some(source) = &index.summable_off_count_index {
+            admitted(summable_off_count_index_allowed)?;
+            if source.is_empty() {
+                return Err(DataContractError::InvalidContractStructure(
+                    "summableOffCountIndex must name an index; an empty string names nothing"
+                        .to_string(),
+                ));
+            }
+            declared.summable_off_count_index = Some(source.clone());
+        }
+        Ok(declared)
+    }
+
+    fn parse_value_map(
+        index_type_value_map: &[(Value, Value)],
+        admissions: IndexGrammarAdmissions,
+        read_contested_resolution: ContestedResolutionReader,
     ) -> Result<Self, DataContractError> {
         let IndexGrammarAdmissions {
             ranked: ranked_aggregates_allowed,
@@ -1687,6 +2571,7 @@ impl Index {
             preallocated: preallocated_allowed,
             outlives_delete: outlives_delete_allowed,
             skip_if_absent: skip_if_absent_allowed,
+            summable_off_count_index: summable_off_count_index_allowed,
             range_countable_implies_countable,
             no_locking_resolution: no_locking_resolution_allowed,
         } = admissions;
@@ -1739,17 +2624,13 @@ impl Index {
         // property-name tree; unlike `averageable` / `rangeAverageable` there
         // is no sugar relationship between them, so no explicit-vs-default
         // tracking is needed — nothing ever promotes them.
-        let mut ranked_countable = false;
-        // The object form `rankedCountable: { "at": … }` — one property name
-        // or an array of them — held raw until after the loop, because
-        // resolving each (does it name an index property? is it the last
-        // one, i.e. the terminal form spelled longhand?) needs the parsed
-        // property list.
-        let mut ranked_countable_at_levels: Vec<String> = Vec::new();
-        let mut ranked_countable_object_form = false;
-        let mut ranked_countable_at: Vec<String> = Vec::new();
-        let mut ranked_summable = false;
-        let mut ranked_averageable = false;
+        // Each ranking's object form `{ "at": … }` — one property name or an
+        // array of them — is held raw until after the loop, because resolving
+        // each (does it name an index property? is it the last one, i.e. the
+        // terminal form spelled longhand?) needs the parsed property list.
+        let mut ranked_countable = Ranking::Flag(false);
+        let mut ranked_summable = Ranking::Flag(false);
+        let mut ranked_averageable = Ranking::Flag(false);
         let mut time_range: Option<TimeRangeTransform> = None;
         let mut integer_range: Option<IntegerRangeTransform> = None;
         let mut terminal: Option<Vec<String>> = None;
@@ -1760,6 +2641,7 @@ impl Index {
         // checking that each name is one of the index's properties, and
         // sorting the set into index order, needs the parsed property list.
         let mut skip_if_absent_properties: Vec<String> = Vec::new();
+        let mut summable_off_count_index: Option<String> = None;
 
         for (key_value, value_value) in index_type_value_map {
             let key = key_value.to_str()?;
@@ -1860,17 +2742,17 @@ impl Index {
                             }
                             "resolution" => {
                                 let resolution_int = contested_value.to_integer::<u8>()?;
-                                contested_index_information.resolution =
-                                    resolution_int.try_into().map_err(|e: ProtocolError| {
-                                        DataContractError::ValueWrongType(e.to_string())
-                                    })?;
+                                contested_index_information.resolution = read_contested_resolution(
+                                    resolution_int,
+                                )
+                                .map_err(|e: ProtocolError| {
+                                    DataContractError::ValueWrongType(e.to_string())
+                                })?;
                                 if contested_index_information.resolution
                                     == ContestedIndexResolution::MasternodeVoteNoLocking
                                     && !no_locking_resolution_allowed
                                 {
-                                    return Err(DataContractError::InvalidContractStructure(
-                                        "contested index resolution 1 (masternode vote without locking) requires document type schema generation 3 (protocol version 14)".to_string(),
-                                    ));
+                                    return Err(no_locking_resolution_not_admitted());
                                 }
                             }
                             "description" => {}
@@ -2011,95 +2893,19 @@ impl Index {
                     // `[hashtag, postId]`) declares BOTH rankings on one
                     // index — the nested-secondaries shape the storage layer
                     // maintains as one count-propagation chain.
-                    if let Some(ranked_map) = value_value.as_map() {
-                        let mut at_levels: Option<Vec<String>> = None;
-                        for (rc_key_value, rc_value) in ranked_map {
-                            let rc_key = rc_key_value.to_str().map_err(|e| {
-                                DataContractError::ValueDecodingError(e.to_string())
-                            })?;
-                            match rc_key {
-                                "at" => {
-                                    let levels = if let Some(text) = rc_value.as_text() {
-                                        vec![text.to_owned()]
-                                    } else if let Some(array) = rc_value.as_array() {
-                                        array
-                                            .iter()
-                                            .map(|element| {
-                                                element.as_text().map(|text| text.to_owned()).ok_or(
-                                                    DataContractError::ValueWrongType(
-                                                        "rankedCountable.at array elements \
-                                                         should be strings naming index \
-                                                         properties"
-                                                            .to_string(),
-                                                    ),
-                                                )
-                                            })
-                                            .collect::<Result<Vec<_>, _>>()?
-                                    } else {
-                                        return Err(DataContractError::ValueWrongType(
-                                            "rankedCountable.at should be a string naming an \
-                                             index property, or an array of them"
-                                                .to_string(),
-                                        ));
-                                    };
-                                    at_levels = Some(levels);
-                                }
-                                other => {
-                                    return Err(DataContractError::InvalidContractStructure(
-                                        format!("unexpected rankedCountable field: {}", other),
-                                    ));
-                                }
-                            }
-                        }
-                        let at_levels =
-                            at_levels.ok_or(DataContractError::InvalidContractStructure(
-                                "rankedCountable's object form requires an `at` field naming \
-                                 the index property (or properties) whose levels carry the \
-                                 ranking"
-                                    .to_string(),
-                            ))?;
-                        if at_levels.is_empty() {
-                            return Err(DataContractError::InvalidContractStructure(
-                                "rankedCountable.at must name at least one property; an empty \
-                                 array names nothing"
-                                    .to_string(),
-                            ));
-                        }
-                        if at_levels.iter().any(|at| at.is_empty()) {
-                            return Err(DataContractError::InvalidContractStructure(
-                                "rankedCountable.at must name a property; an empty string names \
-                                 nothing"
-                                    .to_string(),
-                            ));
-                        }
-                        ranked_countable_object_form = true;
-                        ranked_countable_at_levels = at_levels;
-                    } else {
-                        ranked_countable =
-                            value_value
-                                .as_bool()
-                                .ok_or(DataContractError::ValueWrongType(
-                                    "rankedCountable value must be a boolean or a map with an \
-                                     `at` field"
-                                        .to_string(),
-                                ))?;
-                    }
+                    //
+                    // A repeated key keeps its last spelling (see `Ranking`).
+                    ranked_countable = Ranking::parse(RANKED_COUNTABLE, value_value)?;
                 }
+                // The Sum and Avg axes take the same two spellings as the
+                // Count axis. The object form is only admitted on a
+                // `summableOffCountIndex` index (checked once the whole map
+                // is read), whose counters carry the sums its chain ranks by.
                 RANKED_SUMMABLE if ranked_aggregates_allowed => {
-                    ranked_summable =
-                        value_value
-                            .as_bool()
-                            .ok_or(DataContractError::ValueWrongType(
-                                "rankedSummable value must be a boolean".to_string(),
-                            ))?;
+                    ranked_summable = Ranking::parse(RANKED_SUMMABLE, value_value)?;
                 }
                 RANKED_AVERAGEABLE if ranked_aggregates_allowed => {
-                    ranked_averageable =
-                        value_value
-                            .as_bool()
-                            .ok_or(DataContractError::ValueWrongType(
-                                "rankedAverageable value must be a boolean".to_string(),
-                            ))?;
+                    ranked_averageable = Ranking::parse(RANKED_AVERAGEABLE, value_value)?;
                 }
                 // `timeRange` is guarded the same way as the ranking keywords
                 // above: it joined the grammar at meta-schema v3, so below
@@ -2302,25 +3108,7 @@ impl Index {
                             ))
                         }
                     };
-                    if components.is_empty() {
-                        return Err(DataContractError::InvalidContractStructure(
-                            "terminal must name at least one property".to_string(),
-                        ));
-                    }
-                    if components.iter().any(|component| component.is_empty()) {
-                        return Err(DataContractError::InvalidContractStructure(
-                            "terminal must name a property; an empty string names nothing"
-                                .to_string(),
-                        ));
-                    }
-                    for (position, component) in components.iter().enumerate() {
-                        if components[..position].contains(component) {
-                            return Err(DataContractError::InvalidContractStructure(format!(
-                                "terminal lists property \"{}\" twice",
-                                component
-                            )));
-                        }
-                    }
+                    let components = checked_terminal(components)?;
                     terminal = Some(components);
                 }
                 // `preallocated` is guarded the same way as `terminal` above:
@@ -2393,6 +3181,27 @@ impl Index {
                         ));
                     }
                 },
+                // `summableOffCountIndex` is guarded like `terminal`: it joined the grammar
+                // at meta-schema v3. The rules that need the other indexes of
+                // the type (the source exists and holds every document once,
+                // its properties are this index's, the rest are fixed by its
+                // references) are checked by `apply_index_only`, and the
+                // immutability of the referenced values by the contract-level
+                // validation.
+                SUMMABLE_OFF_COUNT_INDEX if summable_off_count_index_allowed => {
+                    let source = value_value
+                        .as_text()
+                        .ok_or(DataContractError::ValueWrongType(
+                            "summableOffCountIndex value must be the name of an index".to_string(),
+                        ))?;
+                    if source.is_empty() {
+                        return Err(DataContractError::InvalidContractStructure(
+                            "summableOffCountIndex must name an index; an empty string names nothing"
+                                .to_string(),
+                        ));
+                    }
+                    summable_off_count_index = Some(source.to_string());
+                }
                 "properties" => {
                     let properties =
                         value_value
@@ -2419,6 +3228,73 @@ impl Index {
                 }
             }
         }
+
+        Self::from_declared(
+            DeclaredIndex {
+                unique,
+                null_searchable,
+                name,
+                contested_index,
+                index_properties,
+                countable,
+                countable_was_explicit,
+                range_countable,
+                range_countable_was_explicit,
+                summable,
+                range_summable,
+                range_summable_was_explicit,
+                averageable,
+                range_averageable,
+                ranked_countable,
+                ranked_summable,
+                ranked_averageable,
+                time_range,
+                integer_range,
+                terminal,
+                preallocated,
+                outlives_delete,
+                skip_if_absent,
+                skip_if_absent_properties,
+                summable_off_count_index,
+            },
+            range_countable_implies_countable,
+        )
+    }
+
+    /// The index a document type declares, from its keywords as they were read
+    /// ([`DeclaredIndex`]): the rules on which of them go together, and the desugaring of the
+    /// shorthands among them. Reads nothing more of the declaration.
+    fn from_declared(
+        declared: DeclaredIndex,
+        range_countable_implies_countable: bool,
+    ) -> Result<Self, DataContractError> {
+        let DeclaredIndex {
+            unique,
+            null_searchable,
+            name,
+            contested_index,
+            index_properties,
+            mut countable,
+            countable_was_explicit,
+            mut range_countable,
+            range_countable_was_explicit,
+            mut summable,
+            mut range_summable,
+            range_summable_was_explicit,
+            averageable,
+            range_averageable,
+            ranked_countable,
+            ranked_summable,
+            ranked_averageable,
+            time_range,
+            integer_range,
+            terminal,
+            preallocated,
+            outlives_delete,
+            skip_if_absent,
+            mut skip_if_absent_properties,
+            summable_off_count_index,
+        } = declared;
 
         if contested_index.is_some() && !unique {
             return Err(DataContractError::InvalidContractStructure(
@@ -2461,44 +3337,27 @@ impl Index {
                 .collect();
         }
 
-        // Resolve the object form of `rankedCountable` against the property
-        // list. Naming the *last* property is the terminal form spelled
-        // longhand — folded into the boolean so `ranked_countable_at` holds
-        // only non-terminal levels and downstream code never handles two
-        // spellings of one layout. Any number of levels may be named; the
-        // resolved vector is sorted into index-property order so two
-        // spellings of one declaration parse identically. (The boolean and
-        // object spellings cannot conflict: they are one JSON key.)
-        if ranked_countable_object_form {
-            for (position, at) in ranked_countable_at_levels.iter().enumerate() {
-                if ranked_countable_at_levels[..position].contains(at) {
-                    return Err(DataContractError::InvalidContractStructure(format!(
-                        "rankedCountable.at names \"{}\" twice; each level is one ranking",
-                        at
-                    )));
-                }
-            }
-            let mut at_positions: Vec<(usize, String)> = Vec::new();
-            for at in ranked_countable_at_levels.drain(..) {
-                let Some(position) = index_properties
-                    .iter()
-                    .position(|property| property.name == at)
-                else {
-                    return Err(DataContractError::InvalidContractStructure(format!(
-                        "rankedCountable.at (\"{}\") must name one of the index's properties; \
-                         the ranking is placed at that property's level",
-                        at
-                    )));
-                };
-                if position + 1 == index_properties.len() {
-                    ranked_countable = true;
-                } else {
-                    at_positions.push((position, at));
-                }
-            }
-            at_positions.sort_by_key(|(position, _)| *position);
-            ranked_countable_at = at_positions.into_iter().map(|(_, at)| at).collect();
-        }
+        // Resolve each ranking's object form against the property list.
+        // Naming the *last* property is the terminal form spelled longhand —
+        // folded into the boolean so the `*_at` vectors hold only non-terminal
+        // levels and downstream code never handles two spellings of one
+        // layout. Any number of levels may be named; each resolved vector is
+        // sorted into index-property order so two spellings of one
+        // declaration parse identically. (The boolean and object spellings
+        // cannot conflict: a repeated key keeps its last spelling.)
+        //
+        // Whether the Sum and Avg axes were written in the object form is read
+        // first, before the folding drops a last-property `at` into the
+        // boolean: the form itself is what only a `summableOffCountIndex`
+        // index admits.
+        let ranked_summable_object_form = ranked_summable.is_object_form();
+        let ranked_averageable_object_form = ranked_averageable.is_object_form();
+        let (mut ranked_countable, mut ranked_countable_at) =
+            ranked_countable.resolve(RANKED_COUNTABLE, &index_properties)?;
+        let (mut ranked_summable, mut ranked_summable_at) =
+            ranked_summable.resolve(RANKED_SUMMABLE, &index_properties)?;
+        let (ranked_averageable, ranked_averageable_at) =
+            ranked_averageable.resolve(RANKED_AVERAGEABLE, &index_properties)?;
 
         // A prefix-level Count ranking works by making every level from the
         // named property down to the terminal count-bearing, so each write's
@@ -2507,13 +3366,50 @@ impl Index {
         // to contribute *count* through that chain, which its tree types
         // cannot express — the combination has no coherent layout. (The
         // terminal boolean form composes with the other axes as before.)
-        if !ranked_countable_at.is_empty() && (ranked_summable || ranked_averageable) {
-            return Err(DataContractError::InvalidContractStructure(
-                "rankedCountable's `at` form cannot be combined with rankedSummable or \
-                 rankedAverageable: the prefix level ranks by the subtree count chain, which \
-                 cannot carry a sum axis"
-                    .to_string(),
-            ));
+        //
+        // A `summableOffCountIndex` index is the exception: its chain is fed
+        // by the counters, which carry their sums to every ranked level (and
+        // counts too where an average ranking makes the chain count-and-sum;
+        // a Sum ranking alone lays sum trees), so it takes the object form on
+        // all three axes and combines them freely. No other index carries a
+        // sum up a chain, so on any other index the Sum and Avg axes stay
+        // terminal.
+        if summable_off_count_index.is_none() {
+            if ranked_summable_object_form || ranked_averageable_object_form {
+                return Err(DataContractError::InvalidContractStructure(
+                    "rankedSummable's and rankedAverageable's `at` form is only allowed on a \
+                     summableOffCountIndex index: only its counters carry a sum up the levels \
+                     of an index; on any other index the sum and average rankings stay at the \
+                     last property"
+                        .to_string(),
+                ));
+            }
+            if !ranked_countable_at.is_empty() && (ranked_summable || ranked_averageable) {
+                return Err(DataContractError::InvalidContractStructure(
+                    "rankedCountable's `at` form cannot be combined with rankedSummable or \
+                     rankedAverageable: the prefix level ranks by the subtree count chain, which \
+                     cannot carry a sum axis"
+                        .to_string(),
+                ));
+            }
+        } else {
+            // A count ranking orders groups by `count(*)`, the documents in
+            // them. On a `summableOffCountIndex` index those are its sums
+            // (its count trees count groups), so `rankedCountable` declares
+            // the ranking `rankedSummable` does: its levels merge into the
+            // Sum axis, which a ranked `count(*)` and a ranked `sum(<source>)`
+            // both read.
+            ranked_summable |= mem::take(&mut ranked_countable);
+            for level in mem::take(&mut ranked_countable_at) {
+                if !ranked_summable_at.contains(&level) {
+                    ranked_summable_at.push(level);
+                }
+            }
+            ranked_summable_at.sort_by_key(|level| {
+                index_properties
+                    .iter()
+                    .position(|property| &property.name == level)
+            });
         }
 
         // Desugar `averageable` / `rangeAverageable` into the
@@ -2645,12 +3541,27 @@ impl Index {
         // NonCountedItemWithSumItem) so that range-sum queries can be
         // answered in O(log n). It's meaningless without the underlying
         // summability.
-        if range_summable && summable.is_none() {
+        if range_summable && summable.is_none() && summable_off_count_index.is_none() {
             return Err(DataContractError::InvalidContractStructure(
-                "rangeSummable requires summable to be set to a property name; \
-                 range-sum queries only make sense on a sum-bearing index"
+                "rangeSummable requires summable to be set to a property name (or \
+                 summableOffCountIndex to an index); range-sum queries only make sense on a \
+                 sum-bearing index"
                     .to_string(),
             ));
+        }
+
+        // A `summableOffCountIndex` index keeps one counter per group in the
+        // tree of its last property, which only `rangeSummable` makes a sum
+        // tree. Checked before the ranking prerequisites: its
+        // `rankedCountable` was merged into the Sum axis, so their message
+        // would name `rankedSummable`, a keyword the author may not have
+        // written.
+        if summable_off_count_index.is_some() && !range_summable {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "index {}: a summableOffCountIndex index needs rangeSummable: true; the counters \
+                 live in the tree of the last property, which only rangeSummable makes a sum tree",
+                name.as_deref().unwrap_or("(unnamed)"),
+            )));
         }
 
         // The ranking axes are checked after the `averageable` /
@@ -2672,7 +3583,7 @@ impl Index {
             ));
         }
 
-        if ranked_summable && !range_summable {
+        if (ranked_summable || !ranked_summable_at.is_empty()) && !range_summable {
             return Err(DataContractError::InvalidContractStructure(
                 "rankedSummable requires rangeSummable: true; ranking groups by \
                  sum needs the per-group sums the range-sum layout maintains"
@@ -2683,7 +3594,9 @@ impl Index {
         // `rangeAverageable` semantics = both range axes (that is exactly what
         // the sugar desugars into), which transitively pulls in `countable`
         // and `summable` through the two checks above.
-        if ranked_averageable && !(range_countable && range_summable) {
+        if (ranked_averageable || !ranked_averageable_at.is_empty())
+            && !(range_countable && range_summable)
+        {
             return Err(DataContractError::InvalidContractStructure(
                 "rankedAverageable requires rangeAverageable semantics — both \
                  rangeCountable and rangeSummable must be in effect (declare \
@@ -2695,6 +3608,13 @@ impl Index {
             ));
         }
 
+        let any_ranked_axis = ranked_countable
+            || !ranked_countable_at.is_empty()
+            || ranked_summable
+            || !ranked_summable_at.is_empty()
+            || ranked_averageable
+            || !ranked_averageable_at.is_empty();
+
         // Ranking orders groups (the distinct values of the index's last
         // property) by a per-group aggregate. On a unique index every group
         // holds at most one document, so every ranked ordering degenerates to
@@ -2702,12 +3622,7 @@ impl Index {
         // serves — while still paying for an indexed tree and its secondary
         // maintenance on every write. Contested indexes are unique by
         // construction (checked above).
-        if (ranked_countable
-            || !ranked_countable_at.is_empty()
-            || ranked_summable
-            || ranked_averageable)
-            && unique
-        {
+        if any_ranked_axis && unique {
             return Err(DataContractError::InvalidContractStructure(
                 "ranked aggregates are not supported on unique indexes: each \
                  group of a unique index contains at most one document, so \
@@ -2745,12 +3660,7 @@ impl Index {
         // default is `true` — and under `true` the null documents get their
         // real reference and form a legitimate rankable group, which is the
         // combination authors actually want.
-        if (ranked_countable
-            || !ranked_countable_at.is_empty()
-            || ranked_summable
-            || ranked_averageable)
-            && !null_searchable
-        {
+        if any_ranked_axis && !null_searchable {
             return Err(DataContractError::InvalidContractStructure(
                 "ranked aggregates are not supported with nullSearchable: false: a \
                  document missing the indexed property still creates the null group's \
@@ -2762,10 +3672,6 @@ impl Index {
             ));
         }
 
-        let any_ranked_axis = ranked_countable
-            || !ranked_countable_at.is_empty()
-            || ranked_summable
-            || ranked_averageable;
         let bucketed_index_shape = BucketedIndexShape {
             unique,
             contested: contested_index.is_some(),
@@ -2917,6 +3823,39 @@ impl Index {
             )?;
         }
 
+        // A `summableOffCountIndex` index (its `rangeSummable` checked above):
+        // its sum is the counters, so it names no summed property. It keeps no entries, so it takes no terminal,
+        // no offset-paginated member bucket, and nothing that buckets or
+        // ages entries.
+        if let Some(source) = &summable_off_count_index {
+            let refusal = if summable.is_some() {
+                Some("names no summable or averageable property; what it sums is the source index's count")
+            } else if terminal.is_some() {
+                Some("takes no terminal; it keeps no entry per document")
+            } else if index_properties.is_empty() {
+                Some("needs properties; the counters are kept per group of them")
+            } else if countable == IndexCountability::CountableAllowingOffset {
+                Some("cannot be countableAllowingOffset; it has no members to page through")
+            } else if time_range.is_some() || integer_range.is_some() {
+                Some("cannot declare timeRange or integerRange; its groups are fixed by the source index")
+            } else if outlives_delete {
+                Some("cannot outlive deletes; every delete takes its count back")
+            } else if unique || contested_index.is_some() {
+                Some("cannot be unique or contested")
+            } else if name.as_deref() == Some(source.as_str()) {
+                Some("cannot name itself")
+            } else {
+                None
+            };
+            if let Some(refusal) = refusal {
+                return Err(DataContractError::InvalidContractStructure(format!(
+                    "index {}: a summableOffCountIndex index {}",
+                    name.as_deref().unwrap_or("(unnamed)"),
+                    refusal
+                )));
+            }
+        }
+
         // If the index didn't have a name, derive one deterministically from
         // its properties and their directions. Every document meta-schema
         // (v0/v1/v2) requires `name`, so an unnamed index can only reach this
@@ -2962,6 +3901,8 @@ impl Index {
             ranked_countable_at,
             ranked_summable,
             ranked_averageable,
+            ranked_summable_at,
+            ranked_averageable_at,
             time_range,
             integer_range,
             terminal,
@@ -2969,6 +3910,8 @@ impl Index {
             outlives_delete,
             skip_if_absent,
             skip_if_absent_properties,
+            summable_off_count_index,
+            indexed_array: None,
         })
     }
 }
@@ -3038,6 +3981,8 @@ mod tests {
             range_summable: false,
             ranked_countable: false,
             ranked_countable_at: vec![],
+            ranked_summable_at: Vec::new(),
+            ranked_averageable_at: Vec::new(),
             ranked_summable: false,
             ranked_averageable: false,
             time_range: None,
@@ -3047,6 +3992,8 @@ mod tests {
             outlives_delete: false,
             skip_if_absent: false,
             skip_if_absent_properties: Vec::new(),
+            summable_off_count_index: None,
+            indexed_array: None,
         }
     }
 
@@ -3131,6 +4078,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3152,6 +4100,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3173,6 +4122,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3198,6 +4148,7 @@ mod tests {
             preallocated: true,
             outlives_delete: false,
             skip_if_absent: false,
+            summable_off_count_index: false,
             range_countable_implies_countable: false,
             no_locking_resolution: false,
         };
@@ -3232,6 +4183,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3267,6 +4219,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3294,6 +4247,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3321,6 +4275,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3349,6 +4304,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3378,6 +4334,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3403,6 +4360,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3433,6 +4391,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3463,6 +4422,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3491,6 +4451,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3524,6 +4485,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3552,6 +4514,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3576,6 +4539,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3604,6 +4568,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3663,6 +4628,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -3704,6 +4670,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3738,6 +4705,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3774,6 +4742,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3804,6 +4773,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -3829,6 +4799,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -3875,6 +4846,17 @@ mod tests {
         assert!(lr.is_match("hello"));
         assert!(!lr.is_match("Hello"));
         assert!(!lr.is_match("123"));
+    }
+
+    /// A pattern that does not compile matches nothing, rather than panicking, as it would in
+    /// a client that parsed a contract holding one without validation.
+    #[test]
+    fn should_match_nothing_with_a_pattern_that_does_not_compile() {
+        let lr = LazyRegex::new("(".to_string());
+        assert!(!lr.is_match("("));
+        assert!(!lr.is_match(""));
+        let field_match = ContestedIndexFieldMatch::Regex(LazyRegex::new("(".to_string()));
+        assert!(!field_match.matches(&Value::Text("(".to_string())));
     }
 
     #[test]
@@ -4160,6 +5142,20 @@ mod tests {
     // -----------------------------------------------------------------------
     // Index::property_names() tests
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn should_compare_whole_paths_when_checking_index_shape() {
+        let mut index = make_index(
+            "byCity",
+            vec![("billing.city", true), ("shipping.city", true)],
+            false,
+        );
+        assert_eq!(index.repeated_property(), None);
+        index
+            .properties
+            .push(make_index_property("billing.city", true));
+        assert_eq!(index.repeated_property(), Some("billing.city"));
+    }
 
     #[test]
     fn test_property_names() {
@@ -5072,6 +6068,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5103,6 +6100,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5150,6 +6148,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5185,6 +6184,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5221,6 +6221,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5255,6 +6256,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5286,6 +6288,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5319,6 +6322,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5352,6 +6356,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5387,6 +6392,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5428,6 +6434,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -5459,6 +6466,7 @@ mod tests {
                     preallocated: false,
                     outlives_delete: false,
                     skip_if_absent: false,
+                    summable_off_count_index: false,
                     range_countable_implies_countable: true,
                     no_locking_resolution: false,
                 },
@@ -5496,6 +6504,7 @@ mod tests {
                         preallocated: false,
                         outlives_delete: false,
                         skip_if_absent: false,
+                        summable_off_count_index: false,
                         range_countable_implies_countable: false,
                         no_locking_resolution: false,
                     },
@@ -5572,6 +6581,7 @@ mod tests {
             preallocated: false,
             outlives_delete: false,
             skip_if_absent: false,
+            summable_off_count_index: false,
             range_countable_implies_countable: true,
             no_locking_resolution: true,
         }
@@ -5639,6 +6649,37 @@ mod tests {
             .expect("a terminal-only array must parse as the boolean form");
         assert!(index.ranked_countable);
         assert_eq!(index.ranked_countable_at, Vec::<String>::new());
+    }
+
+    /// A repeated `rankedCountable` key keeps its last spelling, as the
+    /// meta-schema's JSON view does, whichever spelling comes first.
+    #[test]
+    fn should_keep_the_last_spelling_of_a_repeated_ranked_countable() {
+        let mut index_map = prefix_ranked_index_map(ranked_at("hashtag"));
+        index_map.push((
+            Value::Text("rankedCountable".to_string()),
+            Value::Bool(true),
+        ));
+        let index = Index::try_from_value_map(index_map.as_slice(), v3_admissions())
+            .expect("the repeated key must parse");
+        assert!(index.ranked_countable);
+        assert!(
+            index.ranked_countable_at.is_empty(),
+            "the later boolean replaces the object form"
+        );
+
+        let mut index_map = prefix_ranked_index_map(Value::Bool(true));
+        index_map.push((
+            Value::Text("rankedCountable".to_string()),
+            ranked_at("hashtag"),
+        ));
+        let index = Index::try_from_value_map(index_map.as_slice(), v3_admissions())
+            .expect("the repeated key must parse");
+        assert!(
+            !index.ranked_countable,
+            "the later object form replaces the boolean"
+        );
+        assert_eq!(index.ranked_countable_at, vec!["hashtag".to_string()]);
     }
 
     /// Array-form rejections: a duplicate name, more than one
@@ -6036,6 +7077,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: false,
                 no_locking_resolution: false,
             },
@@ -6103,6 +7145,7 @@ mod tests {
                     preallocated: false,
                     outlives_delete: false,
                     skip_if_absent: false,
+                    summable_off_count_index: false,
                     range_countable_implies_countable: true,
                     no_locking_resolution: false,
                 },
@@ -6136,6 +7179,7 @@ mod tests {
                     preallocated: false,
                     outlives_delete: false,
                     skip_if_absent: false,
+                    summable_off_count_index: false,
                     range_countable_implies_countable: true,
                     no_locking_resolution: false,
                 },
@@ -6165,6 +7209,7 @@ mod tests {
                     preallocated: false,
                     outlives_delete: false,
                     skip_if_absent: false,
+                    summable_off_count_index: false,
                     range_countable_implies_countable: true,
                     no_locking_resolution: false,
                 },
@@ -6192,6 +7237,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -6214,6 +7260,7 @@ mod tests {
                 preallocated: false,
                 outlives_delete: false,
                 skip_if_absent: false,
+                summable_off_count_index: false,
                 range_countable_implies_countable: true,
                 no_locking_resolution: false,
             },
@@ -6281,6 +7328,128 @@ mod tests {
             index.contested_index.expect("contested").resolution,
             ContestedIndexResolution::MasternodeVote
         );
+    }
+
+    /// `"resolution": 2` is read by version 0 of
+    /// `ContestedIndexResolution::try_from_schema_value` alone: protocol version 14, which
+    /// parses the same generation 3, refuses it as the unknown resolution it was before,
+    /// and protocol version 15 parses it as the vote among documents.
+    #[test]
+    fn test_index_contested_resolution_on_documents_is_read_from_protocol_version_15() {
+        let index_map = contested_unique_index_map(2);
+        let unknown = "contested index resolution unknown: 2";
+        let version_14 = PlatformVersion::get(14).expect("protocol version 14");
+
+        // The grammar on its own never reads it, whatever it admits
+        for (parse, result) in [
+            ("no admission", Index::try_from(index_map.as_slice())),
+            (
+                "generation 3",
+                Index::try_from_value_map(index_map.as_slice(), v3_admissions()),
+            ),
+        ] {
+            let error = result.expect_err(parse);
+            assert!(
+                matches!(&error, DataContractError::ValueWrongType(message) if message.contains(unknown)),
+                "{parse}: {error:?}"
+            );
+        }
+        // nor does a parse for protocol version 14, with the same refusal
+        let error = Index::try_from_value_map_for_platform_version(
+            index_map.as_slice(),
+            v3_admissions(),
+            version_14,
+        )
+        .expect_err("protocol version 14 does not read the vote among documents");
+        assert!(format!("{error:?}").contains(unknown), "{error:?}");
+        let error = ContestedIndexResolution::try_from_schema_value(2, version_14)
+            .expect_err("protocol version 14 converts the value as it always did");
+        assert!(error.to_string().contains(unknown), "{error}");
+
+        let index = Index::try_from_value_map_for_platform_version(
+            index_map.as_slice(),
+            v3_admissions(),
+            PlatformVersion::latest(),
+        )
+        .expect("protocol version 15 reads the vote among documents");
+        let resolution = index.contested_index.expect("contested").resolution;
+        assert_eq!(
+            resolution,
+            ContestedIndexResolution::MasternodeVoteOnDocuments
+        );
+
+        // The resolutions every version knows read the same at both, and one nobody knows
+        // is refused at both
+        for platform_version in [version_14, PlatformVersion::latest()] {
+            for (value, expected) in [
+                (0, ContestedIndexResolution::MasternodeVote),
+                (1, ContestedIndexResolution::MasternodeVoteNoLocking),
+            ] {
+                assert_eq!(
+                    ContestedIndexResolution::try_from_schema_value(value, platform_version)
+                        .expect("a resolution every version knows"),
+                    expected
+                );
+            }
+            assert!(ContestedIndexResolution::try_from_schema_value(3, platform_version).is_err());
+        }
+
+        // A contender is named by its document under it, and by its owner under the others
+        let owner_id = Identifier::from([1; 32]);
+        let document_id = Identifier::from([2; 32]);
+        assert_eq!(resolution.contender_id(owner_id, document_id), document_id);
+        for resolution in [
+            ContestedIndexResolution::MasternodeVote,
+            ContestedIndexResolution::MasternodeVoteNoLocking,
+        ] {
+            assert!(!resolution.contenders_are_documents());
+            assert_eq!(resolution.contender_id(owner_id, document_id), owner_id);
+        }
+        // The value itself converts as it always did: only the versioned method reads it
+        assert!(ContestedIndexResolution::try_from(2u8).is_err());
+    }
+
+    /// A generation of the method this build does not have is refused as such, by the
+    /// method and by the parse that calls it, before anything is read; every protocol
+    /// version this build knows selects one it has.
+    #[test]
+    fn test_contested_resolution_method_refuses_a_version_it_does_not_have() {
+        let mut unknown_generation = PlatformVersion::latest().clone();
+        unknown_generation
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .parse_contested_documents_resolution = Some(1);
+        let is_version_mismatch = |error: &ProtocolError| {
+            matches!(
+                error,
+                ProtocolError::UnknownVersionMismatch {
+                    known_versions,
+                    received: 1,
+                    ..
+                } if known_versions == &vec![0]
+            )
+        };
+        let error = ContestedIndexResolution::try_from_schema_value(0, &unknown_generation)
+            .expect_err("an unknown generation reads nothing");
+        assert!(is_version_mismatch(&error), "{error:?}");
+        let error = Index::try_from_value_map_for_platform_version(
+            contested_unique_index_map(0).as_slice(),
+            v3_admissions(),
+            &unknown_generation,
+        )
+        .expect_err("an unknown generation parses nothing");
+        assert!(is_version_mismatch(&error), "{error:?}");
+
+        for protocol_version in 1..=PlatformVersion::latest().protocol_version {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("a known protocol version");
+            assert!(
+                ContestedIndexResolution::schema_value_reader(platform_version).is_ok(),
+                "protocol version {protocol_version}"
+            );
+        }
     }
 
     #[test]
@@ -6555,6 +7724,7 @@ mod tests {
             preallocated: false,
             outlives_delete: false,
             skip_if_absent: false,
+            summable_off_count_index: false,
             range_countable_implies_countable: false,
             no_locking_resolution: false,
         }
@@ -6838,6 +8008,8 @@ mod json_convertible_tests {
             // all-true / all-false fixture cannot.
             ranked_countable: true,
             ranked_countable_at: vec![],
+            ranked_summable_at: Vec::new(),
+            ranked_averageable_at: Vec::new(),
             ranked_summable: false,
             ranked_averageable: true,
             time_range: None,
@@ -6847,6 +8019,8 @@ mod json_convertible_tests {
             outlives_delete: false,
             skip_if_absent: false,
             skip_if_absent_properties: Vec::new(),
+            summable_off_count_index: None,
+            indexed_array: None,
         }
     }
 
@@ -6876,7 +8050,9 @@ mod json_convertible_tests {
                 "ranked_countable": true,
                 "ranked_countable_at": serde_json::json!([]),
                 "ranked_summable": false,
+                "ranked_summable_at": serde_json::json!([]),
                 "ranked_averageable": true,
+                "ranked_averageable_at": serde_json::json!([]),
                 "time_range": serde_json::Value::Null,
                 "integer_range": serde_json::Value::Null,
                 "terminal": serde_json::Value::Null,
@@ -6884,6 +8060,7 @@ mod json_convertible_tests {
                 "outlives_delete": false,
                 "skip_if_absent": false,
                 "skip_if_absent_properties": serde_json::json!([]),
+                "summable_off_count_index": serde_json::Value::Null,
             })
         );
         let recovered = Index::from_json(json).expect("from_json");

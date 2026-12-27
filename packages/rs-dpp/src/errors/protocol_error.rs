@@ -15,7 +15,7 @@ use crate::document::errors::*;
 ))]
 use crate::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 
-#[cfg(all(feature = "state-transitions", feature = "validation"))]
+#[cfg(feature = "state-transitions")]
 use crate::state_transition::errors::StateTransitionError;
 
 #[cfg(any(
@@ -40,7 +40,7 @@ use dashcore::consensus::encode::Error as DashCoreError;
 
 use crate::tokens::errors::TokenError;
 use crate::version::FeatureVersion;
-use platform_value::{Error as ValueError, Value};
+use platform_value::{Error as ValueError, Identifier, Value};
 use platform_version::error::PlatformVersionError;
 
 #[allow(clippy::large_enum_variant)]
@@ -118,7 +118,26 @@ pub enum ProtocolError {
     #[error(transparent)]
     DataContractError(#[from] DataContractError),
 
-    #[cfg(all(feature = "state-transitions", feature = "validation"))]
+    /// A contract a client holds is not whole at the protocol version it is written or
+    /// registered at. Never raised by a node.
+    #[error(transparent)]
+    DataContractNotWholeError(#[from] DataContractNotWholeError),
+
+    /// A serialized document holds bytes past the last property of the document type it is read
+    /// with. When the bytes are a stored document's, the contract has gained properties since
+    /// the reader's version of it: a contract update adds properties and never removes one.
+    /// Raised only where a client reads documents under a decoded-value budget
+    /// (`Document::from_bytes_bounded`), never by a node.
+    #[error(
+        "the document holds properties that the version of data contract {contract_id} it is \
+         read with does not know; refetch the contract"
+    )]
+    DocumentHoldsUnknownProperties {
+        /// The contract to refetch.
+        contract_id: Identifier,
+    },
+
+    #[cfg(feature = "state-transitions")]
     #[error(transparent)]
     StateTransitionError(#[from] StateTransitionError),
 
@@ -163,6 +182,29 @@ pub enum ProtocolError {
 
     #[error("Shielded transaction build error: {0}")]
     ShieldedBuildError(String),
+
+    /// A private document type's `entrySize` is smaller than its largest payload needs in the
+    /// standard private document envelope. The chain registers such a type, but clients refuse to.
+    #[error(
+        "private document type {document_type_name} takes entries of {entry_size} bytes, fewer than \
+         the {minimum_entry_size} its largest payload needs in the private document envelope"
+    )]
+    PrivateDocumentEntrySizeTooSmall {
+        document_type_name: String,
+        entry_size: u32,
+        minimum_entry_size: u32,
+    },
+
+    /// A property of a private document type sets no largest value, so no entry size holds every
+    /// payload of the type.
+    #[error(
+        "property {property_name} of private document type {document_type_name} sets no largest \
+         value, so no entry size holds every payload"
+    )]
+    UnboundedPrivateDocumentProperty {
+        document_type_name: String,
+        property_name: String,
+    },
 
     #[error("Not supported Error: {0}")]
     NotSupported(String),
@@ -290,10 +332,15 @@ pub enum ProtocolError {
     /// BLS signature error
     #[cfg(feature = "bls-signatures")]
     #[error(transparent)]
-    BlsError(#[from] dashcore::blsful::BlsError),
+    BlsError(#[from] crate::bls::BlsError),
 
     #[error("Private key wrong size: expected 32, got {got}")]
     PrivateKeySizeError { got: u32 },
+
+    /// A private key that is not the size its key type takes, for a key type whose private
+    /// key is not 32 bytes: an ML-KEM key's is its 64 byte seed.
+    #[error("Private key wrong size for its key type: expected {expected}, got {got}")]
+    PrivateKeyWrongSizeError { expected: u32, got: u32 },
 
     #[error("Private key invalid error: {0}")]
     InvalidBLSPrivateKeyError(String),

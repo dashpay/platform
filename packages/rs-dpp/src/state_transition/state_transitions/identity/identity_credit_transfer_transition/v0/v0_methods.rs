@@ -32,7 +32,42 @@ impl IdentityCreditTransferTransitionMethodsV0 for IdentityCreditTransferTransit
         _platform_version: &PlatformVersion,
         _version: Option<FeatureVersion>,
     ) -> Result<StateTransition, ProtocolError> {
-        let mut transition: StateTransition = IdentityCreditTransferTransitionV0 {
+        let (mut transition, identity_public_key) = Self::prepare_transfer(
+            identity,
+            to_identity_with_identifier,
+            amount,
+            user_fee_increase,
+            &signer,
+            signing_withdrawal_key_to_use,
+            nonce,
+        )?;
+
+        transition
+            .sign_external(
+                identity_public_key,
+                &signer,
+                None::<GetDataContractSecurityLevelRequirementFn>,
+            )
+            .await?;
+
+        Ok(transition)
+    }
+}
+
+#[cfg(feature = "state-transition-signing")]
+impl IdentityCreditTransferTransitionV0 {
+    /// Construct the transfer and select its key before choosing the signature
+    /// preimage. Both wire forms use the same key selection and nonce.
+    pub fn prepare_transfer<'a, S: Signer<IdentityPublicKey>>(
+        identity: &'a Identity,
+        to_identity_with_identifier: Identifier,
+        amount: u64,
+        user_fee_increase: UserFeeIncrease,
+        signer: &S,
+        signing_withdrawal_key_to_use: Option<&'a IdentityPublicKey>,
+        nonce: IdentityNonce,
+    ) -> Result<(StateTransition, &'a IdentityPublicKey), ProtocolError> {
+        let transition: StateTransition = IdentityCreditTransferTransitionV0 {
             identity_id: identity.id(),
             recipient_id: to_identity_with_identifier,
             amount,
@@ -60,11 +95,14 @@ impl IdentityCreditTransferTransitionMethodsV0 for IdentityCreditTransferTransit
                 }
             }
             None => {
+                // Disabled keys are never offered: Platform refuses a transfer signed with one
+                // at every protocol version (`PublicKeyIsDisabledError`), and `sign_external`
+                // refuses one before the signer is asked.
                 let key_result = identity.get_first_public_key_matching(
                     Purpose::TRANSFER,
                     SecurityLevel::full_range().into(),
                     KeyType::all_key_types().into(),
-                    true,
+                    false,
                 );
 
                 key_result.ok_or_else(|| {
@@ -83,14 +121,6 @@ impl IdentityCreditTransferTransitionMethodsV0 for IdentityCreditTransferTransit
             }
         };
 
-        transition
-            .sign_external(
-                identity_public_key,
-                &signer,
-                None::<GetDataContractSecurityLevelRequirementFn>,
-            )
-            .await?;
-
-        Ok(transition)
+        Ok((transition, identity_public_key))
     }
 }

@@ -82,3 +82,6 @@ debug_logs = []
 name = "simple_benchmarks"
 harness = false
 required-features = ["full"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+drive = { path = "../rs-drive", default-features = false, features = ["fixtures-and-mocks"] }

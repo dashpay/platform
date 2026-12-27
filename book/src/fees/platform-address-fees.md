@@ -9,6 +9,10 @@ This chapter explains how fees work for address-based transitions, how they
 differ from the identity credit model, and how the fee strategy mechanism gives
 clients control over fee deduction.
 
+From protocol version 16, the fee strategy deducts one total covering state
+storage, processing and the [archive fee](overview.md#archive-fee). The
+strategy walks its steps in order until the full amount is covered.
+
 ## Background: Why Platform Addresses?
 
 Before protocol version 10, every action on the platform required an identity —

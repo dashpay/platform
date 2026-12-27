@@ -40,6 +40,8 @@ enum DashSchemaFixtureSupport {
             throw NSError(domain: "DashSchemaFixture", code: 1)
         }
         defer { sqlite3_close(database) }
+        // The container that wrote the store may still be closing it.
+        sqlite3_busy_timeout(database, 10_000)
         var statement: OpaquePointer?
         let query = "SELECT tbl_name, name, sql FROM sqlite_master WHERE type = 'index'"
         guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK else {
@@ -71,6 +73,8 @@ enum DashSchemaFixtureSupport {
             throw NSError(domain: "DashSchemaFixture", code: 3)
         }
         defer { sqlite3_close(database) }
+        // The container that wrote the store may still be closing it.
+        sqlite3_busy_timeout(database, 10_000)
         guard sqlite3_wal_checkpoint_v2(database, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil) == SQLITE_OK,
             sqlite3_exec(database, "PRAGMA journal_mode=DELETE", nil, nil, nil) == SQLITE_OK
         else { throw NSError(domain: "DashSchemaFixture", code: 4) }

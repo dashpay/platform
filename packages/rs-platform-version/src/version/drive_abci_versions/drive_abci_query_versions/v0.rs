@@ -19,12 +19,24 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V0: DriveAbciQueryVersions = DriveAbciQueryV
     max_returned_elements: 100,
     response_metadata: 0,
     proofs_query: 0,
+    asset_lock_outpoint_info: FeatureVersionBounds {
+        min_version: 0,
+        max_version: 0,
+        default_current_version: 0,
+    },
     document_query: FeatureVersionBounds {
         min_version: 0,
         max_version: 0,
         default_current_version: 0,
     },
+    document_sub_queries: None,
+    chained_document_query: None,
     document_history: FeatureVersionBounds {
+        min_version: 0,
+        max_version: 0,
+        default_current_version: 0,
+    },
+    private_document_entries: FeatureVersionBounds {
         min_version: 0,
         max_version: 0,
         default_current_version: 0,
@@ -216,6 +228,26 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V0: DriveAbciQueryVersions = DriveAbciQueryV
             max_version: 0,
             default_current_version: 0,
         },
+        yes_no_vote_poll_state: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        masternode_yes_no_vote: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        emergency_switches: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        emergency_switch_flips: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
     },
     system: DriveAbciQuerySystemVersions {
         version_upgrade_state: FeatureVersionBounds {
@@ -399,5 +431,12 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V0: DriveAbciQueryVersions = DriveAbciQueryV
             max_version: 0,
             default_current_version: 0,
         },
+        addresses_public_keys: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        recent_address_balance_changes_max_blocks: 100,
+        recent_compacted_address_balance_changes_max_ranges: 25,
     },
 };

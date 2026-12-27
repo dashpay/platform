@@ -1,6 +1,6 @@
 use crate::error::Error;
 use dpp::consensus::signature::ContractBoundedKeyOutOfBoundsError;
-use dpp::contract_group::{ContractGroupMember, ContractGroupMembership};
+use dpp::contract_group::ContractGroupMember;
 use dpp::identity::contract_bounds::{BatchedTransitionBoundsCheck, ContractBounds};
 use dpp::identity::Purpose;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -27,6 +27,7 @@ use dpp::version::PlatformVersion;
 use drive::state_transition_action::batch::BatchTransitionAction;
 use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::document_replace_transition_action::DocumentReplaceTransitionActionValidation;
 use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::document_delete_transition_action::DocumentDeleteTransitionActionValidation;
+use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::document_erase_transition_action::DocumentEraseTransitionActionValidation;
 use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::document_index_only_delete_transition_action::DocumentIndexOnlyDeleteTransitionActionValidation;
 use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::document_create_transition_action::DocumentCreateTransitionActionValidation;
 use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
@@ -34,12 +35,17 @@ use drive::state_transition_action::batch::batched_transition::BatchedTransition
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::DocumentCreateTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_delete_transition_action::v0::DocumentDeleteTransitionActionAccessorsV0;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_erase_transition_action::v0::DocumentEraseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_index_only_delete_transition_action::v0::DocumentIndexOnlyDeleteTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_purchase_transition_action::DocumentPurchaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::DocumentReplaceTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_transfer_transition_action::DocumentTransferTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_update_price_transition_action::DocumentUpdatePriceTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
+use drive::state_transition_action::batch::batched_transition::token_transition::token_base_transition_action::TokenBaseTransitionActionAccessorsV0;
+use drive::state_transition_action::batch::batched_transition::token_transition::TokenTransitionAction;
+use dpp::consensus::state::token::TokenNotTransferableError;
+use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
 use drive::state_transition_action::StateTransitionAction;
 use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceAction;
 use crate::error::execution::ExecutionError;
@@ -182,17 +188,9 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                                     ),
                                 );
                             }
-                            let memberships = &resolved.memberships;
-                            let whole_contract = ContractGroupMembership {
-                                contract_group_id,
-                                member: ContractGroupMember::Contract,
-                            };
-                            let exact = ContractGroupMembership {
-                                contract_group_id,
-                                member,
-                            };
-                            if !memberships.contains(&whole_contract)
-                                && !memberships.contains(&exact)
+                            if !resolved
+                                .memberships
+                                .group_covers(&contract_group_id, &member)
                             {
                                 out_of_bounds = true;
                                 break;
@@ -231,19 +229,12 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                                                 "the create's own bounds check resolved its contract's group memberships",
                                             ),
                                         ))?;
-                                    [
-                                        ContractGroupMember::Contract,
-                                        ContractGroupMember::DocumentType(
+                                    resolved.memberships.group_covers(
+                                        id,
+                                        &ContractGroupMember::DocumentType(
                                             consumed_type.to_string(),
                                         ),
-                                    ]
-                                    .into_iter()
-                                    .any(|member| {
-                                        resolved.memberships.contains(&ContractGroupMembership {
-                                            contract_group_id: *id,
-                                            member,
-                                        })
-                                    })
+                                    )
                                 }
                             };
                             if !allowed {
@@ -392,7 +383,9 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                         }
                     }
                     DocumentTransitionAction::TransferAction(transfer_action) => {
-                        let result = transfer_action.validate_structure(platform_version)?;
+                        // The signer, which a rule reads as `$actorId`: only `parse_property_constraints` 2 (protocol version 16) reads it, so handing it is inert for every earlier version this generation serves
+                        let result =
+                            transfer_action.validate_structure(identity.id, platform_version)?;
                         if !result.is_valid() {
                             let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
                                     BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(transfer_action.base(), self.owner_id(), self.user_fee_increase()),
@@ -405,7 +398,9 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                         }
                     }
                     DocumentTransitionAction::UpdatePriceAction(update_price_action) => {
-                        let result = update_price_action.validate_structure(platform_version)?;
+                        // The signer, which a rule reads as `$actorId`: only `parse_property_constraints` 2 (protocol version 16) reads it, so handing it is inert for every earlier version this generation serves
+                        let result = update_price_action
+                            .validate_structure(identity.id, platform_version)?;
                         if !result.is_valid() {
                             let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
                                     BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(update_price_action.base(), self.owner_id(), self.user_fee_increase()),
@@ -418,7 +413,9 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                         }
                     }
                     DocumentTransitionAction::PurchaseAction(purchase_action) => {
-                        let result = purchase_action.validate_structure(platform_version)?;
+                        // The signer, which a rule reads as `$actorId`: only `parse_property_constraints` 2 (protocol version 16) reads it, so handing it is inert for every earlier version this generation serves
+                        let result =
+                            purchase_action.validate_structure(identity.id, platform_version)?;
                         if !result.is_valid() {
                             let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
                                     BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(purchase_action.base(), self.owner_id(), self.user_fee_increase()),
@@ -444,9 +441,24 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                             ));
                         }
                     }
+                    // The transition bounds admit erase only in protocols with lifecycle handlers.
+                    DocumentTransitionAction::EraseAction(erase_action) => {
+                        let result = erase_action.validate_structure(platform_version)?;
+                        if !result.is_valid() {
+                            let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
+                                    BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(erase_action.base(), self.owner_id(), self.user_fee_increase()),
+                                );
+
+                            return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                                bump_action,
+                                result.errors,
+                            ));
+                        }
+                    }
                 },
                 BatchedTransitionAction::TokenAction(token_transition_action) => {
-                    // token actions only need to do advanced structure validation on the base action
+                    // token actions do advanced structure validation on the base action, and a
+                    // transfer is refused for a token that is not transferable
                     let result = token_transition_action
                         .base()
                         .validate_structure(platform_version)?;
@@ -458,6 +470,30 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                         return Ok(ConsensusValidationResult::new_with_data_and_errors(
                             bump_action,
                             result.errors,
+                        ));
+                    }
+                    // The token's configuration comes with the contract the action already
+                    // carries, so the check needs no read and the mempool refuses the transfer
+                    // as well. The base validation above established the token exists.
+                    if matches!(
+                        token_transition_action,
+                        TokenTransitionAction::TransferAction(_)
+                    ) && !token_transition_action
+                        .base()
+                        .token_configuration()?
+                        .is_transferable()
+                    {
+                        let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
+                            BumpIdentityDataContractNonceAction::from_borrowed_token_base_transition_action(token_transition_action.base(), self.owner_id(), self.user_fee_increase()),
+                        );
+
+                        return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                            bump_action,
+                            vec![TokenNotTransferableError::new(
+                                token_transition_action.base().token_id(),
+                                "a token transfer".to_string(),
+                            )
+                            .into()],
                         ));
                     }
                 }

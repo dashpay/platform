@@ -1,5 +1,6 @@
 mod identity_create_from_shielded_pool_transition;
 mod identity_top_up_from_shielded_pool_transition;
+mod private_document_create_from_shielded_pool_transition;
 mod shield_from_asset_lock_transition;
 mod shield_from_identity_transition;
 mod shield_transition;
@@ -17,8 +18,10 @@ use crate::util::batch::drive_op_batch::ShieldedPoolOperationType;
 use crate::util::batch::DriveOperation;
 use dpp::fee::Credits;
 
-/// Insert nullifiers into the permanent tree (double-spend prevention) and
-/// per-block sync storage (catch-up RPCs).
+/// Insert nullifiers into the permanent nullifier tree, which refuses a nullifier
+/// revealed twice: every spend records the nullifiers its actions reveal, and from
+/// protocol version 14 so does every shield (an outputs-only bundle's actions
+/// reveal the nullifiers of dummy spends, each the `rho` of its new note).
 pub(super) fn insert_nullifiers<'a>(
     ops: &mut Vec<DriveOperation<'a>>,
     notes: &[ShieldedActionNote],
@@ -189,7 +192,6 @@ pub(super) mod fee_floor_support {
                         &BlockInfo::default(),
                         Some(&tx),
                         platform_version,
-                        None,
                     )
                     .expect("apply");
                 let t = fr.total_base_fee();

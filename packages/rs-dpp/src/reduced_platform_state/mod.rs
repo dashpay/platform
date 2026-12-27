@@ -73,6 +73,7 @@ mod tests {
                 updated_at_core_height: 996,
                 previous_change_height: None,
             }),
+            consensus_params_record: Some(vec![10, 2, 8, 1]),
         });
 
         let bytes = state.serialize_to_bytes().expect("should serialize");
@@ -97,6 +98,7 @@ mod tests {
             proposed_core_chain_locked_height: 0,
             previous_chain_lock_quorums: None,
             previous_instant_lock_quorums: None,
+            consensus_params_record: None,
         });
 
         let bytes = state.serialize_to_bytes().expect("should serialize");

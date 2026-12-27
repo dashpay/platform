@@ -26,8 +26,16 @@ impl<C> Platform<C> {
         platform_state: &PlatformState,
         platform_version: &PlatformVersion,
     ) -> Result<QueryValidationResult<GetRecentAddressBalanceChangesResponseV0>, Error> {
-        // Limit the number of blocks we return
-        let limit = Some(100u16);
+        // Limit the number of blocks we return; the proof verifier checks
+        // against the same version-table value. It is 100, the literal used
+        // here before, in every shipped protocol version.
+        let limit = Some(
+            platform_version
+                .drive_abci
+                .query
+                .address_funds_queries
+                .recent_address_balance_changes_max_blocks,
+        );
 
         let response = if prove {
             let proof = if start_height_exclusive {
@@ -46,12 +54,20 @@ impl<C> Platform<C> {
                 )?
             };
 
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetRecentAddressBalanceChangesResponseV0 {
                 result: Some(get_recent_address_balance_changes_response_v0::Result::Proof(proof)),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             let address_balance_changes = if start_height_exclusive {
@@ -105,7 +121,11 @@ impl<C> Platform<C> {
                         AddressBalanceUpdateEntries { block_changes },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

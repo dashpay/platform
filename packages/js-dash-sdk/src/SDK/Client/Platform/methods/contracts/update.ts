@@ -3,7 +3,14 @@ import broadcastStateTransition from '../../broadcastStateTransition';
 import { signStateTransition } from '../../signStateTransition';
 
 /**
- * Publish contract onto the platform
+ * Update a contract on the platform
+ *
+ * Rebuild a contract built at another protocol version than the network's before sending it:
+ * `dataContract.rebuildAt(await client.platform.getNetworkProtocolVersion())`. It may
+ * otherwise hold document types the network builds otherwise, and then refuse proofs the
+ * network gives, such as the sum of a summed property.
+ * A network from protocol version 12 does not register a config whose `$formatVersion` is
+ * `"0"`, and the transition is refused before signing with an error that names `rebuildAt`.
  *
  * @param {Platform} this - bound instance class
  * @param {DataContract} dataContract - contract
@@ -16,9 +23,8 @@ export default async function update(
   identity: any,
 ): Promise<any> {
   this.logger.debug(`[DataContract#update] Update data contract ${dataContract.getId()}`);
-  await this.initialize();
-
-  const { dpp } = this;
+  // Built for the protocol version the network runs, whose contract format it takes
+  const dpp = await this.getContractWriteDpp();
 
   // Clone contract
   const updatedDataContract = dataContract.clone();

@@ -1,6 +1,6 @@
 mod transformer;
 
-use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressPublicKey, PlatformAddress};
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
 use dpp::fee::Credits;
 use dpp::platform_value::Bytes36;
@@ -19,6 +19,10 @@ pub struct AddressFundingFromAssetLockTransitionActionV0 {
     pub asset_lock_outpoint: Bytes36,
     /// inputs with remaining balance (may be empty if no existing addresses are used)
     pub inputs_with_remaining_balance: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    /// The public keys to store for input addresses: the key each `P2pqkh` witness that asked
+    /// for it carries (protocol version 16). Empty before that version, where no such witness
+    /// decodes.
+    pub input_public_keys_to_store: BTreeMap<PlatformAddress, AddressPublicKey>,
     /// outputs (Some = explicit amount, None = remainder recipient)
     pub outputs: BTreeMap<PlatformAddress, Option<Credits>>,
     /// Total credits contributed from address inputs (sum of amounts being spent)

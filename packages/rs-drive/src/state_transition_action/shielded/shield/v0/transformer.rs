@@ -4,6 +4,7 @@ use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
 use dpp::state_transition::state_transitions::shielded::shield_transition::v0::ShieldTransitionV0;
+use dpp::state_transition::StateTransitionWitnessSigned;
 use std::collections::BTreeMap;
 
 impl ShieldTransitionActionV0 {
@@ -19,6 +20,7 @@ impl ShieldTransitionActionV0 {
 
         ConsensusValidationResult::new_with_data(ShieldTransitionActionV0 {
             inputs_with_remaining_balance,
+            input_public_keys_to_store: value.public_keys_to_store(),
             shield_amount,
             notes,
             fee_strategy: value.fee_strategy.clone(),

@@ -19,8 +19,9 @@ pub(super) fn consensus_params_update_v1(
                     block: None,
                     evidence: None,
                     validator: None,
+                    // For PV3–14, Tenderdash reads app_version from PrepareProposal
+                    // and excludes it from the consensus parameter hash.
                     version: Some(VersionParams {
-                        app_version: new_platform_version.protocol_version as u64,
                         consensus_version: 1,
                     }),
                     synchrony: None,
@@ -34,8 +35,9 @@ pub(super) fn consensus_params_update_v1(
                 block: None,
                 evidence: None,
                 validator: None,
+                // For PV3–14, Tenderdash reads app_version from PrepareProposal
+                // and excludes it from the consensus parameter hash.
                 version: Some(VersionParams {
-                    app_version: new_platform_version.protocol_version as u64,
                     consensus_version: 1,
                 }),
                 synchrony: None,
@@ -59,8 +61,9 @@ pub(super) fn consensus_params_update_v1(
             block: None,
             evidence: None,
             validator: None,
+            // For PV3–14, Tenderdash reads app_version from PrepareProposal
+            // and excludes it from the consensus parameter hash.
             version: Some(VersionParams {
-                app_version: new_platform_version.protocol_version as u64,
                 consensus_version: new_platform_version.consensus.tenderdash_consensus_version
                     as i32,
             }),

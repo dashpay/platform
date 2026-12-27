@@ -19,54 +19,71 @@ use crate::consensus::basic::contract_moderation::{
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
     ContestedUniqueIndexOnMutableDocumentTypeError, ContestedUniqueIndexWithUniqueIndexError,
+    DataContractCompiledMaxSizeExceededError, DataContractExpandedDefinitionsSizeExceededError,
     DataContractHaveNewUniqueIndexError, DataContractImmutablePropertiesUpdateError,
     DataContractInvalidIndexDefinitionUpdateError, DataContractInvalidRequiredFieldsUpdateError,
-    DataContractTokenConfigurationUpdateError, DataContractUniqueIndicesChangedError,
-    DecimalsOverLimitError, DuplicateIndexError, DuplicateIndexNameError,
-    GroupExceedsMaxMembersError, GroupHasTooFewMembersError, GroupMemberHasPowerOfZeroError,
-    GroupMemberHasPowerOverLimitError, GroupNonUnilateralMemberPowerHasLessThanRequiredPowerError,
-    GroupPositionDoesNotExistError, GroupRequiredPowerIsInvalidError,
-    GroupTotalPowerLessThanRequiredError, IncompatibleDataContractSchemaError,
-    IncompatibleDocumentTypeSchemaError, IncompatibleRe2PatternError, InvalidCompoundIndexError,
-    InvalidDataContractIdError, InvalidDataContractVersionError, InvalidDocumentTypeNameError,
-    InvalidDocumentTypeRequiredSecurityLevelError, InvalidIndexPropertyTypeError,
-    InvalidIndexedPropertyConstraintError, InvalidKeywordCharacterError,
-    InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError,
+    DataContractMaxSerializedSizeExceededError, DataContractTokenConfigurationUpdateError,
+    DataContractUniqueIndicesChangedError, DecimalsOverLimitError, DuplicateIndexError,
+    DuplicateIndexNameError, GroupExceedsMaxMembersError, GroupHasTooFewMembersError,
+    GroupMemberHasPowerOfZeroError, GroupMemberHasPowerOverLimitError,
+    GroupNonUnilateralMemberPowerHasLessThanRequiredPowerError, GroupPositionDoesNotExistError,
+    GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError,
+    IncompatibleDataContractSchemaError, IncompatibleDocumentTypeSchemaError,
+    IncompatibleRe2PatternError, InvalidCompoundIndexError, InvalidDataContractIdError,
+    InvalidDataContractVersionError, InvalidDocumentTypeDefinitionError,
+    InvalidDocumentTypeNameError, InvalidDocumentTypeRequiredSecurityLevelError,
+    InvalidIndexPropertyTypeError, InvalidIndexedPropertyConstraintError,
+    InvalidKeywordCharacterError, InvalidTokenBaseSupplyError,
+    InvalidTokenDistributionFunctionDivideByZeroError,
     InvalidTokenDistributionFunctionIncoherenceError,
     InvalidTokenDistributionFunctionInvalidParameterError,
     InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError,
     InvalidTokenNameCharacterError, InvalidTokenNameLengthError, MainGroupIsNotDefinedError,
     NewTokensDestinationIdentityOptionRequiredError, NonContiguousContractGroupPositionsError,
-    NonContiguousContractTokenPositionsError, PreProgrammedDistributionAmountOverLimitError,
-    RedundantDocumentPaidForByTokenWithContractId, SystemPropertyIndexAlreadyPresentError,
-    TokenShieldedPoolIncompatibleRulesError, UndefinedIndexPropertyError,
-    UniqueIndicesLimitReachedError, UnknownDocumentCreationRestrictionModeError,
-    UnknownGasFeesPaidByError, UnknownSecurityLevelError, UnknownStorageKeyRequirementsError,
-    UnknownTradeModeError, UnknownTransferableTypeError,
+    NonContiguousContractTokenPositionsError, NonTransferableTokenPaymentMustBurnError,
+    NonTransferableTokenShieldedPoolError, NonTransferableTokenTradeableError,
+    PreProgrammedDistributionAmountOverLimitError, RedundantDocumentPaidForByTokenWithContractId,
+    SystemPropertyIndexAlreadyPresentError, TokenShieldedPoolIncompatibleRulesError,
+    UndefinedIndexPropertyError, UniqueIndicesLimitReachedError,
+    UnknownDocumentCreationRestrictionModeError, UnknownGasFeesPaidByError,
+    UnknownSecurityLevelError, UnknownStorageKeyRequirementsError, UnknownTradeModeError,
+    UnknownTransferableTypeError,
 };
 use crate::consensus::basic::data_contract::{
     InvalidJsonSchemaRefError, TokenPaymentByBurningOnlyAllowedOnInternalTokenError,
     UnknownDocumentActionTokenEffectError,
 };
+use crate::consensus::basic::decision_proposal::{
+    DecisionProposalFundMismatchError, InvalidDecisionProposalRuleError,
+};
 use crate::consensus::basic::decode::{
     ProtocolVersionParsingError, SerializedObjectParsingError, VersionError,
 };
 use crate::consensus::basic::document::{
+    BatchDocumentEraseError, BatchMintMissingRecipientError,
     ContestedDocumentsTemporarilyNotAllowedError, DataContractNotPresentError,
     DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError,
     DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError,
     DocumentPropertyNotDistinctError, DocumentPropertyNotGeneratedError,
     DocumentReferencePreimageInvalidError, DocumentTransitionsAreAbsentError,
-    DuplicateDocumentTransitionsWithIdsError, DuplicateDocumentTransitionsWithIndicesError,
-    InconsistentCompoundIndexDataError, InvalidDocumentTransitionActionError,
-    InvalidDocumentTransitionIdError, InvalidDocumentTypeError, InvalidEncryptedPropertyShapeError,
-    MaxDocumentsTransitionsExceededError, MissingDataContractIdBasicError,
-    MissingDocumentTransitionActionError, MissingDocumentTransitionTypeError,
-    MissingDocumentTypeError, MissingPositionsInDocumentTypePropertiesError, NonceOutOfBoundsError,
+    DocumentTypePrivateError, DuplicateDocumentTransitionsWithIdsError,
+    DuplicateDocumentTransitionsWithIndicesError, DuplicatePrivateDocumentEntryError,
+    DuplicatePrivateDocumentTargetError, InconsistentCompoundIndexDataError,
+    InvalidDocumentTransitionActionError, InvalidDocumentTransitionIdError,
+    InvalidDocumentTypeError, InvalidEncryptedPropertyShapeError,
+    InvalidPrivateDocumentEntryCountError, InvalidPrivateDocumentEntrySizeError,
+    InvalidPrivateDocumentTargetCountError, MaxDocumentsTransitionsExceededError,
+    MissingDataContractIdBasicError, MissingDocumentTransitionActionError,
+    MissingDocumentTransitionTypeError, MissingDocumentTypeError,
+    MissingPositionsInDocumentTypePropertiesError, MultipleBatchShieldedBundlesError,
+    NonIncreasingBatchNonceError, NonceOutOfBoundsError,
 };
+use crate::consensus::basic::identity::ClassicalIdentityPublicKeyNotAllowedError;
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
 use crate::consensus::basic::identity::IdentityKeyLimitsUpdateEmptyError;
 use crate::consensus::basic::identity::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError;
+use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForPurposeError;
+use crate::consensus::basic::identity::TemporaryIdentityPublicKeyBudgetError;
 use crate::consensus::basic::identity::{
     DataContractBoundsNotPresentError, DisablingKeyIdAlsoBeingAddedInSameTransitionError,
     DuplicatedIdentityPublicKeyBasicError, DuplicatedIdentityPublicKeyIdBasicError,
@@ -96,12 +113,12 @@ use crate::consensus::basic::moderation_charter::{
     ModerationCharterMalformedFieldError, ModerationCharterRewardSplitNotOneHundredError,
 };
 use crate::consensus::basic::state_transition::{
-    FeeStrategyDuplicateError, FeeStrategyEmptyError, FeeStrategyIndexOutOfBoundsError,
-    FeeStrategyTooManyStepsError, InputBelowMinimumError, InputOutputBalanceMismatchError,
-    InputWitnessCountMismatchError, InputsNotLessThanOutputsError, InsufficientFundingAmountError,
-    InvalidRemainderOutputCountError, InvalidStateTransitionTypeError,
-    MissingStateTransitionTypeError, OutputAddressAlsoInputError, OutputBelowMinimumError,
-    OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
+    DeprecatedPlatformAddressTypeError, FeeStrategyDuplicateError, FeeStrategyEmptyError,
+    FeeStrategyIndexOutOfBoundsError, FeeStrategyTooManyStepsError, InputBelowMinimumError,
+    InputOutputBalanceMismatchError, InputWitnessCountMismatchError, InputsNotLessThanOutputsError,
+    InsufficientFundingAmountError, InvalidRemainderOutputCountError,
+    InvalidStateTransitionTypeError, MissingStateTransitionTypeError, OutputAddressAlsoInputError,
+    OutputBelowMinimumError, OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
     ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError,
     ShieldedInvalidDenominationError, ShieldedInvalidValueBalanceError, ShieldedNoActionsError,
     ShieldedTooManyActionsError, ShieldedZeroAnchorError, StateTransitionMaxSizeExceededError,
@@ -854,6 +871,103 @@ pub enum BasicError {
     // A token opting into a shielded pool keeps no freeze rules (protocol version 14).
     #[error(transparent)]
     TokenShieldedPoolIncompatibleRulesError(TokenShieldedPoolIncompatibleRulesError),
+
+    // A non-transferable token cannot have a shielded pool (protocol version 14).
+    #[error(transparent)]
+    NonTransferableTokenShieldedPoolError(NonTransferableTokenShieldedPoolError),
+
+    // A document type pays its contract's own non-transferable token to the contract owner
+    // instead of burning it (protocol version 14).
+    #[error(transparent)]
+    NonTransferableTokenPaymentMustBurnError(NonTransferableTokenPaymentMustBurnError),
+
+    // A non-transferable token cannot be tradeable (protocol version 15).
+    #[error(transparent)]
+    NonTransferableTokenTradeableError(NonTransferableTokenTradeableError),
+
+    // A contract whose compiled form would be over `max_compiled_contract_size`
+    // (protocol version 15).
+    #[error(transparent)]
+    DataContractCompiledMaxSizeExceededError(DataContractCompiledMaxSizeExceededError),
+
+    // Decision proposals (protocol version 15): a create stating the wrong fund, and one whose
+    // rule makes no poll the system limits allow.
+    #[error(transparent)]
+    DecisionProposalFundMismatchError(DecisionProposalFundMismatchError),
+
+    #[error(transparent)]
+    InvalidDecisionProposalRuleError(InvalidDecisionProposalRuleError),
+
+    // A Batch document transition on a private document type (protocol version 15).
+    #[error(transparent)]
+    DocumentTypePrivateError(DocumentTypePrivateError),
+
+    // A `PrivateDocumentCreateFromShieldedPool` (protocol version 15) with no entry or too
+    // many, or an entry that is empty, over the cap or not the size of the first.
+    #[error(transparent)]
+    InvalidPrivateDocumentEntryCountError(InvalidPrivateDocumentEntryCountError),
+
+    #[error(transparent)]
+    InvalidPrivateDocumentEntrySizeError(InvalidPrivateDocumentEntrySizeError),
+
+    #[error(transparent)]
+    DuplicatePrivateDocumentEntryError(DuplicatePrivateDocumentEntryError),
+
+    // A key registered for a purpose its key type cannot serve (protocol version 16).
+    #[error(transparent)]
+    IdentityPublicKeyTypeNotAllowedForPurposeError(IdentityPublicKeyTypeNotAllowedForPurposeError),
+
+    // A document type's typed definition that breaks a rule of registration (protocol
+    // version 16).
+    #[error(transparent)]
+    InvalidDocumentTypeDefinitionError(InvalidDocumentTypeDefinitionError),
+
+    // A contract over the size Drive stores a contract at, measured in schema form, which a
+    // transition carrying typed definitions can reach (protocol version 16).
+    #[error(transparent)]
+    DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
+
+    // A contract whose document types expand past the most a contract's may, every reference
+    // to one of its definitions written out (protocol version 16).
+    #[error(transparent)]
+    DataContractExpandedDefinitionsSizeExceededError(
+        DataContractExpandedDefinitionsSizeExceededError,
+    ),
+
+    // A transition crediting a platform address of a type that may no longer receive credits,
+    // P2PKH or P2SH (protocol version 16).
+    #[error(transparent)]
+    DeprecatedPlatformAddressTypeError(DeprecatedPlatformAddressTypeError),
+
+    // A key of a classical key type registered where its type is not allowed (protocol
+    // version 16).
+    #[error(transparent)]
+    ClassicalIdentityPublicKeyNotAllowedError(ClassicalIdentityPublicKeyNotAllowedError),
+
+    #[error(transparent)]
+    NonIncreasingBatchNonceError(NonIncreasingBatchNonceError),
+
+    #[error(transparent)]
+    MultipleBatchShieldedBundlesError(MultipleBatchShieldedBundlesError),
+
+    #[error(transparent)]
+    BatchDocumentEraseError(BatchDocumentEraseError),
+
+    #[error(transparent)]
+    BatchMintMissingRecipientError(BatchMintMissingRecipientError),
+
+    // A temporary classical key added without a total budget, or with one above the most such
+    // a key may carry (protocol version 16).
+    #[error(transparent)]
+    TemporaryIdentityPublicKeyBudgetError(TemporaryIdentityPublicKeyBudgetError),
+
+    // A private document create of version 1 naming no target or too many, and one naming a
+    // store twice (protocol version 16).
+    #[error(transparent)]
+    InvalidPrivateDocumentTargetCountError(InvalidPrivateDocumentTargetCountError),
+
+    #[error(transparent)]
+    DuplicatePrivateDocumentTargetError(DuplicatePrivateDocumentTargetError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -865,7 +979,9 @@ impl From<BasicError> for ConsensusError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address_funds::PlatformAddress;
     use crate::consensus::basic::document::PropertyConstraintViolation;
+    use crate::identity::{KeyType, Purpose, SecurityLevel};
     use platform_value::Identifier;
 
     /// `BasicError` is bincode-encoded positionally, so a variant inserted anywhere but the tail
@@ -1040,13 +1156,190 @@ mod tests {
             )),
             202
         );
-        // A token opting into a shielded pool keeps no freeze rules (protocol version 14): the
-        // tail of the enum.
+        // A token opting into a shielded pool keeps no freeze rules (protocol version 14).
         assert_eq!(
             discriminant_of(BasicError::TokenShieldedPoolIncompatibleRulesError(
                 TokenShieldedPoolIncompatibleRulesError::new(0, "freezeRules".to_string())
             )),
             203
+        );
+        // A non-transferable token with a shielded pool (protocol version 14).
+        assert_eq!(
+            discriminant_of(BasicError::NonTransferableTokenShieldedPoolError(
+                NonTransferableTokenShieldedPoolError::new(0)
+            )),
+            204
+        );
+        // A document type paying its own non-transferable token to the contract owner
+        // (protocol version 14).
+        assert_eq!(
+            discriminant_of(BasicError::NonTransferableTokenPaymentMustBurnError(
+                NonTransferableTokenPaymentMustBurnError::new(0, "create".to_string())
+            )),
+            205
+        );
+        // A non-transferable token that is tradeable (protocol version 15).
+        assert_eq!(
+            discriminant_of(BasicError::NonTransferableTokenTradeableError(
+                NonTransferableTokenTradeableError::new(0)
+            )),
+            206
+        );
+        // A contract compiled over its cap (protocol version 15).
+        assert_eq!(
+            discriminant_of(BasicError::DataContractCompiledMaxSizeExceededError(
+                DataContractCompiledMaxSizeExceededError::new(0, 0)
+            )),
+            207
+        );
+        // Decision proposals (protocol version 15).
+        assert_eq!(
+            discriminant_of(BasicError::DecisionProposalFundMismatchError(
+                DecisionProposalFundMismatchError::new(Identifier::from([1; 32]), 1, None)
+            )),
+            208
+        );
+        assert_eq!(
+            discriminant_of(BasicError::InvalidDecisionProposalRuleError(
+                InvalidDecisionProposalRuleError::new(
+                    Identifier::from([1; 32]),
+                    "reason".to_string()
+                )
+            )),
+            209
+        );
+        // A Batch document transition on a private document type (protocol version 15): the
+        // tail of the enum.
+        assert_eq!(
+            discriminant_of(BasicError::DocumentTypePrivateError(
+                DocumentTypePrivateError::new(Identifier::from([1; 32]), "entry".to_string())
+            )),
+            210
+        );
+        // A `PrivateDocumentCreateFromShieldedPool`'s entries (protocol version 15): the tail
+        // of the enum.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidPrivateDocumentEntryCountError(
+                InvalidPrivateDocumentEntryCountError::new(17, 16)
+            )),
+            211
+        );
+        assert_eq!(
+            discriminant_of(BasicError::InvalidPrivateDocumentEntrySizeError(
+                InvalidPrivateDocumentEntrySizeError::new(1, 584, 585, 4096)
+            )),
+            212
+        );
+        assert_eq!(
+            discriminant_of(BasicError::DuplicatePrivateDocumentEntryError(
+                DuplicatePrivateDocumentEntryError::new(0, 3)
+            )),
+            213
+        );
+        // A key registered for a purpose its key type cannot serve (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(
+                IdentityPublicKeyTypeNotAllowedForPurposeError::new(
+                    1,
+                    KeyType::ML_DSA_65,
+                    Purpose::ENCRYPTION
+                )
+            )),
+            214
+        );
+        // A document type's typed definition that breaks a rule of registration (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidDocumentTypeDefinitionError(
+                InvalidDocumentTypeDefinitionError::new(
+                    "note".to_string(),
+                    "indices".to_string(),
+                    "reason".to_string()
+                )
+            )),
+            215
+        );
+        // A contract over the size Drive stores a contract at, in schema form (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DataContractMaxSerializedSizeExceededError(
+                DataContractMaxSerializedSizeExceededError::new(65_001, 65_000)
+            )),
+            216
+        );
+        // A contract whose document types expand past the cap (protocol version 16).
+        assert_eq!(
+            discriminant_of(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(
+                    DataContractExpandedDefinitionsSizeExceededError::new(262_145, 262_144)
+                )
+            ),
+            217
+        );
+        // A transition crediting a P2PKH or a P2SH address (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DeprecatedPlatformAddressTypeError(
+                DeprecatedPlatformAddressTypeError::new(PlatformAddress::P2pkh([1; 20]))
+            )),
+            218
+        );
+        // A key of a classical key type registered where its type is not allowed (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::ClassicalIdentityPublicKeyNotAllowedError(
+                ClassicalIdentityPublicKeyNotAllowedError::new(
+                    1,
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::HIGH
+                )
+            )),
+            219
+        );
+        assert_eq!(
+            discriminant_of(BasicError::NonIncreasingBatchNonceError(
+                NonIncreasingBatchNonceError::new(1)
+            )),
+            220
+        );
+        assert_eq!(
+            discriminant_of(BasicError::MultipleBatchShieldedBundlesError(
+                MultipleBatchShieldedBundlesError::new(1)
+            )),
+            221
+        );
+        assert_eq!(
+            discriminant_of(BasicError::BatchDocumentEraseError(
+                BatchDocumentEraseError::new(1)
+            )),
+            222
+        );
+        assert_eq!(
+            discriminant_of(BasicError::BatchMintMissingRecipientError(
+                BatchMintMissingRecipientError::new(1)
+            )),
+            223
+        );
+        // A temporary classical key without a budget such a key may carry (protocol version
+        // 16).
+        assert_eq!(
+            discriminant_of(BasicError::TemporaryIdentityPublicKeyBudgetError(
+                TemporaryIdentityPublicKeyBudgetError::new(1, None, 2)
+            )),
+            224
+        );
+        // The targets of a private document create of version 1 (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidPrivateDocumentTargetCountError(
+                InvalidPrivateDocumentTargetCountError::new(5, 4)
+            )),
+            225
+        );
+        assert_eq!(
+            discriminant_of(BasicError::DuplicatePrivateDocumentTargetError(
+                DuplicatePrivateDocumentTargetError::new(0, 1)
+            )),
+            226
         );
     }
 

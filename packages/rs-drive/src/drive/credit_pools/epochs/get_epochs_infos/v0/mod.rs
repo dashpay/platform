@@ -1,6 +1,7 @@
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::util::common::epoch_queries::epoch_info_limit;
 use dpp::block::epoch::{EpochIndex, EPOCH_KEY_OFFSET};
 use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
@@ -14,7 +15,6 @@ use crate::drive::credit_pools::epochs::epoch_key_constants::{
     KEY_START_TIME,
 };
 use crate::drive::credit_pools::pools_vec_path;
-use crate::error::query::QuerySyntaxError;
 use crate::query::QueryItem;
 use dpp::version::PlatformVersion;
 
@@ -27,13 +27,8 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<ExtendedEpochInfo>, Error> {
-        // TODO: We should avoid magic numbers. For now we are good since count refers to the number of epochs to fetch and 16383 is large enough.
-        if count > 16383 {
-            return Err(Error::Query(QuerySyntaxError::InvalidLimit(format!(
-                "get_epochs_infos_v0 count too high {}",
-                count
-            ))));
-        }
+        // This read-only query has the same limit for every representable five-field count.
+        let limit = epoch_info_limit(count)?;
         let index_with_offset = start_epoch_index
             .checked_add(EPOCH_KEY_OFFSET)
             .ok_or(ProtocolError::Overflow("stored epoch index too high"))?;
@@ -59,7 +54,7 @@ impl Drive {
         let path_query = PathQuery::new(
             pools_vec_path(),
             // The multiplier must be equal to requested keys count
-            SizedQuery::new(query, Some(count * 5), None),
+            SizedQuery::new(query, Some(limit), None),
         );
 
         let results = self

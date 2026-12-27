@@ -38,7 +38,11 @@ const DOCUMENT_OPTIONS_TS: &str = r#"
  * Options for creating a new Document.
  */
 export interface DocumentOptions {
-  /** Document properties/data */
+  /**
+   * Document properties/data. Write an integer as a `bigint` or a `number` (a `number` only up
+   * to `Number.MAX_SAFE_INTEGER`), bytes as a `Uint8Array`, and an identifier as an
+   * `Identifier` or its base58 string.
+   */
   properties: Record<string, unknown>;
   /** Document type name from the data contract */
   documentTypeName: string;
@@ -93,6 +97,12 @@ export interface DocumentObject {
   $moderatedAt?: bigint;
   /** The moderator who last wrote them */
   $moderatedBy?: Identifier;
+  /**
+   * On a type with permissions, who wrote a replace, price update or transfer in the stored
+   * owner's name when it was not that owner. Kept through a moderator's field change; absent
+   * after an owner's write or a purchase, which does not mean the current owner signed.
+   */
+  $editorId?: Identifier;
   $dataContractId: Identifier;
   $type: string;
   [key: string]: unknown;
@@ -119,6 +129,12 @@ export interface DocumentJSON {
   $moderatedAt?: string;
   /** The moderator who last wrote them */
   $moderatedBy?: string;
+  /**
+   * On a type with permissions, who wrote a replace, price update or transfer in the stored
+   * owner's name when it was not that owner. Kept through a moderator's field change; absent
+   * after an owner's write or a purchase, which does not mean the current owner signed.
+   */
+  $editorId?: string;
   $dataContractId: string;
   $type: string;
   [key: string]: unknown;
@@ -352,6 +368,7 @@ impl DocumentWasm {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         Ok(DocumentWasm::new(
@@ -462,6 +479,16 @@ impl DocumentWasm {
     #[wasm_bindgen(getter = moderatedBy)]
     pub fn moderated_by(&self) -> Option<IdentifierWasm> {
         self.document.moderated_by().map(Into::into)
+    }
+
+    /// On a document type with `permissions`, the identity that wrote a replace, price update or
+    /// transfer in the stored owner's name when it was not that owner; `undefined` for an owner's
+    /// write or a purchase. A moderator's field change keeps the previous value, and
+    /// `moderatedBy` names the moderator. An absent value does not say the current owner signed:
+    /// after an owner's transfer the owner is the recipient, who signed nothing.
+    #[wasm_bindgen(getter = editorId)]
+    pub fn editor_id(&self) -> Option<IdentifierWasm> {
+        self.document.editor_id().map(Into::into)
     }
 
     #[wasm_bindgen(getter = documentTypeName)]
@@ -736,7 +763,14 @@ impl DocumentWasm {
         // equivalent. `platform_version` stays in the JS API for SDK
         // consistency.
         use dpp::serialization::JsonConvertible;
-        let mut json_value = self.document.to_json()?;
+        // The system fields write a large integer as a string themselves. The properties are
+        // plain values and do not, and JSON with an integer past the safe range has no JS form.
+        let mut document = self.document.clone();
+        document
+            .properties_mut()
+            .values_mut()
+            .for_each(serialization::stringify_unsafe_integers);
+        let mut json_value = document.to_json()?;
 
         // Serialize wrapper fields using serde and merge into document JSON
         let wrapper_json =

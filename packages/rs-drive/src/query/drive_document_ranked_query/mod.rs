@@ -80,6 +80,10 @@ use crate::error::query::QuerySyntaxError;
 #[cfg(any(feature = "server", feature = "verify"))]
 use crate::error::Error;
 #[cfg(any(feature = "server", feature = "verify"))]
+use crate::query::drive_document_count_query::counter_sum_as_document_count;
+#[cfg(any(feature = "server", feature = "verify"))]
+use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+#[cfg(any(feature = "server", feature = "verify"))]
 use dpp::data_contract::document_type::{DocumentTypeRef, Index};
 #[cfg(any(feature = "server", feature = "verify"))]
 use dpp::platform_value::Value;
@@ -330,8 +334,9 @@ pub struct DriveDocumentRankedQuery<'a> {
     /// order, distinct keys, one varying position, the fan-out ceiling)
     /// hold on every externally obtainable value.
     pub(crate) prefix_branches: Vec<Vec<Vec<u8>>>,
-    /// Which aggregate the groups are ranked by. Must be covered by
-    /// `index`'s matching `ranked_*` flag.
+    /// Which aggregate the groups are ranked by, as requested and as the
+    /// entries are presented. The walked secondary is [`Self::read_axis`]'s,
+    /// covered by `index`'s matching `ranked_*` flag.
     pub axis: RankedAxis,
     /// `true` walks the secondary from the largest aggregate down
     /// (`ORDER BY <agg> DESC`); `false` walks from the smallest up
@@ -372,8 +377,81 @@ pub struct DriveDocumentRankedQuery<'a> {
     pub offset: u32,
 }
 
+/// The axis whose secondary a ranked or having read of `index` walks for a
+/// request on `axis`: the requested one, except that a document count
+/// (`Count`) over a `summableOffCountIndex` index walks the Sum secondary.
+/// Such an index's counters each count one group in its count trees and add
+/// their group's documents to its sums, so its sums are its document counts
+/// (`document_count_of_element`).
+///
+/// Unversioned, so every protocol version reaches it: it departs from the
+/// plain axis only on a `summableOffCountIndex` index, which only
+/// meta-schema v3 (protocol version 14) admits.
+#[cfg(any(feature = "server", feature = "verify"))]
+pub fn read_axis_for(axis: RankedAxis, index: &Index) -> RankedAxis {
+    if axis == RankedAxis::Count && index.is_summable_off_count_index() {
+        RankedAxis::Sum
+    } else {
+        axis
+    }
+}
+
+/// The GroveDB axis a read on `axis` (a [`read_axis_for`] axis) walks in
+/// `index`'s ranked tree. A summing index of a type that keeps its sums in 128
+/// bits (`DocumentTypeV2Getters::uses_big_sums`) ranks its groups on the big
+/// sum axis, which sorts by the 128-bit sum; every other ranking is on the axis
+/// of the same name. A `summableOffCountIndex` index sums counters, not the
+/// property, and keeps the sum axis.
+///
+/// Unversioned: no type keeps big sums before protocol version 15, so every
+/// earlier read walks the axis it walked.
+#[cfg(any(feature = "server", feature = "verify"))]
+pub fn index_axis_for(
+    axis: RankedAxis,
+    document_type: DocumentTypeRef,
+    index: &Index,
+) -> grovedb::element::IndexAxis {
+    match axis {
+        RankedAxis::Sum if document_type.uses_big_sums() && index.summable.is_some() => {
+            grovedb::element::IndexAxis::BigSum
+        }
+        axis => axis.into(),
+    }
+}
+
+/// Entries read on [`read_axis_for`]'s axis, presented on the requested
+/// `axis`: document counts read from sums come back as counts. A no-op
+/// whenever the read axis is the requested one.
+#[cfg(any(feature = "server", feature = "verify"))]
+pub fn present_entries_on_axis(axis: RankedAxis, entries: Vec<RankedEntry>) -> Vec<RankedEntry> {
+    if axis != RankedAxis::Count {
+        return entries;
+    }
+    entries
+        .into_iter()
+        .map(|entry| match entry.value {
+            RankedEntryValue::Sum(sum) => RankedEntry {
+                value: RankedEntryValue::Count(counter_sum_as_document_count(sum)),
+                ..entry
+            },
+            _ => entry,
+        })
+        .collect()
+}
+
 #[cfg(any(feature = "server", feature = "verify"))]
 impl DriveDocumentRankedQuery<'_> {
+    /// The axis whose secondary this query walks ([`read_axis_for`]); its
+    /// entries are presented on [`Self::axis`].
+    pub fn read_axis(&self) -> RankedAxis {
+        read_axis_for(self.axis, self.index)
+    }
+
+    /// The GroveDB axis [`Self::read_axis`] walks ([`index_axis_for`]).
+    pub fn read_index_axis(&self) -> grovedb::element::IndexAxis {
+        index_axis_for(self.read_axis(), self.document_type, self.index)
+    }
+
     /// The resolved prefix branches, in canonical order — one per `IN`
     /// element (a single branch without an `IN`). Read-only: the field is
     /// crate-private so the resolver's encoder invariants cannot be

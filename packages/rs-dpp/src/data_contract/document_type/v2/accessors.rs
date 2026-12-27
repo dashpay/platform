@@ -1,11 +1,14 @@
 use crate::data_contract::config::moderation::SettledDeletionRule;
+#[cfg(any(test, feature = "fixtures-and-mocks"))]
+use crate::data_contract::document_type::accessors::DocumentTypeV0MutGetters;
 use crate::data_contract::document_type::accessors::{
-    DocumentTypeV0Getters, DocumentTypeV0MutGetters, DocumentTypeV0Setters, DocumentTypeV1Getters,
-    DocumentTypeV2Getters, DocumentTypeV2Setters,
+    DocumentTypeV0Getters, DocumentTypeV0Setters, DocumentTypeV1Getters, DocumentTypeV2Getters,
+    DocumentTypeV2Setters,
 };
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
 use crate::data_contract::document_type::index::{DerivedIndexProperty, Index};
 use crate::data_contract::document_type::index_level::IndexLevel;
+use crate::data_contract::document_type::private_document::PrivateDocumentConfig;
 use crate::data_contract::document_type::property::{
     DocumentProperty, DocumentPropertyReferenceTarget, DocumentReferenceKind, GeneratedFrom,
 };
@@ -27,8 +30,20 @@ use crate::tokens::token_amount_on_contract_token::DocumentActionTokenCost;
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(any(test, feature = "fixtures-and-mocks"))]
 impl DocumentTypeV0MutGetters for DocumentTypeV2 {
+    /// Drops the validators built of the schema it replaces, and the validation schema a
+    /// stored form gave the type: neither holds for the schema changed. A type built from
+    /// its typed definition holds from here on the schema the definition writes back to,
+    /// and no definition: the schema changed is no longer the definition's.
     fn schema_mut(&mut self) -> &mut Value {
+        #[cfg(feature = "validation")]
+        {
+            self.json_schema_validator = StatelessJsonSchemaLazyValidator::new();
+        }
+        if let Some(held) = self.definition.take() {
+            self.schema = held.into_schema();
+        }
         &mut self.schema
     }
 }
@@ -38,12 +53,21 @@ impl DocumentTypeV0Getters for DocumentTypeV2 {
         &self.name
     }
 
+    /// The JSON schema of the type: the one it was built from, or the one its typed
+    /// definition writes back to, written on first use and kept. Nothing a node runs on a
+    /// contract held as definitions reads it.
     fn schema(&self) -> &Value {
-        &self.schema
+        match &self.definition {
+            Some(held) => held.schema(),
+            None => &self.schema,
+        }
     }
 
     fn schema_owned(self) -> Value {
-        self.schema
+        match self.definition {
+            Some(held) => held.into_schema(),
+            None => self.schema,
+        }
     }
 
     fn indexes(&self) -> &BTreeMap<String, Index> {
@@ -216,6 +240,9 @@ impl DocumentTypeV1Getters for DocumentTypeV2 {
 }
 
 impl DocumentTypeV2Getters for DocumentTypeV2 {
+    fn documents_can_be_erased(&self) -> bool {
+        self.documents_can_be_erased
+    }
     fn documents_countable(&self) -> bool {
         self.documents_countable || self.range_countable
     }
@@ -232,6 +259,10 @@ impl DocumentTypeV2Getters for DocumentTypeV2 {
         self.range_summable
     }
 
+    fn uses_big_sums(&self) -> bool {
+        self.big_sums
+    }
+
     fn index_only(&self) -> bool {
         self.index_only
     }
@@ -239,6 +270,10 @@ impl DocumentTypeV2Getters for DocumentTypeV2 {
     /// The entry-payload property names of an indexOnly type.
     fn entry_payload(&self) -> &BTreeSet<String> {
         &self.entry_payload
+    }
+
+    fn documents_deleted_only_when_consumed(&self) -> bool {
+        self.documents_deleted_only_when_consumed
     }
 
     fn documents_can_be_deleted_by_moderators(&self) -> bool {
@@ -273,8 +308,13 @@ impl DocumentTypeV2Getters for DocumentTypeV2 {
         self.documents_ttl_seconds
     }
 
+    fn private_document(&self) -> Option<PrivateDocumentConfig> {
+        self.private_document
+    }
+
     fn documents_can_disappear(&self) -> bool {
         self.documents_can_be_deleted
+            || self.documents_deleted_only_when_consumed
             || self.documents_can_be_deleted_by_moderators
             || self.documents_ttl_seconds.is_some()
     }
@@ -283,6 +323,7 @@ impl DocumentTypeV2Getters for DocumentTypeV2 {
         if !self.documents_can_disappear() {
             DocumentReferenceKind::Permanent
         } else if !self.documents_can_be_deleted
+            && !self.documents_deleted_only_when_consumed
             && self.documents_ttl_seconds.is_none()
             && self.documents_can_be_deleted_by_moderators
             && self.moderator_deletions_keep_records
@@ -327,6 +368,10 @@ impl DocumentTypeV2Getters for DocumentTypeV2 {
 
     fn property_constraints(&self) -> &BTreeMap<String, PropertyConstraint> {
         &self.property_constraints
+    }
+
+    fn delete_constraints(&self) -> &BTreeMap<String, PropertyConstraint> {
+        &self.delete_constraints
     }
 
     fn derived_index_properties(&self) -> &BTreeMap<String, DerivedIndexProperty> {

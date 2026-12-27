@@ -1,6 +1,7 @@
 mod v0;
 mod v1;
 
+use crate::address_funds::validate_credited_address_types;
 use crate::consensus::basic::unsupported_version_error::UnsupportedVersionError;
 use crate::consensus::basic::BasicError;
 use crate::state_transition::address_credit_withdrawal_transition::v0::AddressCreditWithdrawalTransitionV0;
@@ -13,7 +14,7 @@ impl StateTransitionStructureValidation for AddressCreditWithdrawalTransitionV0 
         &self,
         platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
-        match platform_version
+        let result = match platform_version
             .dpp
             .state_transitions
             .address_funds
@@ -25,7 +26,20 @@ impl StateTransitionStructureValidation for AddressCreditWithdrawalTransitionV0 
                 BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 1))
                     .into(),
             ),
+        };
+        if !result.is_valid() {
+            return result;
         }
+
+        // The change output, checked after the rules of either generation, may not be a P2PKH or a
+        // P2SH address from protocol version 16, types that may no longer receive credits. Added in
+        // place: `deprecated_output_address_types` is `None` in the tables of every earlier
+        // protocol version, where this refuses nothing and the result is what it was. The inputs
+        // may be of any type: an address of either type stays spendable.
+        validate_credited_address_types(
+            self.output.iter().map(|(address, _)| address),
+            platform_version,
+        )
     }
 }
 
@@ -447,7 +461,7 @@ mod tests {
         transition
             .inputs
             .insert(PlatformAddress::P2pkh([1u8; 20]), (0, 5_000_000));
-        transition.output = Some((PlatformAddress::P2pkh([9u8; 20]), 500_000));
+        transition.output = Some((PlatformAddress::P2pqkh([9u8; 32]), 500_000));
         transition.fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
 
         let result = transition.validate_structure(platform_version);
@@ -455,6 +469,73 @@ mod tests {
             result.is_valid(),
             "Expected valid with output change, got errors: {:?}",
             result.errors
+        );
+    }
+
+    /// [`valid_withdrawal_transition`] with a change output to `output` taken from a large
+    /// enough input.
+    fn withdrawal_with_change_to(output: PlatformAddress) -> AddressCreditWithdrawalTransitionV0 {
+        let mut transition = valid_withdrawal_transition();
+        transition.inputs = BTreeMap::from([(PlatformAddress::P2pkh([1u8; 20]), (0, 5_000_000))]);
+        transition.output = Some((output, 500_000));
+        transition.fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
+        transition
+    }
+
+    #[test]
+    fn should_refuse_a_p2pkh_or_p2sh_change_output() {
+        let platform_version = PlatformVersion::latest();
+        for output in [
+            PlatformAddress::P2pkh([9u8; 20]),
+            PlatformAddress::P2sh([9u8; 20]),
+        ] {
+            let result = withdrawal_with_change_to(output).validate_structure(platform_version);
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::DeprecatedPlatformAddressTypeError(error)
+                )] if error.address() == &output
+            );
+        }
+    }
+
+    #[test]
+    fn should_accept_a_p2pqkh_change_output_from_a_p2pkh_or_p2sh_input() {
+        let platform_version = PlatformVersion::latest();
+        for input in [
+            PlatformAddress::P2pkh([1u8; 20]),
+            PlatformAddress::P2sh([1u8; 20]),
+        ] {
+            let mut transition = withdrawal_with_change_to(PlatformAddress::P2pqkh([9u8; 32]));
+            transition.inputs = BTreeMap::from([(input, (0, 5_000_000))]);
+            let result = transition.validate_structure(platform_version);
+            assert!(result.is_valid(), "{input}: {:?}", result.errors);
+        }
+    }
+
+    #[test]
+    fn should_accept_p2pkh_and_p2sh_change_outputs_protocol_version_15() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        for output in [
+            PlatformAddress::P2pkh([9u8; 20]),
+            PlatformAddress::P2sh([9u8; 20]),
+        ] {
+            let result = withdrawal_with_change_to(output).validate_structure(platform_version);
+            assert!(result.is_valid(), "{output}: {:?}", result.errors);
+        }
+    }
+
+    #[test]
+    fn should_report_a_rule_of_the_withdrawal_before_a_p2pkh_change_output() {
+        let platform_version = PlatformVersion::latest();
+        let mut transition = withdrawal_with_change_to(PlatformAddress::P2pkh([9u8; 20]));
+        transition.core_fee_per_byte = 4;
+        let result = transition.validate_structure(platform_version);
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::InvalidCreditWithdrawalTransitionCoreFeeError(_)
+            )]
         );
     }
 

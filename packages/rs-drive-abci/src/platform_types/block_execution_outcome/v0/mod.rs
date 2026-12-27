@@ -4,6 +4,7 @@ use crate::platform_types::state_transitions_processing_result::StateTransitions
 use dpp::validation::SimpleValidationResult;
 use dpp::version::PlatformVersion;
 use tenderdash_abci::proto::abci::ValidatorSetUpdate;
+use tenderdash_abci::proto::types::ConsensusParams;
 
 /// The outcome of the block execution, either by prepare proposal, or process proposal
 #[derive(Clone)]
@@ -20,6 +21,10 @@ pub struct BlockExecutionOutcome {
     pub platform_version: &'static PlatformVersion,
     /// Block execution context
     pub block_execution_context: BlockExecutionContext,
+    /// The block's consensus parameter update, when the block proposal generation computed
+    /// it: `Some(update)` is what Tenderdash must be sent, and the handler must not compute
+    /// it again. `None` means the generation leaves the computation to the handler.
+    pub consensus_params_update: Option<Option<ConsensusParams>>,
 }
 
 /// The outcome of the finalization of the block

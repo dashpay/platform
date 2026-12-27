@@ -31,7 +31,7 @@ describe('DPNS', () => {
   before(async () => {
     topLevelDomain = 'dash';
     secondLevelDomain = getRandomDomain();
-    client = await createClientWithFundedWallet(1000000);
+    client = await createClientWithFundedWallet(2000000);
   });
 
   after(async () => {
@@ -51,7 +51,8 @@ describe('DPNS', () => {
 
   describe('Any Identity', () => {
     before(async () => {
-      identity = await client.platform.identities.register(600000);
+      // Cover the registration and the subsequent name purchases.
+      identity = await client.platform.identities.register(1500000);
 
       await waitForSTPropagated();
     });

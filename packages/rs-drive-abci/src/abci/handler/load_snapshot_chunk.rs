@@ -233,7 +233,10 @@ mod tests {
         let platform_version = PlatformVersion::latest();
         let snapshot_manager = SnapshotManager::new();
 
-        let reduced_platform_state = platform.state.load().to_reduced_platform_state(None, 42);
+        let reduced_platform_state = platform
+            .state
+            .load()
+            .to_reduced_platform_state(None, 42, None);
         platform
             .store_reduced_platform_state(&reduced_platform_state, None, platform_version)
             .expect("should store reduced platform state");

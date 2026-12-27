@@ -1,0 +1,86 @@
+package org.dashfoundation.dashsdk.ffi
+
+/**
+ * Raw JNI surface for DashPay's contact requests through a key exchange
+ * (protocol version 16) and for the secure store the wallet keeps its
+ * exchanges' wrapping key in. Mirrors `rs-unified-sdk-jni/src/key_exchanges.rs`.
+ * ← Swift `KeyExchangeContactRequests.swift` and `KeyExchangeSecretStore.swift`.
+ */
+internal object KeyExchangesNative {
+
+    /**
+     * Create a native `KeyExchangeSecretStoreHandle` backed by [bridge], held
+     * as a JNI GlobalRef until [destroySecretStore].
+     */
+    external fun createSecretStore(bridge: NativeKeyExchangeSecretStoreBridge): Long
+
+    /**
+     * Destroy a handle from [createSecretStore]; drops the bridge reference.
+     * Safe on 0. No call using the handle may be in flight.
+     */
+    external fun destroySecretStore(handle: Long)
+
+    /**
+     * Read the contact requests through a key exchange for every identity of
+     * the wallet, the key exchanges first
+     * (`platform_wallet_sync_private_contact_requests_v2`). What it tracks
+     * reaches Room through the persister; no handles cross. Returns the eleven
+     * counters
+     * [org.dashfoundation.dashsdk.tokens.Dashpay.KeyExchangeContactSyncResult.of]
+     * reads. Blocking.
+     */
+    external fun syncContactRequests(
+        walletHandle: Long,
+        coreSignerHandle: Long,
+        secretStoreHandle: Long,
+    ): LongArray?
+
+    /**
+     * Drop the wrapping key Rust holds for the wallet's session
+     * (`platform_wallet_forget_key_exchange_wrapping_key`). Touches no network.
+     */
+    external fun forgetWrappingKey(walletHandle: Long)
+}
+
+/**
+ * Kotlin side of the wallet's two calls to the host's secure store. Called
+ * from Rust, possibly on Tokio worker threads and for different wallets at
+ * once: implementations must be thread-safe and must not throw.
+ *
+ * The method names, their `([B[B)I` signature and the codes are the native
+ * trampolines': keep them in sync with `key_exchanges.rs`.
+ */
+abstract class NativeKeyExchangeSecretStoreBridge {
+
+    companion object {
+        /** [readWrappingKey]: the key is in the buffer. */
+        const val STORE_FOUND: Int = 0
+
+        /** [writeWrappingKey]: the store keeps the key. */
+        const val STORE_STORED: Int = 0
+
+        /** [readWrappingKey]: the store holds no key for the wallet. Rust makes one. */
+        const val STORE_NOT_FOUND: Int = 1
+
+        /** The store cannot be used now (a locked device). Rust leaves the exchanges for a later read. */
+        const val STORE_LOCKED: Int = 2
+
+        /** Any other failure. Rust ends the call with an error. */
+        const val STORE_FAILED: Int = 3
+    }
+
+    /**
+     * Write the wrapping key of the 32-byte [walletId] into [out], all 32
+     * bytes of it, and return [STORE_FOUND], or say why not. The native side
+     * zeroes [out] once it has the key; zero every other copy here.
+     */
+    abstract fun readWrappingKey(walletId: ByteArray, out: ByteArray): Int
+
+    /**
+     * Keep the 32-byte [key] as the wrapping key of [walletId] and return
+     * [STORE_STORED]. Any other answer means it was not kept, and Rust wraps
+     * nothing with it. The native side zeroes [key] after the call: keep no
+     * reference to it.
+     */
+    abstract fun writeWrappingKey(walletId: ByteArray, key: ByteArray): Int
+}

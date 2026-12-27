@@ -4,7 +4,7 @@
 //! circulation by burning them.
 
 use crate::platform::tokens::builders::burn::TokenBurnTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::{Error, Sdk};
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::group::GroupSumPower;
@@ -26,7 +26,9 @@ pub enum BurnResult {
     HistoricalDocument(Document),
     /// Group-based burn action with optional document for history.
     GroupActionWithDocument(GroupSumPower, Option<Document>),
-    /// Group-based burn action with balance and status information.
+    /// Group-based burn action with status and an optional proposer balance.
+    /// Non-proposer co-signers receive no token balance, including for closed actions.
+    /// `None` means no balance was supplied, not zero.
     GroupActionWithBalance(GroupSumPower, GroupActionStatus, Option<TokenAmount>),
 }
 
@@ -62,6 +64,20 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<BurnResult, Error> {
+        self.token_burn_with_wait_result(burn_tokens_transition_builder, signing_key, signer)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::token_burn`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn token_burn_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        burn_tokens_transition_builder: TokenBurnTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<BurnResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = burn_tokens_transition_builder.settings;
@@ -70,14 +86,22 @@ impl Sdk {
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let proof_result = state_transition
+        state_transition
             // Whether this operation's proof binds execution depends on the token's
             // keeps-history configuration (and group usage), which the SDK cannot
             // know statically: accept the affected-state tag and treat no-history
             // results as height-pinned snapshots, not execution evidence.
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(BurnResult::from_proof_result)
+    }
+}
 
+impl BurnResult {
+    fn from_proof_result(proof_result: StateTransitionProofResult) -> Result<Self, Error> {
         match proof_result {
             StateTransitionProofResult::VerifiedTokenBalance(owner_id, remaining_balance) => {
                 Ok(BurnResult::TokenBalance(owner_id, remaining_balance))
@@ -101,6 +125,46 @@ impl Sdk {
                 vec![],
                 Default::default(),
             )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_forward_group_burn_status_without_a_cosigner_balance() {
+        for status in [
+            GroupActionStatus::ActionActive,
+            GroupActionStatus::ActionClosed,
+        ] {
+            let result = BurnResult::from_proof_result(
+                StateTransitionProofResult::VerifiedTokenGroupActionWithTokenBalance(
+                    8, status, None,
+                ),
+            )
+            .expect("convert verified co-signer result");
+            assert!(
+                matches!(result, BurnResult::GroupActionWithBalance(8, actual, None) if actual == status)
+            );
+        }
+    }
+
+    #[test]
+    fn should_forward_proposer_group_burn_balance_including_zero() {
+        for balance in [7, 0] {
+            let result = BurnResult::from_proof_result(
+                StateTransitionProofResult::VerifiedTokenGroupActionWithTokenBalance(
+                    3,
+                    GroupActionStatus::ActionClosed,
+                    Some(balance),
+                ),
+            )
+            .expect("convert verified proposer result");
+            assert!(
+                matches!(result, BurnResult::GroupActionWithBalance(3, GroupActionStatus::ActionClosed, Some(actual)) if actual == balance)
+            );
         }
     }
 }

@@ -6,6 +6,8 @@ mod state_transition_estimated_fee_validation;
 mod state_transition_like;
 pub mod v0;
 mod v0_methods;
+#[cfg(all(feature = "state-transition-validation", feature = "validation"))]
+mod validate_base_structure;
 mod version;
 
 #[cfg(feature = "json-conversion")]
@@ -158,6 +160,14 @@ mod test {
         assert_eq!(ids.len(), 1);
         let unique = t.unique_identifiers();
         assert_eq!(unique.len(), 1);
+        assert!(unique[0].contains("-rev-"));
+
+        let mut same_revision_different_nonce = t.clone();
+        same_revision_different_nonce.set_nonce(t.nonce() + 1);
+        assert_eq!(
+            t.unique_identifiers(),
+            same_revision_different_nonce.unique_identifiers()
+        );
     }
 
     #[test]

@@ -119,4 +119,27 @@ describe('Voting', function describeVoting() {
       expect(entries).to.be.an('array');
     });
   });
+
+  describe('getEmergencySwitches()', () => {
+    // The local chain runs the branch's latest protocol version, where every switch exists,
+    // and nothing in the suites flips one: each switch reads as neither paused nor off.
+    function expectEverySwitchAllowed(switches: sdk.EmergencySwitchStatus[]) {
+      expect(switches).to.be.an('array');
+      expect(switches.length).to.be.greaterThan(0);
+      for (const emergencySwitch of switches) {
+        expect(emergencySwitch.paused, emergencySwitch.emergencySwitch).to.equal(false);
+        expect(emergencySwitch.off, emergencySwitch.emergencySwitch).to.equal(false);
+      }
+    }
+
+    it('should list every switch with paused and off as booleans', async () => {
+      expectEverySwitchAllowed(await client.getEmergencySwitches());
+    });
+
+    it('should list every switch with paused and off as booleans with the proof info', async () => {
+      const response = await client.getEmergencySwitchesWithProofInfo();
+
+      expectEverySwitchAllowed(response.data);
+    });
+  });
 });

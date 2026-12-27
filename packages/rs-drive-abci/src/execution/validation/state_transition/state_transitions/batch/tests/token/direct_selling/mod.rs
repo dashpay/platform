@@ -9,7 +9,6 @@ mod token_selling_tests {
     use super::*;
 
     use dpp::{
-        dashcore::secp256k1::hashes::hex::{Case, DisplayHex},
         prelude::{DataContract, Identity, IdentityPublicKey},
         tokens::token_pricing_schedule::TokenPricingSchedule,
     };
@@ -32,9 +31,24 @@ mod token_selling_tests {
             // reads the total supply even though the token sets no max supply. 12_820 credits
             // less in fees: the documents expirations tree joins `Misc` beside the token
             // supplies tree the purchase rewrites, reshaping the `Misc` Merk
-            699_868_049_840,
+            // PROTOCOL_VERSION_15: 48_640 credits less in fees: the decision proposals
+            // contract adds one sibling to the genesis contracts tree, which reshapes the tree
+            // so the token contract's node is billed fewer bytes to reach
+            // PROTOCOL_VERSION_16: 97_280 credits more in fees: the key exchange contract joins
+            // the genesis contracts tree, which reshapes it so the token contract's node is
+            // billed more bytes to reach
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            699_866_754_100,
         )
         .await;
+    }
+
+    /// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract.
+    /// Pinned so v15 chain history stays bit-for-bit reproducible.
+    #[tokio::test]
+    async fn test_successful_direct_purchase_single_price_protocol_version_15() {
+        run_successful_direct_purchase_single_price_at_protocol_version(15, 699_868_098_480).await;
     }
 
     /// PROTOCOL_VERSION_13: pre-stamp buyer balance — genesis system documents
@@ -294,7 +308,9 @@ mod token_selling_tests {
     async fn test_direct_purchase_single_price_not_paying_full_price() {
         run_direct_purchase_single_price_not_paying_full_price_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            999_987_864_860,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            999_986_617_760,
         )
         .await;
     }
@@ -640,7 +656,7 @@ mod token_selling_tests {
                 expected_price,
                 format!(
                     "price in proof mismatch for token {}",
-                    token_id.to_hex_string(Case::Lower)
+                    hex::encode(token_id)
                 )
                 .as_str(),
             );
@@ -650,11 +666,7 @@ mod token_selling_tests {
                 fetched_prices.clone(),
                 token_id,
                 expected_price,
-                format!(
-                    "fetched price mismatch for token {}",
-                    token_id.to_hex_string(Case::Lower)
-                )
-                .as_str(),
+                format!("fetched price mismatch for token {}", hex::encode(token_id)).as_str(),
             );
         }
     }

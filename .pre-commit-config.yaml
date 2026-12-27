@@ -20,7 +20,6 @@ repos:
         exclude: |
           (?x)^(
               .*tsconfig.*\.json$|
-              .*devcontainer.*\.json$|
               .*/AI_QA/.*\.json$|
               .*/tests/fixtures/.*\.json$
           )$
@@ -33,7 +32,7 @@ repos:
       - id: check-case-conflict
 
   - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.22.1
+    rev: v8.30.1
     hooks:
       - id: gitleaks
 

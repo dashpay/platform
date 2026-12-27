@@ -18,6 +18,12 @@ package org.dashfoundation.dashsdk.wallet
  * When [mnemonicStored] is `true` the phrase is safe in storage, the
  * leftover rows load as a functional wallet, and cleanup can be retried
  * via [PlatformWalletManager.removeWallet]; [mnemonic] is `null`.
+ *
+ * For a wallet created as [MnemonicStorage.HOST_HELD], [mnemonicStored] is
+ * `true` and [mnemonic] is `null`: nothing was written, and the host has the
+ * durable copy. The phrase is no longer held in memory either, so after the
+ * rows are loaded again the host hands it over with
+ * [PlatformWalletManager.unlockWalletWithMnemonic].
  */
 class WalletCreateRollbackException(
     val walletId: ByteArray,

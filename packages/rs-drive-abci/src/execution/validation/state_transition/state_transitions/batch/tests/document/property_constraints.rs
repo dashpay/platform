@@ -14,6 +14,7 @@ use super::*;
 mod property_constraints_tests {
     use super::*;
     use crate::execution::validation::state_transition::batch::action_validation::document::document_replace_transition_action::DocumentReplaceTransitionActionValidation;
+    use crate::execution::validation::state_transition::batch::action_validation::document::document_update_price_transition_action::DocumentUpdatePriceTransitionActionValidation;
     use crate::execution::validation::state_transition::tests::setup_identity_without_adding_it;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TempPlatform;
@@ -33,6 +34,7 @@ mod property_constraints_tests {
     use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
     use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::{DocumentBaseTransitionAction, DocumentBaseTransitionActionV0};
     use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::{DocumentReplaceTransitionAction, DocumentReplaceTransitionActionV0};
+    use drive::state_transition_action::batch::batched_transition::document_transition::document_update_price_transition_action::{DocumentUpdatePriceTransitionAction, DocumentUpdatePriceTransitionActionV0};
     use drive::util::storage_flags::StorageFlags;
     use simple_signer::signer::SimpleSigner;
     use std::collections::{BTreeMap, BTreeSet};
@@ -285,6 +287,30 @@ mod property_constraints_tests {
         })
     }
 
+    /// A mutable `offer` type with the integers [`set_valid_offer`] fills and
+    /// three optional ways to reach its seller, `email`, `phone` and `handle`,
+    /// of which `oneContact` requires exactly one.
+    fn contact_offer_schema() -> Value {
+        platform_value!({
+            "type": "object",
+            "documentsMutable": true,
+            "properties": {
+                "price": { "type": "integer", "minimum": 0, "position": 0 },
+                "fee": { "type": "integer", "minimum": 0, "position": 1 },
+                "quantity": { "type": "integer", "minimum": 0, "position": 2 },
+                "deposit": { "type": "integer", "minimum": 0, "position": 3 },
+                "email": { "type": "string", "maxLength": 64, "position": 4 },
+                "phone": { "type": "string", "maxLength": 20, "position": 5 },
+                "handle": { "type": "string", "maxLength": 30, "position": 6 }
+            },
+            "required": ["price", "fee", "quantity", "deposit"],
+            "propertyConstraints": {
+                "oneContact": { "equal": [{ "countPresent": ["email", "phone", "handle"] }, 1] }
+            },
+            "additionalProperties": false
+        })
+    }
+
     /// A mutable, transferable and purchasable `offer` type with the integers
     /// [`set_valid_offer`] fills and an `endsAt` time, recording the time of its
     /// creation, last update and last transfer and the block height of its
@@ -345,18 +371,25 @@ mod property_constraints_tests {
         }
     }
 
-    /// The fixture over [`timed_offer_schema`] with an offer created at [`NOW`],
-    /// block 20, ending a day later.
-    async fn timed_offer() -> OfferFixture {
-        let mut fixture = OfferFixture::with_schema(timed_offer_schema());
+    /// The fixture over `schema` with an offer created at [`NOW`], block 20,
+    /// `fill` setting what the type adds to [`set_valid_offer`]'s integers.
+    async fn created_offer(schema: Value, fill: impl FnOnce(&mut Document)) -> OfferFixture {
+        let mut fixture = OfferFixture::with_schema(schema);
         fixture.block_info = at_block(NOW, 20);
         assert_matches!(
-            fixture
-                .create(|document| document.set("endsAt", Value::U64(NOW + DAY_MS)))
-                .await,
+            fixture.create(fill).await,
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
         fixture
+    }
+
+    /// The fixture over [`timed_offer_schema`] with an offer created at [`NOW`],
+    /// block 20, ending a day later.
+    async fn timed_offer() -> OfferFixture {
+        created_offer(timed_offer_schema(), |document| {
+            document.set("endsAt", Value::U64(NOW + DAY_MS))
+        })
+        .await
     }
 
     /// A mutable, transferable `offer` type with the integers
@@ -502,6 +535,51 @@ mod property_constraints_tests {
             },
             "additionalProperties": false
         })
+    }
+
+    /// A mutable `offer` type with the integers [`set_valid_offer`] fills, an
+    /// optional DIP-33 `corePaymentAddress` of 21 bytes and an optional
+    /// `payload` of at most 8, and two rules on their bytes: `addressType`
+    /// (the address's type byte, its first, is 0 for P2PKH or 1 for P2SH; an
+    /// offer without one reads it as 0) and `taggedPayload` (a payload, when
+    /// given, starts with 0xcafe).
+    fn payment_offer_schema() -> Value {
+        platform_value!({
+            "type": "object",
+            "documentsMutable": true,
+            "properties": {
+                "price": { "type": "integer", "minimum": 0, "position": 0 },
+                "fee": { "type": "integer", "minimum": 0, "position": 1 },
+                "quantity": { "type": "integer", "minimum": 0, "position": 2 },
+                "deposit": { "type": "integer", "minimum": 0, "position": 3 },
+                "corePaymentAddress": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 21,
+                    "maxItems": 21,
+                    "position": 4
+                },
+                "payload": { "type": "array", "byteArray": true, "maxItems": 8, "position": 5 }
+            },
+            "required": ["price", "fee", "quantity", "deposit"],
+            "propertyConstraints": {
+                "addressType": { "in": [{ "byteAt": ["corePaymentAddress", 0] }, [0, 1]] },
+                "taggedPayload": {
+                    "anyOf": [
+                        { "absent": "payload" },
+                        { "startsWith": ["payload", { "const": "cafe" }] }
+                    ]
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    /// A payment address in storage form: `type_byte`, then a 20-byte HASH160.
+    fn payment_address(type_byte: u8) -> Value {
+        let mut bytes = vec![type_byte];
+        bytes.extend([0x5a; 20]);
+        Value::Bytes(bytes)
     }
 
     /// An offer that meets every rule: (100 + 10) * 2 = 220.
@@ -881,6 +959,44 @@ mod property_constraints_tests {
             };
 
             self.process(&transition)
+        }
+
+        /// Deletes the stored offer. On success the fixture holds no document.
+        async fn delete(&mut self) -> StateTransitionExecutionResult {
+            let platform_version = PlatformVersion::latest();
+            let document = self
+                .document
+                .clone()
+                .expect("a document must have been created first");
+            let transition = {
+                let offer_type = self
+                    .contract
+                    .document_type_for_name("offer")
+                    .expect("expected the offer document type");
+                BatchTransition::new_document_deletion_transition_from_document(
+                    document,
+                    offer_type,
+                    &self.key,
+                    self.next_nonce,
+                    0,
+                    None,
+                    &self.signer,
+                    platform_version,
+                    None,
+                )
+                .await
+                .expect("expected the delete transition")
+            };
+            self.next_nonce += 1;
+
+            let result = self.process(&transition);
+            if matches!(
+                result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            ) {
+                self.document = None;
+            }
+            result
         }
 
         fn stored_offers(&self) -> Vec<Document> {
@@ -1710,6 +1826,7 @@ mod property_constraints_tests {
                 data_contract: contract_fetch_info,
                 token_cost: None,
                 shielded_token_payment: None,
+                external_token_payment: None,
                 gas_fees_paid_by: GasFeesPaidBy::default(),
                 contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                 declared_action_fee: None,
@@ -1737,7 +1854,12 @@ mod property_constraints_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
-            property_constraint_aggregates: Default::default(),
+            editor_id: None,
+            property_constraint_reads: Default::default(),
+            stored_owner_id: None,
+            storage_holder_id: None,
+            bar: None,
+            judged: None,
         });
 
         let before = action
@@ -1759,6 +1881,90 @@ mod property_constraints_tests {
             at.errors.as_slice(),
             [ConsensusError::BasicError(BasicError::DocumentPropertyConstraintViolatedError(e))]
                 if e.constraint() == "depositCoversOrder"
+                    && e.violation() == PropertyConstraintViolation::NotMet
+        );
+    }
+
+    /// The price update structure dispatcher on both sides of the gate:
+    /// generation 0 gained the `propertyConstraints` judgement of a price update
+    /// in place, so at protocol version 13 it must still accept the action (the
+    /// dpp gate is `None` there), and at 14 refuse one breaking a rule reading
+    /// `$revision`, which a price update moves. Built by hand the way the
+    /// transformer builds it.
+    #[test]
+    fn should_not_judge_property_constraints_on_a_price_update_before_protocol_version_14() {
+        let platform_version = PlatformVersion::latest();
+        let fixture = OfferFixture::with_schema(stored_offer_schema(platform_value!({
+            "propertyConstraints": {
+                "neverRepriced": { "lessThanOrEqual": ["$revision", 1] }
+            }
+        })));
+
+        let (_, contract_fetch_info) = fixture
+            .platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                fixture.contract.id().to_buffer(),
+                None,
+                false,
+                None,
+                platform_version,
+            )
+            .expect("expected to fetch the contract");
+        let contract_fetch_info = contract_fetch_info.expect("the contract is in state");
+        let mut document: Document = dpp::document::DocumentV0 {
+            id: Identifier::from([0xAB; 32]),
+            owner_id: fixture.identity.id(),
+            revision: Some(2),
+            created_at: Some(NOW),
+            updated_at: Some(NOW + DAY_MS),
+            transferred_at: Some(NOW),
+            ..Default::default()
+        }
+        .into();
+        set_valid_offer(&mut document);
+
+        // The owner signs a price update
+        let owner_id = document.owner_id();
+        let action =
+            DocumentUpdatePriceTransitionAction::V0(DocumentUpdatePriceTransitionActionV0 {
+                base: DocumentBaseTransitionAction::V0(DocumentBaseTransitionActionV0 {
+                    id: document.id(),
+                    identity_contract_nonce: 2,
+                    document_type_name: "offer".to_string(),
+                    data_contract: contract_fetch_info,
+                    token_cost: None,
+                    shielded_token_payment: None,
+                    external_token_payment: None,
+                    gas_fees_paid_by: GasFeesPaidBy::default(),
+                    contract_gas_fees_paid_by: GasFeesPaidBy::default(),
+                    declared_action_fee: None,
+                }),
+                document,
+                property_constraint_reads: Default::default(),
+                storage_holder_id: None,
+                stored_document: None,
+            });
+
+        let before = action
+            .validate_structure(
+                owner_id,
+                PlatformVersion::get(13).expect("platform version 13 should exist"),
+            )
+            .expect("structure validation should run");
+        assert!(
+            before.is_valid(),
+            "structure generation 0 must not judge propertyConstraints: {:?}",
+            before.errors
+        );
+
+        let at = action
+            .validate_structure(owner_id, platform_version)
+            .expect("structure validation should run");
+        assert_matches!(
+            at.errors.as_slice(),
+            [ConsensusError::BasicError(BasicError::DocumentPropertyConstraintViolatedError(e))]
+                if e.constraint() == "neverRepriced"
                     && e.violation() == PropertyConstraintViolation::NotMet
         );
     }
@@ -1813,6 +2019,55 @@ mod property_constraints_tests {
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
         assert_eq!(fixture.stored_offers().len(), 1);
+    }
+
+    /// `countPresent` read by real writes: an offer giving none of its three
+    /// contacts, or two, is refused, one giving exactly one is stored, a replace
+    /// adding a second is refused, and one trading the contact for another is
+    /// accepted.
+    #[tokio::test]
+    async fn should_hold_a_document_to_exactly_one_of_a_group_of_properties() {
+        let mut fixture = OfferFixture::with_schema(contact_offer_schema());
+
+        let result = fixture.create(|_| {}).await;
+        expect_violated(result, "oneContact", PropertyConstraintViolation::NotMet);
+
+        let result = fixture
+            .create(|document| {
+                document.set("email", Value::from("seller@example.com"));
+                document.set("phone", Value::from("555-0100"));
+            })
+            .await;
+        expect_violated(result, "oneContact", PropertyConstraintViolation::NotMet);
+        assert!(fixture.stored_offers().is_empty());
+
+        assert_matches!(
+            fixture
+                .create(|document| document.set("email", Value::from("seller@example.com")))
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        let result = fixture
+            .replace(|document| document.set("handle", Value::from("@seller")))
+            .await;
+        expect_violated(result, "oneContact", PropertyConstraintViolation::NotMet);
+        let stored = fixture.stored_offers();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].get("handle"), None);
+
+        assert_matches!(
+            fixture
+                .replace(|document| {
+                    document.remove("email");
+                    document.set("handle", Value::from("@seller"));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let stored = fixture.stored_offers();
+        assert_eq!(stored[0].get("email"), None);
+        assert_eq!(stored[0].get("handle"), Some(&Value::from("@seller")));
     }
 
     /// The times and heights a create records are its block's: an offer must end
@@ -2047,6 +2302,95 @@ mod property_constraints_tests {
         assert_eq!(fixture.stored_offers().len(), 1);
     }
 
+    /// The bytes of byte arrays read by real creates: an address whose type byte
+    /// is neither 0 nor 1, and a payload not starting with 0xcafe, are each
+    /// refused with the rule they break; an offer leaving both out, and one with
+    /// a P2SH address and a tagged payload, are stored.
+    #[tokio::test]
+    async fn should_judge_the_bytes_of_byte_arrays_on_create() {
+        let mut fixture = OfferFixture::with_schema(payment_offer_schema());
+
+        let result = fixture
+            .create(|document| document.set("corePaymentAddress", payment_address(0x02)))
+            .await;
+        expect_violated(result, "addressType", PropertyConstraintViolation::NotMet);
+
+        let result = fixture
+            .create(|document| document.set("payload", Value::Bytes(vec![0xbe, 0xef])))
+            .await;
+        expect_violated(result, "taggedPayload", PropertyConstraintViolation::NotMet);
+
+        // Shorter than the constant it must start with
+        let result = fixture
+            .create(|document| document.set("payload", Value::Bytes(vec![0xca])))
+            .await;
+        expect_violated(result, "taggedPayload", PropertyConstraintViolation::NotMet);
+        assert!(
+            fixture.stored_offers().is_empty(),
+            "the refused documents must not be stored"
+        );
+
+        // Neither given: the type byte of no address reads as 0
+        assert_matches!(
+            fixture.create(|_| {}).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_matches!(
+            fixture
+                .create(|document| {
+                    document.set("corePaymentAddress", payment_address(0x01));
+                    document.set("payload", Value::Bytes(vec![0xca, 0xfe, 0x01]));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(fixture.stored_offers().len(), 2);
+    }
+
+    /// A replace is judged on the bytes it writes: one changing the address to an
+    /// unknown type, or the payload to an untagged one, is refused and leaves the
+    /// stored document untouched; one changing it to the other known type is
+    /// stored.
+    #[tokio::test]
+    async fn should_judge_the_bytes_of_byte_arrays_on_replace() {
+        let mut fixture = OfferFixture::with_schema(payment_offer_schema());
+        assert_matches!(
+            fixture
+                .create(|document| document.set("corePaymentAddress", payment_address(0x00)))
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        let result = fixture
+            .replace(|document| document.set("corePaymentAddress", payment_address(0x05)))
+            .await;
+        expect_violated(result, "addressType", PropertyConstraintViolation::NotMet);
+
+        let result = fixture
+            .replace(|document| document.set("payload", Value::Bytes(vec![0x00, 0xca, 0xfe])))
+            .await;
+        expect_violated(result, "taggedPayload", PropertyConstraintViolation::NotMet);
+        let stored = fixture.stored_offers();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].get("corePaymentAddress"),
+            Some(&payment_address(0x00)),
+            "the refused replaces must leave the stored document untouched"
+        );
+        assert_eq!(stored[0].get("payload"), None);
+
+        assert_matches!(
+            fixture
+                .replace(|document| document.set("corePaymentAddress", payment_address(0x01)))
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(
+            fixture.stored_offers()[0].get("corePaymentAddress"),
+            Some(&payment_address(0x01))
+        );
+    }
+
     /// The shorthand operators read by real creates: each of seven offers breaks
     /// exactly one rule and is refused with it, and the valid offers, one down
     /// each branch of the `ifThenElse`, are stored.
@@ -2153,7 +2497,7 @@ mod property_constraints_tests {
             "transferable": 1,
             "tradeMode": 1,
             "properties": {
-                "price": { "type": "integer", "minimum": 0, "maximum": 1000000000, "position": 0 },
+                "price": { "type": "integer", "minimum": 0, "maximum": 100000000, "position": 0 },
                 "fee": { "type": "integer", "minimum": 0, "position": 1 },
                 "quantity": { "type": "integer", "minimum": 0, "position": 2 },
                 "deposit": { "type": "integer", "minimum": 0, "position": 3 },
@@ -2576,7 +2920,7 @@ mod property_constraints_tests {
                         "amount": {
                             "type": "integer",
                             "minimum": 0,
-                            "maximum": 1000000000,
+                            "maximum": 100000000,
                             "position": 1
                         }
                     },
@@ -2618,6 +2962,520 @@ mod property_constraints_tests {
         assert_eq!(fixture.stored_offers().len(), 1);
     }
 
+    const HOUR_MS: u64 = 3_600_000;
+
+    /// A mutable, transferable and purchasable `offer` type recording its
+    /// creation, update and transfer times, with the integers
+    /// [`set_valid_offer`] fills and `doctype` added at its top level: its
+    /// `propertyConstraints`, which read the stored version through `$old.`,
+    /// or its `immutable` entries.
+    fn stored_offer_schema(doctype: Value) -> Value {
+        let schema = platform_value!({
+            "type": "object",
+            "documentsMutable": true,
+            "transferable": 1,
+            "tradeMode": 1,
+            "properties": {
+                "price": { "type": "integer", "minimum": 0, "position": 0 },
+                "fee": { "type": "integer", "minimum": 0, "position": 1 },
+                "quantity": { "type": "integer", "minimum": 0, "position": 2 },
+                "deposit": { "type": "integer", "minimum": 0, "position": 3 }
+            },
+            "required": [
+                "price",
+                "fee",
+                "quantity",
+                "deposit",
+                "$createdAt",
+                "$updatedAt",
+                "$transferredAt"
+            ],
+            "additionalProperties": false
+        });
+        let Value::Map(entries) = doctype else {
+            panic!("the doctype keys are an object");
+        };
+        entries.into_iter().fold(schema, |schema, (key, value)| {
+            with_keys(schema, [(key.as_text().expect("a text key"), value)])
+        })
+    }
+
+    /// The fixture over [`stored_offer_schema`] with an offer created at
+    /// [`NOW`], block 20.
+    async fn stored_offer(doctype: Value) -> OfferFixture {
+        created_offer(stored_offer_schema(doctype), |_| {}).await
+    }
+
+    /// A replace is judged with the document it replaces under `$old.`: its
+    /// properties, and the update time the replace overwrites, which the
+    /// transformer keeps beside the action.
+    #[tokio::test]
+    async fn should_judge_a_replace_against_the_document_it_replaces() {
+        let mut fixture = stored_offer(platform_value!({
+            "propertyConstraints": {
+                "depositNeverDrops": {
+                    "greaterThanOrEqual": ["deposit", { "ifAbsent": ["$old.deposit", 0] }]
+                },
+                "editsAnHourApart": {
+                    "greaterThanOrEqual": [
+                        { "subtract": ["$updatedAt", "$old.$updatedAt"] },
+                        HOUR_MS
+                    ]
+                }
+            }
+        }))
+        .await;
+
+        fixture.block_info = at_block(NOW + 2 * HOUR_MS, 21);
+        assert_matches!(
+            fixture
+                .replace(|document| document.set("deposit", Value::U64(300)))
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        // Ten minutes after the last update
+        fixture.block_info = at_block(NOW + 2 * HOUR_MS + 600_000, 22);
+        let result = fixture
+            .replace(|document| document.set("deposit", Value::U64(400)))
+            .await;
+        expect_violated(
+            result,
+            "editsAnHourApart",
+            PropertyConstraintViolation::NotMet,
+        );
+
+        fixture.block_info = at_block(NOW + 4 * HOUR_MS, 23);
+        let result = fixture
+            .replace(|document| document.set("deposit", Value::U64(250)))
+            .await;
+        expect_violated(
+            result,
+            "depositNeverDrops",
+            PropertyConstraintViolation::NotMet,
+        );
+        assert_matches!(
+            fixture
+                .replace(|document| document.set("deposit", Value::U64(500)))
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(integer(&fixture.stored_offers()[0], "deposit"), Some(500));
+    }
+
+    /// A transfer and a purchase are judged with the document before them under
+    /// `$old.`: its owner and its transfer time, which the write overwrites. A
+    /// rule comparing properties alone is not judged by them, nor by a price
+    /// update: none changes a property, so it would compare each with itself.
+    #[tokio::test]
+    async fn should_judge_a_transfer_and_a_purchase_against_the_document_before_them() {
+        let rules = platform_value!({
+            "propertyConstraints": {
+                "heldADay": {
+                    "ifThen": [
+                        { "notEqual": ["$ownerId", "$old.$ownerId"] },
+                        {
+                            "greaterThanOrEqual": [
+                                { "subtract": ["$transferredAt", "$old.$transferredAt"] },
+                                DAY_MS
+                            ]
+                        }
+                    ]
+                },
+                "quantityRisesOnEveryEdit": { "greaterThan": ["quantity", "$old.quantity"] }
+            }
+        });
+
+        let mut fixture = stored_offer(rules.clone()).await;
+        let recipient = fixture.other_identity(962).0.id();
+        fixture.block_info = at_block(NOW + HOUR_MS, 21);
+        expect_violated(
+            fixture.transfer(recipient).await,
+            "heldADay",
+            PropertyConstraintViolation::NotMet,
+        );
+        fixture.block_info = at_block(NOW + 2 * DAY_MS, 22);
+        assert_matches!(
+            fixture.transfer(recipient).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(fixture.stored_offers()[0].owner_id(), recipient);
+
+        let mut fixture = stored_offer(rules).await;
+        fixture.block_info = at_block(NOW + 60_000, 21);
+        fixture.set_price(500).await;
+        let early_buyer = fixture.other_identity(960);
+        fixture.block_info = at_block(NOW + HOUR_MS, 22);
+        expect_violated(
+            fixture.purchase_by(&early_buyer, 500).await,
+            "heldADay",
+            PropertyConstraintViolation::NotMet,
+        );
+        let buyer = fixture.other_identity(961);
+        fixture.block_info = at_block(NOW + 2 * DAY_MS, 23);
+        assert_matches!(
+            fixture.purchase_by(&buyer, 500).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(fixture.stored_offers()[0].owner_id(), buyer.0.id());
+    }
+
+    /// `$revision` counts every write: a replace, a price update and a
+    /// transfer each move it, and each is judged against a rule reading it.
+    #[tokio::test]
+    async fn should_judge_every_write_moving_the_revision() {
+        let rules = platform_value!({
+            "propertyConstraints": { "atMostThreeWrites": { "lessThanOrEqual": ["$revision", 3] } }
+        });
+        let mut fixture = stored_offer(rules.clone()).await;
+        assert_matches!(
+            fixture
+                .replace(|document| document.set("deposit", Value::U64(300)))
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        fixture.set_price(500).await;
+        expect_violated(
+            fixture.transfer(Identifier::new([9; 32])).await,
+            "atMostThreeWrites",
+            PropertyConstraintViolation::NotMet,
+        );
+
+        let mut fixture = stored_offer(rules).await;
+        fixture.set_price(500).await;
+        fixture.set_price(400).await;
+        expect_violated(
+            fixture.try_set_price(300).await,
+            "atMostThreeWrites",
+            PropertyConstraintViolation::NotMet,
+        );
+    }
+
+    /// An `immutable` condition reads the stored update time too: `fee` is
+    /// frozen for an hour after each update.
+    #[tokio::test]
+    async fn should_freeze_a_property_by_the_stored_update_time() {
+        let mut fixture = stored_offer(platform_value!({
+            "immutable": [{
+                "property": "fee",
+                "when": {
+                    "lessThan": [{ "subtract": ["$updatedAt", "$old.$updatedAt"] }, HOUR_MS]
+                }
+            }]
+        }))
+        .await;
+
+        fixture.block_info = at_block(NOW + 2 * HOUR_MS, 21);
+        assert_matches!(
+            fixture
+                .replace(|document| document.set("fee", Value::U64(20)))
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        fixture.block_info = at_block(NOW + 2 * HOUR_MS + 600_000, 22);
+        let result = fixture
+            .replace(|document| document.set("fee", Value::U64(30)))
+            .await;
+        let StateTransitionExecutionResult::PaidConsensusError { error, .. } = result else {
+            panic!("expected a paid consensus error, got {result:?}");
+        };
+        assert_eq!(error.code(), 40128, "{error:?}");
+        assert_eq!(integer(&fixture.stored_offers()[0], "fee"), Some(20));
+    }
+
+    /// An offer holding up to four `tags`, declaring `rules`.
+    fn tagged_offer_schema(rules: Value) -> Value {
+        platform_value!({
+            "type": "object",
+            "documentsMutable": true,
+            "properties": {
+                "price": { "type": "integer", "minimum": 0, "maximum": 100000000, "position": 0 },
+                "fee": { "type": "integer", "minimum": 0, "position": 1 },
+                "quantity": { "type": "integer", "minimum": 0, "position": 2 },
+                "deposit": { "type": "integer", "minimum": 0, "position": 3 },
+                "tags": {
+                    "type": "array",
+                    "items": { "type": "string", "pattern": "^[a-z0-9_]{1,61}$", "maxLength": 61 },
+                    "maxItems": 4,
+                    "position": 4
+                }
+            },
+            "required": ["price", "fee", "quantity", "deposit"],
+            "propertyConstraints": rules,
+            "additionalProperties": false
+        })
+    }
+
+    /// A tag nobody may use, counted by the tag it bans.
+    fn banned_tag_schema() -> Value {
+        platform_value!({
+            "type": "object",
+            "properties": {
+                "tag": { "type": "string", "pattern": "^[a-z0-9_]{1,61}$", "maxLength": 61, "position": 0 }
+            },
+            "required": ["tag"],
+            "indices": [{
+                "name": "byTag",
+                "properties": [{ "tag": "asc" }],
+                "countable": "countable"
+            }],
+            "additionalProperties": false
+        })
+    }
+
+    /// Sets an offer's `tags`.
+    fn tagged<const N: usize>(tags: [&'static str; N]) -> impl FnOnce(&mut Document) {
+        move |document: &mut Document| {
+            document.set(
+                "tags",
+                Value::Array(
+                    tags.iter()
+                        .map(|tag| Value::Text(tag.to_string()))
+                        .collect(),
+                ),
+            );
+        }
+    }
+
+    /// The fixture whose offers declare `rules` beside the banned tags, with `banned` banned.
+    async fn offers_with_banned_tags<const N: usize>(
+        rules: Value,
+        banned: [&'static str; N],
+    ) -> OfferFixture {
+        let mut fixture = OfferFixture::with_schemas(
+            tagged_offer_schema(rules),
+            [("bannedTag", banned_tag_schema())],
+        );
+        for tag in banned {
+            assert_matches!(
+                fixture
+                    .create_of("bannedTag", |document| {
+                        document.set("tag", Value::Text(tag.to_string()))
+                    })
+                    .await,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+        }
+        fixture
+    }
+
+    /// `countOf` matching a key by any element of an array of the document
+    /// (`{ "in": "tags" }`, protocol version 15): an offer holds no banned tag,
+    /// on a create and on a replace, and one without tags reads nothing.
+    #[tokio::test]
+    async fn should_refuse_a_document_holding_a_banned_element() {
+        let mut fixture = offers_with_banned_tags(
+            platform_value!({
+                "noBannedTags": {
+                    "equal": [{ "countOf": ["bannedTag", { "tag": { "in": "tags" } }] }, 0]
+                }
+            }),
+            ["spam"],
+        )
+        .await;
+
+        let result = fixture.create(tagged(["dash", "spam"])).await;
+        expect_violated(result, "noBannedTags", PropertyConstraintViolation::NotMet);
+        let result = fixture.create(tagged(["spam"])).await;
+        expect_violated(result, "noBannedTags", PropertyConstraintViolation::NotMet);
+        assert!(fixture.stored_offers().is_empty());
+
+        assert_matches!(
+            fixture.create(|_| {}).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_matches!(
+            fixture.create(tagged(["dash", "news"])).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(fixture.stored_offers().len(), 2);
+
+        // A replace is judged by the tags it leaves
+        let result = fixture.replace(tagged(["dash", "spam"])).await;
+        expect_violated(result, "noBannedTags", PropertyConstraintViolation::NotMet);
+        assert_matches!(
+            fixture.replace(tagged(["dash"])).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        // A tag banned later refuses the next write, and leaves what is stored
+        assert_matches!(
+            fixture
+                .create_of("bannedTag", |document| {
+                    document.set("tag", Value::Text("dash".to_string()))
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let result = fixture.create(tagged(["dash"])).await;
+        expect_violated(result, "noBannedTags", PropertyConstraintViolation::NotMet);
+        assert_eq!(fixture.stored_offers().len(), 2);
+    }
+
+    /// The total is over the documents matching any distinct element of the
+    /// list: two banned tags held count two, and a tag held twice counts once.
+    #[tokio::test]
+    async fn should_total_the_documents_matching_each_distinct_element() {
+        let mut fixture = offers_with_banned_tags(
+            platform_value!({
+                "atMostOneBannedTag": {
+                    "lessThan": [{ "countOf": ["bannedTag", { "tag": { "in": "tags" } }] }, 2]
+                }
+            }),
+            ["spam", "scam"],
+        )
+        .await;
+
+        assert_matches!(
+            fixture.create(tagged(["spam", "dash"])).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_matches!(
+            fixture.create(tagged(["spam", "spam", "spam"])).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let result = fixture.create(tagged(["spam", "dash", "scam"])).await;
+        expect_violated(
+            result,
+            "atMostOneBannedTag",
+            PropertyConstraintViolation::NotMet,
+        );
+        assert_eq!(fixture.stored_offers().len(), 2);
+    }
+
+    /// Each distinct element is one state read, billed with the write: three
+    /// tags cost more to judge than one tag held three times, which is stored in
+    /// as many bytes.
+    #[tokio::test]
+    async fn should_bill_one_total_per_distinct_element() {
+        let processing_fee = |result: StateTransitionExecutionResult| {
+            let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } = result
+            else {
+                panic!("expected the create to succeed, got {result:?}");
+            };
+            fee_result.processing_fee
+        };
+        let rules = || {
+            platform_value!({
+                "noBannedTags": {
+                    "equal": [{ "countOf": ["bannedTag", { "tag": { "in": "tags" } }] }, 0]
+                }
+            })
+        };
+        let mut repeated = offers_with_banned_tags(rules(), ["spam"]).await;
+        let mut distinct = offers_with_banned_tags(rules(), ["spam"]).await;
+        let repeated_fee = processing_fee(repeated.create(tagged(["aaa", "aaa", "aaa"])).await);
+        let distinct_fee = processing_fee(distinct.create(tagged(["aaa", "bbb", "ccc"])).await);
+        assert!(
+            distinct_fee > repeated_fee,
+            "each distinct element must be billed: {distinct_fee} <= {repeated_fee}"
+        );
+    }
+
+    /// A list longer than the array's `maxItems` reads no total: the totals are
+    /// read before the schema refuses the document, so five distinct tags are
+    /// refused for the same fee as one tag held five times, stored in as many
+    /// bytes, and by the schema, whatever the tags are.
+    #[tokio::test]
+    async fn should_read_no_total_for_a_list_longer_than_the_array_holds() {
+        let refusal_fee = |result: StateTransitionExecutionResult| {
+            let StateTransitionExecutionResult::PaidConsensusError {
+                error, actual_fees, ..
+            } = result
+            else {
+                panic!("expected a paid consensus error, got {result:?}");
+            };
+            assert!(
+                !matches!(
+                    error,
+                    ConsensusError::BasicError(
+                        BasicError::DocumentPropertyConstraintViolatedError(_)
+                    )
+                ),
+                "expected the schema to refuse the list, got {error:?}"
+            );
+            actual_fees.processing_fee
+        };
+        let rules = || {
+            platform_value!({
+                "noBannedTags": {
+                    "equal": [{ "countOf": ["bannedTag", { "tag": { "in": "tags" } }] }, 0]
+                }
+            })
+        };
+        let mut repeated = offers_with_banned_tags(rules(), ["aaa"]).await;
+        let mut distinct = offers_with_banned_tags(rules(), ["aaa"]).await;
+        let repeated_fee = refusal_fee(
+            repeated
+                .create(tagged(["aaa", "aaa", "aaa", "aaa", "aaa"]))
+                .await,
+        );
+        let distinct_fee = refusal_fee(
+            distinct
+                .create(tagged(["aaa", "bbb", "ccc", "ddd", "eee"]))
+                .await,
+        );
+        assert_eq!(distinct_fee, repeated_fee);
+        assert!(repeated.stored_offers().is_empty());
+        assert!(distinct.stored_offers().is_empty());
+    }
+
+    /// `sumOf` matching a key by any element of an array of the document: the
+    /// fees of an offer's distinct tags total at most 100.
+    #[tokio::test]
+    async fn should_sum_the_documents_matching_each_distinct_element() {
+        let mut fixture = OfferFixture::with_schemas(
+            tagged_offer_schema(platform_value!({
+                "tagFeesCapped": {
+                    "lessThanOrEqual": [
+                        { "sumOf": ["tagFee", "amount", { "tag": { "in": "tags" } }] },
+                        100
+                    ]
+                }
+            })),
+            [(
+                "tagFee",
+                platform_value!({
+                    "type": "object",
+                    "properties": {
+                        "tag": { "type": "string", "pattern": "^[a-z0-9_]{1,61}$", "maxLength": 61, "position": 0 },
+                        "amount": { "type": "integer", "minimum": 0, "maximum": 100000000, "position": 1 }
+                    },
+                    "required": ["tag", "amount"],
+                    "indices": [{
+                        "name": "byTag",
+                        "properties": [{ "tag": "asc" }],
+                        "summable": "amount"
+                    }],
+                    "additionalProperties": false
+                }),
+            )],
+        );
+        for (tag, amount) in [("dash", 60), ("news", 30), ("news", 20)] {
+            assert_matches!(
+                fixture
+                    .create_of("tagFee", |document| {
+                        document.set("tag", Value::Text(tag.to_string()));
+                        document.set("amount", Value::U64(amount));
+                    })
+                    .await,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+        }
+
+        // 60, then 50 for a tag held twice, then nothing for a tag without fees
+        for tags in [["dash", "dash"], ["news", "news"], ["free", "gift"]] {
+            assert_matches!(
+                fixture.create(tagged(tags)).await,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+        }
+        // 60 + 50
+        let result = fixture.create(tagged(["dash", "news"])).await;
+        expect_violated(result, "tagFeesCapped", PropertyConstraintViolation::NotMet);
+        assert_eq!(fixture.stored_offers().len(), 3);
+    }
+
     /// The totals a rule reads leave out the other writes of its batch, which is
     /// sound only while a document batch carries one transition: raising the
     /// limit needs the batch's own writes added to them.
@@ -2629,5 +3487,194 @@ mod property_constraints_tests {
                 .max_transitions_in_documents_batch,
             1
         );
+    }
+
+    // ---- the actor -----------------------------------------------------------------------------
+
+    /// [`owned_offer_schema`] with an `heirId`, `canBeDeleted`, and rules reading `$actorId`,
+    /// the identity signing the write (protocol version 16):
+    ///
+    /// * `givenOnlyToTheHeir`: whoever owns the offer either signs the write or is its heir,
+    ///   so an owner's own writes hold it, and a transfer, which the sender signs, holds it
+    ///   only for the heir;
+    /// * `sellerIsNotTheWriter`: a `sellerId`, when given, is not the identity writing;
+    /// * `price` frozen while its owner writes, `immutable` with a `when` reading the actor;
+    /// * `deletedOnlyByTheListed`, a `deleteConstraints` rule: the identity deleting is the
+    ///   `deleterId` the offer names.
+    fn inherited_offer_schema() -> Value {
+        let identifier = |position: u64| {
+            platform_value!({
+                "type": "array",
+                "byteArray": true,
+                "minItems": 32,
+                "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier",
+                "position": position
+            })
+        };
+        platform_value!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "transferable": 1,
+            "tradeMode": 1,
+            "properties": {
+                "price": { "type": "integer", "minimum": 0, "position": 0 },
+                "fee": { "type": "integer", "minimum": 0, "position": 1 },
+                "quantity": { "type": "integer", "minimum": 0, "position": 2 },
+                "deposit": { "type": "integer", "minimum": 0, "position": 3 },
+                "sellerId": identifier(4),
+                "heirId": identifier(5),
+                "deleterId": identifier(6)
+            },
+            "required": ["price", "fee", "quantity", "deposit"],
+            "propertyConstraints": {
+                "givenOnlyToTheHeir": { "anyOf": [
+                    { "equal": ["$ownerId", "$actorId"] },
+                    { "equal": ["$ownerId", "heirId"] }
+                ] },
+                "sellerIsNotTheWriter": { "anyOf": [
+                    { "absent": "sellerId" },
+                    { "notEqual": ["sellerId", "$actorId"] }
+                ] }
+            },
+            "immutable": [
+                { "property": "price", "when": { "equal": ["$actorId", "$old.$ownerId"] } }
+            ],
+            "deleteConstraints": {
+                "deletedOnlyByTheListed": { "equal": ["$actorId", "deleterId"] }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    /// A rule reading `$actorId` is judged with the identity signing each write: the owner on
+    /// a create and a replace, the sender on a transfer, where the recipient owns the
+    /// document, and the buyer on a purchase, who owns it after.
+    #[tokio::test]
+    async fn should_judge_a_rule_reading_the_actor_on_create_replace_transfer_and_purchase() {
+        let mut fixture = OfferFixture::with_schema(inherited_offer_schema());
+        let owner = fixture.identity.id();
+        let (heir, _, _) = fixture.other_identity(971);
+        let (stranger, _, _) = fixture.other_identity(972);
+
+        // The writer is no seller it names
+        let result = fixture
+            .create(|document| document.set("sellerId", Value::Identifier(owner.to_buffer())))
+            .await;
+        expect_violated(
+            result,
+            "sellerIsNotTheWriter",
+            PropertyConstraintViolation::NotMet,
+        );
+        assert_matches!(
+            fixture
+                .create(|document| {
+                    document.set("heirId", Value::Identifier(heir.id().to_buffer()));
+                    document.set("deleterId", Value::Identifier(owner.to_buffer()));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let result = fixture
+            .replace(|document| {
+                document.set("sellerId", Value::Identifier(owner.to_buffer()));
+            })
+            .await;
+        expect_violated(
+            result,
+            "sellerIsNotTheWriter",
+            PropertyConstraintViolation::NotMet,
+        );
+
+        // The sender signs a transfer, and the recipient is no heir
+        let result = fixture.transfer(stranger.id()).await;
+        expect_violated(
+            result,
+            "givenOnlyToTheHeir",
+            PropertyConstraintViolation::NotMet,
+        );
+
+        // A buyer signs its purchase, and owns the offer once bought
+        fixture.set_price(1000).await;
+        let buyer = fixture.other_identity(973);
+        assert_matches!(
+            fixture.purchase_by(&buyer, 1000).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(fixture.stored_offers()[0].owner_id(), buyer.0.id());
+    }
+
+    /// The heir may receive the offer its owner gives away.
+    #[tokio::test]
+    async fn should_transfer_an_offer_to_the_heir_a_rule_reading_the_actor_names() {
+        let mut fixture = OfferFixture::with_schema(inherited_offer_schema());
+        let (heir, _, _) = fixture.other_identity(974);
+        assert_matches!(
+            fixture
+                .create(|document| {
+                    document.set("heirId", Value::Identifier(heir.id().to_buffer()));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_matches!(
+            fixture.transfer(heir.id()).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(fixture.stored_offers()[0].owner_id(), heir.id());
+    }
+
+    /// An `immutable` condition and a `deleteConstraints` rule reading `$actorId` read the
+    /// owner writing: its price is frozen against it, and it deletes the offer only where the
+    /// offer names it as the deleter.
+    #[tokio::test]
+    async fn should_judge_an_immutable_condition_and_a_delete_rule_reading_the_actor() {
+        let mut fixture = OfferFixture::with_schema(inherited_offer_schema());
+        let owner = fixture.identity.id();
+        let (stranger, _, _) = fixture.other_identity(975);
+        assert_matches!(
+            fixture
+                .create(|document| {
+                    document.set("deleterId", Value::Identifier(stranger.id().to_buffer()));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let result = fixture
+            .replace(|document| document.set("price", Value::U64(5)))
+            .await;
+        let StateTransitionExecutionResult::PaidConsensusError { error, .. } = result else {
+            panic!("expected the frozen price to be refused, got {result:?}");
+        };
+        assert_matches!(
+            error,
+            ConsensusError::StateError(StateError::DocumentImmutablePropertyChangedError(e))
+                if e.property() == "price"
+        );
+
+        // The offer names another deleter
+        let result = fixture.delete().await;
+        let StateTransitionExecutionResult::PaidConsensusError { error, .. } = result else {
+            panic!("expected the delete to be refused, got {result:?}");
+        };
+        assert_matches!(
+            error,
+            ConsensusError::StateError(StateError::DocumentDeleteConstraintViolatedError(e))
+                if e.constraint() == "deletedOnlyByTheListed"
+        );
+        assert_matches!(
+            fixture
+                .replace(|document| {
+                    document.set("deleterId", Value::Identifier(owner.to_buffer()));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_matches!(
+            fixture.delete().await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert!(fixture.stored_offers().is_empty());
     }
 }

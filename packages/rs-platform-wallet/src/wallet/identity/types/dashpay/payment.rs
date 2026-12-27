@@ -1,19 +1,4 @@
 //! DashPay payment history models.
-//!
-//! A [`PaymentEntry`] records a single DashPay-routed Dash payment —
-//! either sent to or received from a contact identity. Entries live
-//! on the owning [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity)
-//! as a `BTreeMap<String, PaymentEntry>` keyed by transaction id,
-//! and are emitted through [`IdentityEntry`](crate::changeset::IdentityEntry)
-//! so the persister can round-trip them.
-//!
-//! The model mirrors what evo-tool's `dashpay_payments` table stores
-//! `(tx_id, from_identity_id, to_identity_id, amount, memo,
-//! payment_type, status, created_at, confirmed_at)` — but in
-//! platform-wallet-native shape: the counterparty is a single
-//! `counterparty_id` field (the caller's direction tells us whether
-//! the owner is the sender or the receiver), and direction / status
-//! are strongly-typed enums instead of free-form strings.
 
 use dpp::prelude::Identifier;
 
@@ -42,13 +27,6 @@ pub enum PaymentStatus {
 
 /// Match result from
 /// [`IdentityWallet::match_incoming_dashpay_address`](crate::wallet::identity::IdentityWallet).
-///
-/// Returned when an on-chain address matches one of the DashPay
-/// contact receival accounts registered in this wallet's
-/// [`ManagedAccountCollection`]. Lets the SPV / backend task layer
-/// classify an observed transaction output as a DashPay incoming
-/// payment from a specific contact, at a specific BIP44 index,
-/// without needing to maintain a separate reverse-lookup table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DashpayAddressMatch {
     /// Our (owner) identity ID — the recipient of the payment.
@@ -61,9 +39,6 @@ pub struct DashpayAddressMatch {
 
 /// A single DashPay payment entry recorded on a
 /// [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity).
-///
-/// Keyed by transaction id (hex string, matching evo-tool's
-/// `dashpay_payments.tx_id` column which is `TEXT UNIQUE NOT NULL`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PaymentEntry {
@@ -94,9 +69,8 @@ impl PaymentEntry {
         }
     }
 
-    /// Create a new received-payment entry with status
-    /// [`PaymentStatus::Confirmed`] (incoming payments are only
-    /// recorded once SPV sees the transaction on-chain).
+    /// Create a new received-payment entry with status [`PaymentStatus::Confirmed`] (incoming
+    /// payments are only recorded once SPV sees the transaction on-chain).
     pub fn new_received(
         counterparty_id: Identifier,
         amount_duffs: u64,

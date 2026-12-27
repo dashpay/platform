@@ -1,0 +1,4 @@
+#!/bin/sh
+if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi

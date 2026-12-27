@@ -1,6 +1,7 @@
 use super::*;
 
 mod creation_tests {
+    use crate::platform_types::platform_state::PlatformState;
     use super::*;
     use dapi_grpc::platform::v0::{get_contested_resource_vote_state_request, get_contested_resource_vote_state_response, GetContestedResourceVoteStateRequest, GetContestedResourceVoteStateResponse};
     use dapi_grpc::platform::v0::get_contested_resource_vote_state_request::get_contested_resource_vote_state_request_v0::ResultType;
@@ -22,7 +23,7 @@ mod creation_tests {
     use dpp::data_contract::document_type::restricted_creation::CreationRestrictionMode;
     use dpp::document::Document;
     use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
-    use dpp::util::hash::hash_double;
+    use crate::test::helpers::dpns::set_dpns_preorder_hashes;
     use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
     use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice::TowardsIdentity;
     use dpp::voting::vote_polls::contested_document_resource_vote_poll::required_vote_resolution_fund;
@@ -31,7 +32,9 @@ mod creation_tests {
     use drive::query::vote_poll_vote_state_query::ContestedDocumentVotePollDriveQueryResultType::DocumentsAndVoteTally;
     use drive::query::vote_poll_vote_state_query::ResolvedContestedDocumentVotePollDriveQuery;
     use drive::util::test_helpers::setup_contract;
+    use crate::test::helpers::masternode_history::{masternode, operator_key_changes, replay_masternode_history};
     use crate::test::helpers::setup::TempPlatform;
+    use dpp::identifier::MasternodeIdentifiers;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::execution::validation::state_transition::state_transitions::tests::{add_contender_to_dpns_name_contest, add_contender_to_dpns_name_contest_paying, create_dpns_identity_name_contest, create_dpns_name_contest_give_key_info, dpns_name_vote_poll, fill_contest_with_bare_contenders, perform_votes_multi, DpnsContenderJoin};
     use drive::drive::votes::paths::VotePollPaths;
@@ -64,6 +67,13 @@ mod creation_tests {
     use crate::execution::validation::state_transition::batch::state::v0::fetch_documents::has_contested_document_with_document_id;
     use crate::execution::validation::state_transition::tests::{create_card_game_external_token_contract_with_owner_identity, create_card_game_internal_token_contract_with_owner_identity_transfer_tokens, create_token_contract_with_owner_identity};
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult::SuccessfulExecution;
+    use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
+
+    /// The block after the one holding the preorders: from protocol version 15 a domain
+    /// reveals a preorder made in an earlier block.
+    fn block_after_the_preorders() -> BlockInfo {
+        BlockInfo::default_with_height(1)
+    }
 
     #[tokio::test]
     async fn test_document_creation() {
@@ -161,14 +171,27 @@ mod creation_tests {
             .expect("expected to commit transaction");
     }
 
+    /// Up to protocol version 14 the profile data trigger checks the type byte of
+    /// both DIP-33 payment addresses; at 15 the DashPay v3 rules
+    /// `corePaymentAddressType` and `platformPaymentAddressType` do. From 16 DashPay
+    /// v4 takes a post-quantum Platform address and no new one of these two types
+    /// (`dashpay_v4`).
     #[tokio::test]
     async fn should_enforce_profile_payment_address_type_bytes() {
+        for protocol_version in [14, 15] {
+            enforce_profile_payment_address_type_bytes_at(protocol_version).await;
+        }
+    }
+
+    async fn enforce_profile_payment_address_type_bytes_at(protocol_version: u32) {
+        use dpp::consensus::basic::BasicError;
         use dpp::consensus::state::data_trigger::DataTriggerError;
         use dpp::consensus::state::state_error::StateError;
 
-        let platform_version = PlatformVersion::latest();
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("expected a known protocol version");
         let mut platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -190,7 +213,7 @@ mod creation_tests {
             .document_type_for_name("profile")
             .expect("expected a profile document type");
 
-        // (field under test, leading type byte, accepted by the data trigger)
+        // (field under test, leading type byte, accepted)
         let cases = [
             ("corePaymentAddress", 0x00u8, true),
             ("corePaymentAddress", 0x01, true),
@@ -268,9 +291,10 @@ mod creation_tests {
                 assert_matches!(
                     processing_result.execution_results().as_slice(),
                     [StateTransitionExecutionResult::SuccessfulExecution { .. }],
-                    "{field} with type byte 0x{leading_byte:02x} must be accepted"
+                    "{field} with type byte 0x{leading_byte:02x} must be accepted at protocol \
+                     version {protocol_version}"
                 );
-            } else {
+            } else if protocol_version <= 14 {
                 assert_matches!(
                     processing_result.execution_results().as_slice(),
                     [StateTransitionExecutionResult::PaidConsensusError {
@@ -279,7 +303,21 @@ mod creation_tests {
                         )),
                         ..
                     }],
-                    "{field} with type byte 0x{leading_byte:02x} must be rejected"
+                    "{field} with type byte 0x{leading_byte:02x} must be rejected by the data \
+                     trigger at protocol version {protocol_version}"
+                );
+            } else {
+                let rule = format!("{field}Type");
+                assert_matches!(
+                    processing_result.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::PaidConsensusError {
+                        error: ConsensusError::BasicError(
+                            BasicError::DocumentPropertyConstraintViolatedError(e)
+                        ),
+                        ..
+                    }] if e.constraint() == rule,
+                    "{field} with type byte 0x{leading_byte:02x} must be rejected by the \
+                     {rule} rule at protocol version {protocol_version}"
                 );
             }
         }
@@ -685,6 +723,7 @@ mod creation_tests {
         assert_eq!(
             processing_result.execution_results().first().unwrap(),
             &PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::BasicError(BasicError::DocumentFieldMaxSizeExceededError(
                     DocumentFieldMaxSizeExceededError::new(
                         "avatar".to_string(),
@@ -695,10 +734,13 @@ mod creation_tests {
                 actual_fees: FeeResult {
                     storage_fee: 11556000,
                     // the nonce derived id is billed 4 SHA-256 blocks instead of 2
-                    processing_fee: 536140,
+                    // From protocol version 16 an identity signature also pays for hashing
+                    // the transition's signable bytes, 99 blocks here (+495_100).
+                    processing_fee: 1031240,
                     fee_refunds: FeeRefunds::default(),
                     removed_bytes_from_system: 0,
                     lifetime_storage_fees: Default::default(),
+                    archive_fee: 43_544_250,
                 },
                 address_balance_changes: std::collections::BTreeMap::new()
             }
@@ -751,7 +793,6 @@ mod creation_tests {
             .expect("expected a profile document type");
 
         assert!(!domain.documents_mutable());
-        // Deletion is disabled with data trigger
         assert!(domain.documents_can_be_deleted());
         assert!(domain.documents_transferable().is_transferable());
 
@@ -830,20 +871,24 @@ mod creation_tests {
         let salt_1: [u8; 32] = rng.gen();
         let salt_2: [u8; 32] = rng.gen();
 
-        let mut salted_domain_buffer_1: Vec<u8> = vec![];
-        salted_domain_buffer_1.extend(salt_1);
-        salted_domain_buffer_1.extend("quantum.dash".as_bytes());
-
-        let salted_domain_hash_1 = hash_double(salted_domain_buffer_1);
-
-        let mut salted_domain_buffer_2: Vec<u8> = vec![];
-        salted_domain_buffer_2.extend(salt_2);
-        salted_domain_buffer_2.extend("quantum.dash".as_bytes());
-
-        let salted_domain_hash_2 = hash_double(salted_domain_buffer_2);
-
-        preorder_document_1.set("saltedDomainHash", salted_domain_hash_1.into());
-        preorder_document_2.set("saltedDomainHash", salted_domain_hash_2.into());
+        let preorder_owner = preorder_document_1.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_1,
+            preorder_owner,
+            &salt_1,
+            "quantum",
+            "dash",
+            platform_version,
+        );
+        let preorder_owner = preorder_document_2.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_2,
+            preorder_owner,
+            &salt_2,
+            "quantum",
+            "dash",
+            platform_version,
+        );
 
         document_1.set("preorderSalt", salt_1.into());
         document_2.set("preorderSalt", salt_2.into());
@@ -967,7 +1012,7 @@ mod creation_tests {
                     documents_batch_create_serialized_transition_2.clone(),
                 ],
                 &platform_state,
-                &BlockInfo::default(),
+                &block_after_the_preorders(),
                 &transaction,
                 platform_version,
                 false,
@@ -986,9 +1031,7 @@ mod creation_tests {
 
         // Now let's run a query for the vote totals
 
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
 
         let dash_encoded = bincode::encode_to_vec(Value::Text("dash".to_string()), config)
             .expect("expected to encode the word dash");
@@ -1226,7 +1269,6 @@ mod creation_tests {
             .expect("expected a profile document type");
 
         assert!(!domain.documents_mutable());
-        // Deletion is disabled with data trigger
         assert!(domain.documents_can_be_deleted());
         assert!(domain.documents_transferable().is_transferable());
 
@@ -1266,13 +1308,15 @@ mod creation_tests {
 
         let salt_1: [u8; 32] = rng.gen();
 
-        let mut salted_domain_buffer_1: Vec<u8> = vec![];
-        salted_domain_buffer_1.extend(salt_1);
-        salted_domain_buffer_1.extend("quantum.dash".as_bytes());
-
-        let salted_domain_hash_1 = hash_double(salted_domain_buffer_1);
-
-        preorder_document_1.set("saltedDomainHash", salted_domain_hash_1.into());
+        let preorder_owner = preorder_document_1.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_1,
+            preorder_owner,
+            &salt_1,
+            "quantum",
+            "dash",
+            platform_version,
+        );
 
         document_1.set("preorderSalt", salt_1.into());
 
@@ -1367,7 +1411,7 @@ mod creation_tests {
             .process_raw_state_transitions(
                 &vec![documents_batch_create_serialized_transition_1.clone()],
                 &platform_state,
-                &BlockInfo::default(),
+                &block_after_the_preorders(),
                 &transaction,
                 platform_version,
                 false,
@@ -1392,9 +1436,7 @@ mod creation_tests {
 
         // Now let's run a query for the vote totals
 
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
 
         let dash_encoded = bincode::encode_to_vec(Value::Text("dash".to_string()), config)
             .expect("expected to encode the word dash");
@@ -1548,13 +1590,15 @@ mod creation_tests {
 
         let salt_1: [u8; 32] = rng.gen();
 
-        let mut salted_domain_buffer_1: Vec<u8> = vec![];
-        salted_domain_buffer_1.extend(salt_1);
-        salted_domain_buffer_1.extend("quantum.dash".as_bytes());
-
-        let salted_domain_hash_1 = hash_double(salted_domain_buffer_1);
-
-        preorder_document_1.set("saltedDomainHash", salted_domain_hash_1.into());
+        let preorder_owner = preorder_document_1.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_1,
+            preorder_owner,
+            &salt_1,
+            "quantum",
+            "dash",
+            platform_version,
+        );
 
         document_1.set("preorderSalt", salt_1.into());
 
@@ -1656,7 +1700,7 @@ mod creation_tests {
             .process_raw_state_transitions(
                 &vec![documents_batch_create_serialized_transition_1.clone()],
                 &platform_state,
-                &BlockInfo::default(),
+                &block_after_the_preorders(),
                 &transaction,
                 platform_version,
                 false,
@@ -1681,9 +1725,7 @@ mod creation_tests {
 
         // The contest must not exist: no contender was added under the real
         // contested index, and no document was created.
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
 
         let dash_encoded = bincode::encode_to_vec(Value::Text("dash".to_string()), config)
             .expect("expected to encode the word dash");
@@ -1840,13 +1882,14 @@ mod creation_tests {
 
         let salt_3: [u8; 32] = rng.gen();
 
-        let mut salted_domain_buffer_3: Vec<u8> = vec![];
-        salted_domain_buffer_3.extend(salt_3);
-        salted_domain_buffer_3.extend("quantum.dash".as_bytes());
-
-        preorder_document_3.set(
-            "saltedDomainHash",
-            hash_double(salted_domain_buffer_3).into(),
+        let preorder_owner = preorder_document_3.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_3,
+            preorder_owner,
+            &salt_3,
+            "quantum",
+            "dash",
+            platform_version,
         );
 
         document_3.set("preorderSalt", salt_3.into());
@@ -1977,9 +2020,7 @@ mod creation_tests {
         );
 
         // The contest still has exactly its two original contenders.
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
 
         let dash_encoded = bincode::encode_to_vec(Value::Text("dash".to_string()), config)
             .expect("expected to encode the word dash");
@@ -2079,7 +2120,6 @@ mod creation_tests {
             .expect("expected a profile document type");
 
         assert!(!domain.documents_mutable());
-        // Deletion is disabled with data trigger
         assert!(domain.documents_can_be_deleted());
         assert!(domain.documents_transferable().is_transferable());
 
@@ -2119,13 +2159,15 @@ mod creation_tests {
 
         let salt_1: [u8; 32] = rng.gen();
 
-        let mut salted_domain_buffer_1: Vec<u8> = vec![];
-        salted_domain_buffer_1.extend(salt_1);
-        salted_domain_buffer_1.extend("quantum.dash".as_bytes());
-
-        let salted_domain_hash_1 = hash_double(salted_domain_buffer_1);
-
-        preorder_document_1.set("saltedDomainHash", salted_domain_hash_1.into());
+        let preorder_owner = preorder_document_1.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_1,
+            preorder_owner,
+            &salt_1,
+            "quantum",
+            "dash",
+            platform_version,
+        );
 
         document_1.set("preorderSalt", salt_1.into());
 
@@ -2219,7 +2261,7 @@ mod creation_tests {
             .process_raw_state_transitions(
                 &vec![documents_batch_create_serialized_transition_1.clone()],
                 &platform_state,
-                &BlockInfo::default(),
+                &block_after_the_preorders(),
                 &transaction,
                 platform_version,
                 false,
@@ -2241,9 +2283,7 @@ mod creation_tests {
 
         // Now let's run a query for the vote totals
 
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
 
         let dash_encoded = bincode::encode_to_vec(Value::Text("dash".to_string()), config)
             .expect("expected to encode the word dash");
@@ -2367,7 +2407,6 @@ mod creation_tests {
             .expect("expected a profile document type");
 
         assert!(!domain.documents_mutable());
-        // Deletion is disabled with data trigger
         assert!(domain.documents_can_be_deleted());
         assert!(domain.documents_transferable().is_transferable());
 
@@ -2539,34 +2578,42 @@ mod creation_tests {
         let salt_3: [u8; 32] = rng.gen();
         let salt_4: [u8; 32] = rng.gen();
 
-        let mut salted_domain_buffer_1: Vec<u8> = vec![];
-        salted_domain_buffer_1.extend(salt_1);
-        salted_domain_buffer_1.extend("quantum.dash".as_bytes());
-
-        let salted_domain_hash_1 = hash_double(salted_domain_buffer_1);
-
-        let mut salted_domain_buffer_2: Vec<u8> = vec![];
-        salted_domain_buffer_2.extend(salt_2);
-        salted_domain_buffer_2.extend("quantum.dash".as_bytes());
-
-        let salted_domain_hash_2 = hash_double(salted_domain_buffer_2);
-
-        let mut salted_domain_buffer_3: Vec<u8> = vec![];
-        salted_domain_buffer_3.extend(salt_3);
-        salted_domain_buffer_3.extend("cry.dash".as_bytes());
-
-        let salted_domain_hash_3 = hash_double(salted_domain_buffer_3);
-
-        let mut salted_domain_buffer_4: Vec<u8> = vec![];
-        salted_domain_buffer_4.extend(salt_4);
-        salted_domain_buffer_4.extend(format!("{non_contested_normalized_label}.dash").as_bytes());
-
-        let salted_domain_hash_4 = hash_double(salted_domain_buffer_4);
-
-        preorder_document_1.set("saltedDomainHash", salted_domain_hash_1.into());
-        preorder_document_2.set("saltedDomainHash", salted_domain_hash_2.into());
-        preorder_document_3_on_identity_1.set("saltedDomainHash", salted_domain_hash_3.into());
-        preorder_document_4_on_identity_1.set("saltedDomainHash", salted_domain_hash_4.into());
+        let preorder_owner = preorder_document_1.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_1,
+            preorder_owner,
+            &salt_1,
+            "quantum",
+            "dash",
+            platform_version,
+        );
+        let preorder_owner = preorder_document_2.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_2,
+            preorder_owner,
+            &salt_2,
+            "quantum",
+            "dash",
+            platform_version,
+        );
+        let preorder_owner = preorder_document_3_on_identity_1.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_3_on_identity_1,
+            preorder_owner,
+            &salt_3,
+            "cry",
+            "dash",
+            platform_version,
+        );
+        let preorder_owner = preorder_document_4_on_identity_1.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_4_on_identity_1,
+            preorder_owner,
+            &salt_4,
+            &non_contested_normalized_label,
+            "dash",
+            platform_version,
+        );
 
         document_1.set("preorderSalt", salt_1.into());
         document_2.set("preorderSalt", salt_2.into());
@@ -2776,7 +2823,7 @@ mod creation_tests {
                     documents_batch_create_serialized_transition_2.clone(),
                 ],
                 &platform_state,
-                &BlockInfo::default(),
+                &block_after_the_preorders(),
                 &transaction,
                 platform_version,
                 false,
@@ -2800,7 +2847,7 @@ mod creation_tests {
             .process_raw_state_transitions(
                 &vec![documents_batch_create_serialized_transition_3.clone()],
                 &platform_state,
-                &BlockInfo::default(),
+                &block_after_the_preorders(),
                 &transaction,
                 platform_version,
                 false,
@@ -2827,7 +2874,7 @@ mod creation_tests {
             .process_raw_state_transitions(
                 &vec![documents_batch_create_serialized_transition_4],
                 &platform_state,
-                &BlockInfo::default(),
+                &block_after_the_preorders(),
                 &transaction,
                 platform_version,
                 false,
@@ -2842,9 +2889,7 @@ mod creation_tests {
 
         // Now let's run a query for the vote totals
 
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
 
         let dash_encoded = bincode::encode_to_vec(Value::Text("dash".to_string()), config)
             .expect("expected to encode the word dash");
@@ -3177,22 +3222,23 @@ mod creation_tests {
         let contested_salt: [u8; 32] = rng.gen();
         let non_contested_salt: [u8; 32] = rng.gen();
 
-        let mut contested_salted_domain_buffer: Vec<u8> = vec![];
-        contested_salted_domain_buffer.extend(contested_salt);
-        contested_salted_domain_buffer.extend(format!("{contested_label}.dash").as_bytes());
-
-        let mut non_contested_salted_domain_buffer: Vec<u8> = vec![];
-        non_contested_salted_domain_buffer.extend(non_contested_salt);
-        non_contested_salted_domain_buffer
-            .extend(format!("{non_contested_normalized_label}.dash").as_bytes());
-
-        contested_preorder_document.set(
-            "saltedDomainHash",
-            hash_double(contested_salted_domain_buffer).into(),
+        let preorder_owner = contested_preorder_document.owner_id();
+        set_dpns_preorder_hashes(
+            &mut contested_preorder_document,
+            preorder_owner,
+            &contested_salt,
+            contested_label,
+            "dash",
+            platform_version,
         );
-        non_contested_preorder_document.set(
-            "saltedDomainHash",
-            hash_double(non_contested_salted_domain_buffer).into(),
+        let preorder_owner = non_contested_preorder_document.owner_id();
+        set_dpns_preorder_hashes(
+            &mut non_contested_preorder_document,
+            preorder_owner,
+            &non_contested_salt,
+            non_contested_normalized_label,
+            "dash",
+            platform_version,
         );
         contested_document.set("preorderSalt", contested_salt.into());
         non_contested_document.set("preorderSalt", non_contested_salt.into());
@@ -3456,7 +3502,7 @@ mod creation_tests {
         let extra_time_used = 3000; // add_contender_to_dpns_name_contest uses this extra time
 
         let expected_error_message = format!(
-            "Document Contest for vote_poll ContestedDocumentResourceVotePoll {{ contract_id: GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec, document_type_name: domain, index_name: parentNameAndLabel, index_values: [string dash, string quantum] }} is not joinable V0(ContestedDocumentVotePollStoredInfoV0 {{ finalized_events: [], vote_poll_status: Started(BlockInfo {{ time_ms: {}, height: 0, core_height: 0, epoch: 0 }}), locked_count: 0 }}), it started {} and it is now {}, and you can only join for {}",
+            "Document Contest for vote_poll ContestedDocumentResourceVotePoll {{ contract_id: GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec, document_type_name: domain, index_name: parentNameAndLabel, index_values: [string dash, string quantum] }} is not joinable V0(ContestedDocumentVotePollStoredInfoV0 {{ finalized_events: [], vote_poll_status: Started(BlockInfo {{ time_ms: {}, height: 1, core_height: 0, epoch: 0 }}), locked_count: 0 }}), it started {} and it is now {}, and you can only join for {}",
             time_started + extra_time_used,
             time_started + extra_time_used,
             time_now + extra_time_used,
@@ -3626,9 +3672,15 @@ mod creation_tests {
         let SuccessfulExecution { fee_result, .. } = result else {
             panic!("expected the contender to join, got {result:?}");
         };
+        // From protocol version 15 the join consumes the contender's preorder, which refunds
+        // nothing (it expires), though the check reads the refund to hold either way
+        let preorder_refund = fee_result
+            .fee_refunds
+            .calculate_refunds_amount_for_identity(contender.id())
+            .unwrap_or_default();
         assert_eq!(
             balance_before_create - balance_of(platform, &contender, platform_version),
-            fund + fee_result.total_base_fee(),
+            fund + fee_result.total_base_fee() - preorder_refund,
             "the contender pays the fund to join and the fees of its document"
         );
     }
@@ -3921,6 +3973,7 @@ mod creation_tests {
         let mut platform = TestPlatformBuilder::new()
             .with_initial_protocol_version(13)
             .build_with_mock_rpc()
+            .with_no_core_masternodes()
             .set_genesis_state();
 
         let platform_state = platform.state.load();
@@ -3943,6 +3996,7 @@ mod creation_tests {
         platform
             .perform_events_on_first_block_of_protocol_change(
                 &platform_state,
+                &mut PlatformState::clone(&platform_state),
                 &BlockInfo::default_with_time(
                     platform_state
                         .last_committed_block_time_ms()
@@ -3953,7 +4007,7 @@ mod creation_tests {
                 13,
                 platform_version,
             )
-            .expect("expected the first block of protocol version 14");
+            .expect("expected the first block of the latest protocol version");
         platform
             .drive
             .grove
@@ -3961,8 +4015,10 @@ mod creation_tests {
             .unwrap()
             .expect("expected to commit the transaction");
         let mut upgraded_state = platform_state.as_ref().clone();
-        upgraded_state.set_current_protocol_version_in_consensus(14);
-        upgraded_state.set_next_epoch_protocol_version(14);
+        // The state runs the version the upgrade went to: from protocol version 15 the
+        // upgrade re-stores DPNS v3, which the version 14 create trigger does not read
+        upgraded_state.set_current_protocol_version_in_consensus(platform_version.protocol_version);
+        upgraded_state.set_next_epoch_protocol_version(platform_version.protocol_version);
         platform.state.store(Arc::new(upgraded_state));
         let platform_state = platform.state.load();
 
@@ -4180,7 +4236,7 @@ mod creation_tests {
         // We expect this to fail
 
         let expected_error_message = format!(
-            "Document Contest for vote_poll ContestedDocumentResourceVotePoll {{ contract_id: GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec, document_type_name: domain, index_name: parentNameAndLabel, index_values: [string dash, string quantum] }} is currently already locked V0(ContestedDocumentVotePollStoredInfoV0 {{ finalized_events: [ContestedDocumentVotePollStoredInfoVoteEventV0 {{ resource_vote_choices: [FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: TowardsIdentity(BjNejy4r9QAvLHpQ9Yq6yRMgNymeGZ46d48fJxJbMrfW), voters: [2oGomAQc47V9h3mkpyHUPbF74gT2AmoYKg1oSb94Rbwm:1, 4iroeiNBeBYZetCt21kW7FGyczE8WqoqzZ48YAHwyV7R:1, Cdf8V4KGHHd395x5xPJPPrzTKwmp5MqbuszSE2iMzzeP:1] }}, FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: TowardsIdentity(FiLk5pGtspYtF65PKsQq3YFr1DEiXPHTZeKjusT6DuqN), voters: [] }}, FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: TowardsIdentity(Fv8S6kTbNrRqKC7PR7XcRUoPR59bxNhhggg5mRaNN6ow), voters: [4MK8GWEWX1PturUqjZJefdE4WGrUqz1UQZnbK17ENkeA:1, 5gRudU7b4n8LYkNvhZomv6FtMrP7gvaTvRrHKfaTS22K:1, AfzQBrdwzDuTVdXrMWqQyVvXRWqPMDVjA76hViuGLh6W:1, E75wdFZB22P1uW1wJBJGPgXZuZKLotK7YmbH5wUk5msH:1, G3ZfS2v39x6FuLGnnJ1RNQyy4zn4Wb64KiGAjqj39wUu:1] }}, FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: Abstain, voters: [5Ur8tDxJnatfUd9gcVFDde7ptHydujZzJLNTxa6aMYYy:1, 93Gsg14oT9K4FLYmC7N26uS4g5b7JcM1GwGEDeJCCBPJ:1, 96eX4PTjbXRuGHuMzwXdptWFtHcboXbtevk51Jd73pP7:1, AE9xm2mbemDeMxPUzyt35Agq1axRxggVfV4DRLAZp7Qt:1, FbLyu5d7JxEsvSsujj7Wopg57Wrvz9HH3UULCusKpBnF:1, GsubMWb3LH1skUJrcxTmZ7wus1habJcbpb8su8yBVqFY:1, H9UrL7aWaxDmXhqeGMJy7LrGdT2wWb45mc7kQYsoqwuf:1, Hv88mzPZVKq2fnjoUqK56vjzkcmqRHpWE1ME4z1MXDrw:1] }}, FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: Lock, voters: [F1oA8iAoyJ8dgCAi2GSPqcNhp9xEuAqhP47yXBDw5QR:1, 2YSjsJUp74MJpm12rdn8wyPR5MY3c322pV8E8siw989u:1, 3fQrmN4PWhthUFnCFTaJqbT2PPGf7MytAyik4eY1DP8V:1, 7r7gnAiZunVLjtSd5ky4yvPpnWTFYbJuQAapg8kDCeNK:1, 86TUE89xNkBDcmshXRD198xjAvMmKecvHbwo6i83AmqA:1, 97iYr4cirPdG176kqa5nvJWT9tsnqxHmENfRnZUgM6SC:1, 99nKfYZL4spsTe9p9pPNhc1JWv9yq4CbPPMPm87a5sgn:1, BYAqFxCVwMKrw5YAQMCFQGiAF2v3YhKRm2EdGfgkYN9G:1, CGKeK3AfdZUxXF3qH9zxp5MR7Z4WvDVqMrU5wjMKqT5C:1, HRPPEX4mdoZAMkg6NLJUgDzN4pSTpiDXEAGcR5JBdiXX:1] }}], start_block: BlockInfo {{ time_ms: 3000, height: 0, core_height: 0, epoch: 0 }}, finalization_block: BlockInfo {{ time_ms: {}, height: 900, core_height: 42, epoch: 0 }}, winner: Locked }}], vote_poll_status: Locked, locked_count: 1 }}), unlocking is possible by paying 400000000000 credits",
+            "Document Contest for vote_poll ContestedDocumentResourceVotePoll {{ contract_id: GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec, document_type_name: domain, index_name: parentNameAndLabel, index_values: [string dash, string quantum] }} is currently already locked V0(ContestedDocumentVotePollStoredInfoV0 {{ finalized_events: [ContestedDocumentVotePollStoredInfoVoteEventV0 {{ resource_vote_choices: [FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: TowardsIdentity(BjNejy4r9QAvLHpQ9Yq6yRMgNymeGZ46d48fJxJbMrfW), voters: [2oGomAQc47V9h3mkpyHUPbF74gT2AmoYKg1oSb94Rbwm:1, 4iroeiNBeBYZetCt21kW7FGyczE8WqoqzZ48YAHwyV7R:1, Cdf8V4KGHHd395x5xPJPPrzTKwmp5MqbuszSE2iMzzeP:1] }}, FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: TowardsIdentity(FiLk5pGtspYtF65PKsQq3YFr1DEiXPHTZeKjusT6DuqN), voters: [] }}, FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: TowardsIdentity(Fv8S6kTbNrRqKC7PR7XcRUoPR59bxNhhggg5mRaNN6ow), voters: [4MK8GWEWX1PturUqjZJefdE4WGrUqz1UQZnbK17ENkeA:1, 5gRudU7b4n8LYkNvhZomv6FtMrP7gvaTvRrHKfaTS22K:1, AfzQBrdwzDuTVdXrMWqQyVvXRWqPMDVjA76hViuGLh6W:1, E75wdFZB22P1uW1wJBJGPgXZuZKLotK7YmbH5wUk5msH:1, G3ZfS2v39x6FuLGnnJ1RNQyy4zn4Wb64KiGAjqj39wUu:1] }}, FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: Abstain, voters: [5Ur8tDxJnatfUd9gcVFDde7ptHydujZzJLNTxa6aMYYy:1, 93Gsg14oT9K4FLYmC7N26uS4g5b7JcM1GwGEDeJCCBPJ:1, 96eX4PTjbXRuGHuMzwXdptWFtHcboXbtevk51Jd73pP7:1, AE9xm2mbemDeMxPUzyt35Agq1axRxggVfV4DRLAZp7Qt:1, FbLyu5d7JxEsvSsujj7Wopg57Wrvz9HH3UULCusKpBnF:1, GsubMWb3LH1skUJrcxTmZ7wus1habJcbpb8su8yBVqFY:1, H9UrL7aWaxDmXhqeGMJy7LrGdT2wWb45mc7kQYsoqwuf:1, Hv88mzPZVKq2fnjoUqK56vjzkcmqRHpWE1ME4z1MXDrw:1] }}, FinalizedResourceVoteChoicesWithVoterInfo {{ resource_vote_choice: Lock, voters: [F1oA8iAoyJ8dgCAi2GSPqcNhp9xEuAqhP47yXBDw5QR:1, 2YSjsJUp74MJpm12rdn8wyPR5MY3c322pV8E8siw989u:1, 3fQrmN4PWhthUFnCFTaJqbT2PPGf7MytAyik4eY1DP8V:1, 7r7gnAiZunVLjtSd5ky4yvPpnWTFYbJuQAapg8kDCeNK:1, 86TUE89xNkBDcmshXRD198xjAvMmKecvHbwo6i83AmqA:1, 97iYr4cirPdG176kqa5nvJWT9tsnqxHmENfRnZUgM6SC:1, 99nKfYZL4spsTe9p9pPNhc1JWv9yq4CbPPMPm87a5sgn:1, BYAqFxCVwMKrw5YAQMCFQGiAF2v3YhKRm2EdGfgkYN9G:1, CGKeK3AfdZUxXF3qH9zxp5MR7Z4WvDVqMrU5wjMKqT5C:1, HRPPEX4mdoZAMkg6NLJUgDzN4pSTpiDXEAGcR5JBdiXX:1] }}], start_block: BlockInfo {{ time_ms: 3000, height: 1, core_height: 0, epoch: 0 }}, finalization_block: BlockInfo {{ time_ms: {}, height: 900, core_height: 42, epoch: 0 }}, winner: Locked }}], vote_poll_status: Locked, locked_count: 1 }}), unlocking is possible by paying 400000000000 credits",
             time_after_distribution_limit
         );
 
@@ -7305,6 +7361,7 @@ mod creation_tests {
         identity_id: Identifier,
         enabled_key_id: KeyID,
         disabled_key_id: KeyID,
+        prepared_target: Option<(Identifier, KeyID)>,
     }
 
     /// Registers the identity-key fixture contract, disables the test
@@ -7314,11 +7371,27 @@ mod creation_tests {
     where
         F: FnOnce(&mut Document, &IdentityKeyReferenceTargets),
     {
-        let platform_version = PlatformVersion::latest();
+        run_identity_key_reference_creation_at(PlatformVersion::latest(), |_, _| None, mutator)
+            .await
+    }
+
+    async fn run_identity_key_reference_creation_at<P, F>(
+        platform_version: &PlatformVersion,
+        prepare: P,
+        mutator: F,
+    ) -> StateTransitionExecutionResult
+    where
+        P: FnOnce(
+            &mut TempPlatform<MockCoreRPCLike>,
+            &PlatformVersion,
+        ) -> Option<(Identifier, KeyID)>,
+        F: FnOnce(&mut Document, &IdentityKeyReferenceTargets),
+    {
         let mut platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(platform_version.protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state();
+        let prepared_target = prepare(&mut platform, platform_version);
 
         let mut rng = StdRng::seed_from_u64(433);
 
@@ -7345,6 +7418,7 @@ mod creation_tests {
             identity_id: identity.id(),
             enabled_key_id: key.id(),
             disabled_key_id: 0,
+            prepared_target,
         };
 
         let contract = setup_contract(
@@ -7354,7 +7428,7 @@ mod creation_tests {
             None,
             None::<fn(&mut DataContract)>,
             None,
-            None,
+            Some(platform_version),
         );
 
         let message = contract
@@ -7499,6 +7573,66 @@ mod creation_tests {
                 ..
             }
         );
+    }
+
+    #[tokio::test]
+    async fn should_document_creation_succeed_when_it_references_the_key_of_an_operator_the_masternode_returned_to(
+    ) {
+        let previous = PlatformVersion::get(15).unwrap();
+        let latest = PlatformVersion::latest();
+        for (version, returns, succeeds) in [
+            (previous, false, false),
+            (latest, false, false),
+            (previous, true, false),
+            (latest, true, true),
+        ] {
+            let result = run_identity_key_reference_creation_at(
+                version,
+                |platform, version| {
+                    let mn = masternode(1, 0x61, None);
+                    let operator = Identifier::create_operator_identifier(
+                        &mn.pro_tx_hash.into(),
+                        &mn.state.pub_key_operator,
+                    );
+                    let mut initial = operator_key_changes(&[]);
+                    initial.added_mns.push(mn);
+                    let mut history = vec![initial, operator_key_changes(&[(1, 0x62)])];
+                    if returns {
+                        history.push(operator_key_changes(&[(1, 0x61)]));
+                    }
+                    let heights = 1000..=999 + history.len() as u32;
+                    for diff in history {
+                        platform
+                            .core_rpc
+                            .expect_get_protx_diff_with_masternodes()
+                            .once()
+                            .return_once(move |_, _| Ok(diff));
+                    }
+                    let state = replay_masternode_history(platform, heights, version);
+                    platform.state.store(Arc::new(state));
+                    Some((operator, 0))
+                },
+                |document, targets| {
+                    let (id, key) = targets.prepared_target.unwrap();
+                    document.set("toUserId", id.into());
+                    document.set("toKeyIndex", i64::from(key).into());
+                },
+            )
+            .await;
+            if succeeds {
+                assert_matches!(result, SuccessfulExecution { .. });
+            } else {
+                assert_matches!(
+                    result,
+                    PaidConsensusError {
+                        error: ConsensusError::StateError(
+                            StateError::ReferencedIdentityKeyDisabledError(_)
+                        ),
+                        ..
+                    }
+                );
+            }
+        }
     }
 
     #[tokio::test]

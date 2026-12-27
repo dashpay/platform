@@ -1,6 +1,11 @@
 mod cli;
 mod log_ingest;
 mod runner;
+#[cfg(test)]
+#[path = "../../tests/strategy_tests/witness_blocks.rs"]
+mod witness_blocks;
+#[cfg(test)]
+mod witness_tests;
 
 use crate::abci::app::FullAbciApplication;
 use crate::config::PlatformConfig;
@@ -70,7 +75,7 @@ pub fn run(
 
     let platform: Platform<DefaultCoreRPC> =
         Platform::open_with_client(&config.db_path, Some(config.clone()), core_rpc, None)?;
-    log_last_committed_block(&platform);
+    log_last_committed_block(&platform)?;
     let mut known_height = platform
         .state
         .load()
@@ -111,8 +116,8 @@ pub fn run(
         }
         if stop_height_reached(args.stop_height, known_height) {
             tracing::info!(
-                "stop height {} reached; stopping replay for log {}",
-                args.stop_height.unwrap(),
+                stop_height = args.stop_height,
+                "stop height reached for log {}",
                 stream.path().display()
             );
             break;
@@ -122,7 +127,7 @@ pub fn run(
             break;
         };
         validator.observe(&item)?;
-        let committed = execute_request(&app, item, progress.as_mut())?;
+        let committed = execute_request(&app, item, args.omit_witnesses, progress.as_mut())?;
         update_known_height(&mut known_height, committed);
         executed += 1;
     }

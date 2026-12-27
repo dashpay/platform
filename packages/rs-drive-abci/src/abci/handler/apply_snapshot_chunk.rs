@@ -3,9 +3,10 @@ use crate::abci::AbciError;
 use crate::error::Error;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::snapshot::{
-    chunk_exceeds_op_budget, clear_restore_sentinel_best_effort, pack_nested_chunk_ids,
-    unpack_nested_chunk_ids, wipe_drive_for_restore, MAX_STATE_SYNC_CHUNK_ID_SIZE,
-    MAX_STATE_SYNC_CHUNK_OPS, MAX_STATE_SYNC_CHUNK_SIZE, STATE_SYNC_CHUNK_IDS_PER_REQUEST,
+    check_chunk_envelope, clear_restore_sentinel_best_effort, pack_nested_chunk_ids,
+    unpack_nested_chunk_ids, wipe_drive_for_restore, ChunkEnvelopeFault,
+    MAX_STATE_SYNC_CHUNK_ID_SIZE, MAX_STATE_SYNC_CHUNK_OPS, MAX_STATE_SYNC_CHUNK_SIZE,
+    STATE_SYNC_CHUNK_IDS_PER_REQUEST,
 };
 use crate::rpc::core::CoreRPCLike;
 use std::sync::atomic::Ordering;
@@ -166,24 +167,43 @@ where
             });
         }
 
-        // The byte cap above does not bound what grovedb allocates while decoding: it
-        // collects every proof operation of a local chunk into a `Vec<Op>` before it
-        // counts them, so a 16 MiB chunk of one-byte opcodes would cost gigabytes. Count
-        // them here first, one at a time. Nothing has been decoded into the session yet,
-        // so it stays usable: ban the sender and refetch this chunk elsewhere.
-        if chunk_exceeds_op_budget(&request.chunk) {
-            tracing::warn!(
-                chunk_id = hex::encode(&request.chunk_id),
-                sender = request.sender,
-                limit = MAX_STATE_SYNC_CHUNK_OPS,
-                "[state_sync] apply_snapshot_chunk chunk decodes to too many proof operations, rejecting the sender and requesting refetch",
-            );
-            return Ok(proto::ResponseApplySnapshotChunk {
-                result: response_apply_snapshot_chunk::Result::Retry.into(),
-                refetch_chunks: vec![request.chunk_id],
-                reject_senders,
-                next_chunks: vec![],
-            });
+        // The byte cap above bounds neither what grovedb allocates while it takes the
+        // payload apart nor what it decodes: it collects every declared section, and every
+        // proof operation of a local chunk, before it counts them. So the response is
+        // checked against the chunk id it answers first, in place. Nothing has reached the
+        // session yet, so it stays usable.
+        match check_chunk_envelope(&request.chunk_id, &request.chunk, &session.app_hash) {
+            Ok(()) => {}
+            Err(ChunkEnvelopeFault::UnreadableChunkId) => {
+                // No response to this id can be applied, so refetching it is pointless.
+                tracing::warn!(
+                    chunk_id = hex::encode(&request.chunk_id),
+                    sender = request.sender,
+                    "[state_sync] apply_snapshot_chunk unreadable chunk id, requesting snapshot restart",
+                );
+                return Ok(proto::ResponseApplySnapshotChunk {
+                    result: response_apply_snapshot_chunk::Result::RetrySnapshot.into(),
+                    refetch_chunks: vec![],
+                    reject_senders,
+                    next_chunks: vec![],
+                });
+            }
+            Err(fault) => {
+                // The sender's fault: ban it and refetch this chunk elsewhere.
+                tracing::warn!(
+                    chunk_id = hex::encode(&request.chunk_id),
+                    sender = request.sender,
+                    ?fault,
+                    operation_limit = MAX_STATE_SYNC_CHUNK_OPS,
+                    "[state_sync] apply_snapshot_chunk response does not fit its request, rejecting the sender and requesting refetch",
+                );
+                return Ok(proto::ResponseApplySnapshotChunk {
+                    result: response_apply_snapshot_chunk::Result::Retry.into(),
+                    refetch_chunks: vec![request.chunk_id],
+                    reject_senders,
+                    next_chunks: vec![],
+                });
+            }
         }
 
         let wire_version = session.wire_version;
@@ -332,8 +352,8 @@ where
     // the restored snapshot. The database root hash was verified immediately before this
     // step, so publishing the reconstructed state is the final fallible restore operation.
     //
-    // This is also where a snapshot taken before the reduced platform state existed
-    // (pre-v15) is refused. Refusing earlier would be better, but grovedb does not expose
+    // This is also where a snapshot that holds no reduced platform state, or one whose
+    // consensus parameter record is unusable, is refused. Refusing earlier would be better, but grovedb does not expose
     // the session's transaction, so the Misc tree cannot be probed before the commit —
     // see the note on `reject_restored_snapshot`.
     if let Err(e) = app
@@ -358,6 +378,11 @@ where
         app.platform().state.load().last_committed_block_height(),
         Ordering::Relaxed,
     );
+
+    // The database and the published state describe the same chain again, so readers may
+    // come back. Every earlier return leaves the fence up: a rejected restore leaves the
+    // node empty and waiting for another offer or for a genesis initialization.
+    app.platform().restore_fence.lift();
 
     // The restore is complete and the node is self-consistent again, so the marker that
     // tells a restarting process to wipe can go. This is deliberately the LAST step, after
@@ -443,7 +468,7 @@ mod tests {
         encode_snapshot_metadata, pack_nested_chunk_ids, unpack_nested_chunk_ids,
     };
     use crate::test::helpers::setup::TestPlatformBuilder;
-    use dpp::version::v15::PROTOCOL_VERSION_15;
+    use dpp::version::v17::PROTOCOL_VERSION_17;
     use tenderdash_abci::proto::abci::response_offer_snapshot;
 
     #[test]
@@ -483,7 +508,7 @@ mod tests {
                     height: 100,
                     version: 1,
                     hash: target_app_hash.clone(),
-                    metadata: encode_snapshot_metadata(PROTOCOL_VERSION_15),
+                    metadata: encode_snapshot_metadata(PROTOCOL_VERSION_17),
                 }),
                 app_hash: target_app_hash.clone(),
             },
@@ -581,6 +606,50 @@ mod tests {
         );
     }
 
+    /// A response that does not hold exactly the chunks the request asks for is refused
+    /// before grovedb takes it apart, whatever it declares, and the session survives.
+    #[test]
+    fn should_refuse_a_response_that_does_not_fit_its_request_and_keep_the_session() {
+        let platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let app = FullAbciApplication::new(&platform);
+        let target_app_hash = offer_a_snapshot(&app);
+
+        let short_kv = vec![0x03u8, 0x00, 0xff, 0xff];
+        let flood_of_short_kv_sections =
+            pack_nested_chunk_ids(&[pack_nested_chunk_ids(&vec![short_kv; 100_000]).unwrap()])
+                .unwrap();
+        let flood_of_empty_global_chunks = pack_nested_chunk_ids(&vec![vec![]; 100_000]).unwrap();
+        let not_a_packed_list = vec![0xde, 0xad, 0xbe, 0xef];
+
+        for chunk in [
+            flood_of_short_kv_sections,
+            flood_of_empty_global_chunks,
+            not_a_packed_list,
+        ] {
+            let response = apply_snapshot_chunk(
+                &app,
+                proto::RequestApplySnapshotChunk {
+                    chunk_id: target_app_hash.clone(),
+                    chunk,
+                    sender: "flooder".to_string(),
+                },
+            )
+            .expect("a response that does not fit must not abort the ABCI request");
+            assert_eq!(
+                response.result,
+                i32::from(response_apply_snapshot_chunk::Result::Retry)
+            );
+            assert_eq!(response.refetch_chunks, vec![target_app_hash.clone()]);
+            assert_eq!(response.reject_senders, vec!["flooder".to_string()]);
+            assert!(
+                app.snapshot_fetching_session.read().unwrap().is_some(),
+                "the session must survive a refused response"
+            );
+        }
+    }
+
     #[test]
     fn apply_snapshot_chunk_asks_for_a_snapshot_restart_on_a_bad_chunk() {
         let platform = TestPlatformBuilder::new()
@@ -590,14 +659,16 @@ mod tests {
 
         let target_app_hash = offer_a_snapshot(&app);
 
-        // Garbage bytes for the root chunk: grovedb rejects them and invalidates its
-        // session, so the answer is a snapshot restart that bans the sender — not an
-        // ABCI exception, and not a refetch this session could no longer apply.
+        // Garbage bytes for the root chunk, framed as the one local chunk the request asks
+        // for: grovedb rejects them and invalidates its session, so the answer is a
+        // snapshot restart that bans the sender — not an ABCI exception, and not a refetch
+        // this session could no longer apply.
+        let garbage = pack_nested_chunk_ids(&[vec![0xde, 0xad, 0xbe, 0xef]]).expect("pack");
         let response = apply_snapshot_chunk(
             &app,
             proto::RequestApplySnapshotChunk {
                 chunk_id: target_app_hash.clone(),
-                chunk: vec![0xde, 0xad, 0xbe, 0xef],
+                chunk: pack_nested_chunk_ids(&[garbage]).expect("pack"),
                 sender: "peer-1".to_string(),
             },
         )
@@ -633,7 +704,7 @@ mod tests {
                     height: 100,
                     version: 1,
                     hash: target_app_hash.clone(),
-                    metadata: encode_snapshot_metadata(PROTOCOL_VERSION_15),
+                    metadata: encode_snapshot_metadata(PROTOCOL_VERSION_17),
                 }),
                 app_hash: target_app_hash,
             },

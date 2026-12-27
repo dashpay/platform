@@ -18,9 +18,13 @@ mod version;
 
 use crate::state_transition::shield_from_asset_lock_transition::fields::{PROOF, SIGNATURE};
 use crate::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
-use crate::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0Signable;
+use crate::state_transition::shield_from_asset_lock_transition::v0::{
+    ShieldFromAssetLockTransitionV0Signable, ShieldFromAssetLockTransitionV0SplitContent,
+};
 use crate::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
-use crate::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1Signable;
+use crate::state_transition::shield_from_asset_lock_transition::v1::{
+    ShieldFromAssetLockTransitionV1Signable, ShieldFromAssetLockTransitionV1SplitContent,
+};
 use crate::state_transition::StateTransitionFieldTypes;
 
 pub type ShieldFromAssetLockTransitionLatest = ShieldFromAssetLockTransitionV1;
@@ -34,6 +38,7 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 use platform_versioning::PlatformVersioned;
 #[cfg(feature = "serde-conversion")]
@@ -48,6 +53,7 @@ use serde::{Deserialize, Serialize};
     PlatformDeserializeUntrusted,
     PlatformSerialize,
     PlatformSignable,
+    PlatformSplitContent,
     PlatformVersioned,
     From,
     PartialEq,
@@ -69,10 +75,12 @@ use serde::{Deserialize, Serialize};
 )]
 pub enum ShieldFromAssetLockTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[platform_split(fields)]
     V0(ShieldFromAssetLockTransitionV0),
     /// The bundle binds its kind and its asset lock. The only version protocol version 14
     /// admits; see [`ShieldFromAssetLockTransitionV1`].
     #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
+    #[platform_split(fields)]
     V1(ShieldFromAssetLockTransitionV1),
 }
 

@@ -1,7 +1,9 @@
+use dpp::data_contract::document_type::permissions::ChangeSet;
 pub mod transformer;
 
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::document_type::property_constraints::AggregateRead;
+use crate::state_transition_action::batch::batched_transition::document_transition::property_constraint_reads::PropertyConstraintReads;
 use dpp::document::{Document, DocumentV0};
 use dpp::platform_value::{Identifier, Value};
 use std::collections::BTreeMap;
@@ -45,11 +47,10 @@ pub struct DocumentCreateTransitionActionV0 {
     /// contest. Boxed, since only such a create holds one and the action is the largest variant
     /// of a large enum.
     pub should_store_contest_info: Option<Box<ContestedDocumentVotePollStoredInfo>>,
-    /// The `countOf` and `sumOf` totals the document type's `propertyConstraints` rules
-    /// read, each as it will be once this write is done, read from state when the action is
-    /// built; `None` when the rules judging the write read none, and boxed, since only
-    /// such a write holds any and the action is one variant of a large enum.
-    pub property_constraint_aggregates: Option<Box<BTreeMap<AggregateRead, i128>>>,
+    /// What the document type's `propertyConstraints` rules read beyond the document,
+    /// attached once the action is built ([`PropertyConstraintReads`]): the `countOf` and
+    /// `sumOf` totals, each as it will be once this write is done.
+    pub property_constraint_reads: Option<Box<PropertyConstraintReads>>,
     /// Whether the batch transformer judged the create a moderator's write of fields the
     /// document type keeps for its moderators: its owner moderates the contract and sets one.
     /// The document is then stamped `$moderatedAt` the block's time and `$moderatedBy` the
@@ -67,23 +68,50 @@ pub struct DocumentCreateTransitionActionV0 {
     /// reading them again. `None` when the action is built and on a type declaring none, and
     /// boxed, since only such a create holds any and the action is one variant of a large enum.
     pub derived_index_values: Option<Box<BTreeMap<String, Value>>>,
+    /// Set for the create of a decision proposal (protocol version 15), a `proposal` of the
+    /// decision proposals contract, and `None` for any other create: the fund it states. Boxed,
+    /// since only such a create holds one.
+    pub decision_proposal: Option<Box<DecisionProposalCreate>>,
+    /// What the create sets, as a document type's permissions judge it, computed where the
+    /// action is built on a type with permissions; `None` on any other type. Boxed, since
+    /// only such a create holds one.
+    pub change_set: Option<Box<ChangeSet>>,
+}
+
+/// What a decision proposal's create carries beside its document (protocol version 15).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecisionProposalCreate {
+    /// The fund the create states, as the name and the amount of its prefunded voting
+    /// balance; `None` when it states none. Structure validation requires exactly the decision
+    /// proposal fund under the proposal's name.
+    pub stated_fund: Option<(String, Credits)>,
 }
 
 /// A document of the create's own contract that the create deletes because it revealed it:
 /// the commitment a `refersTo` lookup with a computed key found, the reference declaring
-/// `consume`. Its
+/// `consume`. Registration refuses `consume` beside a `findBy` into another contract, so the
+/// lookup always read the create's own contract. Its
 /// owner is the writer (registration demands the `$ownerId` agreement pair), so the delete is
 /// the one that owner could have made, and its storage is refunded the same way.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConsumedDocument {
     /// The consumed document's id.
     pub document_id: Identifier,
     /// The consumed document's type, in the create's contract.
     pub document_type_name: String,
+    /// The consumed document as its `refersTo` lookup read it, kept by document reference
+    /// validation 1 (protocol version 15) so the create conversion 1 deletes it without reading
+    /// it again. `None` from document reference validation 0, whose conversion deletes it by id.
+    pub read: Option<Document>,
 }
 
 /// document create transition action accessors v0
 pub trait DocumentCreateTransitionActionAccessorsV0 {
+    /// What the create sets, as a document type's permissions judge it; `None` on a type
+    /// without permissions
+    fn change_set(&self) -> Option<&ChangeSet>;
+    /// Records what the create sets, as a document type's permissions judge it
+    fn set_change_set(&mut self, change_set: ChangeSet);
     /// base
     fn base(&self) -> &DocumentBaseTransitionAction;
     /// base owned
@@ -143,6 +171,9 @@ pub trait DocumentCreateTransitionActionAccessorsV0 {
     /// The documents this create consumes, deleted in the same state transition.
     fn consumed_documents(&self) -> &[ConsumedDocument];
 
+    /// Takes the documents this create consumes, leaving none.
+    fn take_consumed_documents(&mut self) -> Vec<ConsumedDocument>;
+
     /// Sets the documents this create consumes.
     fn set_consumed_documents(&mut self, consumed_documents: Vec<ConsumedDocument>);
 
@@ -153,6 +184,10 @@ pub trait DocumentCreateTransitionActionAccessorsV0 {
     /// Records the values of the document type's derived index properties, once the
     /// reference validation has fetched the documents they are read from
     fn set_derived_index_values(&mut self, values: BTreeMap<String, Value>);
+
+    /// What a decision proposal's create carries beside its document; `None` for any other
+    /// create
+    fn decision_proposal(&self) -> Option<&DecisionProposalCreate>;
 }
 
 /// documents from create transition v0
@@ -312,6 +347,7 @@ impl DocumentFromCreateTransitionActionV0 for Document {
                         creator_id,
                         moderated_at: moderated.then_some(block_info.time_ms),
                         moderated_by: moderated.then_some(owner_id),
+                        editor_id: None,
                     }
                     .into()),
                     version => Err(ProtocolError::UnknownVersionMismatch {
@@ -444,6 +480,7 @@ impl DocumentFromCreateTransitionActionV0 for Document {
                         creator_id,
                         moderated_at: (*moderated).then_some(block_info.time_ms),
                         moderated_by: (*moderated).then_some(owner_id),
+                        editor_id: None,
                     }
                     .into()),
                     version => Err(ProtocolError::UnknownVersionMismatch {

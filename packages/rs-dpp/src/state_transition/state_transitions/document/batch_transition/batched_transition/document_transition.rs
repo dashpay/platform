@@ -1,3 +1,15 @@
+use platform_serialization_derive::PlatformSplitContent;
+use super::{
+    document_create_transition::DocumentCreateTransitionSplitContent,
+    document_replace_transition::DocumentReplaceTransitionSplitContent,
+    document_delete_transition::DocumentDeleteTransitionSplitContent,
+    document_transfer_transition::DocumentTransferTransitionSplitContent,
+    document_update_price_transition::DocumentUpdatePriceTransitionSplitContent,
+    document_purchase_transition::DocumentPurchaseTransitionSplitContent,
+    document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionSplitContent,
+    document_erase_transition::DocumentEraseTransitionSplitContent,
+};
+use crate::state_transition::batch_transition::batched_transition::DocumentEraseTransition;
 use platform_value::{Identifier, Value};
 use std::collections::BTreeMap;
 use derive_more::{Display, From};
@@ -38,6 +50,8 @@ use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionRes
     // constant on the parent batch transition.
     serde(tag = "$action", rename_all = "camelCase")
 )]
+#[derive(PlatformSplitContent)]
+#[platform_split(embedded)]
 pub enum DocumentTransition {
     #[display("CreateDocumentTransition({})", "_0")]
     Create(DocumentCreateTransition),
@@ -62,6 +76,13 @@ pub enum DocumentTransition {
     /// PV14+ (see the wire gate in `validate_base_structure_v0`).
     #[display("IndexOnlyDeleteDocumentTransition({})", "_0")]
     IndexOnlyDelete(DocumentIndexOnlyDeleteTransition),
+
+    /// The erase kind, which removes the retained revisions of a deleted
+    /// keep-history document — appended at the end so every existing variant
+    /// keeps its bincode discriminant. Only exists at protocol version 15 and
+    /// later (see the wire gate in `validate_base_structure_v0`).
+    #[display("EraseDocumentTransition({})", "_0")]
+    Erase(DocumentEraseTransition),
 }
 
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -79,7 +100,7 @@ impl ValueConvertible for DocumentTransition {}
 pub(crate) mod json_convertible_tests {
     use super::*;
     use crate::state_transition::batch_transition::batched_transition::{
-        document_create_transition, document_delete_transition,
+        document_create_transition, document_delete_transition, document_erase_transition,
         document_index_only_delete_transition, document_purchase_transition,
         document_replace_transition, document_transfer_transition,
         document_update_price_transition,
@@ -188,6 +209,14 @@ pub(crate) mod json_convertible_tests {
             "indexOnlyDelete",
         );
     }
+
+    #[test]
+    fn umbrella_erase() {
+        assert_umbrella_round_trip(
+            DocumentTransition::Erase(document_erase_transition::json_convertible_tests::fixture()),
+            "erase",
+        );
+    }
 }
 
 impl BatchTransitionResolversV0 for DocumentTransition {
@@ -224,6 +253,14 @@ impl BatchTransitionResolversV0 for DocumentTransition {
 
     fn as_transition_purchase(&self) -> Option<&DocumentPurchaseTransition> {
         if let Self::Purchase(ref t) = self {
+            Some(t)
+        } else {
+            None
+        }
+    }
+
+    fn as_transition_erase(&self) -> Option<&DocumentEraseTransition> {
+        if let Self::Erase(ref t) = self {
             Some(t)
         } else {
             None
@@ -360,6 +397,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::UpdatePrice(t) => t.base(),
             DocumentTransition::Purchase(t) => t.base(),
             DocumentTransition::IndexOnlyDelete(t) => t.base(),
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(t) => t.base(),
         }
     }
 
@@ -372,6 +412,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::UpdatePrice(_) => None,
             DocumentTransition::Purchase(_) => None,
             DocumentTransition::IndexOnlyDelete(t) => t.data().get(path),
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(_) => None,
         }
     }
 
@@ -392,6 +435,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::UpdatePrice(_) => None,
             DocumentTransition::Purchase(_) => None,
             DocumentTransition::IndexOnlyDelete(_) => None,
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(_) => None,
         }
     }
 
@@ -408,6 +454,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::UpdatePrice(_) => None,
             DocumentTransition::Purchase(_) => None,
             DocumentTransition::IndexOnlyDelete(t) => Some(t.data()),
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(_) => None,
         }
     }
 
@@ -426,6 +475,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::UpdatePrice(t) => Some(t.revision()),
             DocumentTransition::Purchase(t) => Some(t.revision()),
             DocumentTransition::IndexOnlyDelete(_) => None,
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(_) => None,
         }
     }
 
@@ -438,6 +490,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::UpdatePrice(t) => t.base().identity_contract_nonce(),
             DocumentTransition::Purchase(t) => t.base().identity_contract_nonce(),
             DocumentTransition::IndexOnlyDelete(t) => t.base().identity_contract_nonce(),
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(t) => t.base().identity_contract_nonce(),
         }
     }
 
@@ -461,6 +516,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::IndexOnlyDelete(t) => {
                 t.data_mut().insert(property_name, value);
             }
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(_) => {}
         }
     }
 
@@ -477,6 +535,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::UpdatePrice(t) => t.base_mut(),
             DocumentTransition::Purchase(t) => t.base_mut(),
             DocumentTransition::IndexOnlyDelete(t) => t.base_mut(),
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(t) => t.base_mut(),
         }
     }
 
@@ -489,6 +550,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::UpdatePrice(_) => None,
             DocumentTransition::Purchase(_) => None,
             DocumentTransition::IndexOnlyDelete(t) => Some(t.data_mut()),
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(_) => None,
         }
     }
 
@@ -501,6 +565,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::UpdatePrice(ref mut t) => t.set_revision(revision),
             DocumentTransition::Purchase(ref mut t) => t.set_revision(revision),
             DocumentTransition::IndexOnlyDelete(_) => {}
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(_) => {}
         }
     }
 
@@ -515,6 +582,9 @@ impl DocumentTransitionV0Methods for DocumentTransition {
             DocumentTransition::IndexOnlyDelete(t) => {
                 t.base_mut().set_identity_contract_nonce(nonce)
             }
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(t) => t.base_mut().set_identity_contract_nonce(nonce),
         }
     }
 }

@@ -33,6 +33,15 @@ impl<C> Platform<C> {
                 )),
             )));
         }
+        // GroveDB cannot prove an empty query; without a proof the answer is just empty.
+        if prove && addresses.is_empty() {
+            return Ok(QueryValidationResult::new_with_error(
+                QueryError::InvalidArgument(
+                    "addresses must contain at least one address when requesting a proof"
+                        .to_string(),
+                ),
+            ));
+        }
         // Parse all keys of type
         let addresses: Vec<PlatformAddress> = check_validation_result_with_data!(addresses
             .into_iter()
@@ -49,12 +58,20 @@ impl<C> Platform<C> {
                 platform_version,
             ));
 
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetAddressesInfosResponseV0 {
                 result: Some(get_addresses_infos_response_v0::Result::Proof(proof)),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             let addresses_infos: BTreeMap<_, _> =
@@ -76,7 +93,11 @@ impl<C> Platform<C> {
                         address_info_entries,
                     },
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 
@@ -87,7 +108,7 @@ impl<C> Platform<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query::tests::setup_platform;
+    use crate::query::tests::{assert_invalid_argument_status, setup_platform};
     use dpp::address_funds::PlatformAddress;
     use dpp::block::block_info::BlockInfo;
     use dpp::dashcore::Network;
@@ -125,7 +146,6 @@ mod tests {
                 &BlockInfo::default(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to apply operations");
     }
@@ -227,6 +247,28 @@ mod tests {
             other => panic!("expected AddressInfoEntries result, got {:?}", other),
         }
         assert!(response.metadata.is_some());
+    }
+
+    /// GroveDB cannot prove an empty query, so asking a proof of an empty list is refused as
+    /// the request's fault. Without a proof the answer is just empty.
+    #[test]
+    fn should_refuse_a_proof_of_an_empty_address_list_as_invalid_argument() {
+        let (platform, state, version) = setup_platform(None, Network::Testnet, None);
+        let request = |prove| GetAddressesInfosRequestV0 {
+            addresses: vec![],
+            prove,
+        };
+
+        let unproved = platform
+            .query_addresses_infos_v0(request(false), &state, version)
+            .expect("expected query to succeed");
+        assert!(unproved.is_valid(), "{:?}", unproved.errors);
+
+        assert_invalid_argument_status(platform.query_addresses_infos_v0(
+            request(true),
+            &state,
+            version,
+        ));
     }
 
     #[test]

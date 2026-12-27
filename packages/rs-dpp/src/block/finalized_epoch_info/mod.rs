@@ -1,7 +1,10 @@
 mod getters;
+mod setters;
 pub mod v0;
+pub mod v1;
 
 use crate::block::finalized_epoch_info::v0::FinalizedEpochInfoV0;
+use crate::block::finalized_epoch_info::v1::FinalizedEpochInfoV1;
 use crate::protocol_error::ProtocolError;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::JsonConvertible;
@@ -36,6 +39,8 @@ use serde::{Deserialize, Serialize};
 pub enum FinalizedEpochInfo {
     #[serde(rename = "0")]
     V0(FinalizedEpochInfoV0),
+    #[serde(rename = "1")]
+    V1(FinalizedEpochInfoV1),
 }
 
 #[cfg(all(test, feature = "json-conversion"))]
@@ -129,8 +134,58 @@ mod tests {
 mod json_convertible_tests_finalizedepochinfo {
     use super::*;
     use crate::block::finalized_epoch_info::v0::FinalizedEpochInfoV0;
+    use crate::block::finalized_epoch_info::v1::getters::FinalizedEpochInfoGettersV1;
+    use crate::serialization::{
+        PlatformDeserializableTrusted, PlatformDeserializableUntrusted, PlatformSerializable,
+    };
     use platform_value::Identifier;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn should_read_and_reproduce_historical_v0_bytes() {
+        const V0_BYTES: &[u8] = &[
+            0x00, 0xfd, 0x00, 0x00, 0x01, 0x8b, 0xcf, 0xe5, 0x68, 0x00, 0x64, 0xfa, 0x32, 0x4b,
+            0xfc, 0x00, 0x0f, 0x42, 0x40, 0xfc, 0x00, 0x03, 0x0d, 0x40, 0xfc, 0x00, 0x03, 0xd0,
+            0x90, 0xfc, 0x00, 0x07, 0xa1, 0x20, 0x01, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
+            0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
+            0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0x05, 0xfb, 0x05,
+            0xdc, 0x09,
+        ];
+        let legacy = fixture();
+        assert_eq!(legacy.serialize_to_bytes().unwrap(), V0_BYTES);
+        assert_eq!(
+            FinalizedEpochInfo::deserialize_from_bytes_trusted(V0_BYTES).unwrap(),
+            legacy
+        );
+        assert_eq!(
+            FinalizedEpochInfo::deserialize_from_bytes_untrusted(V0_BYTES).unwrap(),
+            legacy
+        );
+    }
+
+    #[test]
+    fn should_preserve_the_legacy_encoding_and_append_archive_totals() {
+        let legacy = fixture();
+        assert_eq!(legacy.total_distributed_archive_fees(), 0);
+        assert_eq!(legacy.total_created_archive_fees(), 0);
+        let mut json = legacy.to_json().unwrap();
+        json["$formatVersion"] = "1".into();
+        json["totalDistributedArchiveFees"] = 7.into();
+        json["totalCreatedArchiveFees"] = 9.into();
+        let info = FinalizedEpochInfo::from_json(json.clone()).unwrap();
+        assert_eq!(info.total_distributed_archive_fees(), 7);
+        assert_eq!(info.total_created_archive_fees(), 9);
+        assert_eq!(info.to_json().unwrap(), json);
+        let old = legacy.serialize_consume_to_bytes().unwrap();
+        let new = info.clone().serialize_consume_to_bytes().unwrap();
+        assert_eq!(old[0], 0);
+        assert_eq!(new[0], 1);
+        assert_eq!(&old[1..], &new[1..old.len()]);
+        assert_eq!(
+            FinalizedEpochInfo::deserialize_from_bytes_trusted(&new).unwrap(),
+            info
+        );
+    }
 
     fn fixture() -> FinalizedEpochInfo {
         let mut block_proposers = BTreeMap::new();

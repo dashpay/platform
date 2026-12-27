@@ -1,19 +1,18 @@
 use crate::drive::balances::{
-    total_credits_on_platform_path_query, TOTAL_SYSTEM_CREDITS_STORAGE_KEY,
+    epoch_start_core_height_path_query, total_credits_on_platform_path_query,
+    unpaid_epoch_index_path_query, TOTAL_SYSTEM_CREDITS_STORAGE_KEY,
 };
 use crate::drive::credit_pools::epochs::epoch_key_constants::KEY_START_BLOCK_CORE_HEIGHT;
 use crate::drive::credit_pools::epochs::epochs_root_tree_key_constants::KEY_UNPAID_EPOCH_INDEX;
-use crate::drive::credit_pools::epochs::paths::EpochProposers;
-use crate::drive::{Drive, RootTree};
+use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
-use crate::query::Query;
 use crate::verify::RootHash;
 use dpp::block::epoch::{Epoch, EpochIndex};
 use dpp::core_subsidy::epoch_core_reward_credits_for_distribution::epoch_core_reward_credits_for_distribution;
 use dpp::fee::Credits;
 use dpp::prelude::CoreBlockHeight;
-use grovedb::{Element, GroveDb, PathQuery, SizedQuery};
+use grovedb::{Element, GroveDb};
 use integer_encoding::VarInt;
 use platform_version::version::PlatformVersion;
 
@@ -83,14 +82,7 @@ impl Drive {
         let credits = Credits::decode_var(bytes.as_slice()).ok_or(Error::Proof(ProofError::CorruptedProof("The result of this proof does not contain an encoded var integer for total credits".to_string())))?.0;
 
         // we also need the path_query for the start_core_height of this unpaid epoch
-        let unpaid_epoch_index = PathQuery {
-            path: vec![vec![RootTree::Pools as u8]],
-            query: SizedQuery {
-                query: Query::new_single_key(KEY_UNPAID_EPOCH_INDEX.to_vec()),
-                limit: Some(1),
-                offset: None,
-            },
-        };
+        let unpaid_epoch_index = unpaid_epoch_index_path_query();
 
         let (_, mut proved_path_key_values) = GroveDb::verify_subset_query(
             proof,
@@ -135,14 +127,7 @@ impl Drive {
                 ))
             })?;
 
-            let start_core_height_query = PathQuery {
-                path: epoch.get_path_vec(),
-                query: SizedQuery {
-                    query: Query::new_single_key(KEY_START_BLOCK_CORE_HEIGHT.to_vec()),
-                    limit: None,
-                    offset: None,
-                },
-            };
+            let start_core_height_query = epoch_start_core_height_path_query(&epoch);
 
             let (_, mut proved_path_key_values) = GroveDb::verify_subset_query(
                 proof,

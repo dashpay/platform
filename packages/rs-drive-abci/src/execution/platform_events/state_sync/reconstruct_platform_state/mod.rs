@@ -1,6 +1,6 @@
 use crate::abci::AbciError;
 use crate::error::Error;
-use crate::platform_types::platform::Platform;
+use crate::platform_types::platform::{validate_consensus_params_record, Platform};
 use crate::platform_types::platform_state::entry_changes::EntryChanges;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::signature_verification_quorum_set::{
@@ -11,8 +11,7 @@ use crate::platform_types::validator_set::ValidatorSet;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
 use dpp::block::extended_block_info::ExtendedBlockInfo;
-use dpp::bls_signatures::PublicKey as BlsPublicKey;
-use dpp::dashcore::hashes::Hash;
+use dpp::bls::PublicKey as BlsPublicKey;
 use dpp::dashcore::QuorumHash;
 use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::platform_value::Bytes32;
@@ -21,8 +20,11 @@ use dpp::reduced_platform_state::ReducedPlatformState;
 use dpp::version::fee::FeeVersion;
 use dpp::version::PlatformVersion;
 use indexmap::IndexMap;
+use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use tenderdash_abci::proto::types::ConsensusParams;
 
 impl<C> Platform<C>
 where
@@ -34,7 +36,7 @@ where
     /// ## Expected state
     ///
     /// The restored grovedb contains the reduced platform state that
-    /// `run_block_proposal` v1 wrote while processing the snapshot block, i.e. the
+    /// `run_block_proposal` 2 wrote while processing the snapshot block, i.e. the
     /// state after the whole block including `validator_set_update`, immediately
     /// before the root hash was computed. Reconstruction:
     ///
@@ -45,7 +47,11 @@ where
     ///    masternode identity, so nothing is written and the root hash cannot change;
     /// 3. restores the validator set order recorded by the source (`quorum_positions`),
     ///    which cannot be recovered from Core RPC;
-    /// 4. advances the state to the snapshot block with the same next-into-current
+    /// 4. loads the emergency switch statuses from the restored Drive, as a restart does;
+    /// 5. writes the consensus parameter record the reduced state carries to aux storage,
+    ///    where block execution and check tx read it, and refuses a record that does not
+    ///    decode or is incomplete;
+    /// 6. advances the state to the snapshot block with the same next-into-current
     ///    validator set rotation the source node performed when it finalized that block,
     ///    persists the state to aux storage, and publishes it only after that commit so
     ///    the `info` handler reports the snapshot height and app hash after both this
@@ -60,7 +66,7 @@ where
             .ok_or_else(|| {
                 AbciError::StateSyncInternalError(
                     "reconstruct_platform_state restored snapshot does not contain a reduced \
-                     platform state (was it taken before the v15 activation height?)"
+                     platform state (was it taken before the protocol version that writes it?)"
                         .to_string(),
                 )
             })?;
@@ -70,6 +76,15 @@ where
         // actually on, which may lag the version this binary considers latest.
         let state_platform_version =
             PlatformVersion::get(saved.current_protocol_version_in_consensus)?;
+
+        // The app hash covers the record's bytes, so a record that does not decode or is
+        // incomplete is the chain's own, and this node cannot follow that chain: refuse
+        // the restore, before Dash Core is asked for anything.
+        let consensus_params_record = saved
+            .consensus_params_record
+            .as_deref()
+            .map(decode_consensus_params_record)
+            .transpose()?;
 
         // Restore the fee versions of previous epochs faithfully, by version number
         let previous_fee_versions: CachedEpochIndexFeeVersions = saved
@@ -108,6 +123,8 @@ where
             heavy_fields_dirty: true,
             masternode_changes: EntryChanges::all(),
             validator_set_changes: EntryChanges::all(),
+            // Loaded from the restored Drive below.
+            emergency_switch_statuses: Default::default(),
         };
 
         let saved_block_info =
@@ -139,9 +156,15 @@ where
         // holds every masternode identity as the source chain wrote it; rewriting them
         // here would be thousands of no-op writes at best and a root-hash mismatch at
         // worst, and the caller compares the root hash against the snapshot afterwards.
+        //
+        // The transaction is read through here and takes the aux writes at the end. Aux
+        // writes are not part of the root hash, so committing them cannot change the app
+        // hash the caller verified.
+        let aux_transaction = self.drive.grove.start_transaction();
         self.rebuild_core_info_in_memory(
             &mut platform_state,
             saved.proposed_core_chain_locked_height,
+            &aux_transaction,
             state_platform_version,
         )?;
 
@@ -203,11 +226,24 @@ where
 
         let block_height = saved_block_info.basic_info.height;
 
+        // The emergency switch statuses are not part of the saved state either: they live
+        // in Drive, which the snapshot carried, and a restart reads them from there.
+        Self::load_emergency_switch_statuses(
+            &self.drive,
+            &mut platform_state,
+            Some(&aux_transaction),
+        )?;
+
+        // The consensus parameter record goes back to aux storage, where the witness limit
+        // and the next parameter update read it. A chain without a record restores to a
+        // node without one, which the wipe left.
+        if let Some(record) = consensus_params_record.as_ref() {
+            self.store_consensus_params(record, &aux_transaction, state_platform_version)?;
+        }
+
         // Advance the state to the snapshot block: rotates next-into-current exactly as
         // the source did on finalization, persists to aux storage and publishes the
-        // state for the info handler. Aux writes are not part of the root hash, so
-        // committing them separately cannot change the app hash the caller verifies.
-        let aux_transaction = self.drive.grove.start_transaction();
+        // state for the info handler.
         // Prepare and persist the state without publishing it. A failed commit must
         // leave the in-memory state describing the empty, wiped database; publishing
         // before the commit creates a root/height mismatch that makes `info` panic.
@@ -233,6 +269,10 @@ where
             .into());
         }
         self.state.store(Arc::new(platform_state));
+        // No proof can be made of this state: its block signature is not known before the
+        // next block is finalized.
+        self.restored_snapshot_height
+            .store(block_height, Ordering::Relaxed);
 
         tracing::debug!(
             block_height,
@@ -242,6 +282,22 @@ where
 
         Ok(())
     }
+}
+
+/// Decodes the consensus parameter record of a reduced platform state and checks that it
+/// is one block execution can use.
+fn decode_consensus_params_record(record_bytes: &[u8]) -> Result<ConsensusParams, Error> {
+    let record = ConsensusParams::decode(record_bytes).map_err(|error| {
+        AbciError::StateSyncInternalError(format!(
+            "reconstruct_platform_state consensus parameter record does not decode: {error}"
+        ))
+    })?;
+    validate_consensus_params_record(&record).map_err(|error| {
+        AbciError::StateSyncInternalError(format!(
+            "reconstruct_platform_state consensus parameter record is not usable: {error}"
+        ))
+    })?;
+    Ok(record)
 }
 
 /// Reinstates the superseded quorums of a signature-verification quorum set exactly as the
@@ -320,11 +376,154 @@ fn sort_validator_sets_by_saved_positions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::fixture::abci::complete_consensus_params;
+    use crate::test::helpers::setup::TestPlatformBuilder;
+    use dpp::block::block_info::BlockInfo;
+    use dpp::reduced_platform_state::v0::{ReducedBlockInfoV0, ReducedPlatformStateV0};
 
     fn quorum_hash(seed: u8) -> QuorumHash {
         let mut bytes = [0u8; 32];
         bytes[31] = seed;
         QuorumHash::from_byte_array(bytes)
+    }
+
+    /// A reduced platform state as a block writes it, carrying `record`.
+    fn reduced_state_with_record(record: Option<Vec<u8>>) -> ReducedPlatformState {
+        let platform_version = PlatformVersion::latest();
+        ReducedPlatformState::V0(ReducedPlatformStateV0 {
+            last_committed_block_info: Some(ReducedBlockInfoV0 {
+                basic_info: BlockInfo::default_with_time(1_700_000_000_000),
+                quorum_hash: [1u8; 32].into(),
+                proposer_pro_tx_hash: [2u8; 32].into(),
+            }),
+            current_protocol_version_in_consensus: platform_version.protocol_version,
+            next_epoch_protocol_version: platform_version.protocol_version,
+            current_validator_set_quorum_hash: [1u8; 32].into(),
+            next_validator_set_quorum_hash: None,
+            previous_fee_versions: Default::default(),
+            quorum_positions: vec![],
+            proposed_core_chain_locked_height: 1,
+            previous_chain_lock_quorums: None,
+            previous_instant_lock_quorums: None,
+            consensus_params_record: record,
+        })
+    }
+
+    /// The app hash covers the record: two blocks that differ only in the record they
+    /// leave in force end on different roots, and the same record gives the same root.
+    #[test]
+    fn should_change_the_app_hash_when_the_consensus_parameter_record_changes() {
+        let platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_version = PlatformVersion::latest();
+        let root_with = |record: Option<Vec<u8>>| {
+            let transaction = platform.drive.grove.start_transaction();
+            platform
+                .store_reduced_platform_state(
+                    &reduced_state_with_record(record),
+                    Some(&transaction),
+                    platform_version,
+                )
+                .expect("store the reduced state");
+            platform
+                .drive
+                .grove
+                .root_hash(Some(&transaction), &platform_version.drive.grove_version)
+                .unwrap()
+                .expect("root hash")
+        };
+
+        let record = complete_consensus_params(0);
+        let mut changed = record.clone();
+        changed
+            .block
+            .as_mut()
+            .expect("block group")
+            .max_witness_bytes += 1;
+        // The threshold is an optional field: present with the default differs from absent.
+        let mut without_threshold = record.clone();
+        without_threshold
+            .validator
+            .as_mut()
+            .expect("validator group")
+            .voting_power_threshold = None;
+
+        let root = root_with(Some(record.encode_to_vec()));
+        assert_eq!(root, root_with(Some(record.encode_to_vec())));
+        assert_ne!(root, root_with(Some(changed.encode_to_vec())));
+        assert_ne!(root, root_with(Some(without_threshold.encode_to_vec())));
+        assert_ne!(root, root_with(None));
+    }
+
+    /// A snapshot whose consensus parameter record cannot be used is refused: the restore
+    /// fails before anything is asked of Dash Core or written, which the chunk handler
+    /// answers with a rejected snapshot.
+    #[test]
+    fn should_refuse_a_reduced_state_with_a_broken_consensus_parameter_record() {
+        let platform_version = PlatformVersion::latest();
+        let mut incomplete = complete_consensus_params(0);
+        incomplete.timeout = None;
+        let mut without_threshold = complete_consensus_params(0);
+        without_threshold
+            .validator
+            .as_mut()
+            .expect("validator group")
+            .voting_power_threshold = None;
+
+        for (record, expected) in [
+            (vec![0xff], "does not decode"),
+            (vec![], "is not usable"),
+            (incomplete.encode_to_vec(), "is not usable"),
+            (without_threshold.encode_to_vec(), "is not usable"),
+        ] {
+            // The mock answers no Core call: reaching one would fail the test differently.
+            let platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let state_before = platform.state.load_full();
+            platform
+                .store_reduced_platform_state(
+                    &reduced_state_with_record(Some(record)),
+                    None,
+                    platform_version,
+                )
+                .expect("store the reduced state");
+
+            let error = platform
+                .reconstruct_platform_state(&[3u8; 32], platform_version)
+                .expect_err("a broken record must fail the reconstruction");
+            assert!(
+                matches!(
+                    &error,
+                    Error::Abci(AbciError::StateSyncInternalError(message))
+                        if message.contains("consensus parameter record")
+                            && message.contains(expected)
+                ),
+                "expected a record that {expected}, got {error:?}"
+            );
+            assert_eq!(
+                platform
+                    .fetch_consensus_params(None, platform_version)
+                    .expect("read the record"),
+                None,
+                "a refused record must not be written"
+            );
+            assert_eq!(
+                platform.state.load().last_committed_block_height(),
+                state_before.last_committed_block_height(),
+                "a refused restore must not publish a state"
+            );
+        }
+    }
+
+    #[test]
+    fn should_accept_a_complete_consensus_parameter_record() {
+        let record = complete_consensus_params(0);
+        assert_eq!(
+            decode_consensus_params_record(&record.encode_to_vec()).expect("a usable record"),
+            record
+        );
     }
 
     /// The quorum-set history that travels with a snapshot must come back byte for byte,
@@ -336,7 +535,7 @@ mod tests {
     fn should_restore_the_previous_quorum_history_verbatim() {
         use crate::config::ChainLockConfig;
         use crate::platform_types::platform_state::to_reduced_previous_quorums;
-        use dpp::bls_signatures::{Bls12381G2Impl, SecretKey};
+        use dpp::bls::SecretKey;
         use rand::rngs::StdRng;
         use rand::SeedableRng;
 
@@ -347,7 +546,7 @@ mod tests {
                 (
                     quorum_hash(seed),
                     VerificationQuorum {
-                        public_key: SecretKey::<Bls12381G2Impl>::random(&mut rng).public_key(),
+                        public_key: SecretKey::random(&mut rng).public_key(),
                         index,
                     },
                 )
@@ -422,7 +621,7 @@ mod tests {
 
     #[test]
     fn should_sort_validator_sets_into_saved_positions() {
-        use dpp::bls_signatures::{Bls12381G2Impl, SecretKey};
+        use dpp::bls::SecretKey;
         use dpp::core_types::validator_set::v0::ValidatorSetV0;
         use rand::rngs::StdRng;
         use rand::SeedableRng;
@@ -437,8 +636,7 @@ mod tests {
                     quorum_index: None,
                     core_height: 100,
                     members: Default::default(),
-                    threshold_public_key: SecretKey::<Bls12381G2Impl>::random(&mut rng)
-                        .public_key(),
+                    threshold_public_key: SecretKey::random(&mut rng).public_key(),
                 }),
             );
         }

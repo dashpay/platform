@@ -17,7 +17,12 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
-use crate::query::{WhereClause, WhereOperator};
+use crate::query::sum_width::{element_sum, sum_in_64_bits};
+use crate::query::{
+    aggregate_or_zero_when_absent, index_keeps_empty_groups, is_absent_path, WhereClause,
+    WhereOperator,
+};
+use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::version::PlatformVersion;
 use grovedb::query_result_type::QueryResultType;
@@ -25,6 +30,55 @@ use grovedb::TransactionArg;
 use grovedb_costs::CostContext;
 
 impl DriveDocumentSumQuery<'_> {
+    /// The sum the aggregate path query `path_query` selects, read at the width the
+    /// document type keeps its sums in: a type that keeps them in 128 bits is read through
+    /// the entry point that returns one, as the 64-bit one refuses its trees, and the sum
+    /// is returned when it fits the 64 bits a sum result carries. An absent path reads zero
+    /// where the verifier of the same total reads it so (`aggregate_or_zero_when_absent`).
+    ///
+    /// The width is the type's, also for the counters of a `summableOffCountIndex` index
+    /// (`DriveDocumentCountQuery::counter_sums_query`), which keep 64-bit sums: such an index
+    /// is only declared on an indexOnly type, which declares no `documentsSummable`, and its
+    /// type's other summing indexes sum the same counts, so the type sums no property and
+    /// keeps no big sums.
+    fn read_aggregate_sum(
+        &self,
+        drive: &Drive,
+        path_query: &grovedb::PathQuery,
+        range_total_verifier: dpp::version::FeatureVersion,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<i64, Error> {
+        let grove_version = &platform_version.drive.grove_version;
+        if self.document_type.uses_big_sums() {
+            let CostContext { value, cost: _ } =
+                drive
+                    .grove
+                    .query_aggregate_big_sum(path_query, transaction, grove_version);
+            let sum: i128 = aggregate_or_zero_when_absent(
+                drive,
+                &path_query.path,
+                value,
+                range_total_verifier,
+                transaction,
+                platform_version,
+            )?;
+            return sum_in_64_bits(sum);
+        }
+        let CostContext { value, cost: _ } =
+            drive
+                .grove
+                .query_aggregate_sum(path_query, transaction, grove_version);
+        aggregate_or_zero_when_absent(
+            drive,
+            &path_query.path,
+            value,
+            range_total_verifier,
+            transaction,
+            platform_version,
+        )
+    }
+
     /// Range-aware sum walk against a `rangeSummable: true` index.
     ///
     /// Mirror of count's `execute_range_count_no_proof`. Routing:
@@ -36,8 +90,9 @@ impl DriveDocumentSumQuery<'_> {
     ///   branch, summed in Rust.
     /// - **Distinct mode** (`distinct=true`): walks the unified
     ///   `distinct_sum_path_query` and emits one entry per matched
-    ///   `(in_key, key)` pair. (Currently stubbed pending the
-    ///   distinct-builder port.)
+    ///   `(in_key, key)` pair, leaving out the groups summing to zero
+    ///   except over an index that can hold empty groups
+    ///   (`index_keeps_empty_groups`, see the walk).
     pub fn execute_range_sum_no_proof(
         &self,
         drive: &Drive,
@@ -52,6 +107,14 @@ impl DriveDocumentSumQuery<'_> {
             .any(|wc| wc.operator == WhereOperator::In);
 
         if matches!(options.walk_mode, RangeSumWalkMode::Aggregate) {
+            // An absent value reads zero as the proof of the same total
+            // verifies it (`aggregate_or_zero_when_absent`).
+            let range_total_verifier = platform_version
+                .drive
+                .methods
+                .verify
+                .document_sum
+                .verify_aggregate_sum_proof;
             if has_in_on_prefix {
                 // Enforce exactly one `In` clause. Without this, a request
                 // with multiple In filters would silently use only the
@@ -105,12 +168,13 @@ impl DriveDocumentSumQuery<'_> {
                         sum_property: self.sum_property.clone(),
                     };
                     let path_query = per_value_query.aggregate_sum_path_query(platform_version)?;
-                    let CostContext { value, cost: _ } = drive.grove.query_aggregate_sum(
+                    let sum = per_value_query.read_aggregate_sum(
+                        drive,
                         &path_query,
+                        range_total_verifier,
                         transaction,
-                        &drive_version.grove_version,
-                    );
-                    let sum = value.map_err(|e| Error::GroveDB(Box::new(e)))?;
+                        platform_version,
+                    )?;
                     // Use `checked_add` rather than `saturating_add` so an
                     // overflowed aggregate fails deterministically instead
                     // of silently clamping at i64::MAX. The proof-side
@@ -131,21 +195,22 @@ impl DriveDocumentSumQuery<'_> {
                 return Ok(vec![SumEntry {
                     in_key: None,
                     key: Vec::new(),
-                    sum: Some(total),
+                    sum: Some(i128::from(total)),
                 }]);
             }
             // Flat summed (no In on prefix): single aggregate read.
             let path_query = self.aggregate_sum_path_query(platform_version)?;
-            let CostContext { value, cost: _ } = drive.grove.query_aggregate_sum(
+            let sum = self.read_aggregate_sum(
+                drive,
                 &path_query,
+                range_total_verifier,
                 transaction,
-                &drive_version.grove_version,
-            );
-            let sum = value.map_err(|e| Error::GroveDB(Box::new(e)))?;
+                platform_version,
+            )?;
             return Ok(vec![SumEntry {
                 in_key: None,
                 key: Vec::new(),
-                sum: Some(sum),
+                sum: Some(i128::from(sum)),
             }]);
         }
 
@@ -171,24 +236,22 @@ impl DriveDocumentSumQuery<'_> {
         );
         let elements = match result {
             Ok((elements, _)) => elements,
-            Err(Error::GroveDB(e))
-                if matches!(
-                    e.as_ref(),
-                    grovedb::Error::PathNotFound(_)
-                        | grovedb::Error::PathParentLayerNotFound(_)
-                        | grovedb::Error::PathKeyNotFound(_)
-                ) =>
-            {
+            Err(error) if is_absent_path(&error) => {
                 return Ok(Vec::new());
             }
             Err(e) => return Err(e),
         };
 
+        let keeps_empty_groups = index_keeps_empty_groups(self.document_type, self.index);
         let mut entries: Vec<SumEntry> = Vec::new();
         for triple in elements.to_path_key_elements() {
             let (path, key, element) = triple;
-            let sum = element.sum_value_or_default();
-            if sum == 0 {
+            let sum = element_sum(&element)?;
+            // Zero groups are kept where an index can hold empty groups
+            // (see the helper), as the distinct proof keeps them: the walk's
+            // limit counted them, so leaving them out would shorten the page.
+            // Every other index leaves out its zero sums, as before.
+            if sum == 0 && !keeps_empty_groups {
                 continue;
             }
             let in_key = if has_in_on_prefix && path.len() > base_path_len {
@@ -199,7 +262,7 @@ impl DriveDocumentSumQuery<'_> {
             entries.push(SumEntry {
                 in_key,
                 key,
-                sum: Some(sum),
+                sum: Some(i128::from(sum)),
             });
         }
 
@@ -230,10 +293,8 @@ impl DriveDocumentSumQuery<'_> {
 
     /// Per-distinct-key range-sum proof against this query's
     /// `rangeSummable` index. Mirror of count's
-    /// `execute_distinct_count_with_proof`. Currently routes through
-    /// `distinct_sum_path_query` which is stubbed (pending the
-    /// ~280-line port from count); calls before that lands surface
-    /// `Unsupported` cleanly.
+    /// `execute_distinct_count_with_proof`, through
+    /// `distinct_sum_path_query`.
     pub fn execute_distinct_sum_with_proof(
         &self,
         drive: &Drive,

@@ -3,14 +3,18 @@ package org.dashfoundation.dashsdk.persistence.entities
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
-import androidx.room.PrimaryKey
 import java.util.Date
 
 /**
  * Port of `PersistentCoreAddress.swift` — a single on-chain address in a
  * wallet's address pool (external / internal / absent).
  *
- * Swift `@Attribute(.unique)` on `address` → primary key.
+ * Keyed by `(walletId, address)`, not by the address alone as Swift's
+ * `@Attribute(.unique)` is. Two wallets can hold the same address: testnet,
+ * devnet and regtest share address strings, so one phrase imported on two of
+ * them derives the same ones. Under a key of the address alone the wallet
+ * stored last took the other's rows, and deleting it deleted them. Every
+ * lookup by address names its wallet.
  *
  * Parent [accountId] FK CASCADEs (Swift `PersistentAccount.coreAddresses`
  * declares `.cascade`); nullable because the Swift `account` relationship
@@ -18,6 +22,7 @@ import java.util.Date
  */
 @Entity(
     tableName = "core_addresses",
+    primaryKeys = ["walletId", "address"],
     indices = [Index(value = ["accountId"])],
     foreignKeys = [
         ForeignKey(
@@ -29,8 +34,10 @@ import java.util.Date
     ],
 )
 data class CoreAddressEntity(
+    /** 32-byte owning wallet id: the wallet of [accountId]. */
+    val walletId: ByteArray,
     /** Base58check-encoded address. */
-    @PrimaryKey val address: String,
+    val address: String,
     /** 33-byte compressed secp256k1 pubkey, or empty when unavailable. */
     val publicKey: ByteArray = ByteArray(0),
     /**
@@ -47,7 +54,10 @@ data class CoreAddressEntity(
     val firstSeenHeight: Int = 0,
     /** Swift `UInt32` → [Int]. */
     val lastSeenHeight: Int = 0,
-    /** Cached balance in duffs; Swift `UInt64` → [Long] (unsigned semantics). */
+    /**
+     * Unused: key-wallet keeps no per-address balance and the persistence
+     * callbacks neither write nor read it. Kept so the schema needs no migration.
+     */
     val balance: Long = 0,
     val createdAt: Date = Date(),
     val lastUpdated: Date = Date(),

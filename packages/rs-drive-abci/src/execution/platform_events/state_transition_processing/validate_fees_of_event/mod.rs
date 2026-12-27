@@ -1,5 +1,6 @@
 mod v0;
 pub(in crate::execution::platform_events::state_transition_processing) mod v1;
+pub(super) mod v2;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -8,7 +9,6 @@ use crate::platform_types::platform::Platform;
 
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::fee::fee_result::FeeResult;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
@@ -18,6 +18,31 @@ impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
+    /// Select the item estimator that resolves the payer as well as the fee.
+    /// Only generation 2 has the batch accounting contract (fixed fees included).
+    pub(super) fn estimate_batch_item(
+        &self,
+        event: &ExecutionEvent,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<v2::SettledFees>, Error> {
+        match platform_version
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .validate_fees_of_event
+        {
+            2 => self.settle_fees_of_event_v2(event, block_info, transaction, platform_version),
+            version => Err(ExecutionError::UnknownVersionMismatch {
+                method: "estimate_batch_item".into(),
+                known_versions: vec![2],
+                received: version,
+            }
+            .into()),
+        }
+    }
+
     /// Validates the fees of a given `ExecutionEvent`.
     ///
     /// # Arguments
@@ -43,7 +68,6 @@ where
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-        previous_fee_versions: &CachedEpochIndexFeeVersions,
     ) -> Result<ConsensusValidationResult<FeeResult>, Error> {
         // Fee validation with `transaction: None` is the CheckTx estimation mode: it runs
         // OUTSIDE any block transaction, so it must NEVER mutate committed GroveDB state —
@@ -66,23 +90,12 @@ where
             .state_transition_processing
             .validate_fees_of_event
         {
-            0 => self.validate_fees_of_event_v0(
-                event,
-                block_info,
-                transaction,
-                platform_version,
-                previous_fee_versions,
-            ),
-            1 => self.validate_fees_of_event_v1(
-                event,
-                block_info,
-                transaction,
-                platform_version,
-                previous_fee_versions,
-            ),
+            0 => self.validate_fees_of_event_v0(event, block_info, transaction, platform_version),
+            1 => self.validate_fees_of_event_v1(event, block_info, transaction, platform_version),
+            2 => self.validate_fees_of_event_v2(event, block_info, transaction, platform_version),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "validate_fees_of_event".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         };

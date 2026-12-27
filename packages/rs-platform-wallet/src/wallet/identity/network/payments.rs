@@ -1,51 +1,54 @@
 //! DashPay payment recording and send-to-contact flows.
 
+use crate::WalletResult;
 use dpp::prelude::Identifier;
+use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
 use key_wallet_manager::WalletManager;
 
+use super::contacts::receiving_scan_checkpoint;
+use super::prepared_payment::{
+    contact_key, pool_changeset, release_address_reservation, reserve_address, AddressOutcome,
+    CONTACT_ACCOUNT_INDEX,
+};
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
+use crate::changeset::{DurableCursor, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::core::funds_awaiting_finality;
+use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
+use crate::wallet::ledger::{WalletLedger, WalletWrite};
+use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-
-// ---------------------------------------------------------------------------
-// Incoming payment recording + reconcile
-// ---------------------------------------------------------------------------
+use crate::wallet::reservations::release_reservation_after_rejected_broadcast;
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Derive missing `Received` [`PaymentEntry`]s from the wallet's
     /// `DashpayReceivingFunds` accounts' UTXO sets.
     ///
     /// Recovery path for incoming-payment history: live detection
-    /// ([`record_incoming_dashpay_payments`]) only fires while the app
-    /// is running, so payments received before a relaunch (whose UTXOs
-    /// are restored from persistence) or during a missed event window
-    /// would otherwise never appear in the payment history. Runs as a
-    /// local-only step of `dashpay_sync()` — no network round-trips.
+    /// ([`record_incoming_dashpay_payments`]) only fires while the app is running, so payments
+    /// received before a relaunch (whose UTXOs are restored from persistence) or during a missed
+    /// event window would otherwise never appear in the payment history. Runs as a local-only step
+    /// of `dashpay_sync()` — no network round-trips.
     ///
-    /// Idempotent: entries are keyed by txid and an existing entry for
-    /// a txid (including the owner's own `Sent` record when both
-    /// identities live in one wallet) is never overwritten.
-    ///
-    /// Returns the number of newly recorded entries.
-    pub async fn reconcile_incoming_payments(&self) -> Result<usize, PlatformWalletError> {
+    /// Idempotent: entries are keyed by txid and an existing entry for a txid (including the
+    /// owner's own `Sent` record when both identities live in one wallet) is never overwritten.
+    pub async fn reconcile_incoming_payments(&self) -> WalletResult<usize> {
         use std::collections::BTreeMap;
 
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
+        let info = &mut *info;
 
-        // Sum per (owner, contact, txid) first so the immutable borrow
-        // of the account collection ends before the identity-manager
-        // mutations below. Multiple outputs of one tx to the same
-        // receival account collapse into a single entry.
         let mut totals: BTreeMap<(Identifier, Identifier, String), u64> = BTreeMap::new();
         for (key, account) in &info.core_wallet.accounts.dashpay_receival_accounts {
             for utxo in account.utxos.values() {
@@ -71,53 +74,49 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(recorded)
     }
 
-    /// Re-scan L1 for incoming DashPay payments that landed on a contact's
-    /// receival address **before** that address was being watched (DIP-15 §8.7
-    /// + §12.6).
+    /// Rewind SPV for incoming payments to DashPay addresses added after scanning (DIP-15 §8.7 and
+    /// §12.6). Return the lowered filter cursor, or `None` if no rewind was needed.
+    /// `last_processed_height` remains monotonic.
     ///
-    /// Receival accounts are built lazily — after restore-from-seed, on a second
-    /// device, or in the offline-accept→pay window the account appears only once
-    /// the contact is established, by which point SPV has already scanned past
-    /// the contact's funding height. Those addresses then enter the compact
-    /// filter match set **forward-only**, so a payment in an already-scanned
-    /// block is silently missed.
+    /// Use the earliest uncovered outgoing request height, even for sent-only relationships. Only
+    /// receiving accounts matter. Unless the earliest height is known or scanning is at its initial
+    /// floor, wait for a successful sent sweep. Registration invalidates in-flight batches; SPV
+    /// rechecks downloaded filters against the expanded script set.
     ///
-    /// This lowers the wallet's SPV `synced_height` to the minimum
-    /// `$coreHeightCreatedAt` across established receival contacts that haven't
-    /// been rescanned yet — the filter manager (`dash-spv`) then re-downloads
-    /// nothing it already has, re-matches the now-larger script set, and
-    /// re-requests the matching blocks. Each contact is recorded in
-    /// [`DashPayState::rescan_triggered`](crate::wallet::identity::DashPayState) so the recurring sweep does
-    /// not re-lower the height every pass (which would reset the in-flight
-    /// backfill and keep it from ever completing). The guard is in-memory, so a
-    /// relaunch — where `synced_height` is restored at its high-water — safely
-    /// re-triggers an interrupted backfill.
-    ///
-    /// `synced_height` may regress here: that is safe because it is the
-    /// filter-scan checkpoint, decoupled from the monotonic
-    /// `last_processed_height`, and every persisted sync cursor is monotonic-max
-    /// guarded, so a transient rewind cannot corrupt state or persist a lower
-    /// cursor. Only the **receival** account matters — `DashpayExternalAccount`
-    /// is outbound and never receives. Returns the floor the height was lowered
-    /// to, or `None`.
-    pub async fn reconcile_dashpay_rescan(&self) -> Result<Option<u32>, PlatformWalletError> {
+    /// Store the cursor and per-contact checkpoints in the same persistence round. Only
+    /// [`DashPayBackfillRecord`](crate::changeset::DashPayBackfillRecord) establishes coverage,
+    /// never an in-memory trigger. A missing record, failed write or lower checkpoint re-arms the
+    /// contact. An interrupted scan resumes from its persisted cursor rather than rewinding again
+    /// on each launch. Triggering a scan does not mark it complete: the cursor must reach
+    /// `rewound_from`.
+    pub async fn reconcile_dashpay_rescan(&self) -> WalletResult<Option<u32>> {
+        use crate::changeset::{CoreChangeSet, PlatformWalletChangeSet};
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let mut durable_cursors = self.operations.durable_cursors.lock().await;
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(None);
         };
-
-        let synced_height = info.core_wallet.synced_height();
-        // 0 means "scan from genesis / not yet started" — already a full
-        // historical scan, nothing to backfill toward.
-        if synced_height == 0 {
-            return Ok(None);
+        let info = &mut *info;
+        let durable = durable_cursors.get(&self.core.wallet_id).copied();
+        // A cursor owed since an in-memory lowering is paid once the host
+        // has accepted a scan advance from the lowering's epoch or later: the
+        // host then tracks the scan that restarted from the lowered cursor.
+        // Writing the old height after that would only drag the host back
+        // below the scan (dashpay/platform#4302 device check).
+        if info
+            .dashpay_backfill
+            .settle_owed_cursor(durable.and_then(|durable| durable.advance_epoch))
+        {
+            tracing::debug!(
+                wallet_id = %hex::encode(self.core.wallet_id),
+                "DashPay rescan: the host has caught up past the owed cursor; dropping the debt"
+            );
         }
 
-        // (owner, contact) pairs that have a receival account — we can only
-        // watch a contact's incoming addresses once its receival account exists.
-        let receival_pairs: Vec<(Identifier, Identifier)> = info
+        let synced_height = info.core_wallet.synced_height();
+
+        let receival_accounts: std::collections::BTreeSet<(Identifier, Identifier, u32)> = info
             .core_wallet
             .accounts
             .dashpay_receival_accounts
@@ -126,152 +125,277 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 (
                     Identifier::from(k.user_identity_id),
                     Identifier::from(k.friend_identity_id),
+                    k.index.get(),
                 )
             })
             .collect();
 
-        // Candidates: established receival contacts not yet rescanned this
-        // lifetime whose funding height is below our scan tip. The floor is the
-        // minimum funding height — one rewind covers them all (deeper-funded
-        // contacts are in the watch set, so the backfill matches them too). The
-        // funding height is `min(outgoing, incoming)` of the pair: the channel
-        // is payable only once both requests exist, so the earlier of the two is
-        // the conservative-correct lower bound.
         let mut floor: Option<u32> = None;
-        let mut to_mark: Vec<(Identifier, Identifier)> = Vec::new();
-        for (owner, contact) in receival_pairs {
+        let mut to_mark: Vec<(Identifier, Identifier, u32, u32)> = Vec::new();
+        let mut restored: Vec<(Identifier, Identifier)> = Vec::new();
+        for (owner, contact, account_index) in receival_accounts.iter().copied() {
             let Some(managed) = info.identity_manager.managed_identity(&owner) else {
                 continue;
             };
-            if managed.dashpay().rescan_triggered.contains(&contact) {
+            let dashpay = managed.dashpay();
+            let checkpoint = if !dashpay.sent_sweep_completed()
+                && dashpay.earliest_sent_core_height(&contact).is_none()
+            {
+                if synced_height <= info.core_wallet.birth_height().saturating_sub(1) {
+                    synced_height
+                } else {
+                    continue;
+                }
+            } else {
+                receiving_scan_checkpoint(info, &owner, &contact)
+            };
+            if info
+                .dashpay_backfill
+                .covers(&owner, &contact, account_index, checkpoint)
+            {
+                if !dashpay.rescan_triggered.contains(&contact)
+                    && !restored.contains(&(owner, contact))
+                {
+                    restored.push((owner, contact));
+                }
                 continue;
             }
-            let Some(established) = managed.dashpay().established_contacts().get(&contact) else {
-                continue;
-            };
-            let funding = established
-                .outgoing_request
-                .core_height_created_at
-                .min(established.incoming_request.core_height_created_at);
             // Contacts funded below the tip need a backfill — their addresses
             // weren't watched when those blocks were first scanned. Contacts
             // funded at or after the tip are already covered by the ongoing
             // forward scan (their addresses are watched from establishment).
-            // EITHER way the contact is now handled, so mark it: once the
+            // EITHER way the contact is now handled, so record it: once the
             // forward pointer later climbs past a still-forward-covered
             // contact's funding height, the recurring sweep must NOT then
             // rewind to it and redundantly re-scan an already-scanned range.
-            if funding < synced_height {
-                floor = Some(floor.map_or(funding, |cur| cur.min(funding)));
+            if checkpoint < synced_height {
+                floor = Some(floor.map_or(checkpoint, |cur| cur.min(checkpoint)));
             }
-            to_mark.push((owner, contact));
+            to_mark.push((owner, contact, account_index, checkpoint));
         }
 
-        if to_mark.is_empty() {
-            return Ok(None);
-        }
-
-        // Lower the filter-scan checkpoint only when a contact is funded below
-        // the tip (otherwise every handled contact is forward-covered and we
-        // record the guard without rewinding). The engine clamps `floor` to its
-        // own header/birth floor, so no double-clamp here.
-        if let Some(floor) = floor {
-            info.core_wallet.update_synced_height(floor);
-        }
-        let triggered = to_mark.len();
-        for (owner, contact) in to_mark {
+        let restored_count = restored.len();
+        for (owner, contact) in restored {
             if let Some(managed) = info.identity_manager.managed_identity_mut(&owner) {
                 managed.dashpay_rescan_triggered_mut().insert(contact);
             }
         }
+        if restored_count > 0 {
+            tracing::info!(
+                wallet_id = %hex::encode(self.core.wallet_id),
+                contacts = restored_count,
+                synced_height,
+                floor = info.dashpay_backfill.floor,
+                rewound_from = info.dashpay_backfill.rewound_from,
+                pending = info.dashpay_backfill.is_pending(synced_height),
+                "DashPay rescan: persisted backfill record covers these contacts; resuming from the \
+                 restored cursor instead of rewinding again"
+            );
+        }
+
+        if to_mark.is_empty() {
+            let record = &info.dashpay_backfill;
+            let prunes = record.covered().iter().any(|entry| {
+                !receival_accounts.contains(&(entry.owner, entry.contact, entry.account_index))
+            });
+            let owes = record.unpersisted_cursor.is_some() || record.unpersisted_extent.is_some();
+            let unstorable = self
+                .operations
+                .sync_fault
+                .load(std::sync::atomic::Ordering::Relaxed)
+                || record.store_refused;
+            if !(prunes || owes) || (unstorable && !prunes) {
+                return Ok(None);
+            }
+        }
+
+        // Lower the filter-scan checkpoint only when a contact's checkpoint is
+        // below the tip (otherwise every handled contact is forward-covered and we
+        // record the guard without rewinding). The engine clamps `floor` to its
+        // own header/birth floor, so no double-clamp here.
+        //
+        // A rewind bumps the account generation, so a batch the engine
+        // scanned before it cannot certify the skipped prefix; the engine
+        // rescans instead. This closes the gap tracked in
+        // https://github.com/dashpay/platform/issues/4955.
+        if let Some(floor) = floor {
+            info.core_wallet.update_synced_height(floor);
+            // Advances the engine emitted before this rewind must not be
+            // stored after it — see `RewindBarrier`.
+            info.rewind_barrier.arm();
+        }
+        let triggered = to_mark.len();
         if let Some(floor) = floor {
             tracing::info!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 floor,
+                rewound_from = synced_height,
                 contacts = triggered,
                 "DashPay rescan: lowered SPV synced_height to backfill historical contact payments"
             );
         }
+
+        let mut staged = info.dashpay_backfill.clone();
+        staged.retain(|owner, contact, account_index| {
+            receival_accounts.contains(&(*owner, *contact, account_index))
+        });
+        let extent = match (
+            floor.map(|floor| (floor, synced_height)),
+            staged.unpersisted_extent.take(),
+        ) {
+            (Some((f1, r1)), Some((f2, r2))) => Some((f1.min(f2), r1.max(r2))),
+            (this_pass, owed) => this_pass.or(owed),
+        };
+        match extent {
+            Some((extent_floor, rewound_from)) => {
+                staged.record_pass(rewound_from, Some(extent_floor), to_mark.iter().copied())
+            }
+            None => staged.record_pass(synced_height, None, to_mark.iter().copied()),
+        };
+        let owed = staged.unpersisted_cursor.take();
+        staged.unpersisted_cursor_epoch = None;
+        let needed_cursor = match (floor, owed) {
+            (Some(floor), Some(owed)) => Some(floor.min(owed)),
+            (Some(floor), None) => Some(floor),
+            (None, owed) => owed,
+        };
+        let cursor_to_write =
+            needed_cursor.filter(|cursor| durable.is_none_or(|durable| *cursor < durable.height));
+        let cursor_now = floor.unwrap_or(synced_height);
+        info.dashpay_backfill.unpersisted_cursor =
+            Some(needed_cursor.map_or(cursor_now, |cursor| cursor.min(cursor_now)));
+        info.dashpay_backfill.unpersisted_cursor_epoch = Some(info.rewind_barrier.epoch());
+        info.dashpay_backfill.unpersisted_extent = extent;
+        /// What this pass's staged record becomes.
+        enum Settled {
+            /// Installed: stored durably, or a backend that keeps it in
+            /// memory only (and so carries no debt).
+            Installed { durable: bool },
+            /// Not installed: a retryable failure; the next pass retries.
+            Retry,
+            /// Installed for the session only, beside the debt.
+            SessionOnly,
+        }
+        let faulted = self
+            .operations
+            .sync_fault
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let settled = if !self.persister.persists_backfill_coverage() {
+            Settled::Installed { durable: false }
+        } else if faulted {
+            tracing::warn!(
+                wallet_id = %hex::encode(self.core.wallet_id),
+                "DashPay rescan: persistence fault latched; keeping this backfill's coverage \
+                 for the session only — the next launch re-runs it"
+            );
+            Settled::SessionOnly
+        } else if staged.store_refused {
+            Settled::SessionOnly
+        } else {
+            let changeset = PlatformWalletChangeSet {
+                core: cursor_to_write.map(|cursor| CoreChangeSet {
+                    synced_height: Some(cursor),
+                    synced_height_is_rewind: true,
+                    ..CoreChangeSet::default()
+                }),
+                dashpay_backfill: Some(staged.clone()),
+                ..PlatformWalletChangeSet::default()
+            };
+            match self.persister.store(changeset) {
+                Ok(()) => Settled::Installed { durable: true },
+                Err(error) if error.is_transient() => {
+                    tracing::warn!(
+                        wallet_id = %hex::encode(self.core.wallet_id),
+                        error = %error,
+                        "DashPay rescan: failed to persist the backfill record; the next pass \
+                         retries and the next launch re-runs this backfill"
+                    );
+                    Settled::Retry
+                }
+                Err(error) => {
+                    tracing::error!(
+                        wallet_id = %hex::encode(self.core.wallet_id),
+                        error = %error,
+                        "DashPay rescan: the backend refused the backfill record; keeping its \
+                         coverage for the session only and storing no further record round — \
+                         the next launch re-runs this backfill"
+                    );
+                    staged.store_refused = true;
+                    Settled::SessionOnly
+                }
+            }
+        };
+        match settled {
+            Settled::Installed { durable } => {
+                info.dashpay_backfill = staged;
+                if let Some(cursor) = cursor_to_write.filter(|_| durable) {
+                    durable_cursors.insert(self.core.wallet_id, DurableCursor::at(cursor));
+                }
+            }
+            Settled::Retry => return Ok(floor),
+            Settled::SessionOnly => {
+                let live = &info.dashpay_backfill;
+                staged.unpersisted_cursor = live.unpersisted_cursor;
+                staged.unpersisted_cursor_epoch = live.unpersisted_cursor_epoch;
+                staged.unpersisted_extent = live.unpersisted_extent;
+                info.dashpay_backfill = staged;
+            }
+        }
+        for (owner, contact, _, _) in &to_mark {
+            if let Some(managed) = info.identity_manager.managed_identity_mut(owner) {
+                managed.dashpay_rescan_triggered_mut().insert(*contact);
+            }
+        }
         Ok(floor)
     }
 
-    /// Rebuild missing `Sent` [`PaymentEntry`]s by matching persisted
-    /// wallet transaction outputs against the wallet's registered
-    /// `DashpayExternalAccount` address pools.
+    /// Rebuild missing `Sent` [`PaymentEntry`]s by matching persisted wallet transaction outputs
+    /// against the wallet's registered `DashpayExternalAccount` address pools.
     ///
-    /// Recovery path for sent-payment history after restore-from-seed:
-    /// the wallet's transaction records survive in persistence but the
-    /// local DashPay payment cache may be empty. Unlike the
-    /// receival-side UTXO walk this scans persisted tx records, sums
-    /// every output that pays a contact's external-account address, and
-    /// records a `Sent` entry per `(owner, contact, txid)`.
+    /// Recovery path for sent-payment history after restore-from-seed: the wallet's transaction
+    /// records survive in persistence but the local DashPay payment cache may be empty. Unlike the
+    /// receival-side UTXO walk this scans persisted tx records, sums every output that pays a
+    /// contact's external-account address, and records a `Sent` entry per `(owner, contact, txid)`.
     ///
-    /// Each contact is swept once per distinct state of the persisted
-    /// transaction table (see
+    /// Each contact is swept once per distinct state of the persisted transaction table (see
     /// [`DashPayState::sent_payment_reconcile_swept_table`](crate::wallet::identity::state::managed_identity::dashpay::DashPayState::sent_payment_reconcile_swept_table)):
-    /// a full scan certifies the exact enumeration it inspected, and
-    /// re-runs only when the table's digest changes. That keeps the
-    /// recovery path cheap in steady state — one txid enumeration per
-    /// recurring `dashpay_sync()` pass, no record reads — while any new
-    /// row (rescan backfill, asynchronous persistence, mempool) makes
-    /// the affected wallet's contacts eligible again. Eligibility
-    /// deliberately does NOT consult the existing payment map: "the
-    /// contact already has a `Sent` entry" proves one write landed, not
-    /// that the contact's history is complete — using it as a
-    /// completion marker permanently stranded any sibling entry whose
-    /// write failed after the first one succeeded. The per-txid dedup
-    /// guard below already makes re-sweeping recorded entries a no-op.
+    /// a full scan certifies the exact enumeration it inspected, and re-runs only when the table's
+    /// digest changes. That keeps the recovery path cheap in steady state — one txid enumeration
+    /// per recurring `dashpay_sync()` pass, no record reads — while any new row (rescan backfill,
+    /// asynchronous persistence, mempool) makes the affected wallet's contacts eligible again.
+    /// Eligibility deliberately does NOT consult the existing payment map: "the contact already has
+    /// a `Sent` entry" proves one write landed, not that the contact's history is complete — using
+    /// it as a completion marker permanently stranded any sibling entry whose write failed after
+    /// the first one succeeded. The per-txid dedup guard below already makes re-sweeping recorded
+    /// entries a no-op.
     ///
     /// Local-only and idempotent: an existing payment entry under the
     /// txid is never overwritten.
     ///
     /// # Errors
     ///
-    /// Every persister read here — the txid enumeration and each record —
-    /// reports as [`PlatformWalletError::PersisterLoad`], carrying the
-    /// backend's own retry classification.
+    /// Every persister read here — the txid enumeration and each record — reports as
+    /// [`PlatformWalletError::PersisterLoad`], carrying the backend's own retry classification.
     ///
-    /// Transient tx-record read failures leave the scan incomplete, so the
-    /// guard stays unstamped and the next sweep retries. A permanent one is
-    /// reported rather than deferred — retrying it every sweep would never
-    /// succeed and never be reported — but only after the pass finishes: the
-    /// records that ARE readable are still reconstructed, and the first
-    /// permanent failure surfaces on the way out. A failed enumeration has no
-    /// pass to finish and returns immediately.
-    pub async fn reconcile_sent_payments_from_tx_history(
-        &self,
-    ) -> Result<usize, PlatformWalletError> {
+    /// Transient tx-record read failures leave the scan incomplete, so the guard stays unstamped
+    /// and the next sweep retries. A permanent one is reported rather than deferred — retrying it
+    /// every sweep would never succeed and never be reported — but only after the pass finishes:
+    /// the records that ARE readable are still reconstructed, and the first permanent failure
+    /// surfaces on the way out. A failed enumeration has no pass to finish and returns immediately.
+    pub async fn reconcile_sent_payments_from_tx_history(&self) -> WalletResult<usize> {
         use crate::wallet::identity::types::dashpay::payment::PaymentStatus;
         use dashcore::ScriptBuf;
         use key_wallet::managed_account::address_pool::{AddressPool, KeySource};
         use std::collections::{BTreeMap, BTreeSet};
 
-        /// How many gap limits wide to derive before the match-driven walk
-        /// starts, so a stretch of unused indices cannot stop it.
-        ///
-        /// Unused stretches come from sends that consumed an address and then
-        /// failed to build; five gap limits (100 addresses at key-wallet's gap
-        /// of 20; DIP-15 recommends 10) covers far more consecutive failures
-        /// than a contact realistically accumulates, and the walk still
-        /// extends past it whenever a match lands near the frontier.
         const HISTORICAL_SEED_GAP_MULTIPLE: u32 = 5;
 
-        /// The `(owner identity, contact identity)` pair every reconstructed
-        /// entry is attributed to.
         type OwnerContact = (Identifier, Identifier);
-        /// Script pubkeys derived from the eligible contacts' external
-        /// accounts, mapped back to the pair that owns each one.
-        ///
-        /// Keyed by script pubkey, not by rendered address: the outputs this
-        /// matches against come from a consensus-decoded `Transaction`, which
-        /// carries scripts. Comparing scripts also sidesteps address-encoding
-        /// pitfalls (network prefix, P2PKH vs P2SH rendering).
         type ContactScriptIndex = BTreeMap<ScriptBuf, OwnerContact>;
 
-        /// Per-contact derivation context: a private clone of the contact's
-        /// external address pool plus the key source to extend it with, so
-        /// the historical range walk below never mutates resident wallet
-        /// state and runs outside the wallet-manager lock.
+        /// Per-contact derivation context: a private clone of the contact's external address pool
+        /// plus the key source to extend it with, so the historical range walk below never mutates
+        /// resident wallet state and runs outside the wallet-manager lock.
         struct ContactWindow {
             owner: Identifier,
             contact: Identifier,
@@ -279,15 +403,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             key_source: KeySource,
         }
 
-        // Pass 1 (cheap, read lock): every external-account contact and the
-        // table digest it was last certified against. No pool clones yet —
-        // in steady state this pass plus one txid enumeration is the whole
-        // sweep.
         let contact_digests: Vec<(Identifier, Identifier, Option<[u8; 32]>)> = {
-            let wm = self.wallet_manager.read().await;
-            let info = match wm.get_wallet_info(&self.wallet_id) {
-                Some(info) => info,
-                None => return Ok(0),
+            let info = match self.core.ledger().read().await {
+                Ok(info) => info,
+                Err(_) => return Ok(0),
             };
             let mut out = Vec::new();
             for key in info.core_wallet.accounts.dashpay_external_accounts.keys() {
@@ -314,20 +433,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .list_wallet_core_txids()
             .map_err(PlatformWalletError::from_load_failure)?
         else {
-            // The backend does not index wallet-scoped transaction history
-            // (e.g. the Android vtable leaves the enumeration callbacks
-            // unset). Reconstruction has nothing it could ever read — skip,
-            // instead of treating the backend as a perpetually incomplete
-            // empty table and re-deriving candidate windows every sweep.
             return Ok(0);
         };
-        // The digest this pass will certify. Computed from exactly the rows
-        // enumerated here, so the stamp below can never claim more than this
-        // pass inspected: rows that land after this enumeration — a rescan
-        // backfill filling the table back in, the wallet-event adapter
-        // committing asynchronously behind the in-memory chain height, a
-        // mempool transaction with no height advance at all — change the next
-        // enumeration's digest and make every stamped contact eligible again.
         let table_digest = wallet_tx_table_digest(&listed);
 
         let stale: BTreeSet<(Identifier, Identifier)> = contact_digests
@@ -336,30 +443,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map(|(owner, contact, _)| (*owner, *contact))
             .collect();
         if stale.is_empty() {
-            // Steady state — every contact was certified against exactly this
-            // table. Silent on purpose: this runs on every `dashpay_sync`
-            // pass, and logging it would emit a line every 15 seconds for the
-            // life of the process.
             return Ok(0);
         }
 
-        // Pass 2 (read lock): derivation context for the stale contacts only —
-        // a private clone of each contact's external address pool plus its
-        // xpub, so the historical range walk below never mutates resident
-        // wallet state and runs outside the wallet-manager lock.
         let mut windows: Vec<ContactWindow> = {
-            let wm = self.wallet_manager.read().await;
-            let info = match wm.get_wallet_info(&self.wallet_id) {
-                Some(info) => info,
-                None => return Ok(0),
+            let state = match self.core.ledger().read().await {
+                Ok(state) => state,
+                Err(_) => return Ok(0),
             };
-            // The contact xpubs live on the immutable `Account`s in
-            // `wallet.accounts`; the managed collection only holds pool
-            // state. Both reads sit under the same read guard.
-            let wallet = match wm.get_wallet(&self.wallet_id) {
-                Some(wallet) => wallet,
-                None => return Ok(0),
-            };
+            let (wallet, info) = state.wallet_and_info();
             let mut out = Vec::new();
             for (key, account) in &info.core_wallet.accounts.dashpay_external_accounts {
                 let owner = Identifier::from(key.user_identity_id);
@@ -394,21 +486,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             "reconcile_sent_payments_from_tx_history: candidate contacts selected"
         );
 
-        // Read every wallet-funded record up front. Transactions the wallet
-        // did not fund (`spends_wallet_input == false`) can never be sent
-        // payments — the host persists them for incoming detection and for
-        // third-party transactions that pay a watched contact address, and
-        // treating those as ours would fabricate `Sent` history.
-        //
-        // `incomplete_scan` tracks whether this pass saw the wallet's full
-        // funded history. A listed txid that resolves to `Ok(None)` counts as
-        // NOT seen: the FFI record path collapses backend failures, missing
-        // or undecodable tx bytes, and not-yet-minable InstantSend rows into
-        // `None`, so a miss on a txid the host itself enumerated means "not
-        // available yet", never "does not exist". Stamping the per-contact
-        // completion guard on such a pass would end recovery with records
-        // still unread, so the guard stays unstamped and the next sweep
-        // retries.
         struct FundedTx {
             txid: String,
             status: PaymentStatus,
@@ -417,10 +494,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let mut incomplete_scan = false;
         let txid_count = listed.len();
         let mut funded: Vec<FundedTx> = Vec::new();
-        // Reported once when this sweep ends, however it ends.
         let mut transient_misses = crate::wallet::persister::TransientMissTally::default();
-        // The first permanent read failure, surfaced only once the pass has
-        // finished. Aborting here would throw away every record already read.
         let mut permanent_read_failure: Option<crate::changeset::PersistenceError> = None;
         for entry in listed {
             if !entry.spends_wallet_input {
@@ -434,13 +508,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .get_core_tx_record_or_transient_miss(&txid, &mut transient_misses)
             {
                 Ok(Some(record)) => {
-                    // Walk the decoded transaction's outputs, NOT
-                    // `record.output_details`. Records handed back by
-                    // `get_core_tx_record` are rebuilt from the host's raw
-                    // transaction bytes: `transaction`, `txid` and `context`
-                    // are real, every other field is a placeholder —
-                    // `output_details` is always an empty vec. Matching on it
-                    // silently found nothing.
                     funded.push(FundedTx {
                         txid: txid.to_string(),
                         status: sent_payment_status_for_record(&record),
@@ -452,8 +519,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             .collect(),
                     });
                 }
-                // Not readable yet, or a transient failure read as a miss.
-                // Both mean: retry on the next sweep.
                 Ok(None) => {
                     incomplete_scan = true;
                     tracing::debug!(
@@ -472,46 +537,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        // Extend each contact's pool clone over the historical range before
-        // matching. After a restore-from-seed the resident pool holds only
-        // the initial gap window (20 addresses at index 0..), while the
-        // persisted history can pay indices past it — live sends only derive
-        // index N once earlier addresses were marked used, so historical
-        // usage always chains within the gap limit. Standard BIP44 recovery:
-        // whenever an observed output matches a derived script, keep the
-        // window generated through `matched index + gap limit` and rescan
-        // until no match lands near the frontier.
         let observed_scripts: BTreeSet<&ScriptBuf> = funded
             .iter()
             .flat_map(|tx| tx.outputs.iter().map(|(script, _)| script))
             .collect();
         let mut address_matches: ContactScriptIndex = BTreeMap::new();
         for window in &mut windows {
-            // Seed the walk with a window WIDER than one gap limit, and do it
-            // whether or not the pool already materialized addresses.
-            //
-            // The match-driven loop below only extends past an address it has
-            // already seen paid, so it cannot cross a stretch of unused
-            // indices. Those stretches are reachable in practice: `send_payment`
-            // marks the chosen contact address used before `build_signed`, and a
-            // failed build never rolls that back. After enough failures a later
-            // successful payment lands past a hole no on-chain output bridges,
-            // and on restore the recreated pool stops short of it — the sweep
-            // then finds nothing and stamps the contact as swept.
-            //
-            // Deriving a fixed bounded window first removes the dependency on an
-            // earlier match. Cost is one derivation per contact per launch.
             if window.key_source.can_derive() {
                 let want = window
                     .pool
-                    .gap_limit
+                    .gap_limit()
                     .saturating_mul(HISTORICAL_SEED_GAP_MULTIPLE);
-                let have = window.pool.highest_generated.map_or(0, |i| i + 1);
+                let have = window.pool.highest_generated().map_or(0, |i| i + 1);
                 if have < want {
-                    if let Err(e) =
-                        window
-                            .pool
-                            .generate_addresses(want - have, &window.key_source, true)
+                    if let Err(e) = window
+                        .pool
+                        .generate_addresses(want - have, &window.key_source)
                     {
                         incomplete_scan = true;
                         tracing::warn!(
@@ -526,16 +567,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             loop {
                 let highest_matched = window
                     .pool
-                    .addresses
+                    .addresses()
                     .values()
-                    .filter(|info| observed_scripts.contains(&info.script_pubkey))
+                    .filter(|info| observed_scripts.contains(&info.address.script_pubkey()))
                     .map(|info| info.index)
                     .max();
                 let Some(highest_matched) = highest_matched else {
                     break;
                 };
-                let target = highest_matched.saturating_add(window.pool.gap_limit);
-                let generated_through = match window.pool.highest_generated {
+                let target = highest_matched.saturating_add(window.pool.gap_limit());
+                let generated_through = match window.pool.highest_generated() {
                     Some(index) if index >= target => break,
                     Some(index) => index,
                     None => break,
@@ -553,11 +594,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     );
                     break;
                 }
-                if let Err(e) = window.pool.generate_addresses(
-                    target - generated_through,
-                    &window.key_source,
-                    true,
-                ) {
+                if let Err(e) = window
+                    .pool
+                    .generate_addresses(target - generated_through, &window.key_source)
+                {
                     incomplete_scan = true;
                     tracing::warn!(
                         error = %e,
@@ -568,9 +608,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     break;
                 }
             }
-            for address_info in window.pool.addresses.values() {
+            for address_info in window.pool.addresses().values() {
                 address_matches
-                    .entry(address_info.script_pubkey.clone())
+                    .entry(address_info.address.script_pubkey())
                     .or_insert((window.owner, window.contact));
             }
         }
@@ -601,10 +641,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             "reconcile_sent_payments_from_tx_history: scan complete"
         );
 
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
+        let info = &mut *info;
 
         let mut recorded = 0usize;
         let mut write_failed_for: BTreeSet<(Identifier, Identifier)> = BTreeSet::new();
@@ -641,25 +681,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             recorded += 1;
         }
 
-        // Stamp the digest of exactly the enumeration this pass scanned —
-        // never a bare "done". A pass is conclusive only for that snapshot of
-        // the table; any row that lands afterwards (rescan backfill,
-        // asynchronous wallet-event persistence at an unchanged height, a
-        // mempool transaction) changes the next enumeration's digest, so the
-        // contact is swept again whichever order this sweep and
-        // `reconcile_dashpay_rescan` ran in. A table that has not changed
-        // costs later passes one enumeration and no record reads.
-        //
-        // An enumeration that came back empty still proves nothing: after a
-        // restore the recurring `dashpay_sync()` can fire before the host has
-        // repopulated any of its transaction table, and a zero-txid sweep is
-        // indistinguishable from a wallet that genuinely has nothing to
-        // reconstruct. Stamping there would end recovery until the digest
-        // next changes, so leave the guard unstamped until at least one row
-        // exists. The same logic gates on `incomplete_scan`: a pass that
-        // could not read every wallet-funded record (or could not derive a
-        // contact's historical address range) has not proven anything about
-        // the records it missed.
         if !incomplete_scan && txid_count > 0 {
             for window in &windows {
                 if write_failed_for.contains(&(window.owner, window.contact)) {
@@ -683,44 +704,36 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Flip `Pending` `Sent` [`PaymentEntry`]s to `Confirmed` when the
     /// persisted core transaction record reports the transaction final.
     ///
-    /// Recovery path for sent-payment confirmation. The live verdict path
-    /// (`sent_payment_verdicts` in the wallet-event adapter) flips a sent
-    /// payment the moment its block / InstantSend-lock event arrives, but
-    /// that is a single live event: if its store round was rejected, or a
-    /// relaunch landed after the transaction confirmed but before the flip
-    /// was captured, the entry would otherwise stay `Pending` forever
-    /// (received payments self-heal from receival-account UTXOs; sent
-    /// payments have no such ground truth). This sweep consults the
-    /// persisted core tx record (txid + context) and flips any `Pending`
-    /// `Sent` entry whose transaction is mined or InstantSend-locked.
+    /// Recovery path for sent-payment confirmation. The live verdict path (`sent_payment_verdicts`
+    /// in the wallet-event adapter) flips a sent payment the moment its block / InstantSend-lock
+    /// event arrives, but that is a single live event: if its store round was rejected, or a
+    /// relaunch landed after the transaction confirmed but before the flip was captured, the entry
+    /// would otherwise stay `Pending` forever (received payments self-heal from receival-account
+    /// UTXOs; sent payments have no such ground truth). This sweep consults the persisted core tx
+    /// record (txid + context) and flips any `Pending` `Sent` entry whose transaction is mined or
+    /// InstantSend-locked.
     ///
-    /// Its evidence class is deliberately only `Pending`: a durable `Failed`
-    /// is a verdict the adapter reached with evidence this sweep cannot see
-    /// (the loser's record is gone, so a read here returns nothing anyway),
-    /// and confirming out of `Failed` is reserved for the adapter's own
-    /// reinstatement edge.
+    /// Its evidence class is deliberately only `Pending`: a durable `Failed` is a verdict the
+    /// adapter reached with evidence this sweep cannot see (the loser's record is gone, so a read
+    /// here returns nothing anyway), and confirming out of `Failed` is reserved for the adapter's
+    /// own reinstatement edge.
     ///
-    /// Runs as a local-only step of `dashpay_sync()` — one persister read
-    /// per pending sent payment, no network round-trips. Idempotent: a
-    /// `Confirmed` entry is left alone, and a transaction not yet final is
-    /// retried on the next sweep.
+    /// Runs as a local-only step of `dashpay_sync()` — one persister read per pending sent payment,
+    /// no network round-trips. Idempotent: a `Confirmed` entry is left alone, and a transaction not
+    /// yet final is retried on the next sweep.
     ///
     /// Returns the number of entries confirmed this pass.
     ///
     /// # Errors
     ///
-    /// Transient persistence read failures are deferred to the next sweep;
-    /// permanent ones return [`PlatformWalletError::PersisterLoad`] once the
-    /// sweep has finished, so an unreadable record costs only its own
-    /// confirmation and not every other pending payment's.
-    pub async fn reconcile_sent_payments(&self) -> Result<usize, PlatformWalletError> {
+    /// Transient persistence read failures are deferred to the next sweep; permanent ones return
+    /// [`PlatformWalletError::PersisterLoad`] once the sweep has finished, so an unreadable record
+    /// costs only its own confirmation and not every other pending payment's.
+    pub async fn reconcile_sent_payments(&self) -> WalletResult<usize> {
         use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
-        // Snapshot the pending sent (owner, txid) pairs under a read lock so
-        // the persister reads below don't hold the wallet lock across I/O.
         let pending: Vec<(Identifier, String)> = {
-            let wm = self.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+            let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
             let mut out = Vec::new();
@@ -740,10 +753,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let mut confirmed = 0usize;
-        // Reported once when this sweep ends, however it ends.
         let mut transient_misses = crate::wallet::persister::TransientMissTally::default();
-        // The first permanent read failure, surfaced after the sweep so the
-        // other pending payments still get their chance to confirm.
         let mut permanent_read_failure: Option<crate::changeset::PersistenceError> = None;
         for (_owner, txid_str) in pending {
             let Ok(txid) = txid_str.parse::<dashcore::Txid>() else {
@@ -764,23 +774,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     continue;
                 }
             };
-            // An InstantSend lock is final for DashPay display, same as a
-            // mined block — one definition of "final", shared with the
-            // reconstruction sweep.
             if sent_payment_status_for_record(&record) != PaymentStatus::Confirmed {
                 continue;
             }
-            // Flip in place via the shared confirm path (re-checks the
-            // entry is still a `Pending` `Sent` under its own write lock,
-            // so it stays correct if a live event raced this sweep).
-            confirm_sent_payment_by_txid(
-                &self.wallet_manager,
-                &self.wallet_id,
-                &self.persister,
-                &txid_str,
-            )
-            .await;
-            confirmed += 1;
+            if confirm_sent_payment_by_txid(self.core.ledger(), &self.persister, &txid_str).await {
+                confirmed += 1;
+            }
         }
         if let Some(e) = permanent_read_failure {
             return Err(PlatformWalletError::from_load_failure(e));
@@ -789,19 +788,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-/// Record `Received` [`PaymentEntry`]s for a freshly detected Core
-/// transaction whose outputs pay DashPay receival-account addresses.
-///
-/// Live-detection half of incoming-payment recording: called by the
-/// wallet-event adapter
-/// ([`spawn_wallet_event_adapter`](crate::changeset::core_bridge::spawn_wallet_event_adapter))
-/// on every `TransactionDetected` event, so a payment from a contact
-/// lands in the receiver's payment history the moment SPV sees the
-/// transaction. The recurring [`IdentityWallet::reconcile_incoming_payments`]
-/// sweep covers anything this misses (relaunch restore, dropped events).
-///
-/// Idempotent per txid — re-detections of the same transaction
-/// (mempool → in-block → chain-locked) hit the existing-entry guard.
 pub(crate) async fn record_incoming_dashpay_payments(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -811,9 +797,6 @@ pub(crate) async fn record_incoming_dashpay_payments(
     use key_wallet::managed_account::transaction_record::OutputRole;
     use std::collections::BTreeMap;
 
-    // Candidate outputs: received by us, with a decodable address.
-    // Change outputs can't be DashPay-incoming (they pay back to our
-    // standard accounts), so only `Received` is considered.
     let candidates: Vec<(dashcore::Address, u64)> = record
         .output_details
         .iter()
@@ -851,18 +834,9 @@ pub(crate) async fn record_incoming_dashpay_payments(
     );
 }
 
-/// Record a `Received` [`PaymentEntry`] for each `(owner, contact, txid,
-/// amount_duffs)` total, applying the shared txid-dedup guard so an existing
-/// entry for a txid (including the owner's own `Sent` record when both
-/// identities live in one wallet) is never overwritten.
-///
-/// Shared by the live-detection path ([`record_incoming_dashpay_payments`],
-/// per-tx totals) and the reconcile sweep
-/// ([`IdentityWallet::reconcile_incoming_payments`], per-account totals), so
-/// the dedup guard and `PaymentEntry` construction cannot drift between them.
-/// A failed persist is logged and skipped — the reconcile sweep re-derives it
-/// from UTXOs next pass. `context` labels the log line for the calling path.
-/// Returns the number of newly recorded entries.
+/// Record a `Received` [`PaymentEntry`] for each `(owner, contact, txid, amount_duffs)` total,
+/// applying the shared txid-dedup guard so an existing entry for a txid (including the owner's own
+/// `Sent` record when both identities live in one wallet) is never overwritten.
 fn record_received_payment_totals(
     info: &mut PlatformWalletInfo,
     persister: &crate::wallet::persister::WalletPersister,
@@ -885,8 +859,6 @@ fn record_received_payment_totals(
             context,
             "Recording incoming DashPay payment"
         );
-        // Self-healing path: a failed persist is re-derived from UTXOs
-        // on the next reconcile sweep, so log and continue.
         if let Err(e) = managed.record_dashpay_payment(
             txid,
             crate::wallet::identity::types::dashpay::payment::PaymentEntry::new_received(
@@ -903,46 +875,42 @@ fn record_received_payment_totals(
     recorded
 }
 
-/// Return a consumed contact payment address to its pool: clear the used
-/// mark and index, and recompute the used high-water.
-///
-/// Sound ONLY while the transaction that consumed the address never reached
-/// the network — a failed `build_signed`, or a broadcast the network
-/// definitively rejected pre-send. The address was never exposed on-chain in
-/// either case, so re-handing it later cannot break DIP-15 per-payment
-/// rotation, and clearing the mark is what preserves the invariant
-/// sent-payment reconstruction depends on: used indices chain within the gap
-/// limit. Extra lookahead addresses the selection may have generated are
-/// left in place — generated-but-available entries are harmless.
-fn return_contact_payment_address_to_pool(
-    account: &mut key_wallet::managed_account::ManagedCoreFundsAccount,
+/// Release the reservation on a contact payment address whose transaction
+/// never left this process. Caller holds the manager write lock the
+/// reservation was taken under, so nothing has observed or persisted it since.
+fn release_unsent_contact_address(
+    info: &mut PlatformWalletInfo,
+    key: &DashpayAccountKey,
     payment_address: &dashcore::Address,
 ) {
-    use key_wallet::managed_account::address_pool::AddressState;
-
-    for pool in account.managed_account_type_mut().address_pools_mut() {
-        let Some(&index) = pool.address_index.get(payment_address) else {
-            continue;
-        };
-        pool.used_indices.remove(&index);
-        if let Some(address_info) = pool.addresses.get_mut(&index) {
-            address_info.state = AddressState::Available;
-        }
-        pool.highest_used = pool.used_indices.iter().max().copied();
+    if let Some(external_account) = info
+        .core_wallet
+        .accounts
+        .dashpay_external_accounts
+        .get_mut(key)
+    {
+        release_address_reservation(external_account, payment_address);
     }
 }
 
-/// Order-independent digest of an enumerated wallet transaction table:
-/// SHA-256 over the sorted `(txid, spends_wallet_input)` rows.
-///
-/// This is what the sent-payment reconstruction sweep stamps per contact —
-/// the pass certifies exactly the rows it enumerated, nothing beyond them.
-/// The funded flag is part of the digest on purpose: a host correcting a
-/// row's wallet-funded attribution changes the table's meaning for the
-/// sweep without adding or removing a txid, and must re-trigger it.
-/// In-memory only, never persisted — no cross-version stability required.
+/// Whether a resident transaction record of this contact account pays
+/// `script`. Records can be evicted once final, so this is a second check
+/// next to the address's used flag, never the only one.
+pub(super) fn contact_address_paid_on_chain(
+    account: &key_wallet::managed_account::ManagedCoreFundsAccount,
+    script: &dashcore::ScriptBuf,
+) -> bool {
+    account.transactions().values().any(|record| {
+        record
+            .transaction
+            .output
+            .iter()
+            .any(|output| &output.script_pubkey == script)
+    })
+}
+
 fn wallet_tx_table_digest(listed: &[crate::changeset::traits::ListedCoreTxid]) -> [u8; 32] {
-    use dashcore::hashes::{sha256, Hash, HashEngine};
+    use dashcore::hashes::{sha256, HashEngine};
 
     let mut rows: Vec<([u8; 32], bool)> = listed
         .iter()
@@ -957,15 +925,10 @@ fn wallet_tx_table_digest(listed: &[crate::changeset::traits::ListedCoreTxid]) -
     sha256::Hash::from_engine(engine).to_byte_array()
 }
 
-/// Whether a transaction record is final enough for a `Sent`
-/// [`PaymentEntry`] — the ONE definition of "final for DashPay display",
-/// shared by the wallet-event adapter's live verdict path
-/// (`sent_payment_verdicts`), the reconcile sweep, and the tx-history
-/// reconstruction sweep, so the three can never disagree.
-///
-/// An **InstantSend lock counts as final**: it is effectively irreversible,
-/// so the user sees `Confirmed` without waiting for the surrounding block. A
-/// bare mempool sighting does not — the payment genuinely is still pending.
+/// Whether a transaction record is final enough for a `Sent` [`PaymentEntry`] — the ONE definition
+/// of "final for DashPay display", shared by the wallet-event adapter's live verdict path
+/// (`sent_payment_verdicts`), the reconcile sweep, and the tx-history reconstruction sweep, so the
+/// three can never disagree.
 pub(crate) fn sent_payment_status_for_record(
     record: &key_wallet::managed_account::transaction_record::TransactionRecord,
 ) -> crate::wallet::identity::types::dashpay::payment::PaymentStatus {
@@ -979,29 +942,19 @@ pub(crate) fn sent_payment_status_for_record(
     }
 }
 
-/// Flip the `Pending` `Sent` [`PaymentEntry`] under `txid` (if any) to
-/// `Confirmed`, in place, preserving amount/memo/counterparty.
-///
-/// No-op when no entry exists for `txid`, it is not a `Sent` entry, or it
-/// is already past `Pending` (so repeated confirmed re-detections are
-/// idempotent and skip the persistence round). Separated from the event
-/// glue above so the state transition is unit-testable without
-/// constructing a full `TransactionRecord`.
+/// Whether a pending sent payment `txid` was confirmed and stored.
 async fn confirm_sent_payment_by_txid(
-    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    wallet_id: &WalletId,
+    ledger: &WalletLedger,
     persister: &crate::wallet::persister::WalletPersister,
     txid: &str,
-) {
+) -> bool {
     use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
-    let mut wm = wallet_manager.write().await;
-    let Some(info) = wm.get_wallet_info_mut(wallet_id) else {
-        return;
+    let Ok(mut info) = ledger.write().await else {
+        return false;
     };
+    let info = &mut *info;
 
-    // The sent transaction belongs to one managed identity; find the
-    // `Pending` `Sent` entry under this txid and confirm it in place.
     for owner in info.identity_manager.identity_ids() {
         let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
             continue;
@@ -1018,28 +971,246 @@ async fn confirm_sent_payment_by_txid(
             _ => continue,
         };
         tracing::info!(owner = %owner, %txid, "Confirming sent DashPay payment");
-        if let Err(e) = managed.record_dashpay_payment(txid.to_string(), confirmed, persister) {
-            tracing::warn!(
-                error = %e,
-                "Failed to persist sent-payment confirmation; will retry on next detection"
+        return match managed.record_dashpay_payment(txid.to_string(), confirmed, persister) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "Failed to persist sent-payment confirmation; will retry on next detection"
+                );
+                false
+            }
+        };
+    }
+    false
+}
+
+/// How [`reserve_contact_payment_address`] claims the address it selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContactAddressClaim {
+    /// Marked used at once — an address handed to a payout this wallet does
+    /// not broadcast, which is never released.
+    Used,
+    /// Marked reserved, to be settled used or released once the broadcast's
+    /// outcome is known.
+    Reserved,
+}
+
+/// Refuses a Core payment to a contact whose newest request came through a key exchange: it gives
+/// no Core address that can be paid yet, and the account of the request it replaced, where the
+/// wallet still holds one, is no longer where the contact asks to be paid.
+pub(super) fn refuse_contact_without_core_address(
+    info: &PlatformWalletInfo,
+    from_identity_id: &Identifier,
+    to_contact_id: &Identifier,
+) -> WalletResult<()> {
+    let replaced = info
+        .identity_manager
+        .managed_identity(from_identity_id)
+        .and_then(|managed| managed.dashpay().incoming_request(to_contact_id))
+        .is_some_and(ContactRequest::came_through_key_exchange);
+    if replaced {
+        return Err(PlatformWalletError::InvalidIdentityData(format!(
+            "Contact {to_contact_id} cannot be paid on the Core chain: their latest contact \
+             request came through a key exchange and gives no Core address that can be paid yet"
+        ))
+        .before_dispatch());
+    }
+    Ok(())
+}
+
+/// The account this wallet pays `to_contact_id` from `from_identity_id` into. Every caller reads it
+/// before a payment is built or sent, so its refusals are refused before dispatch (`NotSent`).
+pub(super) fn contact_external_account<'w>(
+    state: &'w mut WalletWrite<'_>,
+    from_identity_id: &Identifier,
+    to_contact_id: &Identifier,
+) -> WalletResult<(
+    key_wallet::bip32::ExtendedPubKey,
+    &'w mut key_wallet::managed_account::ManagedCoreFundsAccount,
+)> {
+    let key = contact_key(from_identity_id, to_contact_id);
+    let no_contact_account = || {
+        PlatformWalletError::InvalidIdentityData(format!(
+            "This wallet holds no DashPay payment account from identity {from_identity_id} to \
+             contact {to_contact_id}: the contact is not established in this wallet"
+        ))
+        .before_dispatch()
+    };
+    let (wallet, info) = state.wallet_and_info_mut();
+    refuse_contact_without_core_address(info, from_identity_id, to_contact_id)?;
+    let contact_xpub = wallet
+        .accounts
+        .dashpay_external_accounts
+        .get(&key)
+        .map(|a| a.account_xpub)
+        .ok_or_else(no_contact_account)?;
+    let external_account = info
+        .core_wallet
+        .accounts
+        .dashpay_external_accounts
+        .get_mut(&key)
+        .ok_or_else(no_contact_account)?;
+    Ok((contact_xpub, external_account))
+}
+
+fn mark_contact_addresses_paid_on_chain(
+    external_account: &mut key_wallet::managed_account::ManagedCoreFundsAccount,
+    contact_xpub: &key_wallet::bip32::ExtendedPubKey,
+) -> WalletResult<bool> {
+    let mut paid_scripts: Option<HashSet<dashcore::ScriptBuf>> = None;
+    let mut marked = false;
+    loop {
+        let candidate = external_account
+            .next_address(Some(contact_xpub))
+            .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?;
+        let script = candidate.script_pubkey();
+        let paid = match &paid_scripts {
+            Some(scripts) => scripts.contains(&script),
+            None => contact_address_paid_on_chain(external_account, &script),
+        };
+        if !paid {
+            return Ok(marked);
+        }
+        if paid_scripts.is_none() {
+            paid_scripts = Some(
+                external_account
+                    .transactions()
+                    .values()
+                    .flat_map(|record| record.transaction.output.iter())
+                    .map(|output| output.script_pubkey.clone())
+                    .collect(),
             );
         }
-        // txid is unique — only one identity can hold this entry.
-        break;
+        if !external_account.mark_address_used(&candidate) {
+            return Err(PlatformWalletError::TransactionBuild(format!(
+                "derived payment address {candidate} is not in the external account pool"
+            )));
+        }
+        marked = true;
     }
 }
 
-// ---------------------------------------------------------------------------
-// Send payment to contact
-// ---------------------------------------------------------------------------
+pub(super) fn record_contact_addresses_paid_on_chain(
+    state: &mut WalletWrite<'_>,
+    from_identity_id: &Identifier,
+    to_contact_id: &Identifier,
+) -> WalletResult<Option<PlatformWalletChangeSet>> {
+    let (contact_xpub, external_account) =
+        contact_external_account(state, from_identity_id, to_contact_id)?;
+    Ok(
+        mark_contact_addresses_paid_on_chain(external_account, &contact_xpub)?
+            .then(|| pool_changeset(from_identity_id, to_contact_id, external_account)),
+    )
+}
+
+fn reserve_contact_payment_address(
+    state: &mut WalletWrite<'_>,
+    from_identity_id: &Identifier,
+    to_contact_id: &Identifier,
+    claim: ContactAddressClaim,
+) -> WalletResult<(dashcore::Address, PlatformWalletChangeSet)> {
+    let (contact_xpub, external_account) =
+        contact_external_account(state, from_identity_id, to_contact_id)?;
+    let payment_address = external_account
+        .next_address(Some(&contact_xpub))
+        .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?;
+
+    // `next_address`/`next_unused` only *selects* (and, when the
+    // gap-window is exhausted, generates) the next available address —
+    // it does NOT change its state. DIP-15 per-payment rotation requires
+    // that once we commit this address to a payment it never be handed
+    // out again, so claim it now, on the resident external account,
+    // before the snapshot below captures the pool. A miss would mean the
+    // address vanished from the pool between derivation and this call —
+    // a real invariant break, so fail loud rather than silently ship an
+    // un-rotated address.
+    let claimed = match claim {
+        ContactAddressClaim::Used => external_account.mark_address_used(&payment_address),
+        ContactAddressClaim::Reserved => reserve_address(external_account, &payment_address),
+    };
+    if !claimed {
+        return Err(PlatformWalletError::TransactionBuild(format!(
+            "derived payment address {payment_address} is not in the external \
+             account pool — cannot claim it"
+        )));
+    }
+
+    // Snapshot the claim (and any gap-window extension)
+    // `next_address` + the claim just applied to the
+    // external account's pool, as an owned changeset. The snapshot is
+    // captured here — while the pool is still borrowed under the
+    // guard — so the persisted state is exactly the flip just made,
+    // but the `persister.store` call itself is deferred until after
+    // this write guard is released (see below, before the broadcast).
+    // The host persistence callback must not run while the
+    // wallet-manager write lock is held: a slow host write would stall
+    // every other wallet accessor for its duration, and a host store
+    // that re-entered any manager API would deadlock the non-reentrant
+    // lock.
+    let claim_changeset = pool_changeset(from_identity_id, to_contact_id, external_account);
+
+    Ok((payment_address, claim_changeset))
+}
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
+    /// Reserve a fresh DIP-15 Core payout address without selecting Core funds.
+    ///
+    /// Use this after the user confirms a Platform or shielded withdrawal to a contact. The address
+    /// shares the Core send pool and its used flag is persisted before it is returned. Once
+    /// exposed, it is never released, including when the withdrawal is rejected or its outcome is
+    /// unknown. Do not call this for previews: every successful call consumes an index. This does
+    /// not submit a payment or record payment history.
+    pub async fn reserve_payment_address<C>(
+        &self,
+        from_identity_id: &Identifier,
+        to_contact_id: &Identifier,
+        provider: &C,
+    ) -> WalletResult<dashcore::Address>
+    where
+        C: crate::wallet::identity::network::contact_requests::ContactCryptoProvider + Sync,
+    {
+        self.drain_pending_contact_crypto_verified(provider, None)
+            .await?;
+        let _payment_guard = self.persister.lock_contact_payments().await;
+        let (address, changeset) = {
+            let mut state = self
+                .core
+                .ledger()
+                .write()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?;
+            reserve_contact_payment_address(
+                &mut state,
+                from_identity_id,
+                to_contact_id,
+                ContactAddressClaim::Used,
+            )?
+        };
+        // Host persistence may re-enter wallet APIs, so never invoke it under
+        // the manager guard. Failure must not expose an unpersisted address,
+        // and a flush that succeeded is no proof by itself: another flush of
+        // the wallet's records may have taken the reservation and failed for
+        // good, dropping it, or have written an older state of the contact's
+        // addresses after it (`WalletPersister::store_durably`). The address
+        // then stays used in memory and is not handed out.
+        self.persister
+            .store_durably(changeset)
+            .map_err(|not_durable| match not_durable {
+                NotDurable::Store(e) => self.persister.classify_store_failure(e),
+                not_flushed => PlatformWalletError::Persistence(format!(
+                    "failed to flush payment-address reservation: {not_flushed}"
+                )),
+            })?;
+        Ok(address)
+    }
+
     /// Send a Core payment to a DashPay contact.
     ///
-    /// Derives the next payment address from the contact's `DashpayExternalAccount`
-    /// address pool, builds and broadcasts the transaction via the injected
-    /// broadcaster, and records the [`PaymentEntry`] on the sender's
-    /// [`ManagedIdentity`].
+    /// Derives the next payment address from the contact's `DashpayExternalAccount` address pool,
+    /// builds and broadcasts the transaction via the injected broadcaster, and records the
+    /// [`PaymentEntry`] on the sender's [`ManagedIdentity`].
     ///
     /// # Prerequisite
     ///
@@ -1073,9 +1244,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// # Returns
     ///
-    /// The `Txid` of the broadcast transaction, the newly created
-    /// [`PaymentEntry`] recording the outgoing payment, and the exact
-    /// network fee in duffs (inputs − outputs) of the broadcast
+    /// The `Txid` of the broadcast transaction, the newly created [`PaymentEntry`] recording the
+    /// outgoing payment, and the exact network fee in duffs (inputs − outputs) of the broadcast
     /// transaction.
     pub async fn send_payment<S, C>(
         &self,
@@ -1085,177 +1255,83 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         memo: Option<String>,
         signer: &S,
         provider: &C,
-    ) -> Result<
-        (
-            dashcore::Txid,
-            crate::wallet::identity::types::dashpay::payment::PaymentEntry,
-            u64, // network fee in duffs, from the broadcast transaction
-        ),
-        PlatformWalletError,
-    >
+    ) -> WalletResult<(
+        dashcore::Txid,
+        crate::wallet::identity::types::dashpay::payment::PaymentEntry,
+        u64, // network fee in duffs, from the broadcast transaction
+    )>
     where
         S: key_wallet::signer::Signer,
         C: crate::wallet::identity::network::contact_requests::ContactCryptoProvider + Sync,
     {
-        use key_wallet::account::account_collection::DashpayAccountKey;
+        use crate::wallet::core::core_transaction_builder;
         use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-        use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
-        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
-        let account_index: u32 = 0;
+        let account_index = CONTACT_ACCOUNT_INDEX.get();
 
-        // Complete any deferred contact-crypto build before resolving the
-        // external account. The signerless sweep enqueues the original
-        // sender's `RegisterExternal` op and never builds it inline; with a
-        // signer present here we drain first so the account exists for the
-        // lookup below. Idempotent and a cheap no-op when the queue is empty.
-        // Run BEFORE acquiring the wallet-manager write guard — the drain
-        // re-acquires that (non-reentrant) lock internally.
-        //
-        // Through the SEED-VERIFIED primitive, not the raw drain. This runs
-        // the same `RegisterReceiving` / `RegisterExternal` ops the unlock and
-        // FFI drains run, and it runs them before any funding input is signed
-        // — so a `provider` resolving the wrong seed (a mis-mapped
-        // Keychain/Keystore slot) would register a contact account derived
-        // from the wrong seed and only THEN fail the send on bad signatures.
-        // `register_contact_account` keys its existence check on `(index, us,
-        // them)` rather than on the xpub, so the wrong account is never
-        // revisited and the wallet permanently watches addresses nobody pays
-        // to. A payment through a wrong-seed provider cannot succeed anyway,
-        // so the refusal fails the send with the typed `SeedMismatch` instead
-        // of being allowed to write first and fail second.
         self.drain_pending_contact_crypto_verified(provider, None)
             .await?;
 
-        let (payment_address, used_flip_changeset, tx, fee, funding_accounts, in_broadcast_pin) = {
-            let mut wm = self.wallet_manager.write().await;
+        let lifecycle_generation = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .map(|info| Arc::clone(&info.generation))?;
+        let _lifecycle = lifecycle_generation.payment_guard().await;
+        let still_current = self.core.ledger().is_current().await;
+        if !still_current {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.core.wallet_id,
+            )));
+        }
+        let _payment_guard = self.persister.lock_contact_payments().await;
 
-            // Resolve the external account's xpub so we can derive addresses.
-            let contact_xpub = {
-                // Look up the external account in the *immutable* AccountCollection on
-                // `Wallet`. The ManagedAccountCollection only stores the managed state;
-                // the xpub lives on the immutable Account in `wallet.accounts`.
-                // For a watch-only external account we stored the contact's xpub directly
-                // as `account_xpub` on the Account struct — look it up via DashpayAccountKey.
-                let wallet = wm.get_wallet(&self.wallet_id).ok_or_else(|| {
-                    PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
-                })?;
-                wallet
-                    .accounts
-                    .dashpay_external_accounts
-                    .get(&DashpayAccountKey {
-                        index: account_index,
-                        user_identity_id: from_identity_id.to_buffer(),
-                        friend_identity_id: to_contact_id.to_buffer(),
-                    })
-                    .map(|a| a.account_xpub)
-                    .ok_or_else(|| {
-                        PlatformWalletError::InvalidIdentityData(format!(
-                            "No DashpayExternalAccount found for contact {} — call \
-                             register_external_contact_account first",
-                            to_contact_id
-                        ))
-                    })?
-            };
+        // Addresses a resident record pays but the pool still shows
+        // available are marked used and stored first, on their own: the
+        // send below can still fail before it stores anything, and that
+        // evidence must not depend on it. A failed store fails the send
+        // before anything is reserved, and the host sees the store's error:
+        // carried on, a send that then failed to build would report only the
+        // build failure while the mark sat in memory alone. The mark stays in
+        // memory and rides the contact's next stored pool snapshot. (The
+        // prepared path likewise returns this store's failure, on refusal.)
+        let found_paid = {
+            let mut state = self
+                .core
+                .ledger()
+                .write()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?
+        };
+        if let Some(changeset) = found_paid {
+            self.store_durably(changeset)?;
+        }
 
-            let (wallet, info) = wm
-                .get_wallet_and_info_mut(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+        let (payment_address, reservation_changeset, tx, fee, funding_accounts, in_broadcast_pin) = {
+            let mut state = self.core.ledger().write().await?;
 
-            // Derive the next unused address from the external account's address pool.
-            let key = DashpayAccountKey {
-                index: account_index,
-                user_identity_id: from_identity_id.to_buffer(),
-                friend_identity_id: to_contact_id.to_buffer(),
-            };
-            let external_account = info
-                .core_wallet
-                .accounts
-                .dashpay_external_accounts
-                .get_mut(&key)
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "No managed DashpayExternalAccount found for contact {}",
-                        to_contact_id
-                    ))
-                })?;
-
-            let payment_address = external_account
-                .next_address(Some(&contact_xpub), true)
-                .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?;
-
-            // `next_address`/`next_unused` only *selects* (and, when the
-            // gap-window is exhausted, generates) the next unused address —
-            // it does NOT flip its `used` flag (that lives solely on
-            // `AddressPool::mark_used`). DIP-15 per-payment rotation requires
-            // that once we commit this address to a payment it never be
-            // handed out again, so mark it used now, on the resident external
-            // account, before the snapshot below captures the pool. A
-            // `false` return would mean the address vanished from the pool
-            // between derivation and this call — a real invariant break, so
-            // fail loud rather than silently ship an un-rotated address.
-            if !external_account.mark_address_used(&payment_address) {
-                return Err(PlatformWalletError::TransactionBuild(format!(
-                    "derived payment address {payment_address} is not in the external \
-                     account pool — cannot mark it used"
-                )));
-            }
-
-            // Snapshot the used-flag flip (and any gap-window extension)
-            // `next_address` + `mark_address_used` just applied to the
-            // external account's pool, as an owned changeset. The snapshot is
-            // captured here — while the pool is still borrowed under the
-            // guard — so the persisted state is exactly the flip just made,
-            // but the `persister.store` call itself is deferred until after
-            // this write guard is released (see below, before the broadcast).
-            // The host persistence callback must not run while the
-            // wallet-manager write lock is held: a slow host write would stall
-            // every other wallet accessor for its duration, and a host store
-            // that re-entered any manager API would deadlock the non-reentrant
-            // lock.
-            let external_account_type = key_wallet::account::AccountType::DashpayExternalAccount {
-                index: account_index,
-                user_identity_id: from_identity_id.to_buffer(),
-                friend_identity_id: to_contact_id.to_buffer(),
-            };
-            let used_flip_changeset = crate::changeset::PlatformWalletChangeSet {
-                account_address_pools: crate::changeset::account_address_pool_entries(
-                    external_account_type,
-                    external_account.managed_account_type().address_pools(),
-                ),
-                ..Default::default()
-            };
+            let (payment_address, reservation_changeset) = reserve_contact_payment_address(
+                &mut state,
+                from_identity_id,
+                to_contact_id,
+                ContactAddressClaim::Reserved,
+            )?;
+            let key = contact_key(from_identity_id, to_contact_id);
+            let (wallet, info) = state.wallet_and_info_mut();
 
             let current_height = info.core_wallet.synced_height();
 
-            // Pool the same funding set as a plain send: BIP44 + BIP32 +
-            // every DashPay receiving account. Pinning this path to BIP44
-            // alone would make a wallet whose balance has moved into
-            // contact-receiving accounts hit "Insufficient funds" on a screen
-            // showing plenty.
-            //
-            // Order is load-bearing: BIP44 is offered first, and the builder
-            // takes the change address from the first funding source, so
-            // change keeps returning to BIP44. CoinJoin stays out by
-            // construction — spending mixed outputs alongside transparent ones
-            // links them and undoes the mixing — and so do the contact
-            // *external* accounts, which hold the counterparty's xpub and no
-            // key this wallet can sign with.
-            let mut builder = TransactionBuilder::new()
+            let mut builder = core_transaction_builder()
                 .set_current_height(current_height)
                 .set_selection_strategy(SelectionStrategy::LargestFirst)
                 .add_output(&payment_address, amount_duffs);
 
-            // Derivation paths for every offered UTXO, since the signer closure
-            // below cannot resolve them from one account.
             let mut funding_paths: std::collections::HashMap<
                 dashcore::Address,
                 key_wallet::bip32::DerivationPath,
             > = std::collections::HashMap::new();
-            // Accounts whose UTXOs were OFFERED to selection. A superset of the
-            // contributors — releasing a reservation on an account that
-            // supplied nothing is a no-op, and the superset is what keeps the
-            // rejection path from stranding inputs in an account we forgot.
             let mut offered_accounts: Vec<key_wallet::account::AccountType> = Vec::new();
 
             for &preference in crate::SEND_FUNDING_SOURCES.iter() {
@@ -1267,9 +1343,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     if offered_accounts.contains(&at) {
                         continue;
                     }
-                    // A source the wallet simply does not have contributes
-                    // nothing rather than failing the send — a wallet with no
-                    // BIP32 account, or no contacts, still pays from BIP44.
                     let (Some(account), Some(managed)) = (
                         wallet.accounts.account_of_type(at),
                         info.core_wallet.accounts.funds_account_mut(&at),
@@ -1286,6 +1359,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 }
             }
             if offered_accounts.is_empty() {
+                release_unsent_contact_address(info, &key, &payment_address);
                 return Err(PlatformWalletError::TransactionBuild(
                     "no spendable funding account (BIP44/BIP32/DashPay receiving) found"
                         .to_string(),
@@ -1307,96 +1381,27 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             {
                 Ok(built) => built,
                 Err(e) => {
-                    // Return the consumed address to the pool. Nothing was
-                    // signed to completion, persisted (the used-flip store
-                    // below is unreachable from here) or broadcast, so the
-                    // mark exists only in this process's memory and the
-                    // address was never exposed on-chain — un-marking it
-                    // cannot break DIP-15 rotation. Leaving it consumed
-                    // would let every failed build (insufficient funds
-                    // retried by the user, a signer refusing) advance the
-                    // next index by one with no bound; enough failures
-                    // before one successful payment would put that payment
-                    // beyond any gap-limit walk a restore-from-seed can
-                    // perform, permanently hiding it from sent-payment
-                    // reconstruction. Used indices must chain within the
-                    // gap limit, so consumption is committed only once a
-                    // fully signed transaction exists.
-                    if let Some(external_account) = info
-                        .core_wallet
-                        .accounts
-                        .dashpay_external_accounts
-                        .get_mut(&key)
-                    {
-                        return_contact_payment_address_to_pool(external_account, &payment_address);
-                    }
-                    return Err(PlatformWalletError::TransactionBuild(e.to_string()));
+                    release_unsent_contact_address(info, &key, &payment_address);
+                    return Err(funds_awaiting_finality(&e)
+                        .unwrap_or_else(|| PlatformWalletError::TransactionBuild(e.to_string())));
                 }
             };
 
-            // Refuse a selection that picked an input pinned by an IN-FLIGHT
-            // BROADCAST dispatch (`WalletGeneration::pin_in_broadcast`): our
-            // own selection swept that dispatch's aged reservation (catch-up
-            // advanced past key-wallet's TTL while it was suspended
-            // pre-submission) and re-reserved the input, so completing this
-            // payment would race the pinned, already-signed transaction on
-            // the wire. Same backstop as `finalize_transaction` and the
-            // asset-lock build. The `build_signed` reservation is token-less;
-            // the by-outpoint release is exact because the write guard has
-            // been held since selection — and it must sweep EVERY account
-            // that offered funding (pooled selection), the same superset the
-            // rejected-broadcast release below uses; accounts that supplied
-            // nothing no-op. Roll back the consumed payment address exactly
-            // like the build-failure arm above — nothing was persisted or
-            // broadcast.
             if let Some(outpoint) = info.generation.in_broadcast_conflict(&tx) {
                 for at in &offered_accounts {
                     if let Some(managed) = info.core_wallet.accounts.funds_account_mut(at) {
                         managed.release_reservation(&tx);
                     }
                 }
-                if let Some(external_account) = info
-                    .core_wallet
-                    .accounts
-                    .dashpay_external_accounts
-                    .get_mut(&key)
-                {
-                    return_contact_payment_address_to_pool(external_account, &payment_address);
-                }
-                // Typed, and the SAME variant the other two choke points
-                // return — see `PlatformWalletError::InputMidBroadcast`.
+                release_unsent_contact_address(info, &key, &payment_address);
                 return Err(PlatformWalletError::InputMidBroadcast { outpoint });
             }
 
-            // …and FENCE THIS SELECTION IN TURN, before the write guard drops.
-            //
-            // The check above is only half of the contract. It stops this build
-            // from consuming an input another dispatch has fenced; without the
-            // pin, the transaction this build just signed carries no fence of
-            // its own, and everything below — the durability store, and the
-            // `broadcaster.broadcast(&tx)` await — runs unfenced. The
-            // broadcaster can suspend before submission; catch-up can advance
-            // `last_processed_height` past key-wallet's 24-block reservation
-            // TTL in that gap; a competing build then sweeps and re-reserves
-            // this very input, finds no fence on it, passes its own copy of the
-            // check above, and completes — after which THIS future resumes and
-            // puts its already-signed transaction on the wire against an input
-            // reassigned to another payment.
-            //
-            // So the pin is installed under the guard that just proved the
-            // reservation is ours, making check-and-pin one atomic step, and it
-            // outlives the guard exactly the way the finalized-handle dispatch's
-            // does (`CoreWallet::dispatch_unexpired`). It is settled on every
-            // exit below: released on a definitive pre-send failure (the
-            // durability abort, a rejected broadcast), and left as a
-            // pending-spend fence on every other outcome — accepted, ambiguous,
-            // or this future being cancelled/unwound mid-broadcast, which
-            // `InBroadcastPin::drop` covers without any code here.
             let in_broadcast_pin = info.generation.pin_in_broadcast(&tx);
 
             (
                 payment_address,
-                used_flip_changeset,
+                reservation_changeset,
                 tx,
                 fee,
                 offered_accounts,
@@ -1404,179 +1409,88 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
         };
 
-        // Persist the payment-address used flip now that the wallet-manager
-        // write guard is released, but BEFORE the broadcast below. Durability
-        // must precede broadcast: once the transaction is on the network the
-        // address is publicly spent-to, and a relaunch that rehydrated the
-        // pool from a stale snapshot would re-hand the SAME address to the
-        // next payment — breaking DIP-15 per-payment rotation and linking the
-        // payments on-chain. A store failure aborts the send pre-broadcast
-        // (nothing has hit the network); the consumed in-memory address only
-        // leaves a one-address gap that the pool's gap window absorbs on
-        // retry — bounded, because a signed transaction exists here, unlike
-        // the unbounded build-failure case rolled back above.
-        if let Err(e) = self.persister.store(used_flip_changeset) {
-            // A definitive PRE-SEND failure: the broadcaster below was never
-            // reached, so the transaction provably is not on the wire and its
-            // inputs are safe to reselect immediately. Release the fence in the
-            // same breath as the abort — carrying it past this point would hold
-            // the inputs against every later build with no transaction to
-            // protect, and (with no deadline behind it) nothing would ever
-            // clear it.
+        // Persist the address reservation now that the wallet-manager write
+        // guard is released, but BEFORE the broadcast below, and flushed on a
+        // buffering backend. Durability must precede broadcast: once the
+        // transaction is on the network the address is publicly spent-to,
+        // and a relaunch that rehydrated the pool from a stale snapshot would
+        // re-hand the SAME address to the next payment — breaking DIP-15
+        // per-payment rotation and linking the payments on-chain. The FFI
+        // host reloads a stored reservation as used; SQLite does not yet
+        // rehydrate a contact's pool at all (dashpay/platform#5548).
+        if let Err(e) = self.store_durably(reservation_changeset) {
+            let mut in_broadcast_pin = in_broadcast_pin;
+            in_broadcast_pin.settle_released_on_drop();
+            self.settle_payment_address_gated(
+                self.core.ledger(),
+                from_identity_id,
+                to_contact_id,
+                &payment_address,
+                AddressOutcome::NotSent,
+            )
+            .await;
+            release_reservation_after_rejected_broadcast(
+                self.core.ledger(),
+                &funding_accounts,
+                &tx,
+                None,
+            )
+            .await;
             in_broadcast_pin.settle_released();
-            return Err(PlatformWalletError::Persistence(format!(
-                "failed to persist payment-address used flip: {e}"
-            )));
+            return Err(e);
         }
 
-        // --- 3. Broadcast the transaction, releasing the build's UTXO
-        // reservation if the broadcast is definitively rejected pre-send. ---
-        // Release across EVERY account that offered inputs, not just BIP44:
-        // now that the build pools funding, a rejected broadcast whose inputs
-        // came from a BIP32 or contact-receiving account would otherwise leave
-        // those reserved until the TTL backstop, and an immediate retry would
-        // fail with a spurious insufficient-funds.
-        // The pin installed under the build guard is held across this await —
-        // that is the whole point of it — and settled on the way out. Only a
-        // definitive rejection releases the inputs; every other outcome leaves
-        // the pending-spend fence standing until the wallet observes the spend.
-        // A cancellation or unwind inside `broadcast`
-        // reaches neither arm and settles as pending through
-        // `InBroadcastPin::drop`, which is the conservative direction.
-        let broadcast_result = match self.broadcaster.broadcast(&tx).await {
+        drop(_payment_guard);
+
+        let broadcast_result = match self.core.broadcaster.broadcast(&tx).await {
             Err(e) if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) => {
-                // Provably nothing on the wire: free the fence alongside the
-                // reservation, so the instructed immediate retry can reselect.
-                //
-                // The verdict is recorded on the pin FIRST, synchronously —
-                // before the cleanup await below gives cancellation its first
-                // opportunity. The pin itself stays live across that cleanup
-                // (its dispatching hold is what keeps the fence up), but a
-                // drop anywhere after this line settles the fence as
-                // RELEASED. The pin's pending-on-drop default is correct only
-                // while the outcome is unknown; here rejection is ESTABLISHED,
-                // and settling a cancelled cleanup as a pending spend would
-                // fence inputs of a transaction proven never sent — a fence no
-                // observed spend could ever clear, held for the manager's
-                // lifetime since the pending phase carries no deadline by
-                // design.
                 let mut in_broadcast_pin = in_broadcast_pin;
                 in_broadcast_pin.settle_released_on_drop();
-                //
-                // ORDER MATTERS — the cleanup runs FIRST, under the still-live
-                // fence, and only then does the pin come down. The cleanup is an
-                // `.await`: it must re-acquire the wallet-manager read lock, and
-                // on this path it carries NO reservation token, so it performs an
-                // unconditional `release_reservation`. Releasing the fence first
-                // would open a window in which this input is neither fenced nor
-                // — once catch-up has swept the build's reservation — reserved.
-                // A build already queued on the manager write lock could take it
-                // in that window, pass the now-absent conflict check, and drop
-                // the lock with its external signer still pending (finalized
-                // builds install no pin until broadcast); the unconditional
-                // cleanup would then delete THAT build's newer reservation, and
-                // a second finalization could reserve and sign the same input —
-                // two live conflicting handles.
-                //
-                // With the fence held across the cleanup there is no such window:
-                // a queued build that runs first meets the fence and rolls back
-                // its own selection, so there is never a newer reservation for
-                // the unconditional release to clobber. `release_reservation_
-                // after_rejected_broadcast` documents this ordering requirement
-                // for exactly this reason.
-                crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-                    &self.wallet_manager,
-                    &self.wallet_id,
+                release_reservation_after_rejected_broadcast(
+                    self.core.ledger(),
                     &funding_accounts,
                     &tx,
-                    // This path does not thread the build's reservation token
-                    // either; keep the historical unconditional release.
                     None,
                 )
                 .await;
                 in_broadcast_pin.settle_released();
+                // Then the address. The inputs go first, as in
+                // `send_prepared_payment`, whose finalized-broadcast path
+                // releases them itself: the address release waits on the
+                // contact-payment gate, and a send cancelled there must not
+                // keep its inputs reserved until the TTL. A build that takes
+                // the freed inputs before the address returns pays the next
+                // index; this one is available again, inside the gap window.
+                // Leaving it claimed would let every rejected send widen the
+                // off-chain gap in the used range by one, with no bound. Only
+                // the reservation is released: a payment the wallet observed
+                // at this address meanwhile — another device on the same
+                // seed — has already promoted it to used and keeps it so, even
+                // after a ChainLock evicted its record.
+                self.settle_payment_address(
+                    self.core.ledger(),
+                    from_identity_id,
+                    to_contact_id,
+                    &payment_address,
+                    AddressOutcome::NotSent,
+                )
+                .await;
                 Err(e)
             }
             other => {
-                // Accepted, or an ambiguous `MaybeSent`. The transaction may be
-                // on the network, and this manager may be running the DAPI
-                // broadcaster, which injects nothing locally — so the inputs are
-                // still selectable here and must stay fenced until an observed
-                // spend says otherwise.
                 in_broadcast_pin.settle_pending_spend();
+                self.settle_payment_address(
+                    self.core.ledger(),
+                    from_identity_id,
+                    to_contact_id,
+                    &payment_address,
+                    AddressOutcome::Sent,
+                )
+                .await;
                 other
             }
         };
-        let txid = match broadcast_result {
-            Ok(txid) => txid,
-            Err(e) => {
-                // A definitive rejection means the transaction never reached
-                // the network, so the payment address was never exposed
-                // on-chain — but unlike the build-failure rollback above, its
-                // used flip WAS persisted (durability precedes broadcast).
-                // Return the address to the pool and persist the revert:
-                // leaving it consumed lets every definitively rejected send
-                // widen the off-chain gap in the used range by one, with no
-                // bound, until a later successful payment lands beyond any
-                // recovery walk — the same failure class as an unrolled-back
-                // build failure, one step later. An indeterminate broadcast
-                // failure keeps the consumption: the transaction may still
-                // have propagated, so the address must never be re-handed.
-                if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) {
-                    let revert_changeset = {
-                        let mut wm = self.wallet_manager.write().await;
-                        wm.get_wallet_info_mut(&self.wallet_id).and_then(|info| {
-                            info.core_wallet
-                                .accounts
-                                .dashpay_external_accounts
-                                .get_mut(&DashpayAccountKey {
-                                    index: account_index,
-                                    user_identity_id: from_identity_id.to_buffer(),
-                                    friend_identity_id: to_contact_id.to_buffer(),
-                                })
-                                .map(|external_account| {
-                                    return_contact_payment_address_to_pool(
-                                        external_account,
-                                        &payment_address,
-                                    );
-                                    crate::changeset::PlatformWalletChangeSet {
-                                        account_address_pools:
-                                            crate::changeset::account_address_pool_entries(
-                                                key_wallet::account::AccountType::DashpayExternalAccount {
-                                                    index: account_index,
-                                                    user_identity_id: from_identity_id.to_buffer(),
-                                                    friend_identity_id: to_contact_id.to_buffer(),
-                                                },
-                                                external_account
-                                                    .managed_account_type()
-                                                    .address_pools(),
-                                            ),
-                                        ..Default::default()
-                                    }
-                                })
-                        })
-                    };
-                    match revert_changeset {
-                        // Persisted outside the write guard, same as the flip
-                        // itself. A failed revert store is logged, not fatal:
-                        // the address stays consumed and the one-address gap
-                        // is absorbed by the pool's gap window.
-                        Some(changeset) => {
-                            if let Err(persist_err) = self.persister.store(changeset) {
-                                tracing::warn!(
-                                    error = %persist_err,
-                                    "failed to persist payment-address revert after rejected broadcast"
-                                );
-                            }
-                        }
-                        None => tracing::warn!(
-                            "external account not found while reverting payment address after rejected broadcast"
-                        ),
-                    }
-                }
-                return Err(e.into());
-            }
-        };
+        let txid = broadcast_result?;
 
         tracing::info!(
             from_identity = %from_identity_id,
@@ -1587,35 +1501,35 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             "DashPay payment broadcast"
         );
 
-        // --- 4. Record the outgoing payment on the sender's ManagedIdentity. ---
         let entry = crate::wallet::identity::types::dashpay::payment::PaymentEntry::new_sent(
             *to_contact_id,
             amount_duffs,
             memo,
         );
         {
-            let mut wm = self.wallet_manager.write().await;
-            // A missing wallet info or unmanaged `from_identity_id` is a real
-            // state error, not a benign no-op: the tx is already broadcast
-            // on-chain but the local Sent entry + memo has no on-chain
-            // recovery, so swallowing the lookup miss here would lose the
-            // user's payment record with no signal. Fail loud (same rationale
-            // as the persist-failure propagation just below) so the UI can
-            // report the partial outcome (sent, but not recorded).
-            let info = wm
-                .get_wallet_info_mut(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            let managed = info
-                .identity_manager
-                .managed_identity_mut(from_identity_id)
-                .ok_or(PlatformWalletError::IdentityNotFound(*from_identity_id))?;
-            managed
-                .record_dashpay_payment(txid.to_string(), entry.clone(), &self.persister)
-                .map_err(|e| {
-                    PlatformWalletError::Persistence(format!(
-                        "payment broadcast but not recorded locally: {e}"
-                    ))
-                })?;
+            let mut state = self.core.ledger().write().await;
+            // Bound to the funding generation: a wallet re-created meanwhile
+            // must not receive this payment.
+            let recorded = match state
+                .as_mut()
+                .ok()
+                .and_then(|info| info.identity_manager.managed_identity_mut(from_identity_id))
+            {
+                Some(managed) => managed
+                    .record_dashpay_payment(txid.to_string(), entry.clone(), &self.persister)
+                    .map_err(|e| e.to_string()),
+                None => Err(
+                    "sender identity not found, or the wallet was removed or re-created"
+                        .to_string(),
+                ),
+            };
+            if let Err(e) = recorded {
+                tracing::error!(
+                    %txid,
+                    error = %e,
+                    "DashPay payment broadcast but not recorded locally"
+                );
+            }
         }
 
         Ok((txid, entry, fee))
@@ -1623,6039 +1537,4 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Receiver-side payment persistence tests.
-    //!
-    //! These pin the three pieces that make incoming DashPay payments
-    //! survive across app relaunches (without them, a recipient's received
-    //! payments show "Payments (0)"):
-    //!
-    //! 1. `register_contact_account` must PERSIST the account
-    //!    registration, so the `DashpayReceivingFunds` account is
-    //!    rebuilt at next load and its persisted UTXOs route instead
-    //!    of being dropped (`dropped_no_account`).
-    //! 2. `reconcile_incoming_payments` must derive missing
-    //!    `Received` PaymentEntries from the receival accounts' UTXO
-    //!    sets (recovers history after restore and any missed live
-    //!    events).
-    //! 3. Reconcile must be idempotent and never clobber an existing
-    //!    entry for the same txid.
-
-    use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
-
-    use dpp::identity::v0::IdentityV0;
-    use dpp::identity::Identity;
-    use dpp::prelude::Identifier;
-    use key_wallet::account::account_collection::DashpayAccountKey;
-    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-    use key_wallet::mnemonic::Mnemonic;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-    use key_wallet::Network;
-
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
-        PlatformWalletPersistence,
-    };
-    use crate::error::PlatformWalletError;
-    use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::persister::WalletPersister;
-    use crate::wallet::platform_wallet::WalletId;
-    use crate::PlatformWalletManager;
-
-    const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
-         abandon abandon abandon abandon abandon about";
-
-    /// Persister that records every store round so tests can assert on
-    /// exactly what would reach the host (SwiftData) for a given flow.
-    #[derive(Default)]
-    struct RecordingPersister {
-        stores: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
-    }
-
-    impl PlatformWalletPersistence for RecordingPersister {
-        fn store(
-            &self,
-            wallet_id: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.stores.lock().unwrap().push((wallet_id, changeset));
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    /// Persister that answers `get_core_tx_record` from a configurable
-    /// in-memory map, so a test can stage the persisted core transaction
-    /// state the sent-payment reconcile reads. `store`/`flush` are no-ops
-    /// (unless a store-failure budget is armed); `load` returns the
-    /// default state.
-    #[derive(Default)]
-    struct RecordStorePersister {
-        records: Mutex<
-            std::collections::BTreeMap<
-                dashcore::Txid,
-                key_wallet::managed_account::transaction_record::TransactionRecord,
-            >,
-        >,
-        /// `Some(kind)` fails every `get_core_tx_record` with that class.
-        read_error_kind: Mutex<Option<PersistenceErrorKind>>,
-        /// Txids whose `get_core_tx_record` fails permanently while the rest
-        /// of the table stays readable — a single corrupt row.
-        permanently_unreadable: Mutex<std::collections::BTreeSet<dashcore::Txid>>,
-        /// Txids the enumeration lists but `get_core_tx_record` answers
-        /// `Ok(None)` for — the FFI shape for "row exists, record not
-        /// available yet" (missing bytes, undecodable, pending InstantSend).
-        listed_but_unavailable: Mutex<std::collections::BTreeSet<dashcore::Txid>>,
-        /// Txids the enumeration reports as NOT wallet-funded
-        /// (`spends_wallet_input == false`).
-        not_wallet_funded: Mutex<std::collections::BTreeSet<dashcore::Txid>>,
-        /// `Some(n)` lets the next `n` `store` calls succeed and fails every
-        /// later one until the budget is disarmed (`None` = always succeed).
-        allow_stores_then_fail: Mutex<Option<usize>>,
-        /// `true` makes the enumeration answer `Ok(None)` — the shape of a
-        /// backend that never wired wallet-scoped tx enumeration (Android).
-        enumeration_unsupported: Mutex<bool>,
-        list_wallet_core_txids_calls: Mutex<usize>,
-        get_core_tx_record_calls: Mutex<usize>,
-    }
-
-    impl PlatformWalletPersistence for RecordStorePersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            let mut budget = self.allow_stores_then_fail.lock().unwrap();
-            match budget.as_mut() {
-                Some(0) => Err(PersistenceError::backend("injected store failure")),
-                Some(remaining) => {
-                    *remaining -= 1;
-                    Ok(())
-                }
-                None => Ok(()),
-            }
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-        fn get_core_tx_record(
-            &self,
-            _wallet_id: WalletId,
-            txid: &dashcore::Txid,
-        ) -> Result<
-            Option<key_wallet::managed_account::transaction_record::TransactionRecord>,
-            PersistenceError,
-        > {
-            *self.get_core_tx_record_calls.lock().unwrap() += 1;
-            if let Some(kind) = *self.read_error_kind.lock().unwrap() {
-                return Err(PersistenceError::backend_with_kind(
-                    kind,
-                    "simulated tx-record read failure",
-                ));
-            }
-            if self.permanently_unreadable.lock().unwrap().contains(txid) {
-                return Err(PersistenceError::backend_with_kind(
-                    PersistenceErrorKind::Fatal,
-                    "simulated permanently unreadable tx record",
-                ));
-            }
-            if self.listed_but_unavailable.lock().unwrap().contains(txid) {
-                return Ok(None);
-            }
-            Ok(self.records.lock().unwrap().get(txid).cloned())
-        }
-
-        fn list_wallet_core_txids(
-            &self,
-            _wallet_id: WalletId,
-        ) -> Result<Option<Vec<crate::changeset::traits::ListedCoreTxid>>, PersistenceError>
-        {
-            *self.list_wallet_core_txids_calls.lock().unwrap() += 1;
-            if *self.enumeration_unsupported.lock().unwrap() {
-                return Ok(None);
-            }
-            let not_funded = self.not_wallet_funded.lock().unwrap();
-            let unavailable = self.listed_but_unavailable.lock().unwrap();
-            let listed: std::collections::BTreeSet<dashcore::Txid> = self
-                .records
-                .lock()
-                .unwrap()
-                .keys()
-                .copied()
-                .chain(unavailable.iter().copied())
-                .collect();
-            Ok(Some(
-                listed
-                    .into_iter()
-                    .map(|txid| crate::changeset::traits::ListedCoreTxid {
-                        txid,
-                        spends_wallet_input: !not_funded.contains(&txid),
-                    })
-                    .collect(),
-            ))
-        }
-    }
-
-    struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
-
-    /// Seed-backed [`key_wallet::signer::Signer`] for the send-path tests.
-    /// Derives every key from the test seed, so it is a faithful stand-in for
-    /// the Keychain signer — but the send-payment tests fail before any input
-    /// is signed (no external account / no spendable UTXOs), so in practice
-    /// only the type bound matters here.
-    struct SeedSigner {
-        wallet: key_wallet::wallet::Wallet,
-    }
-
-    impl SeedSigner {
-        fn new(seed: [u8; 64], network: Network) -> Self {
-            Self {
-                wallet: key_wallet::wallet::Wallet::from_seed_bytes(
-                    seed,
-                    network,
-                    WalletAccountCreationOptions::None,
-                )
-                .expect("seed wallet"),
-            }
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl key_wallet::signer::Signer for SeedSigner {
-        type Error = String;
-
-        fn supported_methods(&self) -> &[key_wallet::signer::SignerMethod] {
-            &[key_wallet::signer::SignerMethod::Digest]
-        }
-
-        async fn sign_ecdsa(
-            &self,
-            path: &key_wallet::bip32::DerivationPath,
-            sighash: [u8; 32],
-        ) -> Result<
-            (
-                dashcore::secp256k1::ecdsa::Signature,
-                dashcore::secp256k1::PublicKey,
-            ),
-            String,
-        > {
-            let xprv = self
-                .wallet
-                .derive_extended_private_key(path)
-                .map_err(|e| e.to_string())?;
-            let secp = dashcore::secp256k1::Secp256k1::new();
-            let msg = dashcore::secp256k1::Message::from_digest(sighash);
-            let sig = secp.sign_ecdsa(&msg, &xprv.private_key);
-            let pk = dashcore::secp256k1::PublicKey::from_secret_key(&secp, &xprv.private_key);
-            Ok((sig, pk))
-        }
-
-        async fn public_key(
-            &self,
-            path: &key_wallet::bip32::DerivationPath,
-        ) -> Result<dashcore::secp256k1::PublicKey, String> {
-            let xprv = self
-                .wallet
-                .derive_extended_private_key(path)
-                .map_err(|e| e.to_string())?;
-            let secp = dashcore::secp256k1::Secp256k1::new();
-            Ok(dashcore::secp256k1::PublicKey::from_secret_key(
-                &secp,
-                &xprv.private_key,
-            ))
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl key_wallet::signer::ExtendedPubKeySigner for SeedSigner {
-        async fn extended_public_key(
-            &self,
-            path: &key_wallet::bip32::DerivationPath,
-        ) -> Result<key_wallet::bip32::ExtendedPubKey, String> {
-            self.wallet
-                .derive_extended_public_key(path)
-                .map_err(|e| e.to_string())
-        }
-    }
-
-    /// Build a testnet wallet backed by an arbitrary persister `P`, for
-    /// flows that need a persister beyond [`RecordingPersister`] (e.g. the
-    /// sent-payment reconcile, which reads `get_core_tx_record`).
-    async fn make_wallet_with<P: PlatformWalletPersistence + 'static>(
-        persister: Arc<P>,
-    ) -> (Arc<PlatformWalletManager<P>>, WalletId) {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(PlatformWalletManager::new(
-            sdk,
-            Arc::clone(&persister),
-            handler,
-        ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
-        let seed = mnemonic.to_seed("");
-        let wallet = manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::Default,
-                Some(0),
-            )
-            .await
-            .expect("wallet creation");
-        let wallet_id = wallet.wallet_id();
-        // Wallet stays external-signable (no resident seed) — the production
-        // posture: signing runs through the host signer, never a grafted seed.
-        // Tests that need private-key ops derive via a Wallet-from-seed helper
-        // (test_receiving_xpub) or a SeedCryptoProvider from the same mnemonic.
-        (manager, wallet_id)
-    }
-
-    async fn make_wallet() -> (
-        Arc<PlatformWalletManager<RecordingPersister>>,
-        Arc<RecordingPersister>,
-        WalletId,
-    ) {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(RecordingPersister::default());
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(PlatformWalletManager::new(
-            sdk,
-            Arc::clone(&persister),
-            handler,
-        ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
-        let seed = mnemonic.to_seed("");
-        let wallet = manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::Default,
-                Some(0),
-            )
-            .await
-            .expect("wallet creation");
-        let wallet_id = wallet.wallet_id();
-        // Wallet stays external-signable (no resident seed) — the production
-        // posture: signing runs through the host signer, never a grafted seed.
-        // Tests that need private-key ops derive via a Wallet-from-seed helper
-        // (test_receiving_xpub) or a SeedCryptoProvider from the same mnemonic.
-        (manager, persister, wallet_id)
-    }
-
-    /// Like [`make_wallet`], leaving the wallet external-signable
-    /// (`has_seed() == false`) — the watch-only / seedless state the
-    /// unattended sync sweep can hit before a Keychain unlock.
-    async fn make_watch_only_wallet() -> (
-        Arc<PlatformWalletManager<RecordingPersister>>,
-        Arc<RecordingPersister>,
-        WalletId,
-    ) {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(RecordingPersister::default());
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(PlatformWalletManager::new(
-            sdk,
-            Arc::clone(&persister),
-            handler,
-        ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
-        let seed = mnemonic.to_seed("");
-        let wallet = manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::Default,
-                Some(0),
-            )
-            .await
-            .expect("wallet creation");
-        let wallet_id = wallet.wallet_id();
-        // Intentionally seedless: creation downgrades to external-signable, so
-        // the wallet has no resident key material.
-        (manager, persister, wallet_id)
-    }
-
-    /// The DashPay receiving (friendship) xpub for `(owner, contact)` at account
-    /// 0, derived from `TEST_MNEMONIC` via a standalone `Wallet` — the same xpub
-    /// the Keychain signer produces in production. Lets seedless-wallet tests
-    /// supply `register_contact_account`'s now-mandatory xpub without a resident
-    /// wallet.
-    fn test_receiving_xpub(
-        owner: &Identifier,
-        contact: &Identifier,
-    ) -> key_wallet::bip32::ExtendedPubKey {
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-            seed,
-            Network::Testnet,
-            WalletAccountCreationOptions::None,
-        )
-        .expect("seed wallet");
-        crate::wallet::identity::crypto::dip14::derive_contact_xpub(
-            &wallet,
-            Network::Testnet,
-            0,
-            owner,
-            contact,
-        )
-        .expect("derive receiving xpub")
-        .xpub
-    }
-
-    /// An identity carrying exactly one key, for the validation paths that
-    /// turn on a key's type or purpose rather than its presence.
-    fn identity_with_key(
-        id_bytes: [u8; 32],
-        key_id: u32,
-        key_type: dpp::identity::KeyType,
-        purpose: dpp::identity::Purpose,
-    ) -> Identity {
-        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-        use dpp::identity::{IdentityPublicKey, SecurityLevel};
-        let data = dashcore::secp256k1::PublicKey::from_secret_key(
-            &dashcore::secp256k1::Secp256k1::new(),
-            &dashcore::secp256k1::SecretKey::from_slice(&[0x37u8; 32]).expect("secret"),
-        )
-        .serialize()
-        .to_vec();
-        Identity::V0(IdentityV0 {
-            id: Identifier::from(id_bytes),
-            public_keys: [(
-                key_id,
-                IdentityPublicKey::V0(IdentityPublicKeyV0 {
-                    id: key_id,
-                    purpose,
-                    security_level: SecurityLevel::HIGH,
-                    contract_bounds: None,
-                    key_type,
-                    read_only: false,
-                    data: data.into(),
-                    disabled_at: None,
-                }),
-            )]
-            .into_iter()
-            .collect(),
-            balance: 0,
-            revision: 0,
-        })
-    }
-
-    fn bare_identity(id_bytes: [u8; 32]) -> Identity {
-        Identity::V0(IdentityV0 {
-            id: Identifier::from(id_bytes),
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        })
-    }
-
-    /// Insert a fake UTXO into the (owner, contact) receival account,
-    /// paying `value_duffs` to the account's first pool address, and
-    /// return the txid hex string used.
-    async fn plant_receival_utxo(
-        manager: &Arc<PlatformWalletManager<RecordingPersister>>,
-        wallet_id: WalletId,
-        owner: Identifier,
-        contact: Identifier,
-        txid_byte: u8,
-        value_duffs: u64,
-    ) -> String {
-        use dashcore::hashes::Hash;
-        let wallet = manager
-            .get_wallet(&wallet_id)
-            .await
-            .expect("wallet registered");
-        let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
-        let key = DashpayAccountKey {
-            index: 0,
-            user_identity_id: owner.to_buffer(),
-            friend_identity_id: contact.to_buffer(),
-        };
-        let account = info
-            .core_wallet
-            .accounts
-            .dashpay_receival_accounts
-            .get_mut(&key)
-            .expect("receival account registered");
-        let address_info = {
-            use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-            account
-                .managed_account_type()
-                .address_pools()
-                .first()
-                .expect("receival account has a pool")
-                .addresses
-                .values()
-                .next()
-                .expect("pool has at least one derived address")
-                .clone()
-        };
-        let txid = dashcore::Txid::from_slice(&[txid_byte; 32]).expect("txid");
-        let outpoint = dashcore::OutPoint { txid, vout: 0 };
-        account.utxos.insert(
-            outpoint,
-            key_wallet::Utxo {
-                outpoint,
-                txout: dashcore::TxOut {
-                    value: value_duffs,
-                    script_pubkey: address_info.script_pubkey.clone(),
-                },
-                address: address_info.address.clone(),
-                height: 100,
-                is_coinbase: false,
-                is_confirmed: true,
-                is_instantlocked: false,
-                is_locked: false,
-                is_trusted: false,
-            },
-        );
-        txid.to_string()
-    }
-
-    async fn install_external_account(
-        manager: &Arc<PlatformWalletManager<RecordStorePersister>>,
-        wallet_id: WalletId,
-        owner: Identifier,
-        contact: Identifier,
-    ) -> Vec<dashcore::Address> {
-        use key_wallet::account::AccountType;
-        use key_wallet::managed_account::ManagedCoreFundsAccount;
-
-        let wallet = manager
-            .get_wallet(&wallet_id)
-            .await
-            .expect("wallet registered");
-        let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
-        let (wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&wallet_id)
-            .expect("wallet and info");
-
-        let account_type = AccountType::DashpayExternalAccount {
-            index: 0,
-            user_identity_id: owner.to_buffer(),
-            friend_identity_id: contact.to_buffer(),
-        };
-        let account_xpub = test_receiving_xpub(&owner, &contact);
-        let account = key_wallet::Account {
-            parent_wallet_id: Some(wallet_id),
-            account_type,
-            network: Network::Testnet,
-            account_xpub,
-            is_watch_only: true,
-        };
-        let managed = ManagedCoreFundsAccount::from_account(&account);
-
-        wallet
-            .add_account(account_type, Some(account_xpub))
-            .expect("add immutable external account");
-        info.core_wallet
-            .accounts
-            .insert_funds_bearing_account(managed)
-            .expect("add managed external account");
-
-        let key = DashpayAccountKey {
-            index: 0,
-            user_identity_id: owner.to_buffer(),
-            friend_identity_id: contact.to_buffer(),
-        };
-        let account = info
-            .core_wallet
-            .accounts
-            .dashpay_external_accounts
-            .get(&key)
-            .expect("external account present");
-        account
-            .managed_account_type()
-            .address_pools()
-            .first()
-            .expect("external account has a pool")
-            .addresses
-            .values()
-            .take(2)
-            .map(|info| info.address.clone())
-            .collect()
-    }
-
-    async fn first_standard_wallet_address(
-        manager: &Arc<PlatformWalletManager<RecordStorePersister>>,
-        wallet_id: WalletId,
-    ) -> dashcore::Address {
-        let wallet = manager
-            .get_wallet(&wallet_id)
-            .await
-            .expect("wallet registered");
-        let iw = wallet.identity();
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("wallet info");
-        info.core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&0)
-            .expect("bip44 account 0")
-            .managed_account_type()
-            .address_pools()
-            .first()
-            .expect("standard external pool")
-            .addresses
-            .values()
-            .next()
-            .expect("at least one standard address")
-            .address
-            .clone()
-    }
-
-    fn tx_record_with_outputs(
-        context: key_wallet::transaction_checking::TransactionContext,
-        outputs: Vec<(
-            dashcore::Address,
-            u64,
-            key_wallet::managed_account::transaction_record::OutputRole,
-        )>,
-    ) -> key_wallet::managed_account::transaction_record::TransactionRecord {
-        use dashcore::{OutPoint, Transaction, TxIn, TxOut, Txid};
-        use key_wallet::account::{AccountType, StandardAccountType};
-        use key_wallet::managed_account::transaction_record::{
-            OutputDetail, TransactionDirection, TransactionRecord,
-        };
-        use key_wallet::transaction_checking::TransactionType;
-
-        let tx = Transaction {
-            version: 2,
-            lock_time: 0,
-            input: vec![TxIn {
-                previous_output: OutPoint::new(Txid::from([0x91; 32]), 0),
-                ..Default::default()
-            }],
-            output: outputs
-                .iter()
-                .map(|(address, value, _)| TxOut {
-                    value: *value,
-                    script_pubkey: address.script_pubkey(),
-                })
-                .collect(),
-            special_transaction_payload: None,
-        };
-        let output_details = outputs
-            .into_iter()
-            .enumerate()
-            .map(|(index, (address, value, role))| OutputDetail {
-                index: index as u32,
-                role,
-                address: Some(address),
-                value,
-            })
-            .collect();
-        TransactionRecord::new(
-            tx,
-            AccountType::Standard {
-                index: 0,
-                standard_account_type: StandardAccountType::BIP44Account,
-            },
-            context,
-            TransactionType::Standard,
-            TransactionDirection::Outgoing,
-            Vec::new(),
-            output_details,
-            0,
-        )
-    }
-
-    /// 1. Registering a contact receival account must persist an
-    /// `AccountRegistrationEntry` — otherwise the account (and every
-    /// UTXO routed to it) silently vanishes on the next app launch
-    /// (`load: ... dropped_no_account`).
-    #[tokio::test]
-    async fn register_contact_account_persists_account_registration() {
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        persister.stores.lock().unwrap().clear();
-
-        {
-            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-            wallet
-                .identity()
-                .dashpay()
-                .register_contact_account(
-                    &owner,
-                    &contact,
-                    0,
-                    test_receiving_xpub(&owner, &contact),
-                )
-                .await
-                .expect("register_contact_account");
-        }
-
-        {
-            let stores = persister.stores.lock().unwrap();
-            let registered = stores.iter().any(|(_, cs)| {
-                cs.account_registrations.iter().any(|entry| {
-                    matches!(
-                        entry.account_type,
-                        key_wallet::account::AccountType::DashpayReceivingFunds {
-                            user_identity_id,
-                            friend_identity_id,
-                            ..
-                        } if user_identity_id == owner.to_buffer()
-                            && friend_identity_id == contact.to_buffer()
-                    )
-                })
-            });
-            assert!(
-                registered,
-                "register_contact_account must emit an AccountRegistrationEntry \
-                 so the DashpayReceivingFunds account survives relaunch"
-            );
-        }
-
-        // Re-registering must be a no-op (no duplicate persistence round).
-        persister.stores.lock().unwrap().clear();
-        {
-            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-            wallet
-                .identity()
-                .dashpay()
-                .register_contact_account(
-                    &owner,
-                    &contact,
-                    0,
-                    test_receiving_xpub(&owner, &contact),
-                )
-                .await
-                .expect("re-register is a no-op");
-        }
-        let stores = persister.stores.lock().unwrap();
-        assert!(
-            stores
-                .iter()
-                .all(|(_, cs)| cs.account_registrations.is_empty()),
-            "re-registering an existing contact account must not re-persist"
-        );
-    }
-
-    /// 2. Reconcile derives `Received` entries from receival-account
-    /// UTXOs (restores payment history after relaunch / missed events),
-    /// and 3. is idempotent across passes.
-    #[tokio::test]
-    async fn reconcile_records_received_payments_from_receival_utxos() {
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        {
-            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-            let iw = wallet.identity();
-            iw.dashpay()
-                .register_contact_account(
-                    &owner,
-                    &contact,
-                    0,
-                    test_receiving_xpub(&owner, &contact),
-                )
-                .await
-                .expect("register_contact_account");
-            // The owner identity must be managed for the entry to land.
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0xAA; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add managed identity");
-        }
-
-        let txid = plant_receival_utxo(&manager, wallet_id, owner, contact, 0x07, 1_000_000).await;
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-
-        let recorded = iw
-            .dashpay()
-            .reconcile_incoming_payments()
-            .await
-            .expect("reconcile pass");
-        assert_eq!(recorded, 1, "one missing Received entry must be recorded");
-
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            let managed = info
-                .identity_manager
-                .managed_identity(&owner)
-                .expect("managed identity");
-            let entry = managed
-                .dashpay()
-                .payments
-                .get(&txid)
-                .expect("Received entry recorded under the UTXO's txid");
-            assert_eq!(entry.counterparty_id, contact);
-            assert_eq!(entry.amount_duffs, 1_000_000);
-            assert_eq!(
-                entry.direction,
-                super::super::super::types::dashpay::payment::PaymentDirection::Received
-            );
-        }
-
-        // Idempotency: a second pass records nothing new.
-        let recorded_again = iw
-            .dashpay()
-            .reconcile_incoming_payments()
-            .await
-            .expect("second reconcile pass");
-        assert_eq!(recorded_again, 0, "reconcile must be idempotent");
-    }
-
-    /// 3b. An existing entry under the same txid (e.g. the sender's
-    /// own `Sent` record when both identities share one wallet) must
-    /// not be clobbered by reconcile.
-    #[tokio::test]
-    async fn reconcile_does_not_clobber_existing_entry_for_same_txid() {
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        {
-            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-            let iw = wallet.identity();
-            iw.dashpay()
-                .register_contact_account(
-                    &owner,
-                    &contact,
-                    0,
-                    test_receiving_xpub(&owner, &contact),
-                )
-                .await
-                .expect("register_contact_account");
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0xAA; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add managed identity");
-        }
-
-        let txid = plant_receival_utxo(&manager, wallet_id, owner, contact, 0x09, 500_000).await;
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-
-        // Pre-record an entry under the same txid.
-        let preexisting = crate::wallet::identity::types::dashpay::payment::PaymentEntry::new_sent(
-            contact, 123, None,
-        );
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            let managed = info
-                .identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed identity");
-            managed
-                .record_dashpay_payment(
-                    txid.clone(),
-                    preexisting.clone(),
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("record");
-        }
-
-        let recorded = iw
-            .dashpay()
-            .reconcile_incoming_payments()
-            .await
-            .expect("reconcile pass");
-        assert_eq!(recorded, 0, "existing txid entry must be left alone");
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        let managed = info
-            .identity_manager
-            .managed_identity(&owner)
-            .expect("managed identity");
-        assert_eq!(
-            managed.dashpay().payments.get(&txid),
-            Some(&preexisting),
-            "reconcile must not overwrite the pre-existing entry"
-        );
-    }
-
-    /// The shared totals-consume helper both incoming paths route through
-    /// (`record_incoming_dashpay_payments` live + `reconcile_incoming_payments`
-    /// sweep) must apply the txid-dedup guard and construct `Received` entries:
-    /// a total for a txid that already has an entry is skipped (never
-    /// clobbered), a total for a fresh txid is recorded, and the returned count
-    /// is exactly the number newly recorded.
-    #[tokio::test]
-    async fn record_received_payment_totals_dedups_by_txid() {
-        use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentEntry};
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let wp = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-
-        let existing_txid = "aa".repeat(32);
-        let fresh_txid = "bb".repeat(32);
-
-        let mut wm = iw.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-        info.identity_manager
-            .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &wp)
-            .expect("add managed identity");
-
-        // Pre-record a Sent entry under existing_txid (the both-identities-in-
-        // one-wallet case that must survive an incoming total for the same tx).
-        let preexisting = PaymentEntry::new_sent(contact, 123, None);
-        info.identity_manager
-            .managed_identity_mut(&owner)
-            .expect("managed identity")
-            .record_dashpay_payment(existing_txid.clone(), preexisting.clone(), &wp)
-            .expect("record preexisting");
-
-        let recorded = super::record_received_payment_totals(
-            info,
-            &wp,
-            vec![
-                (owner, contact, existing_txid.clone(), 500_000),
-                (owner, contact, fresh_txid.clone(), 700_000),
-            ],
-            "test",
-        );
-        assert_eq!(recorded, 1, "only the fresh txid should be newly recorded");
-
-        let managed = info
-            .identity_manager
-            .managed_identity(&owner)
-            .expect("managed identity");
-        assert_eq!(
-            managed.dashpay().payments.get(&existing_txid),
-            Some(&preexisting),
-            "the existing txid entry must be left untouched (no clobber)"
-        );
-        let fresh = managed
-            .dashpay()
-            .payments
-            .get(&fresh_txid)
-            .expect("fresh entry recorded");
-        assert_eq!(fresh.direction, PaymentDirection::Received);
-        assert_eq!(fresh.amount_duffs, 700_000);
-    }
-
-    /// Persister that succeeds until `armed`, then fails every store —
-    /// lets a test build state normally, then prove a later user-initiated
-    /// write propagates a persist failure instead of swallowing it.
-    #[derive(Default)]
-    struct ToggleFailPersister {
-        armed: std::sync::atomic::AtomicBool,
-    }
-
-    impl PlatformWalletPersistence for ToggleFailPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
-                Err(PersistenceError::backend("store armed to fail"))
-            } else {
-                Ok(())
-            }
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    /// **C1 (Critical) — ignore must PROPAGATE a persist failure.**
-    /// Ignore is local-only (no on-chain artifact), so a swallowed store
-    /// error would resurface the ignored sender on the next launch with no
-    /// signal. The user-initiated `ignore` path must return the error
-    /// instead.
-    ///
-    /// The hazard: if `ignore_contact_sender` merely logged the store error
-    /// and returned `Ok(())`, the ignore would be lost; it must return
-    /// `Err(Persistence)`.
-    #[tokio::test]
-    async fn ignore_propagates_persist_failure() {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(ToggleFailPersister::default());
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(PlatformWalletManager::new(
-            sdk,
-            Arc::clone(&persister),
-            handler,
-        ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
-        let seed = mnemonic.to_seed("");
-        let wallet = manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::Default,
-                Some(0),
-            )
-            .await
-            .expect("wallet creation");
-        let wallet_id = wallet.wallet_id();
-
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        // Setup (persister still succeeding): managed owner + an incoming
-        // request to ignore.
-        {
-            let iw = wallet.identity();
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-            let incoming =
-                crate::wallet::identity::types::dashpay::contact_request::ContactRequest::new(
-                    contact,
-                    owner,
-                    1,
-                    2,
-                    0,
-                    vec![7u8; 96],
-                    100,
-                    0,
-                );
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed")
-                .add_incoming_contact_request(incoming, &p)
-                .expect("setup persists");
-        }
-
-        // Arm the persister to fail, then ignore: must return Err, NOT Ok.
-        persister
-            .armed
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let iw = wallet.identity();
-        let result = iw.dashpay().ignore_contact_sender(&owner, &contact).await;
-        assert!(
-            matches!(result, Err(PlatformWalletError::Persistence(_))),
-            "ignore must propagate a persist failure (got {result:?}), \
-             else the ignore is lost and the sender resurfaces"
-        );
-    }
-
-    /// DIP-15 §12.6: when a contact's receival account is registered after SPV
-    /// has already scanned past the contact's funding height, the rescan
-    /// reconcile lowers `synced_height` to `min(outgoing, incoming)` funding so
-    /// the filter manager backfills the missed range — then a per-contact guard
-    /// makes it single-shot per lifetime, so the recurring sweep does NOT
-    /// re-lower the height and reset the in-flight backfill (which would keep it
-    /// from ever completing).
-    #[tokio::test]
-    async fn rescan_lowers_synced_height_to_funding_floor_then_is_idempotent() {
-        use crate::wallet::identity::{ContactRequest, EstablishedContact};
-        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-
-        iw.dashpay()
-            .register_contact_account(&owner, &contact, 0, test_receiving_xpub(&owner, &contact))
-            .await
-            .expect("register receival account");
-
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-            // outgoing funded at 200, incoming at 100 -> floor 100.
-            let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 200, 0);
-            let incoming = ContactRequest::new(contact, owner, 0, 0, 0, vec![0u8; 96], 100, 0);
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed")
-                .apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
-            // Simulate a forward sync to height 1000.
-            info.core_wallet.update_synced_height(1000);
-        }
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_dashpay_rescan()
-                .await
-                .expect("rescan"),
-            Some(100),
-            "first pass lowers to min(outgoing, incoming) funding height"
-        );
-        {
-            let wm = iw.wallet_manager.read().await;
-            assert_eq!(
-                wm.get_wallet_info(&wallet_id)
-                    .unwrap()
-                    .core_wallet
-                    .synced_height(),
-                100,
-                "synced_height lowered to the floor"
-            );
-        }
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_dashpay_rescan()
-                .await
-                .expect("rescan 2"),
-            None,
-            "already-rescanned contact must not re-trigger (no backfill thrash)"
-        );
-        {
-            let wm = iw.wallet_manager.read().await;
-            assert_eq!(
-                wm.get_wallet_info(&wallet_id)
-                    .unwrap()
-                    .core_wallet
-                    .synced_height(),
-                100,
-                "height stays at the floor after the no-op pass"
-            );
-        }
-    }
-
-    /// Register a receival account for `(owner, contact)` and insert an
-    /// established contact funded at `out_height`/`in_height`. The owner managed
-    /// identity is added on first use.
-    async fn establish_receival_contact(
-        manager: &Arc<PlatformWalletManager<RecordingPersister>>,
-        persister: &Arc<RecordingPersister>,
-        wallet_id: WalletId,
-        owner: Identifier,
-        contact: Identifier,
-        out_height: u32,
-        in_height: u32,
-    ) {
-        use crate::wallet::identity::{ContactRequest, EstablishedContact};
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(persister) as _);
-        iw.dashpay()
-            .register_contact_account(&owner, &contact, 0, test_receiving_xpub(&owner, &contact))
-            .await
-            .expect("register receival account");
-        let mut wm = iw.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-        if info.identity_manager.managed_identity(&owner).is_none() {
-            info.identity_manager
-                .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-        let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], out_height, 0);
-        let incoming = ContactRequest::new(contact, owner, 0, 0, 0, vec![0u8; 96], in_height, 0);
-        info.identity_manager
-            .managed_identity_mut(&owner)
-            .expect("managed")
-            .apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
-    }
-
-    async fn set_synced_height(
-        manager: &Arc<PlatformWalletManager<RecordingPersister>>,
-        wallet_id: WalletId,
-        height: u32,
-    ) {
-        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let mut wm = wallet.identity().wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet_id)
-            .expect("info")
-            .core_wallet
-            .update_synced_height(height);
-    }
-
-    async fn synced_height(
-        manager: &Arc<PlatformWalletManager<RecordingPersister>>,
-        wallet_id: WalletId,
-    ) -> u32 {
-        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let wm = wallet.identity().wallet_manager.read().await;
-        wm.get_wallet_info(&wallet_id)
-            .expect("info")
-            .core_wallet
-            .synced_height()
-    }
-
-    /// A contact established while the wallet was still catching up (funded at or
-    /// after the current tip) is covered by the ongoing forward scan, so the
-    /// rescan leaves `synced_height` alone — but it must MARK the contact so
-    /// that, once the forward pointer later climbs past the contact's funding
-    /// height, the recurring sweep does NOT redundantly rewind to an
-    /// already-scanned range.
-    #[tokio::test]
-    async fn rescan_does_not_redundantly_rewind_a_forward_covered_contact() {
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        // Funded at 500, but we have only synced to 450 — below the funding
-        // height, so a forward scan will cover it.
-        establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 500, 500).await;
-        set_synced_height(&manager, wallet_id, 450).await;
-
-        let iw_wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        assert_eq!(
-            iw_wallet
-                .identity()
-                .dashpay()
-                .reconcile_dashpay_rescan()
-                .await
-                .expect("rescan"),
-            None,
-            "funded above the tip -> no backfill"
-        );
-        assert_eq!(
-            synced_height(&manager, wallet_id).await,
-            450,
-            "height unchanged"
-        );
-
-        // Forward sync climbs past the funding height. The contact was marked,
-        // so the next sweep must not re-lower to 500.
-        set_synced_height(&manager, wallet_id, 600).await;
-        assert_eq!(
-            iw_wallet
-                .identity()
-                .dashpay()
-                .reconcile_dashpay_rescan()
-                .await
-                .expect("rescan 2"),
-            None,
-            "forward-covered contact must not be redundantly rewound"
-        );
-        assert_eq!(
-            synced_height(&manager, wallet_id).await,
-            600,
-            "no redundant rewind"
-        );
-    }
-
-    /// Multiple contacts: the floor is the MINIMUM funding height across all
-    /// not-yet-rescanned receival contacts (one rewind covers them all), and a
-    /// later-discovered, older-funded contact re-lowers exactly once before the
-    /// per-contact guard quiesces (drip-feed must not thrash).
-    #[tokio::test]
-    async fn rescan_uses_min_funding_across_contacts_and_drip_feed_settles() {
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let c_a = Identifier::from([0xA1; 32]);
-        let c_b = Identifier::from([0xB2; 32]);
-        let c_c = Identifier::from([0xC3; 32]);
-
-        // Two contacts present at once (funded 300 and 100); tip at 1000.
-        establish_receival_contact(&manager, &persister, wallet_id, owner, c_a, 300, 300).await;
-        establish_receival_contact(&manager, &persister, wallet_id, owner, c_b, 100, 100).await;
-        set_synced_height(&manager, wallet_id, 1000).await;
-
-        let iw_wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        assert_eq!(
-            iw_wallet
-                .identity()
-                .dashpay()
-                .reconcile_dashpay_rescan()
-                .await
-                .expect("rescan"),
-            Some(100),
-            "floor is the minimum funding height across all candidates"
-        );
-        assert_eq!(synced_height(&manager, wallet_id).await, 100);
-
-        // Both are marked -> a second pass is a no-op.
-        assert_eq!(
-            iw_wallet
-                .identity()
-                .dashpay()
-                .reconcile_dashpay_rescan()
-                .await
-                .expect("rescan 2"),
-            None,
-            "all candidates marked -> no re-trigger"
-        );
-
-        // A newly discovered, older-funded contact re-lowers exactly once...
-        establish_receival_contact(&manager, &persister, wallet_id, owner, c_c, 50, 50).await;
-        assert_eq!(
-            iw_wallet
-                .identity()
-                .dashpay()
-                .reconcile_dashpay_rescan()
-                .await
-                .expect("rescan 3"),
-            Some(50),
-            "a new older contact re-lowers to its funding height"
-        );
-        // ...then settles.
-        assert_eq!(
-            iw_wallet
-                .identity()
-                .dashpay()
-                .reconcile_dashpay_rescan()
-                .await
-                .expect("rescan 4"),
-            None,
-            "drip-feed settles -> no further rewind"
-        );
-    }
-
-    /// `synced_height == 0` means "scan from genesis / not started" — already a
-    /// full historical scan, so the rescan is a no-op (the masking path the spec
-    /// warns about).
-    #[tokio::test]
-    async fn rescan_is_a_noop_when_synced_height_is_zero() {
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 100, 100).await;
-        set_synced_height(&manager, wallet_id, 0).await;
-
-        let iw_wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        assert_eq!(
-            iw_wallet
-                .identity()
-                .dashpay()
-                .reconcile_dashpay_rescan()
-                .await
-                .expect("rescan"),
-            None,
-            "synced_height 0 -> no rescan"
-        );
-        assert_eq!(synced_height(&manager, wallet_id).await, 0);
-    }
-
-    /// A `Sent` payment must advance `Pending → Confirmed` once its
-    /// transaction confirms on-chain. `send_payment` records it `Pending`
-    /// and nothing else moved it, so before the confirm path was wired the
-    /// entry was stuck `Pending` forever (sent payments never showed
-    /// confirmed). Pins the flip, idempotency on re-detection, and that
-    /// amount/memo are preserved.
-    #[tokio::test]
-    async fn confirm_flips_sent_payment_pending_to_confirmed() {
-        use crate::wallet::identity::types::dashpay::payment::{
-            PaymentDirection, PaymentEntry, PaymentStatus,
-        };
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-        let txid = "a".repeat(64);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed")
-                .record_dashpay_payment(
-                    txid.clone(),
-                    PaymentEntry::new_sent(contact, 50_000, Some("dinner".into())),
-                    &p,
-                )
-                .expect("record pending sent");
-        }
-
-        // Read the current entry under a short-lived read lock.
-        async fn read_entry(
-            iw: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
-            wallet_id: &WalletId,
-            owner: &Identifier,
-            txid: &str,
-        ) -> PaymentEntry {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(wallet_id).expect("info");
-            info.identity_manager
-                .managed_identity(owner)
-                .unwrap()
-                .dashpay()
-                .payments
-                .get(txid)
-                .cloned()
-                .expect("entry")
-        }
-
-        assert_eq!(
-            read_entry(iw, &wallet_id, &owner, &txid).await.status,
-            PaymentStatus::Pending,
-            "precondition: entry starts Pending"
-        );
-
-        // A confirmed detection flips it to Confirmed, preserving fields.
-        super::confirm_sent_payment_by_txid(&iw.wallet_manager, &wallet_id, &p, &txid).await;
-        let entry = read_entry(iw, &wallet_id, &owner, &txid).await;
-        assert_eq!(
-            entry.status,
-            PaymentStatus::Confirmed,
-            "a confirmed tx must flip the Sent entry to Confirmed"
-        );
-        assert_eq!(entry.direction, PaymentDirection::Sent);
-        assert_eq!(entry.amount_duffs, 50_000);
-        assert_eq!(entry.memo.as_deref(), Some("dinner"), "memo preserved");
-
-        // Idempotent: a second confirmed re-detection changes nothing.
-        super::confirm_sent_payment_by_txid(&iw.wallet_manager, &wallet_id, &p, &txid).await;
-        assert_eq!(
-            read_entry(iw, &wallet_id, &owner, &txid).await.status,
-            PaymentStatus::Confirmed
-        );
-    }
-
-    /// A sent payment confirmed by a block must flip `Pending → Confirmed`.
-    ///
-    /// The wallet sees its *own* broadcast in the mempool first
-    /// (`TransactionDetected`, context `Mempool`), which is not final. The
-    /// transaction reaches a confirmed context only when a block mines it —
-    /// delivered as [`key_wallet_manager::WalletEvent::BlockProcessed`] with
-    /// the record in `updated` (a previously-known record that just
-    /// confirmed). Reading finality only from `TransactionDetected` would
-    /// leave the entry `Pending` forever. This drives the adapter's verdict
-    /// path with a `BlockProcessed` event and pins the flip end-to-end.
-    ///
-    /// Also pins that the incoming-payment handler leaves the sent entry
-    /// alone (the verdict is the adapter's, on the lossless channel),
-    /// idempotency across a repeated block-processing round, and that the
-    /// `matured` bucket (coinbase maturity) never confirms a payment.
-    #[tokio::test]
-    async fn block_processed_confirms_sent_payment() {
-        use dashcore::blockdata::transaction::Transaction;
-        use dashcore::hashes::Hash;
-        use dashcore::{BlockHash, TxIn};
-        use key_wallet::account::account_type::StandardAccountType;
-        use key_wallet::account::AccountType;
-        use key_wallet::managed_account::transaction_record::{
-            TransactionDirection, TransactionRecord,
-        };
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
-        use key_wallet::WalletCoreBalance;
-        use key_wallet_manager::WalletEvent;
-
-        use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-
-        // The sent transaction; `tx.txid()` is the payment-entry key, so the
-        // entry and the confirming record agree on the same display-order
-        // txid string the confirm path looks up.
-        let tx = Transaction {
-            version: 2,
-            lock_time: 0,
-            input: vec![TxIn {
-                previous_output: dashcore::OutPoint::new(
-                    dashcore::Txid::from_byte_array([0x5f; 32]),
-                    0,
-                ),
-                ..Default::default()
-            }],
-            output: Vec::new(),
-            special_transaction_payload: None,
-        };
-        let txid = tx.txid();
-
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed")
-                .record_dashpay_payment(
-                    txid.to_string(),
-                    PaymentEntry::new_sent(contact, 100_000, Some("lunch".into())),
-                    &p,
-                )
-                .expect("record pending sent");
-        }
-
-        // A block confirms the transaction; the wallet already knew it from
-        // the mempool, so it rides `BlockProcessed.updated`.
-        let confirmed = TransactionRecord::new(
-            tx,
-            AccountType::Standard {
-                index: 0,
-                standard_account_type: StandardAccountType::BIP44Account,
-            },
-            TransactionContext::InBlock(BlockInfo::new(1_499_050, BlockHash::all_zeros(), 0)),
-            TransactionType::Standard,
-            TransactionDirection::Outgoing,
-            Vec::new(),
-            Vec::new(),
-            -100_000,
-        );
-        assert!(
-            confirmed.is_confirmed(),
-            "precondition: an InBlock record reports confirmed"
-        );
-
-        let event = WalletEvent::BlockProcessed {
-            wallet_id,
-            height: 1_499_050,
-            chain_lock: None,
-            inserted: Vec::new(),
-            updated: vec![confirmed],
-            matured: Vec::new(),
-            balance: WalletCoreBalance::default(),
-            account_balances: std::collections::BTreeMap::new(),
-            addresses_derived: Vec::new(),
-        };
-
-        // The payment handler must NOT write a sent-payment verdict: it runs
-        // off the lossy broadcast bus, so a verdict it wrote could be lost
-        // for good. Running it here first pins that separation — the entry is
-        // still `Pending` afterwards.
-        crate::wallet::identity::network::run_dashpay_payment_hooks(
-            &iw.wallet_manager,
-            &wallet_id,
-            &p,
-            &event,
-        )
-        .await;
-        assert_eq!(
-            read_status(iw, &wallet_id, &owner, &txid.to_string())
-                .await
-                .status,
-            PaymentStatus::Pending,
-            "the incoming-payment handler must not confirm a sent payment"
-        );
-
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &event).await;
-
-        // Read the entry under a short-lived read lock so the re-fire below
-        // can take the write lock.
-        async fn read_status(
-            iw: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
-            wallet_id: &WalletId,
-            owner: &Identifier,
-            txid: &str,
-        ) -> PaymentEntry {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(wallet_id).expect("info");
-            info.identity_manager
-                .managed_identity(owner)
-                .expect("managed")
-                .dashpay()
-                .payments
-                .get(txid)
-                .cloned()
-                .expect("entry present under the sent txid")
-        }
-
-        let entry = read_status(iw, &wallet_id, &owner, &txid.to_string()).await;
-        assert_eq!(
-            entry.status,
-            PaymentStatus::Confirmed,
-            "a sent payment confirmed via BlockProcessed must flip Pending → Confirmed"
-        );
-        assert_eq!(entry.memo.as_deref(), Some("lunch"), "memo preserved");
-
-        // Idempotent: a repeated block-processing round for the same txid
-        // changes nothing (the transition table has no `Confirmed` + final
-        // edge, so no row is even emitted).
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &event).await;
-        assert_eq!(
-            read_status(iw, &wallet_id, &owner, &txid.to_string())
-                .await
-                .status,
-            PaymentStatus::Confirmed,
-            "re-processing the same block must not change a Confirmed entry"
-        );
-
-        // A confirmed record arriving only in the `matured` bucket (coinbase
-        // maturity) must NOT confirm a payment — `matured` is never a DashPay
-        // payment, so it is excluded from the adapter's finality evidence.
-        let matured_tx = Transaction {
-            version: 2,
-            lock_time: 0,
-            input: vec![TxIn {
-                previous_output: dashcore::OutPoint::new(
-                    dashcore::Txid::from_byte_array([0xC0; 32]),
-                    0,
-                ),
-                ..Default::default()
-            }],
-            output: Vec::new(),
-            special_transaction_payload: None,
-        };
-        let matured_txid = matured_tx.txid();
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed")
-                .record_dashpay_payment(
-                    matured_txid.to_string(),
-                    PaymentEntry::new_sent(contact, 7_000, None),
-                    &p,
-                )
-                .expect("record pending sent");
-        }
-        let matured_record = TransactionRecord::new(
-            matured_tx,
-            AccountType::Standard {
-                index: 0,
-                standard_account_type: StandardAccountType::BIP44Account,
-            },
-            TransactionContext::InChainLockedBlock(BlockInfo::new(
-                1_499_060,
-                BlockHash::all_zeros(),
-                0,
-            )),
-            TransactionType::Standard,
-            TransactionDirection::Outgoing,
-            Vec::new(),
-            Vec::new(),
-            -7_000,
-        );
-        let matured_event = WalletEvent::BlockProcessed {
-            wallet_id,
-            height: 1_499_060,
-            chain_lock: None,
-            inserted: Vec::new(),
-            updated: Vec::new(),
-            matured: vec![matured_record],
-            balance: WalletCoreBalance::default(),
-            account_balances: std::collections::BTreeMap::new(),
-            addresses_derived: Vec::new(),
-        };
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &matured_event)
-            .await;
-        assert_eq!(
-            read_status(iw, &wallet_id, &owner, &matured_txid.to_string())
-                .await
-                .status,
-            PaymentStatus::Pending,
-            "a confirmed record in the `matured` bucket must not confirm a payment"
-        );
-    }
-
-    /// An InstantSend lock applied to a previously-seen sent payment
-    /// confirms it without waiting for a block. The lock arrives as
-    /// `WalletEvent::TransactionInstantLocked` (no record, just a txid); an
-    /// IS lock is final for DashPay display, so the entry flips
-    /// `Pending → Confirmed`. Drives the adapter's verdict path — the event
-    /// carries no record, so the txid alone is the evidence.
-    #[tokio::test]
-    async fn instant_send_lock_confirms_sent_payment() {
-        use dashcore::ephemerealdata::instant_lock::InstantLock;
-        use key_wallet::WalletCoreBalance;
-        use key_wallet_manager::WalletEvent;
-
-        use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-        let txid = dashcore::Txid::from([0x5f; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed")
-                .record_dashpay_payment(
-                    txid.to_string(),
-                    PaymentEntry::new_sent(contact, 50_000, None),
-                    &p,
-                )
-                .expect("record pending sent");
-        }
-
-        let event = WalletEvent::TransactionInstantLocked {
-            wallet_id,
-            txid,
-            instant_lock: InstantLock::default(),
-            balance: WalletCoreBalance::default(),
-            account_balances: std::collections::BTreeMap::new(),
-        };
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &event).await;
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        let entry = info
-            .identity_manager
-            .managed_identity(&owner)
-            .expect("managed")
-            .dashpay()
-            .payments
-            .get(&txid.to_string())
-            .cloned()
-            .expect("entry present under the sent txid");
-        assert_eq!(
-            entry.status,
-            PaymentStatus::Confirmed,
-            "an InstantSend lock must confirm a sent payment"
-        );
-    }
-
-    /// A transaction first seen *with* an InstantSend lock arrives as a
-    /// `TransactionDetected` whose record context is `InstantSend`. The
-    /// confirm gate accepts IS context (not just mined), so it flips the
-    /// entry `Pending → Confirmed` — a plain mempool sighting would not.
-    #[tokio::test]
-    async fn instant_send_context_record_confirms_sent_payment() {
-        use dashcore::blockdata::transaction::Transaction;
-        use dashcore::ephemerealdata::instant_lock::InstantLock;
-        use dashcore::TxIn;
-        use key_wallet::account::account_type::StandardAccountType;
-        use key_wallet::account::AccountType;
-        use key_wallet::managed_account::transaction_record::{
-            TransactionDirection, TransactionRecord,
-        };
-        use key_wallet::transaction_checking::{TransactionContext, TransactionType};
-        use key_wallet::WalletCoreBalance;
-        use key_wallet_manager::WalletEvent;
-
-        use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-
-        let tx = Transaction {
-            version: 2,
-            lock_time: 0,
-            input: vec![TxIn {
-                previous_output: dashcore::OutPoint::new(dashcore::Txid::from([0x5e; 32]), 0),
-                ..Default::default()
-            }],
-            output: Vec::new(),
-            special_transaction_payload: None,
-        };
-        let txid = tx.txid();
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed")
-                .record_dashpay_payment(
-                    txid.to_string(),
-                    PaymentEntry::new_sent(contact, 50_000, None),
-                    &p,
-                )
-                .expect("record pending sent");
-        }
-
-        let record = TransactionRecord::new(
-            tx,
-            AccountType::Standard {
-                index: 0,
-                standard_account_type: StandardAccountType::BIP44Account,
-            },
-            TransactionContext::InstantSend(InstantLock::default()),
-            TransactionType::Standard,
-            TransactionDirection::Outgoing,
-            Vec::new(),
-            Vec::new(),
-            -50_000,
-        );
-        assert!(
-            !record.is_confirmed(),
-            "precondition: an InstantSend record is not block-confirmed"
-        );
-        let event = WalletEvent::TransactionDetected {
-            wallet_id,
-            record: Box::new(record),
-            balance: WalletCoreBalance::default(),
-            account_balances: std::collections::BTreeMap::new(),
-            addresses_derived: Vec::new(),
-        };
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &event).await;
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        assert_eq!(
-            info.identity_manager
-                .managed_identity(&owner)
-                .expect("managed")
-                .dashpay()
-                .payments
-                .get(&txid.to_string())
-                .expect("entry")
-                .status,
-            PaymentStatus::Confirmed,
-            "an InstantSend-context record must confirm a sent payment"
-        );
-    }
-
-    /// `reconcile_sent_payments` recovers a `Pending` `Sent` payment whose
-    /// live confirm event was missed: it flips the entry to `Confirmed` when
-    /// the persisted core tx record reports the transaction final (mined or
-    /// IS-locked), leaves a not-yet-final entry `Pending`, and is idempotent.
-    #[tokio::test]
-    async fn reconcile_sent_payments_confirms_from_persisted_record() {
-        use dashcore::blockdata::transaction::Transaction;
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::account::account_type::StandardAccountType;
-        use key_wallet::account::AccountType;
-        use key_wallet::managed_account::transaction_record::{
-            TransactionDirection, TransactionRecord,
-        };
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
-
-        use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
-
-        // A persisted core tx record carrying only `txid` + `context` (the
-        // contract `get_core_tx_record` guarantees).
-        fn tx_record(txid: dashcore::Txid, context: TransactionContext) -> TransactionRecord {
-            let tx = Transaction {
-                version: 2,
-                lock_time: 0,
-                input: Vec::new(),
-                output: Vec::new(),
-                special_transaction_payload: None,
-            };
-            let mut record = TransactionRecord::new(
-                tx,
-                AccountType::Standard {
-                    index: 0,
-                    standard_account_type: StandardAccountType::BIP44Account,
-                },
-                context,
-                TransactionType::Standard,
-                TransactionDirection::Outgoing,
-                Vec::new(),
-                Vec::new(),
-                0,
-            );
-            record.txid = txid;
-            record
-        }
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-
-        let mined_txid = dashcore::Txid::from([0x21; 32]);
-        let mempool_txid = dashcore::Txid::from([0x22; 32]);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-            let managed = info
-                .identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed");
-            managed
-                .record_dashpay_payment(
-                    mined_txid.to_string(),
-                    PaymentEntry::new_sent(contact, 1_000, None),
-                    &p,
-                )
-                .expect("record mined-pending");
-            managed
-                .record_dashpay_payment(
-                    mempool_txid.to_string(),
-                    PaymentEntry::new_sent(contact, 2_000, None),
-                    &p,
-                )
-                .expect("record mempool-pending");
-        }
-        {
-            let mut recs = persister.records.lock().unwrap();
-            recs.insert(
-                mined_txid,
-                tx_record(
-                    mined_txid,
-                    TransactionContext::InChainLockedBlock(BlockInfo::new(
-                        100,
-                        BlockHash::all_zeros(),
-                        0,
-                    )),
-                ),
-            );
-            recs.insert(
-                mempool_txid,
-                tx_record(mempool_txid, TransactionContext::Mempool),
-            );
-        }
-
-        let n = iw
-            .dashpay()
-            .reconcile_sent_payments()
-            .await
-            .expect("reconcile");
-        assert_eq!(n, 1, "only the mined payment is confirmed this pass");
-
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            let managed = info
-                .identity_manager
-                .managed_identity(&owner)
-                .expect("managed");
-            assert_eq!(
-                managed
-                    .dashpay()
-                    .payments
-                    .get(&mined_txid.to_string())
-                    .expect("mined entry")
-                    .status,
-                PaymentStatus::Confirmed,
-                "a mined tx record must confirm the sent payment"
-            );
-            assert_eq!(
-                managed
-                    .dashpay()
-                    .payments
-                    .get(&mempool_txid.to_string())
-                    .expect("mempool entry")
-                    .status,
-                PaymentStatus::Pending,
-                "a not-yet-final tx must leave the sent payment Pending"
-            );
-        }
-
-        // Idempotent: a second pass confirms nothing new (the mined entry
-        // is already Confirmed, the mempool one is still not final).
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments()
-                .await
-                .expect("second pass"),
-            0,
-            "reconcile must be idempotent"
-        );
-
-        *persister.read_error_kind.lock().unwrap() = Some(PersistenceErrorKind::Transient);
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments()
-                .await
-                .expect("transient read failure must wait for the next sweep"),
-            0
-        );
-
-        *persister.read_error_kind.lock().unwrap() = Some(PersistenceErrorKind::Fatal);
-        let err = iw
-            .dashpay()
-            .reconcile_sent_payments()
-            .await
-            .expect_err("permanent read failure must abort the reconcile sweep");
-        assert!(matches!(
-            err,
-            PlatformWalletError::PersisterLoad(ref source) if !source.is_transient()
-        ));
-    }
-
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_rebuilds_and_is_idempotent() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        use crate::wallet::identity::types::dashpay::payment::PaymentStatus;
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let contact_addresses = install_external_account(&manager, wallet_id, owner, contact).await;
-        assert!(
-            contact_addresses.len() >= 2,
-            "external account must pre-derive at least two addresses"
-        );
-        let change_address = first_standard_wallet_address(&manager, wallet_id).await;
-
-        let record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(123, BlockHash::all_zeros(), 0)),
-            vec![
-                (contact_addresses[0].clone(), 25_000, OutputRole::Sent),
-                (change_address, 90_000, OutputRole::Change),
-                (contact_addresses[1].clone(), 10_000, OutputRole::Sent),
-            ],
-        );
-        let txid = record.txid;
-        persister.records.lock().unwrap().insert(txid, record);
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("reconcile"),
-            1,
-            "one reconstructed payment should be recorded"
-        );
-
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            let entry = info
-                .identity_manager
-                .managed_identity(&owner)
-                .expect("managed")
-                .dashpay()
-                .payments
-                .get(&txid.to_string())
-                .cloned()
-                .expect("reconstructed sent payment");
-            assert_eq!(entry.amount_duffs, 35_000, "sum all contact outputs only");
-            assert_eq!(entry.status, PaymentStatus::Confirmed);
-        }
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("second pass"),
-            0,
-            "reconstruction must be idempotent"
-        );
-    }
-
-    /// Only a transient failure folds into "incomplete, retry next time" — the
-    /// distinction stops a permanently unreadable store from silently
-    /// re-running the whole sweep on every dashpay sync.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_surfaces_permanent_read_failures() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-        let contact_addresses = install_external_account(&manager, wallet_id, owner, contact).await;
-        let change_address = first_standard_wallet_address(&manager, wallet_id).await;
-        let record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(123, BlockHash::all_zeros(), 0)),
-            vec![
-                (contact_addresses[0].clone(), 25_000, OutputRole::Sent),
-                (change_address, 90_000, OutputRole::Change),
-            ],
-        );
-        persister
-            .records
-            .lock()
-            .unwrap()
-            .insert(record.txid, record);
-
-        // Transient: the sweep defers, exactly as before.
-        *persister.read_error_kind.lock().unwrap() = Some(PersistenceErrorKind::Transient);
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("a transient read failure must wait for the next sweep"),
-            0
-        );
-
-        // Permanent: the sweep reports it as a failed read.
-        *persister.read_error_kind.lock().unwrap() = Some(PersistenceErrorKind::Fatal);
-        let err = iw
-            .dashpay()
-            .reconcile_sent_payments_from_tx_history()
-            .await
-            .expect_err("a permanent read failure must surface, not loop forever");
-        assert!(
-            matches!(
-                err,
-                PlatformWalletError::PersisterLoad(ref source) if !source.is_transient()
-            ),
-            "expected a permanent PersisterLoad, got {err:?}"
-        );
-    }
-
-    /// One permanently unreadable row costs only its own reconstruction.
-    ///
-    /// Returning from inside the collection loop threw away every record read
-    /// before it AND the whole matching phase, so a single corrupt row
-    /// suppressed the wallet's entire `Sent` history — on every sweep, forever.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_reconstructs_around_an_unreadable_record() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-        let contact_addresses = install_external_account(&manager, wallet_id, owner, contact).await;
-        let change_address = first_standard_wallet_address(&manager, wallet_id).await;
-
-        let readable = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(123, BlockHash::all_zeros(), 0)),
-            vec![
-                (contact_addresses[0].clone(), 25_000, OutputRole::Sent),
-                (change_address.clone(), 90_000, OutputRole::Change),
-            ],
-        );
-        let corrupt = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(124, BlockHash::all_zeros(), 0)),
-            vec![
-                (contact_addresses[1].clone(), 30_000, OutputRole::Sent),
-                (change_address, 80_000, OutputRole::Change),
-            ],
-        );
-        let readable_txid = readable.txid;
-        let corrupt_txid = corrupt.txid;
-        assert_ne!(readable_txid, corrupt_txid, "the rows must be distinct");
-        {
-            let mut records = persister.records.lock().unwrap();
-            records.insert(readable_txid, readable);
-            records.insert(corrupt_txid, corrupt);
-        }
-        persister
-            .permanently_unreadable
-            .lock()
-            .unwrap()
-            .insert(corrupt_txid);
-
-        let err = iw
-            .dashpay()
-            .reconcile_sent_payments_from_tx_history()
-            .await
-            .expect_err("a permanent read failure must still be reported");
-        assert!(
-            matches!(
-                err,
-                PlatformWalletError::PersisterLoad(ref source) if !source.is_transient()
-            ),
-            "expected a permanent PersisterLoad, got {err:?}"
-        );
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        let payments = &info
-            .identity_manager
-            .managed_identity(&owner)
-            .expect("managed")
-            .dashpay()
-            .payments;
-        assert!(
-            payments.contains_key(&readable_txid.to_string()),
-            "the readable record must still be reconstructed: one unreadable row \
-             may not void the rest of the sweep"
-        );
-        assert!(
-            !payments.contains_key(&corrupt_txid.to_string()),
-            "the unreadable record has nothing to reconstruct from"
-        );
-    }
-
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_does_not_overwrite_existing_entry() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let contact_address = install_external_account(&manager, wallet_id, owner, contact)
-            .await
-            .remove(0);
-        let record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(55, BlockHash::all_zeros(), 0)),
-            vec![(contact_address, 50_000, OutputRole::Sent)],
-        );
-        let txid = record.txid;
-        persister.records.lock().unwrap().insert(txid, record);
-
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed")
-                .record_dashpay_payment(
-                    txid.to_string(),
-                    PaymentEntry::new_received(contact, 7_500, Some("keep me".into())),
-                    &p,
-                )
-                .expect("preexisting received entry");
-        }
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("reconcile"),
-            0,
-            "an existing txid entry must win the dedup guard"
-        );
-
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            let entry = info
-                .identity_manager
-                .managed_identity(&owner)
-                .expect("managed")
-                .dashpay()
-                .payments
-                .get(&txid.to_string())
-                .cloned()
-                .expect("entry still present");
-            assert_eq!(entry.amount_duffs, 7_500);
-            assert_eq!(entry.status, PaymentStatus::Confirmed);
-            assert_eq!(entry.memo.as_deref(), Some("keep me"));
-        }
-    }
-
-    /// Reconstruction must work on the record shape the FFI actually hands
-    /// back. `PlatformWalletPersistence::get_core_tx_record` rebuilds a record
-    /// from the host's raw transaction bytes and fills only `transaction`,
-    /// `txid` and `context` — `output_details` is always empty. The test
-    /// helper populates both, which is why a version of this sweep that read
-    /// `output_details` passed every unit test and matched nothing on device
-    /// (`outputs_scanned=0`, `matched_txids=0` against 49 records read).
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_matches_without_output_details() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        use crate::wallet::identity::types::dashpay::payment::PaymentDirection;
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let contact_address = install_external_account(&manager, wallet_id, owner, contact)
-            .await
-            .remove(0);
-        let mut record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(77, BlockHash::all_zeros(), 0)),
-            vec![(contact_address, 250_000, OutputRole::Sent)],
-        );
-        // Exactly what the FFI returns: scripts on the decoded transaction,
-        // nothing in the details vec.
-        record.output_details.clear();
-        let txid = record.txid;
-        persister.records.lock().unwrap().insert(txid, record);
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("reconcile"),
-            1,
-            "matching must not depend on `output_details`, which the FFI leaves empty"
-        );
-
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            let entry = info
-                .identity_manager
-                .managed_identity(&owner)
-                .expect("managed")
-                .dashpay()
-                .payments
-                .get(&txid.to_string())
-                .cloned()
-                .expect("reconstructed entry");
-            assert_eq!(entry.direction, PaymentDirection::Sent);
-            assert_eq!(entry.amount_duffs, 250_000);
-            assert_eq!(entry.counterparty_id, contact);
-        }
-    }
-
-    /// A contact we have also *received* from must still get its sends
-    /// reconstructed. `reconcile_incoming_payments` runs first and fills the
-    /// payments map with `Received` entries; a skip-guard that only asked
-    /// "any payment with this contact?" read that as "already reconstructed"
-    /// and permanently hid the outgoing history for every two-way contact.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_reconstructs_for_contact_with_received_history(
-    ) {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        use crate::wallet::identity::types::dashpay::payment::{
-            PaymentDirection, PaymentEntry, PaymentStatus,
-        };
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let contact_address = install_external_account(&manager, wallet_id, owner, contact)
-            .await
-            .remove(0);
-        let record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(55, BlockHash::all_zeros(), 0)),
-            vec![(contact_address, 50_000, OutputRole::Sent)],
-        );
-        let sent_txid = record.txid;
-        persister.records.lock().unwrap().insert(sent_txid, record);
-
-        // An unrelated incoming payment from the same contact, as the incoming
-        // reconcile would have left it — a different txid, so the per-txid
-        // dedup guard is not what is under test here.
-        let received_txid = "11".repeat(32);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("managed")
-                .record_dashpay_payment(
-                    received_txid.clone(),
-                    PaymentEntry::new_received(contact, 7_500, None),
-                    &p,
-                )
-                .expect("preexisting received entry");
-        }
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("reconcile"),
-            1,
-            "received history with a contact must not suppress the sent sweep"
-        );
-
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            let payments = &info
-                .identity_manager
-                .managed_identity(&owner)
-                .expect("managed")
-                .dashpay()
-                .payments;
-            let entry = payments.get(&sent_txid.to_string()).expect("sent entry");
-            assert_eq!(entry.direction, PaymentDirection::Sent);
-            assert_eq!(entry.amount_duffs, 50_000);
-            assert_eq!(entry.status, PaymentStatus::Confirmed);
-            // The incoming entry is untouched.
-            let received = payments.get(&received_txid).expect("received entry");
-            assert_eq!(received.direction, PaymentDirection::Received);
-            assert_eq!(received.amount_duffs, 7_500);
-        }
-    }
-
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_keeps_mempool_entries_pending() {
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::TransactionContext;
-
-        use crate::wallet::identity::types::dashpay::payment::PaymentStatus;
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let contact_address = install_external_account(&manager, wallet_id, owner, contact)
-            .await
-            .remove(0);
-        let record = tx_record_with_outputs(
-            TransactionContext::Mempool,
-            vec![(contact_address, 11_000, OutputRole::Sent)],
-        );
-        let txid = record.txid;
-        persister.records.lock().unwrap().insert(txid, record);
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("reconcile"),
-            1
-        );
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        assert_eq!(
-            info.identity_manager
-                .managed_identity(&owner)
-                .expect("managed")
-                .dashpay()
-                .payments
-                .get(&txid.to_string())
-                .expect("entry")
-                .status,
-            PaymentStatus::Pending,
-            "a mempool tx must reconstruct as Pending until the confirm sweep flips it"
-        );
-    }
-
-    /// An empty enumeration is inconclusive, so the sweep must keep retrying.
-    ///
-    /// After a restore the recurring `dashpay_sync()` can fire before the host
-    /// has repopulated its transaction table. Treating that zero-txid answer as
-    /// "nothing to reconstruct" would stamp the per-launch guard and end
-    /// recovery for the rest of the process.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_retries_after_empty_enumeration() {
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let _ = install_external_account(&manager, wallet_id, owner, contact).await;
-
-        for pass in 1..=2 {
-            assert_eq!(
-                iw.dashpay()
-                    .reconcile_sent_payments_from_tx_history()
-                    .await
-                    .expect("reconcile"),
-                0,
-                "an empty tx history should produce no reconstructed payments (pass {pass})"
-            );
-        }
-        assert_eq!(
-            *persister.list_wallet_core_txids_calls.lock().unwrap(),
-            2,
-            "an empty enumeration must not be taken as conclusive"
-        );
-        assert_eq!(
-            *persister.get_core_tx_record_calls.lock().unwrap(),
-            0,
-            "with no txids there should be no per-record reads"
-        );
-    }
-
-    /// A stretch of unused indices must not stop the walk.
-    ///
-    /// `send_payment` marks the chosen contact address used before
-    /// `build_signed` and never rolls that back when the build fails, so a
-    /// contact's real payment can sit past a hole no on-chain output bridges.
-    /// The match-driven extension alone cannot cross that hole — it only
-    /// extends past an address it has already seen paid — so the seed window
-    /// has to be wider than one gap limit.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_crosses_a_full_unused_gap() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let _ = install_external_account(&manager, wallet_id, owner, contact).await;
-
-        // An address a full gap limit past the materialized frontier, with
-        // NOTHING paid in between — the hole a run of failed builds leaves.
-        let (beyond_gap, materialized_max) = {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            let key = DashpayAccountKey {
-                index: 0,
-                user_identity_id: owner.to_buffer(),
-                friend_identity_id: contact.to_buffer(),
-            };
-            let account = info
-                .core_wallet
-                .accounts
-                .dashpay_external_accounts
-                .get(&key)
-                .expect("external account");
-            let pools = account.managed_account_type().address_pools();
-            let pool = *pools.first().expect("pool");
-            let materialized_max = pool.addresses.keys().copied().max().unwrap_or(0);
-            let target = materialized_max + pool.gap_limit + 1;
-            let mut scan = pool.clone();
-            let key_source = key_wallet::KeySource::Public(test_receiving_xpub(&owner, &contact));
-            scan.generate_addresses(target + 1, &key_source, true)
-                .expect("derive past the hole");
-            (
-                scan.addresses
-                    .get(&target)
-                    .expect("target derived")
-                    .address
-                    .clone(),
-                materialized_max,
-            )
-        };
-
-        let record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(88, BlockHash::all_zeros(), 0)),
-            vec![(beyond_gap, 60_000, OutputRole::Sent)],
-        );
-        let txid = record.txid;
-        persister.records.lock().unwrap().insert(txid, record);
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("reconcile"),
-            1,
-            "a payment past a full unused gap (materialized up to {materialized_max}) must still be found"
-        );
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            assert_eq!(
-                info.identity_manager
-                    .managed_identity(&owner)
-                    .expect("managed")
-                    .dashpay()
-                    .payments
-                    .get(&txid.to_string())
-                    .expect("reconstructed entry")
-                    .amount_duffs,
-                60_000
-            );
-        }
-    }
-
-    /// A sweep certifies only the history that existed at the height it ran
-    /// against, so the contact becomes eligible again as soon as the scan
-    /// advances.
-    ///
-    /// The alternative — a bare "already swept" flag — ends recovery on
-    /// whatever prefix of the transaction table happened to be visible. That
-    /// prefix is not under our control: `dashpay_sync` runs this sweep before
-    /// `reconcile_dashpay_rescan`, and on an initial or forward-only scan rows
-    /// keep arriving with every new block.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_resweeps_when_the_table_changes() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let addresses = install_external_account(&manager, wallet_id, owner, contact).await;
-        let own_address = first_standard_wallet_address(&manager, wallet_id).await;
-
-        // First pass: one unrelated transaction exists, so the scan is
-        // conclusive for the table it enumerated and stamps its digest.
-        let unrelated = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(10, BlockHash::all_zeros(), 0)),
-            vec![(own_address, 1_000, OutputRole::Sent)],
-        );
-        persister
-            .records
-            .lock()
-            .unwrap()
-            .insert(unrelated.txid, unrelated);
-        iw.dashpay()
-            .reconcile_sent_payments_from_tx_history()
-            .await
-            .expect("first sweep");
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            assert!(
-                info.identity_manager
-                    .managed_identity(&owner)
-                    .expect("managed")
-                    .dashpay()
-                    .sent_payment_reconcile_swept_table
-                    .contains_key(&contact),
-                "the sweep records the table digest it certified"
-            );
-        }
-
-        // A payment row lands AFTER the certified pass — a rescan backfill
-        // delivering history, or the wallet-event adapter committing
-        // asynchronously. No chain-height advance is involved: the row's
-        // arrival alone changes the table digest, so the very next sweep
-        // recovers it. (The prior height-stamped guard ignored rows like
-        // this until another block happened to arrive.)
-        let late = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(700, BlockHash::all_zeros(), 0)),
-            vec![(addresses[0].clone(), 40_000, OutputRole::Sent)],
-        );
-        let late_txid = late.txid;
-        persister.records.lock().unwrap().insert(late_txid, late);
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("sweep after a new row"),
-            1,
-            "a changed table must re-open the contact immediately"
-        );
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            assert!(info
-                .identity_manager
-                .managed_identity(&owner)
-                .expect("managed")
-                .dashpay()
-                .payments
-                .contains_key(&late_txid.to_string()));
-        }
-
-        // Unchanged table: the new stamp holds — one enumeration, no record
-        // reads, nothing recorded.
-        let reads_before = *persister.get_core_tx_record_calls.lock().unwrap();
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("sweep on the unchanged table"),
-            0,
-            "an unchanged table must not re-run the walk"
-        );
-        assert_eq!(
-            *persister.get_core_tx_record_calls.lock().unwrap(),
-            reads_before,
-            "an unchanged table must not re-read any records"
-        );
-    }
-
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_skips_repeat_sweeps_after_a_real_scan() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let _ = install_external_account(&manager, wallet_id, owner, contact).await;
-
-        // A transaction that pays someone else: the enumeration is non-empty,
-        // so the scan is conclusive even though it reconstructs nothing.
-        let unrelated = dashcore::Address::p2pkh(
-            &dashcore::PublicKey::from_slice(&[
-                0x02, 0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE,
-                0x87, 0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81,
-                0x5B, 0x16, 0xF8, 0x17, 0x98,
-            ])
-            .expect("valid compressed pubkey"),
-            Network::Testnet,
-        );
-        let record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(11, BlockHash::all_zeros(), 0)),
-            vec![(unrelated, 1_000, OutputRole::Sent)],
-        );
-        persister
-            .records
-            .lock()
-            .unwrap()
-            .insert(record.txid, record);
-
-        for pass in 1..=2 {
-            assert_eq!(
-                iw.dashpay()
-                    .reconcile_sent_payments_from_tx_history()
-                    .await
-                    .expect("reconcile"),
-                0,
-                "nothing pays this contact (pass {pass})"
-            );
-        }
-        assert_eq!(
-            *persister.list_wallet_core_txids_calls.lock().unwrap(),
-            2,
-            "every sweep pays exactly one txid enumeration to detect table changes"
-        );
-        assert_eq!(
-            *persister.get_core_tx_record_calls.lock().unwrap(),
-            1,
-            "the second pass must early-exit on the digest before any tx-record fetch"
-        );
-    }
-
-    /// A failed persist for one payment must be retried even when a sibling
-    /// payment to the same contact was written successfully — "the contact
-    /// has a `Sent` entry" is not a completion marker.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_retries_failed_write_after_sibling_success() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let contact_addresses = install_external_account(&manager, wallet_id, owner, contact).await;
-        let record_a = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(101, BlockHash::all_zeros(), 0)),
-            vec![(contact_addresses[0].clone(), 10_000, OutputRole::Sent)],
-        );
-        let record_b = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(102, BlockHash::all_zeros(), 0)),
-            vec![(contact_addresses[1].clone(), 20_000, OutputRole::Sent)],
-        );
-        let txid_a = record_a.txid;
-        let txid_b = record_b.txid;
-        {
-            let mut recs = persister.records.lock().unwrap();
-            recs.insert(txid_a, record_a);
-            recs.insert(txid_b, record_b);
-        }
-
-        // First sweep: one write lands, the second fails.
-        *persister.allow_stores_then_fail.lock().unwrap() = Some(1);
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("first sweep"),
-            1,
-            "exactly one write should survive the injected failure"
-        );
-
-        // Second sweep, persistence healthy again: the stranded payment must
-        // be recorded even though the contact already has a `Sent` entry.
-        *persister.allow_stores_then_fail.lock().unwrap() = None;
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("second sweep"),
-            1,
-            "the failed sibling write must be retried on the next sweep"
-        );
-
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            let payments = &info
-                .identity_manager
-                .managed_identity(&owner)
-                .expect("managed")
-                .dashpay()
-                .payments;
-            assert!(payments.contains_key(&txid_a.to_string()));
-            assert!(payments.contains_key(&txid_b.to_string()));
-        }
-
-        // Both recorded → the digest is stamped; an unchanged table costs
-        // later sweeps one enumeration and zero record reads.
-        let reads_after_success = *persister.get_core_tx_record_calls.lock().unwrap();
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("third sweep"),
-            0
-        );
-        assert_eq!(
-            *persister.get_core_tx_record_calls.lock().unwrap(),
-            reads_after_success,
-            "the third sweep must early-exit on the digest before any tx-record fetch"
-        );
-    }
-
-    /// A listed txid whose record comes back `Ok(None)` means "not available
-    /// yet" (the FFI collapses backend failures, missing bytes and pending
-    /// InstantSend rows into a miss), so the sweep must not certify the
-    /// contact as complete until every listed wallet-funded record was read.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_retries_when_listed_record_is_unavailable() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let contact_addresses = install_external_account(&manager, wallet_id, owner, contact).await;
-        let available = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(77, BlockHash::all_zeros(), 0)),
-            vec![(contact_addresses[0].clone(), 25_000, OutputRole::Sent)],
-        );
-        let available_txid = available.txid;
-        persister
-            .records
-            .lock()
-            .unwrap()
-            .insert(available_txid, available);
-        let ghost_txid = dashcore::Txid::from([0x42; 32]);
-        persister
-            .listed_but_unavailable
-            .lock()
-            .unwrap()
-            .insert(ghost_txid);
-
-        // First sweep records what it can read but must NOT stamp the guard:
-        // one listed wallet-funded record was unavailable.
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("first sweep"),
-            1
-        );
-
-        // The record becomes readable (e.g. the InstantSend row mined) and
-        // turns out to pay the contact too — the retry must pick it up.
-        persister
-            .listed_but_unavailable
-            .lock()
-            .unwrap()
-            .remove(&ghost_txid);
-        let late = {
-            let mut record = tx_record_with_outputs(
-                TransactionContext::InBlock(BlockInfo::new(78, BlockHash::all_zeros(), 0)),
-                vec![(contact_addresses[1].clone(), 30_000, OutputRole::Sent)],
-            );
-            record.txid = ghost_txid;
-            record
-        };
-        persister.records.lock().unwrap().insert(ghost_txid, late);
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("second sweep"),
-            1,
-            "an unavailable listed record must keep the sweep retrying"
-        );
-
-        // Now conclusive: the digest is stamped and record reads stop while
-        // the table stays unchanged.
-        let reads_after_success = *persister.get_core_tx_record_calls.lock().unwrap();
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("third sweep"),
-            0
-        );
-        assert_eq!(
-            *persister.get_core_tx_record_calls.lock().unwrap(),
-            reads_after_success,
-            "the third sweep must early-exit on the digest before any tx-record fetch"
-        );
-    }
-
-    /// Historical sends land past the initial gap window after a
-    /// restore-from-seed: the resident pool materializes only the first
-    /// `gap_limit` addresses, while real usage chained further. The sweep
-    /// must extend its derivation window (matched index + gap limit) instead
-    /// of matching only what the pool already holds.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_finds_payments_past_initial_gap_window() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::address_pool::KeySource;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let _ = install_external_account(&manager, wallet_id, owner, contact).await;
-
-        // Derive addresses past the resident window from the same xpub the
-        // account was installed with, exactly like a live wallet whose sends
-        // consumed the early indices before the restore.
-        let (near_address, far_address, far_index) = {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            let key = DashpayAccountKey {
-                index: 0,
-                user_identity_id: owner.to_buffer(),
-                friend_identity_id: contact.to_buffer(),
-            };
-            let pools = info
-                .core_wallet
-                .accounts
-                .dashpay_external_accounts
-                .get(&key)
-                .expect("external account")
-                .managed_account_type()
-                .address_pools();
-            let pool = (*pools.first().expect("pool")).clone();
-            let near_index = pool
-                .highest_generated
-                .expect("resident pool has a generated window");
-            let far_index = near_index + pool.gap_limit;
-            let mut extended = pool;
-            let key_source = KeySource::Public(test_receiving_xpub(&owner, &contact));
-            extended
-                .generate_addresses(extended.gap_limit + 1, &key_source, true)
-                .expect("extend clone past the resident window");
-            (
-                extended.addresses[&near_index].address.clone(),
-                extended.addresses[&far_index].address.clone(),
-                far_index,
-            )
-        };
-
-        let near_record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(201, BlockHash::all_zeros(), 0)),
-            vec![(near_address, 10_000, OutputRole::Sent)],
-        );
-        let far_record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(202, BlockHash::all_zeros(), 0)),
-            vec![(far_address, 20_000, OutputRole::Sent)],
-        );
-        let far_txid = far_record.txid;
-        {
-            let mut recs = persister.records.lock().unwrap();
-            recs.insert(near_record.txid, near_record);
-            recs.insert(far_txid, far_record);
-        }
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("reconcile"),
-            2,
-            "the payment at derivation index {far_index} must be found by the range walk"
-        );
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        assert_eq!(
-            info.identity_manager
-                .managed_identity(&owner)
-                .expect("managed")
-                .dashpay()
-                .payments
-                .get(&far_txid.to_string())
-                .expect("payment past the initial window")
-                .amount_duffs,
-            20_000
-        );
-    }
-
-    /// A transaction the wallet did not fund — a third party paying the
-    /// watched contact address — must never be recorded as `Sent`, and
-    /// skipping it is conclusive (the guard still stamps).
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_skips_transactions_wallet_did_not_fund() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        let contact_address = install_external_account(&manager, wallet_id, owner, contact)
-            .await
-            .remove(0);
-        let record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(300, BlockHash::all_zeros(), 0)),
-            vec![(contact_address, 40_000, OutputRole::Sent)],
-        );
-        let txid = record.txid;
-        persister.records.lock().unwrap().insert(txid, record);
-        persister.not_wallet_funded.lock().unwrap().insert(txid);
-
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("reconcile"),
-            0,
-            "a third-party payment to the contact must not become our Sent history"
-        );
-        assert_eq!(
-            *persister.get_core_tx_record_calls.lock().unwrap(),
-            0,
-            "a non-wallet-funded tx must be skipped without a record read"
-        );
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            assert!(
-                info.identity_manager
-                    .managed_identity(&owner)
-                    .expect("managed")
-                    .dashpay()
-                    .payments
-                    .is_empty(),
-                "no payment entry may be fabricated"
-            );
-        }
-
-        // Skipping unfunded transactions is conclusive — steady state holds.
-        assert_eq!(
-            iw.dashpay()
-                .reconcile_sent_payments_from_tx_history()
-                .await
-                .expect("second sweep"),
-            0
-        );
-        assert_eq!(
-            *persister.get_core_tx_record_calls.lock().unwrap(),
-            0,
-            "the second sweep must early-exit on the digest before any tx-record fetch"
-        );
-    }
-
-    /// A backend that does not support wallet-scoped tx enumeration
-    /// (`list_wallet_core_txids` → `Ok(None)`, the Android vtable shape)
-    /// must make the sweep skip outright — not treat the backend as a
-    /// perpetually incomplete empty table and re-derive candidate windows
-    /// every recurring sync pass.
-    #[tokio::test]
-    async fn reconcile_sent_payments_from_tx_history_skips_backends_without_enumeration() {
-        use dashcore::hashes::Hash;
-        use dashcore::BlockHash;
-        use key_wallet::managed_account::transaction_record::OutputRole;
-        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-
-        let persister = Arc::new(RecordStorePersister::default());
-        *persister.enumeration_unsupported.lock().unwrap() = true;
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
-        }
-
-        // A record exists and even pays the contact — but the backend cannot
-        // enumerate, so reconstruction must not fabricate work (or entries).
-        let contact_address = install_external_account(&manager, wallet_id, owner, contact)
-            .await
-            .remove(0);
-        let record = tx_record_with_outputs(
-            TransactionContext::InBlock(BlockInfo::new(42, BlockHash::all_zeros(), 0)),
-            vec![(contact_address, 15_000, OutputRole::Sent)],
-        );
-        persister
-            .records
-            .lock()
-            .unwrap()
-            .insert(record.txid, record);
-
-        for pass in 1..=2 {
-            assert_eq!(
-                iw.dashpay()
-                    .reconcile_sent_payments_from_tx_history()
-                    .await
-                    .expect("reconcile"),
-                0,
-                "an enumeration-less backend must reconstruct nothing (pass {pass})"
-            );
-        }
-        assert_eq!(
-            *persister.get_core_tx_record_calls.lock().unwrap(),
-            0,
-            "no record may be fetched when enumeration is unsupported"
-        );
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            assert!(
-                info.identity_manager
-                    .managed_identity(&owner)
-                    .expect("managed")
-                    .dashpay()
-                    .payments
-                    .is_empty(),
-                "no payment entry may be recorded without an enumeration"
-            );
-        }
-    }
-
-    /// The seedless drain path: `register_external_contact_account` with a
-    /// **precomputed** ECDH shared secret (the Keychain signer computed it; the
-    /// scalar never entered this crate) decrypts the contact's xpub and builds
-    /// the `DashpayExternalAccount` — same result as the resident path. Pins the
-    /// reuse that lets the deferred-crypto drain complete an external-account
-    /// build once a signer is available. The contact identity is `bare` here,
-    /// proving the `Some` path skips the peer-key derivation entirely.
-    #[tokio::test]
-    async fn register_external_with_precomputed_shared_key_builds_account() {
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let owner_id = Identifier::from([0x11; 32]);
-        let contact_id = Identifier::from([0x22; 32]);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x11; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add owner");
-        }
-
-        // A real 69-byte compact xpub encrypted under a known shared key — the
-        // wire shape a contact would have sent us.
-        let shared_key = [0x55u8; 32];
-        let iv = [0x11u8; 16];
-        let compact = {
-            let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-                .expect("mnemonic")
-                .to_seed("");
-            let w = key_wallet::wallet::Wallet::from_seed_bytes(
-                seed,
-                Network::Testnet,
-                WalletAccountCreationOptions::None,
-            )
-            .expect("seed wallet");
-            crate::wallet::identity::crypto::dip14::derive_contact_xpub(
-                &w,
-                Network::Testnet,
-                0,
-                &owner_id,
-                &contact_id,
-            )
-            .expect("derive a valid compact xpub")
-            .compact
-            .to_bytes()
-        };
-        let encrypted =
-            platform_encryption::encrypt_extended_public_key(&shared_key, &iv, &compact);
-
-        // Bare contact identity: the `Some` path must NOT touch the contact's
-        // encryption key (the signer derives the secret out-of-crate).
-        let contact = bare_identity([0x22; 32]);
-        let registration = iw
-            .dashpay()
-            .register_external_contact_account(
-                &owner_id,
-                &contact,
-                &encrypted,
-                zeroize::Zeroizing::new(shared_key),
-            )
-            .await
-            .expect("register external with a signer-derived shared key");
-        assert_eq!(
-            registration,
-            crate::wallet::identity::network::contacts::ExternalAccountRegistration::Built,
-            "a fresh registration must report Built (AlreadyExisted must not stamp the marker)"
-        );
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        use key_wallet::account::account_collection::DashpayAccountKey;
-        let key = DashpayAccountKey {
-            index: 0,
-            user_identity_id: owner_id.to_buffer(),
-            friend_identity_id: contact_id.to_buffer(),
-        };
-        assert!(
-            info.core_wallet
-                .accounts
-                .dashpay_external_accounts
-                .contains_key(&key),
-            "the precomputed-shared-key path must build the external account (the drain's path)"
-        );
-    }
-
-    /// Build a wallet with one owner identity (`[0x11;32]`) and one established
-    /// contact (`[0x22;32]`) whose incoming / outgoing requests carry the given
-    /// already-encrypted account-label ciphertexts. Returns the manager + the
-    /// owner/contact ids; the caller fetches the wallet to drive the helper.
-    async fn wallet_with_labeled_contact(
-        incoming_label: Option<Vec<u8>>,
-        outgoing_label: Option<Vec<u8>>,
-    ) -> (
-        Arc<PlatformWalletManager<RecordingPersister>>,
-        WalletId,
-        Identifier,
-        Identifier,
-    ) {
-        use crate::wallet::identity::{ContactRequest, EstablishedContact};
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let owner = Identifier::from([0x11; 32]);
-        let contact = Identifier::from([0x22; 32]);
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-        info.identity_manager
-            .add_identity(bare_identity([0x11; 32]), 0, wallet_id, &p)
-            .expect("add owner");
-        let mut outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 200, 0);
-        outgoing.encrypted_account_label = outgoing_label;
-        let mut incoming = ContactRequest::new(contact, owner, 0, 0, 0, vec![0u8; 96], 100, 0);
-        incoming.encrypted_account_label = incoming_label;
-        info.identity_manager
-            .managed_identity_mut(&owner)
-            .expect("managed")
-            .apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
-        drop(wm);
-
-        (manager, wallet_id, owner, contact)
-    }
-
-    /// Read back the stored `contact_account_label` for the test contact.
-    async fn stored_label(
-        manager: &PlatformWalletManager<RecordingPersister>,
-        wallet_id: &WalletId,
-        owner: &Identifier,
-        contact: &Identifier,
-    ) -> Option<String> {
-        let wallet = manager.get_wallet(wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let wm = iw.wallet_manager.read().await;
-        let label = wm
-            .get_wallet_info(wallet_id)
-            .and_then(|info| info.identity_manager.managed_identity(owner))
-            .and_then(|m| m.dashpay().established_contacts().get(contact))
-            .and_then(|c| c.contact_account_label.clone());
-        label
-    }
-
-    /// DIP-15 §8.5 receive-side surfacing: the contact's `encryptedAccountLabel`
-    /// on their INCOMING request is decrypted with the ECDH shared key and
-    /// stored as `contact_account_label`. Re-running the helper is idempotent.
-    /// (Before the helper existed, the field stayed `None` — red→green.)
-    #[tokio::test]
-    async fn store_contact_account_label_surfaces_incoming_label() {
-        let shared = [0x55u8; 32];
-        let iv = [0x11u8; 16];
-        let ct = platform_encryption::encrypt_account_label(&shared, &iv, "Main wallet");
-        let (manager, wallet_id, owner, contact) =
-            wallet_with_labeled_contact(Some(ct), None).await;
-
-        let drive = || async {
-            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-            wallet
-                .identity()
-                .dashpay()
-                .store_contact_account_label(&owner, &contact, &shared)
-                .await;
-        };
-        drive().await;
-        assert_eq!(
-            stored_label(&manager, &wallet_id, &owner, &contact).await,
-            Some("Main wallet".to_string()),
-            "the contact's incoming account label must be decrypted and surfaced"
-        );
-        // Idempotent: a second pass yields the same value, no panic.
-        drive().await;
-        assert_eq!(
-            stored_label(&manager, &wallet_id, &owner, &contact).await,
-            Some("Main wallet".to_string()),
-        );
-    }
-
-    /// The label is direction-specific: the surfaced value comes from the
-    /// contact's INCOMING request, never our OUTGOING one (which carries a
-    /// label *we* chose). Pins that an outgoing label can't win.
-    #[tokio::test]
-    async fn store_contact_account_label_uses_incoming_not_outgoing() {
-        let shared = [0x55u8; 32];
-        let iv = [0x11u8; 16];
-        let theirs = platform_encryption::encrypt_account_label(&shared, &iv, "Their account");
-        let ours = platform_encryption::encrypt_account_label(&shared, &iv, "My own account");
-        let (manager, wallet_id, owner, contact) =
-            wallet_with_labeled_contact(Some(theirs), Some(ours)).await;
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        wallet
-            .identity()
-            .dashpay()
-            .store_contact_account_label(&owner, &contact, &shared)
-            .await;
-
-        assert_eq!(
-            stored_label(&manager, &wallet_id, &owner, &contact).await,
-            Some("Their account".to_string()),
-            "the surfaced label must come from the contact's INCOMING request"
-        );
-    }
-
-    /// No label on the incoming request → nothing surfaced.
-    #[tokio::test]
-    async fn store_contact_account_label_no_label_is_none() {
-        let shared = [0x55u8; 32];
-        let (manager, wallet_id, owner, contact) = wallet_with_labeled_contact(None, None).await;
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        wallet
-            .identity()
-            .dashpay()
-            .store_contact_account_label(&owner, &contact, &shared)
-            .await;
-
-        assert_eq!(
-            stored_label(&manager, &wallet_id, &owner, &contact).await,
-            None,
-        );
-    }
-
-    /// Cosmetic-failure policy: an undecryptable ciphertext leaves the label
-    /// unset — never breaks the channel, never surfaces garbage.
-    #[tokio::test]
-    async fn store_contact_account_label_undecryptable_is_none() {
-        let shared = [0x55u8; 32];
-        // 50 bytes = 16-byte IV + 34-byte body (not block-aligned) → decrypt errors.
-        let (manager, wallet_id, owner, contact) =
-            wallet_with_labeled_contact(Some(vec![0u8; 50]), None).await;
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        wallet
-            .identity()
-            .dashpay()
-            .store_contact_account_label(&owner, &contact, &shared)
-            .await;
-
-        assert_eq!(
-            stored_label(&manager, &wallet_id, &owner, &contact).await,
-            None,
-            "an undecryptable label must be left unset, not surfaced as garbage"
-        );
-    }
-
-    /// AES-CBC has no integrity, so a corrupt / non-conforming-sender ciphertext
-    /// can *decrypt* to valid UTF-8 that contains control characters. Unlike the
-    /// undecryptable case above (the `Err` arm), this exercises the `Ok`-with-
-    /// garbage **sanitize** branch: a printable-looking-but-control-laden label
-    /// must be coerced to `None` so the UI shows nothing rather than garbage.
-    #[tokio::test]
-    async fn store_contact_account_label_control_chars_coerced_to_none() {
-        let shared = [0x55u8; 32];
-        let iv = [0x11u8; 16];
-        // Decrypts cleanly to a string carrying a control character (bell).
-        let ct = platform_encryption::encrypt_account_label(&shared, &iv, "bad\u{07}label");
-        let (manager, wallet_id, owner, contact) =
-            wallet_with_labeled_contact(Some(ct), None).await;
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        wallet
-            .identity()
-            .dashpay()
-            .store_contact_account_label(&owner, &contact, &shared)
-            .await;
-
-        assert_eq!(
-            stored_label(&manager, &wallet_id, &owner, &contact).await,
-            None,
-            "a label decrypting to control characters must be suppressed, not surfaced"
-        );
-    }
-
-    /// The seedless drain's RegisterReceiving path: `register_contact_account`
-    /// with a **precomputed** receiving xpub (the Keychain signer derived our
-    /// friendship key) builds the `DashpayReceivingFunds` account without
-    /// touching the wallet seed. Pins the reuse the drain needs when the
-    /// receiving account was never persisted (restore / first-time edge).
-    #[tokio::test]
-    async fn register_contact_account_with_precomputed_xpub_builds_account() {
-        let (manager, _persister, wallet_id) = make_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let owner = Identifier::from([0x11; 32]);
-        let contact = Identifier::from([0x22; 32]);
-
-        // A valid ExtendedPubKey to supply as the signer would.
-        let supplied_xpub = test_receiving_xpub(&owner, &contact);
-
-        iw.dashpay()
-            .register_contact_account(&owner, &contact, 0, supplied_xpub)
-            .await
-            .expect("register receiving account with a precomputed xpub");
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        use key_wallet::account::account_collection::DashpayAccountKey;
-        let key = DashpayAccountKey {
-            index: 0,
-            user_identity_id: owner.to_buffer(),
-            friend_identity_id: contact.to_buffer(),
-        };
-        assert!(
-            info.core_wallet
-                .accounts
-                .dashpay_receival_accounts
-                .contains_key(&key),
-            "the precomputed-xpub path must build the receiving account (the drain's RegisterReceiving)"
-        );
-    }
-
-    /// End-to-end drain of a `RegisterReceiving` entry on a SEEDLESS wallet: the
-    /// `SeedCryptoProvider` (the faithful test stand-in for the Keychain signer)
-    /// supplies the receiving xpub, the drain builds the receiving account with
-    /// that EXACT signer-derived xpub, and the entry is cleared from the queue.
-    /// Pins that a wallet with no resident seed becomes payable purely through
-    /// the signer-backed drain.
-    #[tokio::test]
-    async fn drain_completes_register_receiving_and_clears_queue() {
-        use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, persister, wallet_id) = make_watch_only_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let owner = Identifier::from([0x11; 32]);
-        let contact = Identifier::from([0x22; 32]);
-
-        // The signer's seed (the faithful test stand-in derives from it).
-        let seed = {
-            let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
-            mnemonic.to_seed("")
-        };
-
-        // Register the owner, then enqueue a RegisterReceiving op (as the
-        // seedless sweep would) onto its per-identity queue.
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x11; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add owner");
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("owner resident")
-                .dashpay_pending_contact_crypto_mut()
-                .push(PendingContactCrypto {
-                    owner_identity_id: owner,
-                    contact_id: contact,
-                    op: PendingContactCryptoOp::RegisterReceiving,
-                    enqueued_at_ms: 0,
-                });
-        }
-
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let drained = iw
-            .dashpay()
-            .drain_pending_contact_crypto_until(&provider, None)
-            .await;
-        assert_eq!(drained, 1, "the RegisterReceiving entry must be drained");
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        assert!(
-            info.identity_manager
-                .managed_identity(&owner)
-                .expect("owner resident")
-                .dashpay()
-                .pending_contact_crypto
-                .is_empty(),
-            "the queue must be cleared after a successful drain"
-        );
-        use key_wallet::account::account_collection::DashpayAccountKey;
-        let key = DashpayAccountKey {
-            index: 0,
-            user_identity_id: owner.to_buffer(),
-            friend_identity_id: contact.to_buffer(),
-        };
-        assert!(
-            info.core_wallet
-                .accounts
-                .dashpay_receival_accounts
-                .contains_key(&key),
-            "the seedless drain must build the receiving account via the signer provider"
-        );
-    }
-
-    /// `pending_contact_crypto_count` (the "waiting to finish setup" banner
-    /// source) MUST sum across BOTH identity buckets. An `AutoAccept` op can
-    /// legitimately sit on an out-of-wallet identity, so a count walking only the
-    /// wallet-owned bucket would silently under-count it — the R1 regression the
-    /// per-identity move risks. Calls the real async method (not an inlined copy),
-    /// so a bucket-dropping regression fails HERE.
-    #[tokio::test]
-    async fn pending_contact_crypto_count_method_spans_both_identity_buckets() {
-        use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
-
-        let (manager, persister, wallet_id) = make_watch_only_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let owned = Identifier::from([0x41; 32]);
-        let watched = Identifier::from([0x42; 32]);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            // Owned identity with a RegisterReceiving op.
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x41; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add owned");
-            info.identity_manager
-                .managed_identity_mut(&owned)
-                .expect("owned resident")
-                .dashpay_pending_contact_crypto_mut()
-                .push(PendingContactCrypto {
-                    owner_identity_id: owned,
-                    contact_id: Identifier::from([0x01; 32]),
-                    op: PendingContactCryptoOp::RegisterReceiving,
-                    enqueued_at_ms: 0,
-                });
-            // OUT-OF-WALLET identity with an AutoAccept op — the case an
-            // owned-bucket-only count would silently miss.
-            info.identity_manager
-                .add_out_of_wallet_identity(
-                    bare_identity([0x42; 32]),
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add out-of-wallet");
-            info.identity_manager
-                .managed_identity_mut(&watched)
-                .expect("watched resident")
-                .dashpay_pending_contact_crypto_mut()
-                .push(PendingContactCrypto {
-                    owner_identity_id: watched,
-                    contact_id: Identifier::from([0x02; 32]),
-                    op: PendingContactCryptoOp::AutoAccept,
-                    enqueued_at_ms: 0,
-                });
-        }
-
-        assert_eq!(
-            iw.dashpay().pending_contact_crypto_count().await,
-            2,
-            "count must aggregate across both identity buckets, including the \
-             out-of-wallet AutoAccept"
-        );
-    }
-
-    /// The drain snapshot MUST reach BOTH identity buckets. A `RegisterReceiving`
-    /// op on an OUT-OF-WALLET identity (the provider-only drain completes it with
-    /// no signer; its arm doesn't gate on the HD index) must be processed and
-    /// cleared — if the drain snapshotted only the wallet-owned bucket, this entry
-    /// would be silently skipped (`drained == 0`). Pins the drain half of R1.
-    #[tokio::test]
-    async fn drain_processes_out_of_wallet_identity_queue() {
-        use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, persister, wallet_id) = make_watch_only_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let watched = Identifier::from([0x42; 32]);
-        let contact = Identifier::from([0x22; 32]);
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_out_of_wallet_identity(
-                    bare_identity([0x42; 32]),
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add out-of-wallet");
-            info.identity_manager
-                .managed_identity_mut(&watched)
-                .expect("watched resident")
-                .dashpay_pending_contact_crypto_mut()
-                .push(PendingContactCrypto {
-                    owner_identity_id: watched,
-                    contact_id: contact,
-                    op: PendingContactCryptoOp::RegisterReceiving,
-                    enqueued_at_ms: 0,
-                });
-        }
-
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let drained = iw
-            .dashpay()
-            .drain_pending_contact_crypto_until(&provider, None)
-            .await;
-        assert_eq!(
-            drained, 1,
-            "the drain must snapshot the out-of-wallet bucket and process its entry"
-        );
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        assert!(
-            info.identity_manager
-                .managed_identity(&watched)
-                .expect("watched resident")
-                .dashpay()
-                .pending_contact_crypto
-                .is_empty(),
-            "the out-of-wallet identity's queue must be cleared after the drain"
-        );
-    }
-
-    /// An unaccepted recipient PURPOSE — the actual repeating case — is decided
-    /// locally, and a co-occurring sender-side hard fault does not change that.
-    ///
-    /// This is the discriminating test for both halves of the change:
-    ///
-    /// * The contact identity IS configured on the mock, and its key at the
-    ///   sender index is missing — a hard fault. Under the old composed
-    ///   validation the drain would fetch, merge both halves, see `hard_error`,
-    ///   mark the channel broken and clear the entry. Asserting the entry is
-    ///   still queued and the channel still intact therefore proves the fetch
-    ///   never happened; a "hard faults only" short-circuit that still fetched
-    ///   for purpose mismatches would fail here.
-    /// * It pins the deliberate mixed-failure policy change: purpose-rejected
-    ///   on our side wins, and the entry stays recoverable.
-    ///
-    /// Drained twice, because the cost avoided is per sweep, not once.
-    #[tokio::test]
-    async fn unaccepted_recipient_purpose_never_fetches_and_stays_recoverable() {
-        use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-        use crate::wallet::identity::{ContactRequest, EstablishedContact};
-        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-        use dpp::identity::{IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
-
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-
-        // Our key at the referenced index: valid ECDSA, but a purpose the
-        // receive-side policy does not accept — a purpose-only rejection.
-        let our_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
-            id: 0,
-            purpose: Purpose::VOTING,
-            security_level: SecurityLevel::HIGH,
-            contract_bounds: None,
-            key_type: KeyType::ECDSA_SECP256K1,
-            read_only: false,
-            data: dashcore::secp256k1::PublicKey::from_secret_key(
-                &dashcore::secp256k1::Secp256k1::new(),
-                &dashcore::secp256k1::SecretKey::from_slice(&[0x24u8; 32]).expect("secret"),
-            )
-            .serialize()
-            .to_vec()
-            .into(),
-            disabled_at: None,
-        });
-        let our_identity = Identity::V0(IdentityV0 {
-            id: owner,
-            public_keys: [(0u32, our_key)].into_iter().collect(),
-            balance: 0,
-            revision: 0,
-        });
-
-        // The contact identity the drain WOULD fetch: its key at the sender
-        // index is BLS, a permanent fault. Configured on the mock so that a
-        // fetch, if it happened, would succeed and escalate the verdict to
-        // "broken". (A keyless contact would not work as the discriminator —
-        // an absent key is retryable by design.)
-        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
-        sdk.mock()
-            .expect_fetch::<Identity, Identifier>(
-                contact,
-                Some(identity_with_key(
-                    [0xBB; 32],
-                    0,
-                    KeyType::BLS12_381,
-                    Purpose::ENCRYPTION,
-                )),
-            )
-            .await
-            .expect("set the contact-identity fetch expectation");
-        let sdk = Arc::new(sdk);
-
-        let persister = Arc::new(RecordingPersister::default());
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(PlatformWalletManager::new(
-            sdk,
-            Arc::clone(&persister),
-            handler,
-        ));
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let wallet_id = manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::Default,
-                Some(0),
-            )
-            .await
-            .expect("wallet creation")
-            .wallet_id();
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(our_identity, 0, wallet_id, &p)
-                .expect("add owner");
-            let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 0, 0);
-            let incoming = ContactRequest::new(contact, owner, 0, 0, 0, vec![0u8; 96], 0, 0);
-            let managed = info
-                .identity_manager
-                .managed_identity_mut(&owner)
-                .expect("owner resident");
-            managed.apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
-            managed
-                .dashpay_pending_contact_crypto_mut()
-                .push(PendingContactCrypto {
-                    owner_identity_id: owner,
-                    contact_id: contact,
-                    op: PendingContactCryptoOp::RegisterExternal {
-                        encrypted_public_key: vec![7u8; 96],
-                        our_decryption_key_index: 0,
-                        contact_encryption_key_index: 0,
-                    },
-                    enqueued_at_ms: 0,
-                });
-        }
-
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        for pass in 1..=2 {
-            let drained = iw
-                .dashpay()
-                .drain_pending_contact_crypto_until(&provider, None)
-                .await;
-            assert_eq!(
-                drained, 0,
-                "pass {pass}: a purpose-rejected entry must stay queued, not be cleared"
-            );
-        }
-
-        let wm = iw.wallet_manager.read().await;
-        let managed = wm
-            .get_wallet_info(&wallet_id)
-            .expect("info")
-            .identity_manager
-            .managed_identity(&owner)
-            .expect("owner resident");
-        assert_eq!(
-            managed.dashpay().pending_contact_crypto.len(),
-            1,
-            "the entry must survive repeated drains so a policy change can still pick it up"
-        );
-        assert!(
-            !managed
-                .dashpay()
-                .established_contacts()
-                .get(&contact)
-                .expect("contact resident")
-                .payment_channel_broken,
-            "the channel must stay intact — reaching this verdict without the configured \
-             fetch being consumed is what proves no Platform round trip was spent"
-        );
-    }
-
-    /// A `RegisterExternal` entry whose fault lies in OUR OWN key is decided
-    /// without a Platform round trip.
-    ///
-    /// The owner here is wallet-owned (so the drain gets past the HD-index
-    /// bail) and its key at `recipientKeyIndex` 0 is BLS — a type that can
-    /// never do ECDH, so this is one of the few genuinely permanent faults and
-    /// must break the channel. (An *absent* key would not do: identities gain
-    /// keys, so that is deliberately retryable.) The mock SDK has NO
-    /// contact-identity fetch configured, so this can only pass if the
-    /// recipient half of the validation ran *before* the fetch: the old
-    /// ordering fetched first, failed transiently, and left the channel
-    /// intact.
-    ///
-    /// That ordering is what keeps a purpose-rejected entry — which stays
-    /// queued by design, and so is retried on every sweep forever — from
-    /// spending a network round trip each time.
-    #[tokio::test]
-    async fn drain_decides_our_own_key_fault_without_fetching_the_contact() {
-        use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-        use crate::wallet::identity::{ContactRequest, EstablishedContact};
-        use dpp::identity::{KeyType, Purpose};
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            // Wallet-owned (HD index 0) with a BLS key at index 0: the
-            // referenced key exists but its type rules out ECDH permanently.
-            info.identity_manager
-                .add_identity(
-                    identity_with_key([0xAA; 32], 0, KeyType::BLS12_381, Purpose::ENCRYPTION),
-                    0,
-                    wallet_id,
-                    &p,
-                )
-                .expect("add owner");
-            let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 0, 0);
-            let incoming = ContactRequest::new(contact, owner, 0, 0, 0, vec![0u8; 96], 0, 0);
-            let managed = info
-                .identity_manager
-                .managed_identity_mut(&owner)
-                .expect("owner resident");
-            managed.apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
-            managed
-                .dashpay_pending_contact_crypto_mut()
-                .push(PendingContactCrypto {
-                    owner_identity_id: owner,
-                    contact_id: contact,
-                    op: PendingContactCryptoOp::RegisterExternal {
-                        encrypted_public_key: vec![7u8; 96],
-                        our_decryption_key_index: 0,
-                        contact_encryption_key_index: 0,
-                    },
-                    enqueued_at_ms: 0,
-                });
-        }
-
-        let provider = SeedCryptoProvider::from_seed(
-            Mnemonic::from_phrase(TEST_MNEMONIC)
-                .expect("valid mnemonic")
-                .to_seed(""),
-            Network::Testnet,
-        );
-        let drained = iw
-            .dashpay()
-            .drain_pending_contact_crypto_until(&provider, None)
-            .await;
-
-        assert_eq!(
-            drained, 1,
-            "a hard validation fault must clear the entry rather than retry it forever"
-        );
-        let wm = iw.wallet_manager.read().await;
-        let managed = wm
-            .get_wallet_info(&wallet_id)
-            .expect("info")
-            .identity_manager
-            .managed_identity(&owner)
-            .expect("owner resident");
-        assert!(
-            managed
-                .dashpay()
-                .established_contacts()
-                .get(&contact)
-                .expect("contact resident")
-                .payment_channel_broken,
-            "the channel must be marked broken from our own key alone — reaching this \
-             verdict proves the recipient half ran before the (unconfigured) contact fetch"
-        );
-    }
-
-    /// The whole external-account build works with a **legacy key id and
-    /// purpose** — derivation at that id, ECDH, AES decrypt, compact-xpub
-    /// parse, registration — not just the purpose predicate.
-    ///
-    /// Key id 3 is the TRANSFER slot the legacy dashj cohort references, and
-    /// the widened receive-side policy is what now lets it reach this code at
-    /// all. The two sides are derived independently — our side through the
-    /// production `ContactCryptoProvider::ecdh_shared_secret` at the real
-    /// DIP-9 auth path, the sender's side by hand from our public key at that
-    /// same path — so the asserted symmetry is real and not one value handed
-    /// to both halves.
-    ///
-    /// What this does NOT prove: that a payload produced by **dashj** decrypts
-    /// under our ECDH/AES conventions. That needs a dashj-generated known
-    /// answer, which no fixture in this repo has. It is why the drain treats a
-    /// permanent register fault on a legacy-cohort request as "leave queued"
-    /// rather than "break the channel".
-    #[tokio::test]
-    async fn legacy_key_id_and_purpose_survive_the_whole_external_build() {
-        use crate::wallet::identity::network::contact_requests::{
-            ContactCryptoProvider, SeedCryptoProvider,
-        };
-        use crate::wallet::identity::IdentityWallet;
-        use key_wallet::bip32::KeyDerivationType;
-
-        let (manager, _persister, wallet_id) = make_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-        let owner_id = Identifier::from([0xAA; 32]);
-        let contact_id = Identifier::from([0xBB; 32]);
-
-        // The legacy slot: key id 3, the one dashj documents put in
-        // `recipientKeyIndex` and that the mint-side policy would refuse.
-        const LEGACY_KEY_ID: u32 = 3;
-        let path =
-            IdentityWallet::<crate::broadcaster::SpvBroadcaster>::identity_auth_derivation_path(
-                Network::Testnet,
-                KeyDerivationType::ECDSA,
-                0,
-                LEGACY_KEY_ID,
-            )
-            .expect("auth path at the legacy key id");
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-
-        // The contact's encryption keypair (the "sender" of the request).
-        let secp = dashcore::secp256k1::Secp256k1::new();
-        let contact_secret = dashcore::secp256k1::SecretKey::from_slice(&[0x42u8; 32])
-            .expect("valid contact secret");
-        let contact_public =
-            dashcore::secp256k1::PublicKey::from_secret_key(&secp, &contact_secret);
-
-        // Our side, through the production provider.
-        let ours = provider
-            .ecdh_shared_secret(&path, &contact_public)
-            .await
-            .expect("ECDH at the legacy key id");
-
-        // The sender's side, derived independently from our PUBLIC key at the
-        // same path — the direction dashj would compute.
-        let our_public = provider
-            .receiving_xpub(&path)
-            .await
-            .expect("our xpub at the legacy key id")
-            .public_key;
-        let theirs = platform_encryption::derive_shared_key_ecdh(&contact_secret, &our_public);
-        assert_eq!(
-            ours.as_slice(),
-            theirs.as_slice(),
-            "both sides must derive the same secret at a TRANSFER-purpose key id"
-        );
-
-        // The sender encrypts a real compact xpub to that secret.
-        let compact = {
-            let w = key_wallet::wallet::Wallet::from_seed_bytes(
-                seed,
-                Network::Testnet,
-                WalletAccountCreationOptions::None,
-            )
-            .expect("seed wallet");
-            crate::wallet::identity::crypto::dip14::derive_contact_xpub(
-                &w,
-                Network::Testnet,
-                0,
-                &contact_id,
-                &owner_id,
-            )
-            .expect("derive a valid compact xpub")
-            .compact
-            .to_bytes()
-        };
-        let encrypted =
-            platform_encryption::encrypt_extended_public_key(&theirs, &[0x11u8; 16], &compact);
-
-        // The production registration path: decrypt + parse + register.
-        let registration = iw
-            .dashpay()
-            .register_external_contact_account(
-                &owner_id,
-                &bare_identity([0xBB; 32]),
-                &encrypted,
-                ours,
-            )
-            .await
-            .expect("a legacy-key-id payload must build the external account");
-        assert_eq!(
-            registration,
-            crate::wallet::identity::network::contacts::ExternalAccountRegistration::Built,
-            "the account must be built from this payload, not found pre-existing"
-        );
-    }
-
-    /// A **sender-only** legacy shape — AUTHENTICATION sender against a
-    /// mint-valid DECRYPTION recipient — is also shielded from the
-    /// broken-channel mark when the payload fails to decrypt.
-    ///
-    /// The widening moved the sender rule from ENCRYPTION-only to
-    /// ENCRYPTION-or-AUTHENTICATION as well, so this request reaches the
-    /// decrypt purely because of the receive-side policy, exactly like the
-    /// recipient-side case. A flag that inspected only the recipient key would
-    /// classify it as an ordinary permanent fault and destroy the channel.
-    ///
-    /// The ciphertext here is deliberate garbage — standing in for the
-    /// convention gap we cannot rule out without a dashj-produced fixture.
-    #[tokio::test]
-    async fn sender_only_legacy_shape_is_not_charged_for_a_decrypt_failure() {
-        use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-        use crate::wallet::identity::{ContactRequest, EstablishedContact};
-        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-        use dpp::identity::{IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
-
-        let owner = Identifier::from([0xAA; 32]);
-        let contact = Identifier::from([0xBB; 32]);
-        let secp = dashcore::secp256k1::Secp256k1::new();
-        let key_at = |id: u32, purpose: Purpose, byte: u8| {
-            IdentityPublicKey::V0(IdentityPublicKeyV0 {
-                id,
-                purpose,
-                security_level: SecurityLevel::HIGH,
-                contract_bounds: None,
-                key_type: KeyType::ECDSA_SECP256K1,
-                read_only: false,
-                data: dashcore::secp256k1::PublicKey::from_secret_key(
-                    &secp,
-                    &dashcore::secp256k1::SecretKey::from_slice(&[byte; 32]).expect("secret"),
-                )
-                .serialize()
-                .to_vec()
-                .into(),
-                disabled_at: None,
-            })
-        };
-
-        // Our key is DECRYPTION — mint-valid, so the RECIPIENT side needed no
-        // widening at all. Only the sender side does.
-        let our_identity = Identity::V0(IdentityV0 {
-            id: owner,
-            public_keys: [(0u32, key_at(0, Purpose::DECRYPTION, 0x24))]
-                .into_iter()
-                .collect(),
-            balance: 0,
-            revision: 0,
-        });
-        let contact_identity = Identity::V0(IdentityV0 {
-            id: contact,
-            public_keys: [(0u32, key_at(0, Purpose::AUTHENTICATION, 0x42))]
-                .into_iter()
-                .collect(),
-            balance: 0,
-            revision: 0,
-        });
-
-        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
-        sdk.mock()
-            .expect_fetch::<Identity, Identifier>(contact, Some(contact_identity))
-            .await
-            .expect("set the contact-identity fetch expectation");
-        let sdk = Arc::new(sdk);
-
-        let persister = Arc::new(RecordingPersister::default());
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(PlatformWalletManager::new(
-            sdk,
-            Arc::clone(&persister),
-            handler,
-        ));
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let wallet_id = manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::Default,
-                Some(0),
-            )
-            .await
-            .expect("wallet creation")
-            .wallet_id();
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(our_identity, 0, wallet_id, &p)
-                .expect("add owner");
-            let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 0, 0);
-            let incoming = ContactRequest::new(contact, owner, 0, 0, 0, vec![0u8; 96], 0, 0);
-            let managed = info
-                .identity_manager
-                .managed_identity_mut(&owner)
-                .expect("owner resident");
-            managed.apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
-            managed
-                .dashpay_pending_contact_crypto_mut()
-                .push(PendingContactCrypto {
-                    owner_identity_id: owner,
-                    contact_id: contact,
-                    op: PendingContactCryptoOp::RegisterExternal {
-                        // Undecryptable under any shared secret — the stand-in
-                        // for a dashj/us convention mismatch.
-                        encrypted_public_key: vec![7u8; 96],
-                        our_decryption_key_index: 0,
-                        contact_encryption_key_index: 0,
-                    },
-                    enqueued_at_ms: 0,
-                });
-        }
-
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let drained = iw
-            .dashpay()
-            .drain_pending_contact_crypto_until(&provider, None)
-            .await;
-        assert_eq!(
-            drained, 0,
-            "a legacy-cohort decrypt failure must leave the entry queued, not clear it"
-        );
-
-        let wm = iw.wallet_manager.read().await;
-        let managed = wm
-            .get_wallet_info(&wallet_id)
-            .expect("info")
-            .identity_manager
-            .managed_identity(&owner)
-            .expect("owner resident");
-        assert!(
-            !managed
-                .dashpay()
-                .established_contacts()
-                .get(&contact)
-                .expect("contact resident")
-                .payment_channel_broken,
-            "a sender-only legacy shape must not have a possible convention gap charged \
-             to it — the channel stays recoverable"
-        );
-    }
-
-    /// A `RegisterExternal` entry the drain cannot complete (here: the owner
-    /// isn't wallet-owned, so no HD index → it bails before any network fetch)
-    /// must be **left queued**, never dropped or crashed — so a later drain can
-    /// retry. Pins the deferral safety of the external op without needing a
-    /// configured mock fetch.
-    #[tokio::test]
-    async fn drain_leaves_register_external_it_cannot_complete() {
-        use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
-        use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-        let owner = Identifier::from([0x11; 32]);
-        let contact = Identifier::from([0x22; 32]);
-
-        // Owner is resident but OUT-OF-WALLET (no HD index), so the
-        // RegisterExternal drain bails before reaching the fetch, leaving the
-        // entry queued.
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_out_of_wallet_identity(
-                    bare_identity([0x11; 32]),
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add out-of-wallet owner");
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("owner resident")
-                .dashpay_pending_contact_crypto_mut()
-                .push(PendingContactCrypto {
-                    owner_identity_id: owner,
-                    contact_id: contact,
-                    op: PendingContactCryptoOp::RegisterExternal {
-                        encrypted_public_key: vec![7u8; 96],
-                        our_decryption_key_index: 0,
-                        contact_encryption_key_index: 0,
-                    },
-                    enqueued_at_ms: 0,
-                });
-        }
-
-        struct UnusedProvider;
-        #[async_trait::async_trait]
-        impl ContactCryptoProvider for UnusedProvider {
-            async fn receiving_xpub(
-                &self,
-                _path: &key_wallet::bip32::DerivationPath,
-            ) -> Result<key_wallet::bip32::ExtendedPubKey, crate::error::PlatformWalletError>
-            {
-                Err(crate::error::PlatformWalletError::InvalidIdentityData(
-                    "unused in this test".to_string(),
-                ))
-            }
-            async fn ecdh_shared_secret(
-                &self,
-                _path: &key_wallet::bip32::DerivationPath,
-                _peer: &dashcore::secp256k1::PublicKey,
-            ) -> Result<zeroize::Zeroizing<[u8; 32]>, crate::error::PlatformWalletError>
-            {
-                Ok(zeroize::Zeroizing::new([0u8; 32]))
-            }
-            async fn export_auto_accept_private_key(
-                &self,
-                _path: &key_wallet::bip32::DerivationPath,
-            ) -> Result<dashcore::secp256k1::SecretKey, crate::error::PlatformWalletError>
-            {
-                unimplemented!("auto-accept QR is a send-path method, not exercised by the drain")
-            }
-            async fn export_invitation_private_key(
-                &self,
-                _path: &key_wallet::bip32::DerivationPath,
-            ) -> Result<dashcore::secp256k1::SecretKey, crate::error::PlatformWalletError>
-            {
-                unimplemented!(
-                    "invitation create is a send-path method, not exercised by the drain"
-                )
-            }
-            async fn account_reference(
-                &self,
-                _path: &key_wallet::bip32::DerivationPath,
-                _compact_xpub: &[u8],
-                _account_index: u32,
-                _version: u32,
-            ) -> Result<u32, crate::error::PlatformWalletError> {
-                unimplemented!("accountReference is a send-path method, not exercised by the drain")
-            }
-            async fn unmask_account_reference(
-                &self,
-                _path: &key_wallet::bip32::DerivationPath,
-                _compact_xpub: &[u8],
-                _account_reference: u32,
-            ) -> Result<(u32, u32), crate::error::PlatformWalletError> {
-                unimplemented!("accountReference is a send-path method, not exercised by the drain")
-            }
-            async fn contact_info_seal(
-                &self,
-                _root_path: &key_wallet::bip32::DerivationPath,
-                _derivation_index: u32,
-                _contact_id: &[u8; 32],
-                _private_data_plaintext: &[u8],
-                _private_data_iv: &[u8; 16],
-            ) -> Result<
-                crate::wallet::identity::network::ContactInfoSealed,
-                crate::error::PlatformWalletError,
-            > {
-                unimplemented!("contactInfo is not exercised by this drain test")
-            }
-            async fn contact_info_open(
-                &self,
-                _root_path: &key_wallet::bip32::DerivationPath,
-                _derivation_index: u32,
-                _enc_to_user_id: &[u8; 32],
-                _private_data_blob: &[u8],
-            ) -> Result<
-                crate::wallet::identity::network::ContactInfoOpened,
-                crate::error::PlatformWalletError,
-            > {
-                unimplemented!("contactInfo is not exercised by this drain test")
-            }
-        }
-
-        let drained = iw
-            .dashpay()
-            .drain_pending_contact_crypto_until(&UnusedProvider, None)
-            .await;
-        assert_eq!(
-            drained, 0,
-            "an un-completable RegisterExternal entry must not be counted as drained"
-        );
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        assert_eq!(
-            info.identity_manager
-                .managed_identity(&owner)
-                .expect("owner resident")
-                .dashpay()
-                .pending_contact_crypto
-                .len(),
-            1,
-            "the deferred entry must remain in the queue for a later drain"
-        );
-    }
-
-    /// Confused-deputy guard (security MUST-FIX): the `ContactInfoDecrypt` drain
-    /// refuses an identity this wallet does not own — it errors at the ownership
-    /// check BEFORE any fetch/decrypt, so a poisoned/mis-attributed queue entry
-    /// can never drive a decrypt under the wrong identity.
-    #[tokio::test]
-    async fn contact_info_decrypt_drain_rejects_non_owned_identity() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-        let (manager, _persister, wallet_id) = make_watch_only_wallet().await;
-        let iw = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = iw.identity();
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let not_ours = Identifier::from([0x99; 32]);
-        let err = iw
-            .dashpay()
-            .drain_contact_info_decrypt(&not_ours, &provider)
-            .await
-            .expect_err("a non-owned identity must be rejected");
-        assert!(
-            matches!(err, PlatformWalletError::InvalidIdentityData(_)),
-            "confused-deputy guard must reject a non-owned identity, got {err:?}"
-        );
-    }
-
-    /// The signerless sweep on a seedless wallet ENQUEUES a per-owner
-    /// `ContactInfoDecrypt` op (no inline decrypt, no network) for the drain to
-    /// complete when a signer is available.
-    #[tokio::test]
-    async fn seedless_sweep_enqueues_contact_info_decrypt() {
-        use crate::changeset::PendingContactCryptoKind;
-        let (manager, persister, wallet_id) = make_watch_only_wallet().await;
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet.identity();
-        let owner = Identifier::from([0x11; 32]);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x11; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add owner");
-        }
-        let applied = iw.dashpay().sync_contact_infos().await.expect("sync");
-        assert_eq!(
-            applied, 0,
-            "seedless sweep applies nothing inline — it defers"
-        );
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        assert!(
-            info.identity_manager
-                .managed_identity(&owner)
-                .expect("owner resident")
-                .dashpay()
-                .pending_contact_crypto
-                .iter()
-                .any(|e| e.op.kind() == PendingContactCryptoKind::ContactInfoDecrypt),
-            "the seedless sweep must enqueue a ContactInfoDecrypt op for the owner"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // send_payment drains the deferred contact-crypto queue first
-    // -----------------------------------------------------------------------
-    //
-    // The original sender's external-account build is enqueued by the
-    // signerless sweep and completed by the contact-crypto drain. The
-    // drain runs at the start of `send_payment` (with the signer-backed
-    // provider) so the external account is built before the send resolves it —
-    // otherwise the first `send_payment` after establishing a contact fails the
-    // external-account lookup even though the build is queued and ready.
-    //
-    // Coverage is split across two tests because the mock SDK's
-    // `expect_fetch::<Identity>` is single-shot and the `RegisterExternal`
-    // drain branch fetches the contact identity through it — a second fetch in
-    // a run returns a stale identity whose key yields a different ECDH secret,
-    // so the in-process drain of a `RegisterExternal` op cannot be made to
-    // build the external account deterministically under the mock.
-    //   * `send_payment_runs_pending_contact_crypto_drain` pins the mechanism:
-    //     `send_payment` runs the drain before the external lookup (verified
-    //     with a `RegisterReceiving` op, which the faithful `SeedCryptoProvider`
-    //     completes with no fetch).
-    //   * `send_payment_passes_external_lookup_once_account_built` pins the
-    //     complementary half: once the external account exists, the lookup
-    //     passes and the send proceeds past it.
-    // The full drain-then-send of a queued `RegisterExternal` is exercised
-    // end-to-end by the live DashPay e2e flow.
-
-    /// `send_payment` drains the deferred contact-crypto queue before it
-    /// resolves the external account. A `RegisterExternal` op can't be built
-    /// from under the single-shot mock fetch (see the module comment above), so
-    /// the drain's invocation is pinned with a `RegisterReceiving` op the
-    /// `SeedCryptoProvider` completes with no fetch: after a (still-failing)
-    /// `send_payment`, that queued op is drained. Without the send-path drain
-    /// the op stays queued.
-    #[tokio::test]
-    async fn send_payment_runs_pending_contact_crypto_drain() {
-        use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-        use key_wallet::account::account_collection::DashpayAccountKey;
-
-        let (manager, persister, wallet_id) = make_watch_only_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let owner = Identifier::from([0x11; 32]);
-        // The contact whose RegisterReceiving op the drain should complete.
-        let queued_contact = Identifier::from([0x33; 32]);
-        // The (different) contact we try to pay — it has no external account,
-        // so the send fails AFTER the drain has run.
-        let pay_contact = Identifier::from([0x22; 32]);
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x11; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add owner");
-            // A RegisterReceiving op the provider-only drain can complete.
-            info.identity_manager
-                .managed_identity_mut(&owner)
-                .expect("owner resident")
-                .dashpay_pending_contact_crypto_mut()
-                .push(PendingContactCrypto {
-                    owner_identity_id: owner,
-                    contact_id: queued_contact,
-                    op: PendingContactCryptoOp::RegisterReceiving,
-                    enqueued_at_ms: 0,
-                });
-        }
-
-        // A signer + provider derived from the same test seed — the production
-        // posture (Keychain signer present on the send path).
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        // The send fails (no external account for `pay_contact`), but the drain
-        // it runs first must have completed the queued RegisterReceiving op.
-        let result = iw
-            .dashpay()
-            .send_payment(&owner, &pay_contact, 10_000, None, &signer, &provider)
-            .await;
-        assert!(
-            result.is_err(),
-            "the send must still fail for an unbuilt external account"
-        );
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        let receiving_key = DashpayAccountKey {
-            index: 0,
-            user_identity_id: owner.to_buffer(),
-            friend_identity_id: queued_contact.to_buffer(),
-        };
-        assert!(
-            info.core_wallet
-                .accounts
-                .dashpay_receival_accounts
-                .contains_key(&receiving_key),
-            "send_payment must drain the pending contact-crypto queue before \
-             failing — the queued RegisterReceiving op stays unbuilt without the drain"
-        );
-        assert!(
-            !info
-                .identity_manager
-                .managed_identity(&owner)
-                .expect("owner resident")
-                .dashpay()
-                .pending_contact_crypto
-                .iter()
-                .any(|e| e.contact_id == queued_contact),
-            "the drained RegisterReceiving entry must be cleared from the queue"
-        );
-    }
-
-    /// Once the external account IS built, `send_payment` gets PAST the
-    /// external-account lookup: it no longer returns the
-    /// "No DashpayExternalAccount found" error and instead fails later, at
-    /// funding/transaction build (the seedless test wallet has no UTXOs). Pins
-    /// the precondition the drain clears.
-    #[tokio::test]
-    async fn send_payment_passes_external_lookup_once_account_built() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let owner_id = Identifier::from([0x11; 32]);
-        let contact_id = Identifier::from([0x22; 32]);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x11; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add owner");
-        }
-
-        // Build the external account via the faithful precomputed-shared-key
-        // path (what the drain ultimately calls) so the send's lookup finds it.
-        let shared_key = [0x55u8; 32];
-        let iv = [0x11u8; 16];
-        let compact = {
-            let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-                .expect("mnemonic")
-                .to_seed("");
-            let w = key_wallet::wallet::Wallet::from_seed_bytes(
-                seed,
-                Network::Testnet,
-                WalletAccountCreationOptions::None,
-            )
-            .expect("seed wallet");
-            crate::wallet::identity::crypto::dip14::derive_contact_xpub(
-                &w,
-                Network::Testnet,
-                0,
-                &owner_id,
-                &contact_id,
-            )
-            .expect("derive a valid compact xpub")
-            .compact
-            .to_bytes()
-        };
-        let encrypted =
-            platform_encryption::encrypt_extended_public_key(&shared_key, &iv, &compact);
-        let contact = bare_identity([0x22; 32]);
-        iw.dashpay()
-            .register_external_contact_account(
-                &owner_id,
-                &contact,
-                &encrypted,
-                zeroize::Zeroizing::new(shared_key),
-            )
-            .await
-            .expect("register external account");
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        let err = iw
-            .dashpay()
-            .send_payment(&owner_id, &contact_id, 10_000, None, &signer, &provider)
-            .await
-            .expect_err("seedless test wallet has no UTXOs, so the build must fail");
-
-        // The point: the external-account lookup PASSED. The error is a later
-        // funding/build failure, NOT the missing-account precondition. A
-        // `TransactionBuild` / funding error is the expected post-lookup
-        // failure for a wallet with no spendable UTXOs; only an
-        // `InvalidIdentityData` carrying the missing-account message would mean
-        // the lookup still failed.
-        if let PlatformWalletError::InvalidIdentityData(msg) = &err {
-            assert!(
-                !msg.contains("No DashpayExternalAccount found"),
-                "send_payment must get PAST the external-account lookup once \
-                 the account is built, got: {msg}"
-            );
-        }
-    }
-
-    /// A contact payment funds from a DashPay **receiving** account when BIP44
-    /// alone cannot cover it — the same pooled funding set a plain send uses.
-    ///
-    /// A BIP44-only pin on this path lets a wallet whose balance has moved
-    /// into contact-receiving accounts see the funds in its total and still
-    /// get `Insufficient funds` trying to pay a contact. Observed on mainnet
-    /// after 8 successful contact payments drained BIP44: `available 41505,
-    /// required 100000`, on a screen showing plenty.
-    ///
-    /// BIP44 is left empty here, so reaching the signer at all proves the
-    /// receiving account was offered to selection.
-    #[tokio::test]
-    async fn contact_payment_funds_from_a_dashpay_receiving_account() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let owner_id = Identifier::from([0x11; 32]);
-        let contact_id = Identifier::from([0x22; 32]);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x11; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add owner");
-        }
-
-        // The receiving side: register the account, then give it the wallet's
-        // only money. BIP44 stays empty.
-        iw.dashpay()
-            .register_contact_account(
-                &owner_id,
-                &contact_id,
-                0,
-                test_receiving_xpub(&owner_id, &contact_id),
-            )
-            .await
-            .expect("register receiving account");
-        plant_receival_utxo(&manager, wallet_id, owner_id, contact_id, 0x21, 1_000_000).await;
-
-        // The sending side, so the external-account lookup passes.
-        let shared_key = [0x55u8; 32];
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("mnemonic")
-            .to_seed("");
-        let compact = {
-            let w = key_wallet::wallet::Wallet::from_seed_bytes(
-                seed,
-                Network::Testnet,
-                WalletAccountCreationOptions::None,
-            )
-            .expect("seed wallet");
-            crate::wallet::identity::crypto::dip14::derive_contact_xpub(
-                &w,
-                Network::Testnet,
-                0,
-                &owner_id,
-                &contact_id,
-            )
-            .expect("derive a valid compact xpub")
-            .compact
-            .to_bytes()
-        };
-        let encrypted =
-            platform_encryption::encrypt_extended_public_key(&shared_key, &[0x11u8; 16], &compact);
-        iw.dashpay()
-            .register_external_contact_account(
-                &owner_id,
-                &bare_identity([0x22; 32]),
-                &encrypted,
-                zeroize::Zeroizing::new(shared_key),
-            )
-            .await
-            .expect("register external account");
-
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-        let result = iw
-            .dashpay()
-            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
-            .await;
-
-        // Whatever happens later (this wallet has no live broadcaster), the one
-        // outcome the fix rules out is coin selection refusing for lack of
-        // funds while a funded receiving account sits right there.
-        if let Err(e) = &result {
-            let msg = e.to_string();
-            assert!(
-                !msg.contains("Insufficient funds") && !msg.contains("No UTXOs available"),
-                "the contact-receiving account's 1_000_000 duffs must be offered to \
-                 selection — BIP44-only funding is the bug this pins, got: {msg}"
-            );
-        }
-    }
-
-    /// A failed `build_signed` must return the consumed payment address to
-    /// the pool. Without the rollback every failed build (insufficient
-    /// funds, a refusing signer) permanently advances the next index by one:
-    /// enough failures before one successful payment put that payment past
-    /// any gap-limit walk a restore-from-seed can perform, and sent-payment
-    /// reconstruction never finds it.
-    #[tokio::test]
-    async fn send_payment_failed_build_returns_the_address_to_the_pool() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let owner_id = Identifier::from([0x11; 32]);
-        let contact_id = Identifier::from([0x22; 32]);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x11; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add owner");
-        }
-
-        let shared_key = [0x55u8; 32];
-        let iv = [0x11u8; 16];
-        let compact = {
-            let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-                .expect("mnemonic")
-                .to_seed("");
-            let w = key_wallet::wallet::Wallet::from_seed_bytes(
-                seed,
-                Network::Testnet,
-                WalletAccountCreationOptions::None,
-            )
-            .expect("seed wallet");
-            crate::wallet::identity::crypto::dip14::derive_contact_xpub(
-                &w,
-                Network::Testnet,
-                0,
-                &owner_id,
-                &contact_id,
-            )
-            .expect("derive a valid compact xpub")
-            .compact
-            .to_bytes()
-        };
-        let encrypted =
-            platform_encryption::encrypt_extended_public_key(&shared_key, &iv, &compact);
-        let contact = bare_identity([0x22; 32]);
-        iw.dashpay()
-            .register_external_contact_account(
-                &owner_id,
-                &contact,
-                &encrypted,
-                zeroize::Zeroizing::new(shared_key),
-            )
-            .await
-            .expect("register external account");
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        // Two failed builds in a row: without rollback each one consumes an
-        // index and the pool's used range marches forward off-chain.
-        for attempt in 1..=2 {
-            iw.dashpay()
-                .send_payment(&owner_id, &contact_id, 10_000, None, &signer, &provider)
-                .await
-                .expect_err(
-                    "seedless test wallet has no UTXOs, so the build must fail \
-                     (attempt {attempt})",
-                );
-            let _ = attempt;
-        }
-
-        let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        let key = DashpayAccountKey {
-            index: 0,
-            user_identity_id: owner_id.to_buffer(),
-            friend_identity_id: contact_id.to_buffer(),
-        };
-        let account = info
-            .core_wallet
-            .accounts
-            .dashpay_external_accounts
-            .get(&key)
-            .expect("external account present");
-        let pools = account.managed_account_type().address_pools();
-        let pool = pools.first().expect("external pool");
-        assert!(
-            pool.used_indices.is_empty(),
-            "a failed build must not leave any address consumed, found {:?}",
-            pool.used_indices
-        );
-        assert_eq!(
-            pool.highest_used, None,
-            "no on-chain use happened, so the pool's used high-water must stay unset"
-        );
-    }
-
-    /// A rejected broadcast releases the UTXO reservation on EVERY account
-    /// that funded the payment, not just BIP44.
-    ///
-    /// Pooling made this reachable: before it, one account funded the send and
-    /// releasing that one was complete. Now inputs can come from a BIP32 or
-    /// contact-receiving account too, and a release that still named only
-    /// BIP44 would leave those reserved until the TTL backstop — so the
-    /// immediate retry a user makes after "payment rejected" would fail with a
-    /// spurious insufficient-funds on money that is demonstrably theirs.
-    ///
-    /// Neither account can cover the payment alone here, so a successful retry
-    /// is only possible if BOTH were released.
-    #[tokio::test]
-    async fn rejected_broadcast_releases_every_pooled_funding_account() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, _persister, wallet_id, owner_id, contact_id) =
-            register_sender_and_external_account().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        // 60_000 + 60_000, for a 100_000 payment: neither side alone is
-        // enough, so selection must take from both and a retry must find both
-        // free again.
-        fund_bip44_account_0(&manager, wallet_id, 0xC1, 60_000).await;
-        iw.dashpay()
-            .register_contact_account(
-                &owner_id,
-                &contact_id,
-                0,
-                test_receiving_xpub(&owner_id, &contact_id),
-            )
-            .await
-            .expect("register receiving account");
-        plant_receival_utxo(&manager, wallet_id, owner_id, contact_id, 0xC2, 60_000).await;
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        let rejecting = with_rejecting_broadcaster(iw);
-        let err = rejecting
-            .dashpay()
-            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
-            .await
-            .expect_err("the rejecting broadcaster must fail the send");
-        assert!(
-            matches!(err, PlatformWalletError::TransactionBroadcast(_)),
-            "the send must reach the broadcast (so inputs were reserved), got: {err:?}"
-        );
-
-        // The retry is the assertion: it needs inputs from both accounts, so
-        // it can only succeed if the rejection released both reservations.
-        let accepting = with_accepting_broadcaster(iw);
-        accepting
-            .dashpay()
-            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
-            .await
-            .expect(
-                "an immediate retry must reselect every pooled input — a reservation left \
-                 on the contact-receiving account strands funds until the TTL backstop",
-            );
-    }
-
-    /// A definitively rejected broadcast must return the consumed payment
-    /// address to the pool AND persist the revert — unlike a failed build,
-    /// the used flip was already persisted before the broadcast attempt, so
-    /// an in-memory revert alone would be undone by the next relaunch.
-    #[tokio::test]
-    async fn send_payment_rejected_broadcast_returns_the_address_to_the_pool() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-        use key_wallet::account::AccountType;
-
-        let (manager, persister, wallet_id, owner_id, contact_id) =
-            register_sender_and_external_account().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        // Fund the wallet so build + sign succeed and the send reaches the
-        // broadcast (and its preceding used-flip persist).
-        fund_bip44_account_0(&manager, wallet_id, 0xB7, 120_000).await;
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        // Clear the store log so the assertions below see only the send's
-        // own writes.
-        persister.stores.lock().unwrap().clear();
-
-        let iw_send = with_rejecting_broadcaster(iw);
-        let err = iw_send
-            .dashpay()
-            .send_payment(&owner_id, &contact_id, 50_000, None, &signer, &provider)
-            .await
-            .expect_err("the rejecting broadcaster must fail the send");
-        assert!(
-            matches!(err, PlatformWalletError::TransactionBroadcast(_)),
-            "expected the definitive-rejection error, got: {err:?}"
-        );
-
-        // In-memory: the address is back in the pool.
-        {
-            let wm = iw.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet_id).expect("info");
-            let key = DashpayAccountKey {
-                index: 0,
-                user_identity_id: owner_id.to_buffer(),
-                friend_identity_id: contact_id.to_buffer(),
-            };
-            let account = info
-                .core_wallet
-                .accounts
-                .dashpay_external_accounts
-                .get(&key)
-                .expect("external account present");
-            let pools = account.managed_account_type().address_pools();
-            let pool = pools.first().expect("external pool");
-            assert!(
-                pool.used_indices.is_empty(),
-                "a rejected broadcast must not leave any address consumed, found {:?}",
-                pool.used_indices
-            );
-        }
-
-        // Persisted: the flip went out before the broadcast, so the revert
-        // must have been stored after it — the LAST persisted snapshot of
-        // the external account's pool shows no used address.
-        let stores = persister.stores.lock().unwrap();
-        let last_external_pool_snapshot = stores
-            .iter()
-            .rev()
-            .flat_map(|(_, changeset)| changeset.account_address_pools.iter())
-            .find(|entry| {
-                matches!(
-                    entry.account_type,
-                    AccountType::DashpayExternalAccount { .. }
-                )
-            })
-            .expect("the send must have persisted external-account pool snapshots");
-        assert!(
-            last_external_pool_snapshot
-                .addresses
-                .iter()
-                .all(|address_info| !address_info.is_used()),
-            "the persisted revert must show the address returned to the pool"
-        );
-        assert!(
-            stores
-                .iter()
-                .flat_map(|(_, changeset)| changeset.account_address_pools.iter())
-                .filter(|entry| matches!(
-                    entry.account_type,
-                    AccountType::DashpayExternalAccount { .. }
-                ))
-                .count()
-                >= 2,
-            "both the pre-broadcast flip and the post-rejection revert must persist"
-        );
-    }
-
-    /// The `send_payment` used-flag flip persist must run only AFTER the
-    /// wallet-manager write guard is released (and before the broadcast).
-    ///
-    /// The host persistence callback is synchronous, so holding the manager's
-    /// write lock across it would stall every other wallet accessor for the
-    /// host write's duration, and a host store that re-entered a manager API
-    /// would deadlock the non-reentrant lock. This pins that the used-flip
-    /// changeset is persisted AND that the write lock was already released
-    /// when it was — a `try_read` on the shared manager succeeds iff no writer
-    /// holds it. Against the pre-fix ordering (store inside the write-guarded
-    /// block) the lock-released assertion fails; with the persist deferred
-    /// until after the guard drops it holds.
-    #[tokio::test]
-    async fn send_payment_persists_external_pool_used_flip_after_releasing_lock() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-        use key_wallet::account::AccountType;
-
-        // Probe persister: on the used-flip store (the changeset carrying an
-        // external account's address pools), records whether the shared
-        // wallet-manager write lock was already released — a `try_read`
-        // succeeds iff no writer holds it. A `Weak` back-reference avoids a
-        // persister <-> manager cycle.
-        type ManagerLock = tokio::sync::RwLock<
-            key_wallet_manager::WalletManager<crate::wallet::platform_wallet::PlatformWalletInfo>,
-        >;
-        struct LockProbePersister {
-            manager: Mutex<Option<std::sync::Weak<ManagerLock>>>,
-            /// `Some(true)`: an external-pool store was seen with the write
-            /// lock released; `Some(false)`: seen but the lock was still held;
-            /// `None`: never seen.
-            external_pool_store_unlocked: Mutex<Option<bool>>,
-        }
-
-        impl PlatformWalletPersistence for LockProbePersister {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                let carries_external_pool = changeset
-                    .account_address_pools
-                    .iter()
-                    .any(|e| matches!(e.account_type, AccountType::DashpayExternalAccount { .. }));
-                if carries_external_pool {
-                    let unlocked = self
-                        .manager
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .and_then(|w| w.upgrade())
-                        .map(|m| m.try_read().is_ok())
-                        .unwrap_or(false);
-                    *self.external_pool_store_unlocked.lock().unwrap() = Some(unlocked);
-                }
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
-        }
-
-        let probe = Arc::new(LockProbePersister {
-            manager: Mutex::new(None),
-            external_pool_store_unlocked: Mutex::new(None),
-        });
-        let (manager, wallet_id) = make_wallet_with(Arc::clone(&probe)).await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-        // Point the probe at the shared manager lock the send will contend on.
-        *probe.manager.lock().unwrap() = Some(Arc::downgrade(&iw.wallet_manager));
-
-        let owner_id = Identifier::from([0x11; 32]);
-        let contact_id = Identifier::from([0x22; 32]);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x11; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&probe) as _),
-                )
-                .expect("add owner");
-        }
-
-        // Build the external account (same faithful precomputed-shared-key
-        // path as `send_payment_passes_external_lookup_once_account_built`).
-        let shared_key = [0x55u8; 32];
-        let iv = [0x11u8; 16];
-        let compact = {
-            let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-                .expect("mnemonic")
-                .to_seed("");
-            let w = key_wallet::wallet::Wallet::from_seed_bytes(
-                seed,
-                Network::Testnet,
-                WalletAccountCreationOptions::None,
-            )
-            .expect("seed wallet");
-            crate::wallet::identity::crypto::dip14::derive_contact_xpub(
-                &w,
-                Network::Testnet,
-                0,
-                &owner_id,
-                &contact_id,
-            )
-            .expect("derive a valid compact xpub")
-            .compact
-            .to_bytes()
-        };
-        let encrypted =
-            platform_encryption::encrypt_extended_public_key(&shared_key, &iv, &compact);
-        let contact = bare_identity([0x22; 32]);
-        iw.dashpay()
-            .register_external_contact_account(
-                &owner_id,
-                &contact,
-                &encrypted,
-                zeroize::Zeroizing::new(shared_key),
-            )
-            .await
-            .expect("register external account");
-
-        // Isolate the assertion to the send path: forget any external-pool
-        // store the registration round may have made (that one runs under the
-        // registration write guard).
-        *probe.external_pool_store_unlocked.lock().unwrap() = None;
-
-        // Fund BIP-44 account 0 so the send builds, signs, and broadcasts —
-        // reaching the used-flip persist, which now fires only on the path to
-        // broadcast (a funding-build failure returns before it).
-        fund_bip44_account_0(&manager, wallet_id, 0xA1, 60_000).await;
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        let iw_send = with_accepting_broadcaster(iw);
-        iw_send
-            .dashpay()
-            .send_payment(&owner_id, &contact_id, 50_000, None, &signer, &provider)
-            .await
-            .expect("funded + signable send must succeed through the accepting broadcaster");
-
-        // The used-flip changeset was persisted (Some(_)) AND the store ran
-        // after the write guard was released (Some(true)). Some(false) means
-        // it still ran under the held write guard (the pre-fix ordering);
-        // None means the flip was never persisted.
-        let observed = *probe.external_pool_store_unlocked.lock().unwrap();
-        assert_eq!(
-            observed,
-            Some(true),
-            "send_payment must persist the external-account used flip AFTER \
-             releasing the wallet-manager write lock (observed: {observed:?})"
-        );
-    }
-
-    /// Broadcaster stub that accepts every transaction, so a send-path test
-    /// can reach `send_payment`'s return value. The production `identity()`
-    /// pins [`SpvBroadcaster`], whose runtime is never started in tests
-    /// (`broadcast` returns `Rejected { "SPV client not started" }`); the
-    /// `IdentityWallet<B>` broadcaster generic is the sanctioned injection
-    /// seam, exercised here with the same-crate `pub(crate)` fields. The
-    /// build + sign + fee computation all run for real — only the network
-    /// transport is stubbed.
-    struct AcceptingBroadcaster;
-
-    #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for AcceptingBroadcaster {
-        async fn broadcast(
-            &self,
-            transaction: &dashcore::Transaction,
-        ) -> Result<dashcore::Txid, crate::broadcaster::BroadcastError> {
-            Ok(transaction.txid())
-        }
-    }
-
-    /// THE CONTACT-PAYMENT BUILD'S OWN FENCE.
-    ///
-    /// The build's conflict check stops it from CONSUMING an input another
-    /// dispatch has fenced. Without a fence on the selection it has just made,
-    /// the stretch after the manager write guard drops — the durability store
-    /// and `broadcaster.broadcast(&tx)` — would run with no pin at all. This
-    /// test drives the resulting race end to end:
-    ///
-    /// 1. A contact payment builds, signs, releases the guard, and SUSPENDS
-    ///    inside the broadcaster before submission.
-    /// 2. Catch-up advances the wallet's height far past key-wallet's 24-block
-    ///    reservation TTL, so the parked build's reservation is swept and its
-    ///    input is selectable again.
-    /// 3. A competing contact payment builds. There is exactly one spendable
-    ///    UTXO, so it selects the same input the parked transaction already
-    ///    spends.
-    ///
-    /// Without the build's own fence step 3 would SUCCEED — it would find no
-    /// fence (the parked build installed none), pass its own conflict check,
-    /// and return a second signed transaction against the same input, which
-    /// the resuming original then races on the wire. It must be refused.
-    #[tokio::test]
-    async fn a_suspended_contact_payment_fences_its_inputs_against_a_competing_build() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, _persister, wallet_id, owner_id, contact_id) =
-            register_sender_and_external_account().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        // ONE spendable UTXO, so the competing build can only select the very
-        // outpoint the parked transaction already spends.
-        fund_bip44_account_0(&manager, wallet_id, 0xD1, 1_000_000).await;
-        let funded = dashcore::OutPoint {
-            txid: <dashcore::Txid as dashcore::hashes::Hash>::from_slice(&[0xD1; 32])
-                .expect("txid"),
-            vout: 0,
-        };
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        let stamped = synced_height(&manager, wallet_id).await;
-        let entered = Arc::new(tokio::sync::Barrier::new(2));
-        let release = Arc::new(tokio::sync::Barrier::new(2));
-        let gated = with_gated_broadcaster(iw, Arc::clone(&entered), Arc::clone(&release));
-        let accepting = with_accepting_broadcaster(iw);
-
-        let parked = async {
-            gated
-                .dashpay()
-                .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
-                .await
-        };
-
-        let competitor = async {
-            // Parked inside `broadcast`: signed, guard dropped, nothing
-            // submitted — the exact window the fence has to cover.
-            entered.wait().await;
-
-            // Ordinary historical catch-up, well past key-wallet's reservation
-            // TTL. The parked build's reservation is swept; nothing but the
-            // fence is holding its input now.
-            set_synced_height(&manager, wallet_id, stamped + 17_000).await;
-
-            let racing = accepting
-                .dashpay()
-                .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
-                .await;
-            release.wait().await;
-            racing
-        };
-
-        let (sent, racing) = tokio::join!(parked, competitor);
-
-        match racing {
-            Err(PlatformWalletError::InputMidBroadcast { outpoint }) => assert_eq!(
-                outpoint, funded,
-                "the refusal must name the input the parked transaction spends"
-            ),
-            other => panic!(
-                "a competing build must be refused while the original is mid-broadcast — \
-                 unfenced, it returned a second signed transaction spending the same \
-                 input, got {other:?}"
-            ),
-        }
-
-        assert!(
-            sent.is_ok(),
-            "the parked payment itself must complete normally, got {sent:?}"
-        );
-    }
-
-    /// THE FENCE MUST OUTLIVE THE REJECTED-BROADCAST RESERVATION CLEANUP.
-    ///
-    /// If the definitive-rejection arm dropped the fence FIRST and only then
-    /// awaited `release_reservation_after_rejected_broadcast`, there would be
-    /// a window: that cleanup is token-less on this path, so it performs an
-    /// UNCONDITIONAL `release_reservation`, and it can only run after
-    /// re-acquiring the wallet-manager read lock — an await. In that window
-    /// the input is neither fenced nor (once catch-up has swept it) reserved,
-    /// so a build already queued on the manager write lock could reserve it,
-    /// pass the now-absent conflict check, and drop the lock with an external
-    /// signer still pending. The unconditional cleanup would then delete THAT
-    /// build's newer reservation, leaving the outpoint free for a second
-    /// finalization to reserve and sign — two fresh conflicting handles over
-    /// one input.
-    ///
-    /// The invariant that closes it: the fence stays up THROUGH the cleanup and
-    /// comes down only after it. A queued build that runs first then meets a
-    /// live fence and rolls back its own selection instead.
-    ///
-    /// Driven here by holding the wallet-manager WRITE lock across the
-    /// broadcaster's rejection. The cleanup needs the READ lock, so it cannot
-    /// complete while the test holds the write side — which makes the assertion
-    /// an invariant rather than a race: the fence CANNOT be gone at this
-    /// observation point, because the only code that releases it runs after a
-    /// cleanup that is provably still blocked. A release that ran synchronously
-    /// the instant `broadcast` returned would already have taken it down.
-    #[tokio::test]
-    async fn the_contact_send_fence_outlives_its_rejected_broadcast_reservation_cleanup() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, _persister, wallet_id, owner_id, contact_id) =
-            register_sender_and_external_account().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        fund_bip44_account_0(&manager, wallet_id, 0xD2, 1_000_000).await;
-        let funded = dashcore::OutPoint {
-            txid: <dashcore::Txid as dashcore::hashes::Hash>::from_slice(&[0xD2; 32])
-                .expect("txid"),
-            vout: 0,
-        };
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        let entered = Arc::new(tokio::sync::Barrier::new(2));
-        let release = Arc::new(tokio::sync::Barrier::new(2));
-        let gated =
-            with_gated_rejecting_broadcaster(iw, Arc::clone(&entered), Arc::clone(&release));
-
-        let parked = async {
-            gated
-                .dashpay()
-                .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
-                .await
-        };
-
-        let observer = async {
-            // Signed, build guard dropped, parked inside `broadcast`.
-            entered.wait().await;
-
-            // Take the manager WRITE lock and keep it: the rejection cleanup
-            // below wants the READ lock, so it is pinned outside this hold.
-            let held = iw.wallet_manager.write().await;
-
-            // Let the broadcaster return `Rejected`. The send now runs its
-            // rejection arm; the cleanup blocks on the read lock.
-            release.wait().await;
-            for _ in 0..256 {
-                tokio::task::yield_now().await;
-            }
-
-            let observed = wallet_arc.generation().in_broadcast_fence_state(&funded);
-            drop(held);
-            observed
-        };
-
-        let (sent, observed) = tokio::join!(parked, observer);
-
-        assert!(
-            observed.is_some(),
-            "the contact-send fence must still stand while the rejected \
-             broadcast's reservation cleanup is pending — it was already \
-             released (observed: {observed:?})"
-        );
-
-        assert!(
-            sent.is_err(),
-            "a definitively rejected send must surface an error, got {sent:?}"
-        );
-
-        // …and once the cleanup HAS run, the fence comes down: a definitive
-        // rejection is provable evidence nothing reached the wire, so the
-        // input must be immediately reselectable.
-        assert_eq!(
-            wallet_arc.generation().in_broadcast_fence_state(&funded),
-            None,
-            "after the cleanup completes the rejected send must free its fence"
-        );
-    }
-
-    /// CANCELLATION DURING THE REJECTED-BROADCAST CLEANUP MUST NOT LEAVE A
-    /// PERMANENT FENCE.
-    ///
-    /// After `broadcast()` definitively returns `Rejected`, the send awaits
-    /// the token-less reservation cleanup under the still-raised fence (the
-    /// ordering proven by the sibling test above). Were the pin to carry its
-    /// DEFAULT pending-on-drop verdict through that await, cancelling the send
-    /// future while the cleanup waits on the manager lock would drop the pin
-    /// as `Pending`: a pending-spend fence over the inputs of a transaction
-    /// PROVEN never sent. No spend of it can ever be observed, and the pending
-    /// phase has no deadline by design, so the outpoint would stay fenced for
-    /// the manager's lifetime.
-    ///
-    /// The rejection verdict is therefore recorded on the pin synchronously,
-    /// before the cleanup's first await gives cancellation its first
-    /// opportunity, so a drop ANYWHERE afterwards settles the fence as
-    /// released.
-    ///
-    /// The test drives the send future by hand (noop waker) so every step is
-    /// deterministic: park it inside the broadcaster, pin the cleanup behind
-    /// a held manager WRITE lock, poll the rejection through to the cleanup
-    /// await, then DROP the future there — the cancellation described above
-    /// — and require the outpoint to be left unfenced.
-    #[tokio::test]
-    async fn cancelling_the_rejected_broadcast_cleanup_leaves_no_fence() {
-        use std::task::{Context, Poll, Waker};
-
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        /// One manual poll of `future` with a waker that wakes nothing — the
-        /// test itself decides when to poll again, which is what makes the
-        /// interleaving deterministic rather than scheduled.
-        fn poll_now<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
-            future
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-        }
-
-        let (manager, _persister, wallet_id, owner_id, contact_id) =
-            register_sender_and_external_account().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        fund_bip44_account_0(&manager, wallet_id, 0xD3, 1_000_000).await;
-        let funded = dashcore::OutPoint {
-            txid: <dashcore::Txid as dashcore::hashes::Hash>::from_slice(&[0xD3; 32])
-                .expect("txid"),
-            vout: 0,
-        };
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        let entered = Arc::new(tokio::sync::Barrier::new(2));
-        let release = Arc::new(tokio::sync::Barrier::new(2));
-        let gated =
-            with_gated_rejecting_broadcaster(iw, Arc::clone(&entered), Arc::clone(&release));
-
-        let dashpay = gated.dashpay();
-        // Box the future so dropping the binding genuinely drops — cancels —
-        // the send itself (`tokio::pin!` would leave the future alive on the
-        // stack behind the dropped `Pin` reference).
-        let mut send = Box::pin(dashpay.send_payment(
-            &owner_id,
-            &contact_id,
-            100_000,
-            None,
-            &signer,
-            &provider,
-        ));
-
-        // 1. Drive the send until it parks inside the broadcaster: built,
-        //    signed, fence pinned, build guard released.
-        assert!(
-            poll_now(send.as_mut()).is_pending(),
-            "the send must park inside the gated broadcaster"
-        );
-        entered.wait().await;
-
-        // 2. Take the manager WRITE lock and keep it: the rejection cleanup
-        //    below needs the READ side, so it cannot complete while this is
-        //    held — the await cancellation will strike inside.
-        let held = iw.wallet_manager.write().await;
-
-        // 3. Let the broadcaster's rejection through, and drive the send into
-        //    its rejection arm until it parks on the cleanup's manager-lock
-        //    acquisition.
-        assert!(
-            poll_now(send.as_mut()).is_pending(),
-            "the send must reach the release barrier"
-        );
-        release.wait().await;
-        assert!(
-            poll_now(send.as_mut()).is_pending(),
-            "the rejected send must park on its reservation cleanup, which is \
-             pinned behind the held write lock"
-        );
-
-        // Sanity: rejection established, cleanup pending, fence still raised
-        // by the live pin — the exact state the finding starts from.
-        assert_eq!(
-            wallet_arc.generation().in_broadcast_fence_state(&funded),
-            Some((1, false, false)),
-            "the dispatching pin must still hold the input while the cleanup waits"
-        );
-
-        // 4. CANCELLATION: drop the send future mid-cleanup-await.
-        drop(send);
-        drop(held);
-
-        // The rejection was established before the cleanup began, so the
-        // cancelled cleanup must not settle the fence as a pending spend —
-        // nothing was sent, so nothing could ever be observed spent to clear
-        // it. The outpoint must be left unfenced.
-        assert_eq!(
-            wallet_arc.generation().in_broadcast_fence_state(&funded),
-            None,
-            "cancelling the known-rejected cleanup must not leave a \
-             non-expiring pending-spend fence on an input that was never sent"
-        );
-    }
-
-    /// [`GatedBroadcaster`], but the transport definitively REJECTS after the
-    /// park — the shape the rejection-arm ordering test needs.
-    struct GatedRejectingBroadcaster {
-        entered: Arc<tokio::sync::Barrier>,
-        release: Arc<tokio::sync::Barrier>,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for GatedRejectingBroadcaster {
-        async fn broadcast(
-            &self,
-            _transaction: &dashcore::Transaction,
-        ) -> Result<dashcore::Txid, crate::broadcaster::BroadcastError> {
-            self.entered.wait().await;
-            self.release.wait().await;
-            Err(crate::broadcaster::BroadcastError::Rejected {
-                reason: "test rejection".to_string(),
-            })
-        }
-    }
-
-    fn with_gated_rejecting_broadcaster(
-        real: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
-        entered: Arc<tokio::sync::Barrier>,
-        release: Arc<tokio::sync::Barrier>,
-    ) -> crate::wallet::identity::IdentityWallet<GatedRejectingBroadcaster> {
-        crate::wallet::identity::IdentityWallet {
-            sdk: Arc::clone(&real.sdk),
-            wallet_manager: Arc::clone(&real.wallet_manager),
-            wallet_id: real.wallet_id,
-            asset_locks: Arc::clone(&real.asset_locks),
-            persister: real.persister.clone(),
-            broadcaster: Arc::new(GatedRejectingBroadcaster { entered, release }),
-            sdk_writer: Arc::clone(&real.sdk_writer),
-            dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
-        }
-    }
-
-    /// Broadcaster stub that PARKS inside `broadcast` — the production
-    /// suspension the in-broadcast fence exists to cover. It signals `entered`
-    /// once it has the transaction (guard already dropped, nothing submitted)
-    /// and waits on `release` before returning.
-    struct GatedBroadcaster {
-        entered: Arc<tokio::sync::Barrier>,
-        release: Arc<tokio::sync::Barrier>,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for GatedBroadcaster {
-        async fn broadcast(
-            &self,
-            transaction: &dashcore::Transaction,
-        ) -> Result<dashcore::Txid, crate::broadcaster::BroadcastError> {
-            self.entered.wait().await;
-            self.release.wait().await;
-            Ok(transaction.txid())
-        }
-    }
-
-    fn with_gated_broadcaster(
-        real: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
-        entered: Arc<tokio::sync::Barrier>,
-        release: Arc<tokio::sync::Barrier>,
-    ) -> crate::wallet::identity::IdentityWallet<GatedBroadcaster> {
-        crate::wallet::identity::IdentityWallet {
-            sdk: Arc::clone(&real.sdk),
-            wallet_manager: Arc::clone(&real.wallet_manager),
-            wallet_id: real.wallet_id,
-            asset_locks: Arc::clone(&real.asset_locks),
-            persister: real.persister.clone(),
-            broadcaster: Arc::new(GatedBroadcaster { entered, release }),
-            sdk_writer: Arc::clone(&real.sdk_writer),
-            dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
-        }
-    }
-
-    /// Re-specialize a live `IdentityWallet<SpvBroadcaster>` onto the
-    /// accepting broadcaster, sharing every other Arc (wallet manager, SDK,
-    /// asset locks, persister, sdk_writer) so the two handles operate on the
-    /// same wallet state.
-    fn with_accepting_broadcaster(
-        real: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
-    ) -> crate::wallet::identity::IdentityWallet<AcceptingBroadcaster> {
-        crate::wallet::identity::IdentityWallet {
-            sdk: Arc::clone(&real.sdk),
-            wallet_manager: Arc::clone(&real.wallet_manager),
-            wallet_id: real.wallet_id,
-            asset_locks: Arc::clone(&real.asset_locks),
-            persister: real.persister.clone(),
-            broadcaster: Arc::new(AcceptingBroadcaster),
-            sdk_writer: Arc::clone(&real.sdk_writer),
-            dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
-        }
-    }
-
-    /// Broadcaster stub that definitively rejects every transaction, for the
-    /// rejected-broadcast cleanup paths. Build + sign run for real; only the
-    /// network says no.
-    struct RejectingBroadcaster;
-
-    #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for RejectingBroadcaster {
-        async fn broadcast(
-            &self,
-            _transaction: &dashcore::Transaction,
-        ) -> Result<dashcore::Txid, crate::broadcaster::BroadcastError> {
-            Err(crate::broadcaster::BroadcastError::Rejected {
-                reason: "test rejection".to_string(),
-            })
-        }
-    }
-
-    /// [`with_accepting_broadcaster`], but the transport definitively
-    /// rejects.
-    fn with_rejecting_broadcaster(
-        real: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
-    ) -> crate::wallet::identity::IdentityWallet<RejectingBroadcaster> {
-        crate::wallet::identity::IdentityWallet {
-            sdk: Arc::clone(&real.sdk),
-            wallet_manager: Arc::clone(&real.wallet_manager),
-            wallet_id: real.wallet_id,
-            asset_locks: Arc::clone(&real.asset_locks),
-            persister: real.persister.clone(),
-            broadcaster: Arc::new(RejectingBroadcaster),
-            sdk_writer: Arc::clone(&real.sdk_writer),
-            dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
-        }
-    }
-
-    /// Plant a single spendable UTXO of `value_duffs` on BIP-44 account 0's
-    /// first pool address (a real derived address, so its derivation path is
-    /// resolvable and [`SeedSigner`] can sign the funding input).
-    async fn fund_bip44_account_0<P: PlatformWalletPersistence + 'static>(
-        manager: &Arc<PlatformWalletManager<P>>,
-        wallet_id: WalletId,
-        txid_byte: u8,
-        value_duffs: u64,
-    ) {
-        use dashcore::hashes::Hash;
-        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-        let wallet = manager
-            .get_wallet(&wallet_id)
-            .await
-            .expect("wallet registered");
-        let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
-        let account = info
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&0)
-            .expect("BIP-44 managed account 0");
-        let address_info = account
-            .managed_account_type()
-            .address_pools()
-            .first()
-            .expect("BIP-44 account has an address pool")
-            .addresses
-            .values()
-            .next()
-            .expect("pool has at least one derived address")
-            .clone();
-        let txid = dashcore::Txid::from_slice(&[txid_byte; 32]).expect("txid");
-        let outpoint = dashcore::OutPoint { txid, vout: 0 };
-        account.utxos.insert(
-            outpoint,
-            key_wallet::Utxo {
-                outpoint,
-                txout: dashcore::TxOut {
-                    value: value_duffs,
-                    script_pubkey: address_info.script_pubkey.clone(),
-                },
-                address: address_info.address.clone(),
-                height: 100,
-                is_coinbase: false,
-                is_confirmed: true,
-                is_instantlocked: false,
-                is_locked: false,
-                is_trusted: false,
-            },
-        );
-    }
-
-    /// Create a testnet wallet, add the sender identity, and register the
-    /// external contact account for `(owner, contact)` via the faithful
-    /// precomputed-shared-key path — the shared setup the two full-send fee
-    /// tests build on (mirrors
-    /// `send_payment_passes_external_lookup_once_account_built` up to the send).
-    async fn register_sender_and_external_account() -> (
-        Arc<PlatformWalletManager<RecordingPersister>>,
-        Arc<RecordingPersister>,
-        WalletId,
-        Identifier,
-        Identifier,
-    ) {
-        let (manager, persister, wallet_id) = make_wallet().await;
-        let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = wallet_arc.identity();
-
-        let owner_id = Identifier::from([0x11; 32]);
-        let contact_id = Identifier::from([0x22; 32]);
-        {
-            let mut wm = iw.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
-            info.identity_manager
-                .add_identity(
-                    bare_identity([0x11; 32]),
-                    0,
-                    wallet_id,
-                    &WalletPersister::new(wallet_id, Arc::clone(&persister) as _),
-                )
-                .expect("add owner");
-        }
-
-        let shared_key = [0x55u8; 32];
-        let iv = [0x11u8; 16];
-        let compact = {
-            let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-                .expect("mnemonic")
-                .to_seed("");
-            let w = key_wallet::wallet::Wallet::from_seed_bytes(
-                seed,
-                Network::Testnet,
-                WalletAccountCreationOptions::None,
-            )
-            .expect("seed wallet");
-            crate::wallet::identity::crypto::dip14::derive_contact_xpub(
-                &w,
-                Network::Testnet,
-                0,
-                &owner_id,
-                &contact_id,
-            )
-            .expect("derive a valid compact xpub")
-            .compact
-            .to_bytes()
-        };
-        let encrypted =
-            platform_encryption::encrypt_extended_public_key(&shared_key, &iv, &compact);
-        let contact = bare_identity([0x22; 32]);
-        iw.dashpay()
-            .register_external_contact_account(
-                &owner_id,
-                &contact,
-                &encrypted,
-                zeroize::Zeroizing::new(shared_key),
-            )
-            .await
-            .expect("register external account");
-
-        (manager, persister, wallet_id, owner_id, contact_id)
-    }
-
-    /// A fully-successful `send_payment` whose exact change would be dust
-    /// (≤ 546 duffs) must fold that remainder into the reported fee instead
-    /// of dropping it silently. With one funded UTXO of `V` and a payment of
-    /// `A` engineered so the change is dust, the builder emits a single
-    /// output (no change) and the returned fee is `V − A` — the exact
-    /// Σ(inputs) − Σ(outputs), strictly larger than the builder's
-    /// size-based fee by the dropped dust. Pins the bug this PR fixed.
-    #[tokio::test]
-    async fn send_payment_reports_exact_fee_folding_dropped_dust_change() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, _persister, wallet_id, owner_id, contact_id) =
-            register_sender_and_external_account().await;
-
-        // One UTXO of V = A + 526. The size-based fee for 1 input + 1 output
-        // is ~192 duffs and the coin selector reserves 226 (it sizes with a
-        // phantom change output); the resulting change (~300) is below the
-        // 546-duff dust threshold, so the builder drops it and emits ONLY the
-        // payment output. The real fee is therefore V − A = 526, NOT the
-        // ~192-duff size fee.
-        let amount = 50_000u64;
-        let funded = amount + 526;
-        fund_bip44_account_0(&manager, wallet_id, 0xA1, funded).await;
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = with_accepting_broadcaster(wallet.identity());
-
-        let (_txid, entry, fee) = iw
-            .dashpay()
-            .send_payment(&owner_id, &contact_id, amount, None, &signer, &provider)
-            .await
-            .expect("funded + signable send must succeed through the accepting broadcaster");
-
-        // Exact fee = Σ(selected input values) − Σ(output values). The single
-        // funded UTXO is the only input, and because the dust change was
-        // dropped the only output is the payment itself, so Σout == amount.
-        assert_eq!(
-            fee,
-            funded - amount,
-            "the reported fee must be Σin − Σout, folding the dropped dust \
-             change into the fee (V − A)"
-        );
-        // fee == funded − amount can ONLY hold when Σout == amount, i.e. no
-        // change output was emitted: any change output would make Σout larger
-        // and the fee strictly smaller. So this equality alone proves the
-        // dust-drop.
-        assert_eq!(
-            entry.amount_duffs, amount,
-            "recorded payment amount is the send amount"
-        );
-    }
-
-    /// The control case: when the change clears the dust threshold the
-    /// builder DOES emit a change output, and Σ(inputs) − Σ(outputs) then
-    /// equals the ordinary size-based fee — the change output absorbs the
-    /// remainder, so nothing is folded in. Confirms the fee computation is
-    /// not blindly inflating every send.
-    #[tokio::test]
-    async fn send_payment_reports_size_fee_when_change_is_emitted() {
-        use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-
-        let (manager, _persister, wallet_id, owner_id, contact_id) =
-            register_sender_and_external_account().await;
-
-        // One UTXO of V = A + 1226. Change = V − A − size_fee = 1226 − 226 =
-        // 1000 > 546, so the builder emits a 1000-duff change output. Σout =
-        // A + 1000, so the fee is V − Σout = 226 — the size-based fee for a
-        // 1-input, 2-output type-3 tx at 1 duff/byte (base 78 + 148 input),
-        // with NO dust folded in.
-        let amount = 50_000u64;
-        let funded = amount + 1226;
-        fund_bip44_account_0(&manager, wallet_id, 0xB2, funded).await;
-
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-            .expect("valid mnemonic")
-            .to_seed("");
-        let provider = SeedCryptoProvider::from_seed(seed, Network::Testnet);
-        let signer = SeedSigner::new(seed, Network::Testnet);
-
-        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let iw = with_accepting_broadcaster(wallet.identity());
-
-        let (_txid, _entry, fee) = iw
-            .dashpay()
-            .send_payment(&owner_id, &contact_id, amount, None, &signer, &provider)
-            .await
-            .expect("funded + signable send must succeed through the accepting broadcaster");
-
-        // The change output absorbed the remainder: the fee is the plain
-        // size-based fee, NOT the full V − A.
-        assert!(
-            fee < funded - amount,
-            "with a change output emitted the fee must be smaller than V − A \
-             (the change absorbs the remainder), got fee={fee}, V−A={}",
-            funded - amount
-        );
-        assert_eq!(
-            fee, 226,
-            "Σin − Σout equals the size-based fee for a 1-input, 2-output \
-             type-3 tx at 1 duff/byte when change is emitted"
-        );
-    }
-}
+mod tests;

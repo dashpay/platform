@@ -7,19 +7,42 @@ use dpp::version::PlatformVersion;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignatureVerificationOperation {
     pub signature_type: KeyType,
+    /// Whether this is the check of what a key carries as its proof of possession when it is
+    /// added, and not the check of a signature made with the key.
+    proof_of_possession: bool,
 }
 
 impl SignatureVerificationOperation {
+    /// The check of a signature made with a key of `signature_type`.
     pub fn new(signature_type: KeyType) -> Self {
-        Self { signature_type }
+        Self {
+            signature_type,
+            proof_of_possession: false,
+        }
+    }
+
+    /// The check of what a key of `signature_type` carries as its proof of possession when it
+    /// is added to an identity. It costs what `new` costs for every key type but
+    /// ML_DSA_65_HASH256, which is added without a signature and is charged nothing
+    /// (`KeyType::proof_of_possession_verify_cost`). No key of that type exists before
+    /// protocol version 16, so for the versions before it this is `new`.
+    pub fn for_proof_of_possession(signature_type: KeyType) -> Self {
+        Self {
+            signature_type,
+            proof_of_possession: true,
+        }
     }
 }
 
 impl OperationLike for SignatureVerificationOperation {
     fn processing_cost(&self, platform_version: &PlatformVersion) -> Result<Credits, Error> {
-        Ok(self
-            .signature_type
-            .signature_verify_cost(platform_version)?)
+        Ok(if self.proof_of_possession {
+            self.signature_type
+                .proof_of_possession_verify_cost(platform_version)?
+        } else {
+            self.signature_type
+                .signature_verify_cost(platform_version)?
+        })
     }
 
     fn storage_cost(&self, _platform_version: &PlatformVersion) -> Result<Credits, Error> {
@@ -77,5 +100,29 @@ mod tests {
             .unwrap();
         // BLS verification is typically more expensive
         assert_ne!(ecdsa_cost, bls_cost);
+    }
+
+    /// The proof of possession of an added key costs what a signature check of its key type
+    /// costs, as it did when one operation stood for both, for every key type but
+    /// ML_DSA_65_HASH256: that key is added without a signature and is charged nothing, while a
+    /// signature made with it is charged its full rate.
+    #[test]
+    fn should_charge_a_proof_of_possession_as_a_signature_check_except_for_ml_dsa_65_hash256() {
+        let platform_version = PlatformVersion::latest();
+        for key_type in KeyType::all_key_types() {
+            let signature_check = SignatureVerificationOperation::new(key_type)
+                .processing_cost(platform_version)
+                .expect("expected a cost");
+            let proof_of_possession =
+                SignatureVerificationOperation::for_proof_of_possession(key_type)
+                    .processing_cost(platform_version)
+                    .expect("expected a cost");
+            if key_type == KeyType::ML_DSA_65_HASH256 {
+                assert_eq!(signature_check, 105_000);
+                assert_eq!(proof_of_possession, 0);
+            } else {
+                assert_eq!(proof_of_possession, signature_check, "{key_type}");
+            }
+        }
     }
 }

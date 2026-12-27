@@ -28,7 +28,8 @@ use std::slice::Iter;
 use crate::state_transition::batch_transition::BatchTransitionV1;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::{
-    BatchTransition, DocumentDeleteTransition, DocumentIndexOnlyDeleteTransition,
+    BatchTransition, DocumentDeleteTransition, DocumentEraseTransition,
+    DocumentIndexOnlyDeleteTransition,
 };
 #[cfg(feature = "state-transition-signing")]
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
@@ -115,8 +116,8 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
         platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
-        let owner_id = document.owner_id();
         let resolved_options = options.unwrap_or_default();
+        let owner_id = resolved_options.create_batch_owner_id(document.owner_id())?;
         let create_transition = DocumentCreateTransition::from_document(
             document,
             document_type,
@@ -162,8 +163,12 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
         platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
-        let owner_id = document.owner_id();
         let resolved_options = options.unwrap_or_default();
+        let owner_id = resolved_options.batch_owner_id(
+            document_type,
+            document.owner_id(),
+            platform_version,
+        )?;
         let replace_transition = DocumentReplaceTransition::from_document(
             document,
             document_type,
@@ -207,8 +212,12 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
         platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
-        let owner_id = document.owner_id();
         let resolved_options = options.unwrap_or_default();
+        let owner_id = resolved_options.delete_batch_owner_id(
+            document_type,
+            document.owner_id(),
+            platform_version,
+        )?;
         // Deleting an indexOnly document is a different OPERATION from
         // deleting a stored one (delete-by-values vs delete-by-id), so the
         // factory picks the transition kind from the doctype's storage
@@ -261,6 +270,55 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
     }
 
     #[cfg(feature = "state-transition-signing")]
+    #[allow(clippy::too_many_arguments)]
+    async fn new_document_erase_transition_from_document<S: Signer<IdentityPublicKey>>(
+        document: Document,
+        document_type: DocumentTypeRef<'_>,
+        identity_public_key: &IdentityPublicKey,
+        identity_contract_nonce: IdentityNonce,
+        user_fee_increase: UserFeeIncrease,
+        signer: &S,
+        platform_version: &PlatformVersion,
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<StateTransition, ProtocolError> {
+        let resolved_options = options.unwrap_or_default();
+        let owner_id =
+            resolved_options.erase_batch_owner_id(document.owner_id(), platform_version)?;
+        // Erase never carries a token payment: it acts on a document whose
+        // deletion cost was already charged.
+        let erase_transition: DocumentTransition = DocumentEraseTransition::from_document(
+            document,
+            document_type,
+            None,
+            identity_contract_nonce,
+            resolved_options.method_feature_version,
+            resolved_options.base_feature_version,
+            platform_version,
+        )?
+        .into();
+        let documents_batch_transition: BatchTransition = BatchTransitionV1 {
+            owner_id,
+            transitions: vec![BatchedTransition::Document(erase_transition)],
+            user_fee_increase,
+            signature_public_key_id: 0,
+            signature: Default::default(),
+        }
+        .into();
+        let mut state_transition: StateTransition = documents_batch_transition.into();
+        let required_security_level = document_type.security_level_requirement();
+        state_transition
+            .sign_external_with_options(
+                identity_public_key,
+                signer,
+                Some(|_, _| Ok(required_security_level)),
+                resolved_options.signing_options,
+            )
+            .await?;
+        Ok(state_transition)
+    }
+
+    #[cfg(feature = "state-transition-signing")]
+    #[allow(clippy::too_many_arguments)]
     async fn new_document_transfer_transition_from_document<S: Signer<IdentityPublicKey>>(
         document: Document,
         document_type: DocumentTypeRef<'_>,
@@ -273,8 +331,12 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
         platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
-        let owner_id = document.owner_id();
         let resolved_options = options.unwrap_or_default();
+        let owner_id = resolved_options.batch_owner_id(
+            document_type,
+            document.owner_id(),
+            platform_version,
+        )?;
         let transfer_transition = DocumentTransferTransition::from_document(
             document,
             document_type,
@@ -321,8 +383,12 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
         platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
-        let owner_id = document.owner_id();
         let resolved_options = options.unwrap_or_default();
+        let owner_id = resolved_options.batch_owner_id(
+            document_type,
+            document.owner_id(),
+            platform_version,
+        )?;
         let transfer_transition = DocumentUpdatePriceTransition::from_document(
             document,
             document_type,

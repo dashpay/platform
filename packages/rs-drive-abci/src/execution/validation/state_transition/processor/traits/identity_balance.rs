@@ -1,29 +1,19 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use dpp::fee::{archive_fee::ArchiveBytes, Credits};
 use dpp::identity::PartialIdentity;
 use dpp::state_transition::{StateTransition, StateTransitionIdentityEstimatedFeeValidation};
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use drive::state_transition_action::StateTransitionAction;
 
 /// A trait for validating state transitions within a blockchain.
 pub(crate) trait StateTransitionIdentityBalanceValidationV0 {
-    /// Validates the state transition by analyzing the changes in the platform state after applying the transaction.
-    ///
-    /// # Arguments
-    ///
-    /// * `platform` - A reference to the platform containing the state data.
-    /// * `tx` - The transaction argument to be applied.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `C: CoreRPCLike` - A type constraint indicating that C should implement `CoreRPCLike`.
-    ///
-    /// # Returns
-    ///
-    /// * `Result<ConsensusValidationResult<StateTransitionAction>, Error>` - A result with either a ConsensusValidationResult containing a StateTransitionAction or an Error.
+    /// Check the signer floor using the transaction and declared witness lengths.
     fn validate_identity_minimum_balance_pre_check(
         &self,
         identity: &PartialIdentity,
+        bytes: ArchiveBytes,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
 
@@ -40,17 +30,39 @@ pub(crate) trait StateTransitionIdentityBalanceValidationV0 {
     /// batch against the state in full, like a masternode vote, on the first check and on every
     /// recheck, so that a transition nobody can be charged for is kept out of the mempool rather
     /// than executed for free by a proposer.
+    ///
+    /// This is what can be asked before the contracts are loaded. A signer over the minimum is
+    /// judged once the batch is built and its fee estimated, see
+    /// `validate_state_unless_signer_covers_a_refusal`.
     fn relies_on_gas_sponsor_to_pay(
         &self,
         identity: &PartialIdentity,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<bool, Error>;
+
+    /// The minimum balance pre-check of a signer who relies on a gas sponsor
+    /// ([`Self::relies_on_gas_sponsor_to_pay`]), judged again once `action` names who pays.
+    /// A batch whose action resolved no sponsor (its document types offer none, so a
+    /// `PreferContractOwner` request resolves to the signer, or the contract owner is the
+    /// signer) is the signer's to pay, and is held to the floor an unsponsored batch meets,
+    /// before its state is validated: otherwise a signer who can pay nothing would have the
+    /// state validation run for free in check tx, only for fee validation to refuse the batch
+    /// afterwards. Valid for every other transition and action.
+    fn validate_identity_minimum_balance_once_gas_payer_is_known(
+        &self,
+        identity: &PartialIdentity,
+        action: &StateTransitionAction,
+        archive_fee: Credits,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error>;
 }
 
 impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
     fn validate_identity_minimum_balance_pre_check(
         &self,
         identity: &PartialIdentity,
+        bytes: ArchiveBytes,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let balance =
@@ -95,10 +107,13 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
                 1 => st
                     .validate_estimated_fee_with_shielded_compute(balance, platform_version)
                     .map_err(Error::Protocol),
+                2 => st
+                    .validate_batch_fee_floor_v2(balance, bytes, platform_version)
+                    .map_err(Error::Protocol),
                 version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                     method: "documents batch transition: identity minimum balance pre check"
                         .to_string(),
-                    known_versions: vec![0, 1],
+                    known_versions: vec![0, 1, 2],
                     received: version,
                 })),
             },
@@ -140,6 +155,7 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
             | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
             | StateTransition::Unshield(_)
             | StateTransition::ShieldFromAssetLock(_)
             | StateTransition::ShieldedWithdrawal(_)
@@ -152,6 +168,7 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
     fn relies_on_gas_sponsor_to_pay(
         &self,
         identity: &PartialIdentity,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
         let StateTransition::Batch(st) = self else {
@@ -177,10 +194,42 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
                 )))?;
         // The floor an unsponsored batch would have been held to, shielded bundles included,
         // so the answer names the same shortfall the pre-check itself would have found.
-        Ok(!st
-            .validate_estimated_fee_with_shielded_compute(balance, platform_version)
-            .map_err(Error::Protocol)?
-            .is_valid())
+        Ok(balance < archive_fee
+            || !st
+                .validate_estimated_fee_with_shielded_compute(
+                    balance.saturating_sub(archive_fee),
+                    platform_version,
+                )
+                .map_err(Error::Protocol)?
+                .is_valid())
+    }
+
+    fn validate_identity_minimum_balance_once_gas_payer_is_known(
+        &self,
+        identity: &PartialIdentity,
+        action: &StateTransitionAction,
+        archive_fee: Credits,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        let (StateTransition::Batch(st), StateTransitionAction::BatchAction(batch_action)) =
+            (self, action)
+        else {
+            return Ok(SimpleConsensusValidationResult::new());
+        };
+        if batch_action.gas_sponsor().is_some() {
+            return Ok(SimpleConsensusValidationResult::new());
+        }
+        let balance =
+            identity
+                .balance
+                .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "expected to have a balance on identity for the gas payer check",
+                )))?;
+        st.validate_estimated_fee_with_shielded_compute(
+            balance.saturating_sub(archive_fee),
+            platform_version,
+        )
+        .map_err(Error::Protocol)
     }
 
     fn has_identity_minimum_balance_pre_check_validation(&self) -> bool {
@@ -367,8 +416,11 @@ mod tests {
                 IdentityCreditTransferTransitionV0::default(),
             ));
             let platform_version = &platform_version::version::v1::PLATFORM_V1;
-            let result =
-                st.validate_identity_minimum_balance_pre_check(&identity, platform_version);
+            let result = st.validate_identity_minimum_balance_pre_check(
+                &identity,
+                Default::default(),
+                platform_version,
+            );
             assert!(result.is_err(), "expected error when balance is None");
         }
 
@@ -527,6 +579,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(balance),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -541,6 +594,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(shielded_fee + flat_minimum - 1),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -551,6 +605,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(shielded_fee + flat_minimum),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -582,6 +637,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(shielded_fee + flat_minimum - 1),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -593,6 +649,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(shielded_fee + flat_minimum),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -615,6 +672,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(0),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -629,7 +687,7 @@ mod tests {
             // batch nobody can be charged for is validated against the state in full.
             let identity = identity_with_balance(0);
             assert!(st
-                .relies_on_gas_sponsor_to_pay(&identity, platform_version)
+                .relies_on_gas_sponsor_to_pay(&identity, 0, platform_version)
                 .expect("sponsor reliance should not error"));
         }
 
@@ -686,6 +744,7 @@ mod tests {
                 batch_of_with_fee_increase(vec![claim_to_pool(actions)], 0)
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(exactly_enough),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error")
@@ -696,6 +755,7 @@ mod tests {
                 !batch_of_with_fee_increase(vec![claim_to_pool(actions)], 50)
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(exactly_enough),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error")
@@ -731,6 +791,7 @@ mod tests {
             assert!(
                 !st.validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(compute_fee),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error")
@@ -740,6 +801,7 @@ mod tests {
             assert!(
                 st.validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(compute_fee + flat_minimum),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error")
@@ -774,6 +836,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(floor - 1),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -785,6 +848,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(floor),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -812,6 +876,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(flat_minimum),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -823,6 +888,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(flat_minimum - 1),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -847,7 +913,11 @@ mod tests {
             ));
             let platform_version = &platform_version::version::v1::PLATFORM_V1;
             let result = st
-                .validate_identity_minimum_balance_pre_check(&identity, platform_version)
+                .validate_identity_minimum_balance_pre_check(
+                    &identity,
+                    Default::default(),
+                    platform_version,
+                )
                 .expect("should not error");
             assert!(result.is_valid());
         }

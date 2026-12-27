@@ -3,36 +3,12 @@ import SwiftData
 import SwiftDashSDK
 
 struct TransactionListView: View {
-    /// Per-wallet transaction list. Queries `PersistentTxo` flat by
-    /// the denormalized `walletId` column and resolves distinct
-    /// creating-or-spending `PersistentTransaction`s in the body,
-    /// then unions in each account's payload-only
-    /// `involvedTransactions` (special txs that matched an account by
-    /// payload and produced no TXO, so the TXO join misses them) —
-    /// same union `WalletDetailView`'s count uses.
-    ///
-    /// Reached via value-based navigation (see
-    /// `WalletsContentView`'s `.navigationDestination` modifiers).
-    /// Closure-based `NavigationLink { Destination }` is unusable on
-    /// iOS 26 here — the eager destination construction stalls the
-    /// push when the destination has any meaningful `init` or
-    /// `@Query`. Value-based push only constructs the destination
-    /// at navigate time.
     let walletId: Data
-    /// Membership: which txids belong to this wallet, via the
-    /// denormalized `walletId` on TXOs.
-    @Query private var walletTxos: [PersistentTxo]
-    /// This wallet's accounts, for the payload-only
-    /// `involvedTransactions` union below — special txs that matched an
-    /// account by payload with no TXO in the wallet, invisible to the
-    /// `walletTxos` join.
-    @Query private var walletAccounts: [PersistentAccount]
     @Query private var transactionObservation: [PersistentTransaction]
     /// Per-wallet asset-lock rows. Used to look up the *locked* amount
-    /// for each asset-lock tx — `PersistentTransaction.netAmount` is
-    /// the wallet's input-vs-output diff, which sees the credit
-    /// output as "to-self" and reports ~0 for asset locks. The
-    /// `amountDuffs` on the asset-lock row is the actual L1 burn.
+    /// for each asset-lock tx: `amountDuffs` on the asset-lock row is the
+    /// payload funding amount, while `WalletTransaction.netAmount` is
+    /// the Core debit, which includes the fee.
     @Query private var assetLocks: [PersistentAssetLock]
     /// This wallet's owning identities. The DashPay payment / contact
     /// join below must be scoped to these — two identities in one store
@@ -48,17 +24,10 @@ struct TransactionListView: View {
     @Query private var dashpayPayments: [PersistentDashpayPayment]
     @Query private var contactProfiles: [PersistentDashpayContactProfile]
     @Query private var contactRequests: [PersistentDashpayContactRequest]
-    @State private var selectedTransaction: PersistentTransaction?
+    @State private var selectedTransaction: WalletTransaction?
 
     init(walletId: Data) {
         self.walletId = walletId
-        let txoDescriptor = FetchDescriptor<PersistentTxo>(
-            predicate: #Predicate { $0.walletId == walletId }
-        )
-        _walletTxos = Query(txoDescriptor)
-        _walletAccounts = Query(
-            filter: #Predicate<PersistentAccount> { $0.wallet.walletId == walletId }
-        )
         let assetLockDescriptor = FetchDescriptor<PersistentAssetLock>(
             predicate: PersistentAssetLock.predicate(walletId: walletId)
         )
@@ -86,6 +55,10 @@ struct TransactionListView: View {
     /// that funding tx, not whichever row SwiftData happened to
     /// enumerate last.
     private var assetLockAmountByTxid: [String: Int64] {
+        Self.lockAmounts(assetLocks)
+    }
+
+    static func lockAmounts(_ assetLocks: [PersistentAssetLock]) -> [String: Int64] {
         var map: [String: Int64] = [:]
         for lock in assetLocks {
             let parts = lock.outPointHex.split(separator: ":", maxSplits: 1)
@@ -127,33 +100,8 @@ struct TransactionListView: View {
         )
     }
 
-    private var transactions: [PersistentTransaction] {
-        _ = transactionObservation // keep the subscription alive
-        var seen: Set<Data> = []
-        var result: [PersistentTransaction] = []
-        for txo in walletTxos {
-            if let tx = txo.transaction, seen.insert(tx.txid).inserted {
-                result.append(tx)
-            }
-            if let spending = txo.spendingTransaction, seen.insert(spending.txid).inserted {
-                result.append(spending)
-            }
-        }
-        // Payload-only involvement: special txs that matched one of
-        // this wallet's accounts by payload (provider owner / voting
-        // key address) with no TXO, so the `walletTxos` join above
-        // never sees them. De-dup by txid against the funded set.
-        for account in walletAccounts {
-            for tx in account.involvedTransactions where seen.insert(tx.txid).inserted {
-                result.append(tx)
-            }
-        }
-        return result.sorted { lhs, rhs in
-            if (lhs.context == 0) != (rhs.context == 0) {
-                return lhs.context == 0
-            }
-            return lhs.firstSeen > rhs.firstSeen
-        }
+    private var transactions: [WalletTransaction] {
+        WalletTransaction.history(for: walletId, from: transactionObservation)
     }
 
     var body: some View {
@@ -169,7 +117,7 @@ struct TransactionListView: View {
         .sheet(item: $selectedTransaction) { transaction in
             TransactionDetailView(
                 transaction: transaction,
-                assetLockAmountDuffs: assetLockAmountByTxid[transaction.txidHex]
+                assetLockAmountDuffs: assetLockAmountByTxid[transaction.record.txidHex]
             )
         }
     }
@@ -196,13 +144,13 @@ struct TransactionListView: View {
         let assetLockAmounts = assetLockAmountByTxid
         let payments = dashpayPaymentByTxid
         return List(transactions) { transaction in
-            let payment = payments[transaction.txidHex]
+            let payment = payments[transaction.record.txidHex]
             Button {
                 selectedTransaction = transaction
             } label: {
                 TransactionRowView(
                     transaction: transaction,
-                    assetLockAmountDuffs: assetLockAmounts[transaction.txidHex],
+                    assetLockAmountDuffs: assetLockAmounts[transaction.record.txidHex],
                     dashpayPayment: payment,
                     dashpayCounterpartyName: payment.map {
                         dashpayCounterpartyName(for: $0.counterpartyIdentityId)
@@ -218,13 +166,10 @@ struct TransactionListView: View {
 // MARK: - Transaction Row View
 
 struct TransactionRowView: View {
-    let transaction: PersistentTransaction
-    /// Override amount displayed for asset-lock rows. The wallet's
-    /// `netAmount` shows ~0 for these (credit output is structurally
-    /// self-owned), so the list view passes the linked
-    /// `PersistentAssetLock.amountDuffs` — the actual L1 DASH burned
-    /// to mint platform credits. `nil` for non-asset-lock rows or
-    /// when no matching row was found.
+    let transaction: WalletTransaction
+    private var netAmount: Int64? { transaction.netAmount }
+    private var direction: UInt32? { transaction.direction }
+    /// Asset-lock payload funding amount, excluding the Core transaction fee.
     var assetLockAmountDuffs: Int64? = nil
     /// The DashPay payment this tx belongs to, if any — joined by `txid` in
     /// `TransactionListView`. When set, the row shows the contact context
@@ -247,20 +192,13 @@ struct TransactionRowView: View {
         // credit output is structurally self-owned), but the intent
         // is L1→L2 / L2→L1 credit conversion — neither "send" nor
         // "receive" applies cleanly.
-        if transaction.isAssetLock { return "lock.fill" }
-        if transaction.isAssetUnlock { return "lock.open.fill" }
+        if transaction.record.isAssetLock { return "lock.fill" }
+        if transaction.record.isAssetUnlock { return "lock.open.fill" }
         // Provider special txs (ProRegTx / ProUp*Tx) also classify as
         // `Internal` — the wallet just sees its own owner/voting/payout
         // keys in the payload — so the self-transfer arrows would lie.
-        if transaction.isProviderSpecial { return "server.rack" }
-        // direction: 0=incoming, 1=outgoing, 2=internal, 3=coinJoin
-        switch transaction.direction {
-        case 0: return "arrow.down.circle.fill"
-        case 1: return "arrow.up.circle.fill"
-        case 2: return "arrow.triangle.2.circlepath"
-        case 3: return "shuffle.circle.fill"
-        default: return "questionmark.circle"
-        }
+        if transaction.record.isProviderSpecial { return "server.rack" }
+        return TransactionDirectionStyle.icon(for: direction)
     }
 
     private var typeColor: Color {
@@ -270,20 +208,15 @@ struct TransactionRowView: View {
         // Asset-lock txs render purple — distinct from the red
         // outgoing / green incoming axis so the user can scan the
         // list and immediately spot identity-funding rows.
-        if transaction.isAssetLock || transaction.isAssetUnlock {
+        if transaction.record.isAssetLock || transaction.record.isAssetUnlock {
             return .purple
         }
         // Provider special txs get their own axis too — orange, so a
         // masternode registration doesn't scan as a red "sent" row.
-        if transaction.isProviderSpecial {
+        if transaction.record.isProviderSpecial {
             return .orange
         }
-        switch transaction.direction {
-        case 0: return .green
-        case 1, 2: return .red
-        case 3: return .blue
-        default: return .secondary
-        }
+        return TransactionDirectionStyle.color(for: direction)
     }
 
     /// Primary label: the contact context for a DashPay payment, else the
@@ -311,17 +244,17 @@ struct TransactionRowView: View {
 
     private var isConfirmed: Bool {
         // context: 0=mempool, 1=instantSend, 2=inBlock, 3=inChainLockedBlock
-        transaction.context >= 2
+        transaction.record.context >= 2
     }
 
     private var truncatedTxid: String {
-        let txid = transaction.txidHex
+        let txid = transaction.record.txidHex
         guard txid.count > 16 else { return txid }
         return "\(txid.prefix(8))…\(txid.suffix(8))"
     }
 
     private var transactionDate: Date {
-        Date(timeIntervalSince1970: TimeInterval(transaction.firstSeen))
+        Date(timeIntervalSince1970: TimeInterval(transaction.record.firstSeen))
     }
 
     @ViewBuilder
@@ -400,7 +333,7 @@ struct TransactionRowView: View {
                             .font(.headline)
                             .foregroundColor(typeColor)
 
-                        if let fee = transaction.fee, transaction.netAmount < 0 {
+                        if let fee = transaction.fee, let amount = netAmount, amount < 0 {
                             Text("Fee: \(formatFee(fee))")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
@@ -417,34 +350,22 @@ struct TransactionRowView: View {
         return String(format: "%.8f DASH", dash)
     }
 
-    /// Amount label for the row. For asset-lock txs we substitute
-    /// the linked `PersistentAssetLock.amountDuffs` (the L1 DASH
-    /// actually burned to mint platform credits); the wallet's
-    /// `netAmount` is ~0 for these because the credit output is a
-    /// self-owned address. Rendered as a negative (DASH leaving L1).
-    ///
-    /// If we know the row is an asset lock but the linked
-    /// `PersistentAssetLock` is missing (e.g. a historical record
-    /// from before the `Consumed`-status retention change shipped),
-    /// we render "Asset Lock (amount unknown)" instead of falling
-    /// through to `transaction.formattedAmount` — that would say
-    /// `+0.00000000 DASH`, which is misleading for a row the user
-    /// can see was a funding tx.
+    /// Keep asset-lock funding amounts distinct from the Core debit, which includes fees.
     private var displayAmount: String {
-        if transaction.isAssetLock {
+        if transaction.record.isAssetLock {
             if let duffs = assetLockAmountDuffs {
                 let dash = Double(duffs) / 100_000_000.0
                 return String(format: "-%.8f DASH", dash)
             }
-            return "Asset Lock (amount unknown)"
+            return "Asset Lock (amount unavailable)"
         }
         // A payload-only provider special tx moves no wallet balance;
         // `+0.00000000 DASH` reads as a broken zero-value receive, so
         // put the tx kind in the amount slot instead. A provider tx
         // that DOES move value (e.g. this wallet funded the collateral)
         // falls through and shows the real signed amount.
-        if transaction.isProviderSpecial && transaction.netAmount == 0 {
-            return transaction.providerSpecialName ?? transaction.transactionType
+        if transaction.record.isProviderSpecial && netAmount == 0 {
+            return transaction.record.providerSpecialName ?? transaction.record.transactionType
         }
         return transaction.formattedAmount
     }

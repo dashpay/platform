@@ -8,8 +8,15 @@ public final class PersistentDocumentType {
     public var contractId: Data
     public var name: String
 
-    // Schema stored as JSON
+    /// The whole document type dictionary as JSON, with its property type
+    /// shorthands (protocol version 14: `"type": "identifier"`, or
+    /// `"type": "bytes"` with a `size`) written in full as the byte arrays
+    /// they stand for, so every reader sees one form. `DataContractParser`
+    /// stores Rust's long-form view of the contract here; the contract as
+    /// sent is the parent's `PersistentDataContract.serializedContract` and
+    /// `binarySerialization`.
     public var schemaJSON: Data
+    /// The `properties` of `schemaJSON`, written the same way.
     public var propertiesJSON: Data
 
     // Document behavior settings
@@ -106,7 +113,8 @@ extension PersistentDocumentType {
     /// version 14), read off the persisted schema.
     ///
     /// Derived rather than stored in columns of its own: `schemaJSON` already
-    /// holds the whole document type dictionary as authored, so the keywords
+    /// holds the whole document type dictionary (property type shorthands
+    /// written in full, every other keyword as sent), so the keywords
     /// are persisted with every contract the parser writes, and a new stored
     /// property would move this model's entity hash. That costs a schema
     /// version and a fixture store (see `DashModelContainer.modelTypes` and
@@ -114,6 +122,48 @@ extension PersistentDocumentType {
     /// justify. `indexOnly` predates that discipline and kept its column.
     public var immutability: DocumentTypeImmutability {
         DocumentTypeImmutability(documentTypeSchema: schema)
+    }
+
+    /// Whether the type is private (protocol version 15): its schema
+    /// declares the `private` keyword. A private type's documents are
+    /// fixed-size encrypted entries, appended by an anonymous transition paid
+    /// from the shielded pool; nobody owns, replaces or deletes one, the type
+    /// takes no ordinary document and refuses document queries, and a reader
+    /// finds its own entries by trying to open each
+    /// (`ManagedPlatformWallet.readPrivateDocumentEntries`).
+    ///
+    /// Derived from the persisted schema rather than stored, for the same
+    /// reason as `immutability`: `DataContractParser` keeps the whole type
+    /// dictionary in `schemaJSON`, the keyword included.
+    public var isPrivate: Bool {
+        Self.declaresPrivate(inDocumentTypeSchema: schema)
+    }
+
+    /// The bytes each entry of a private type takes, the `entrySize` of its
+    /// `"private": { "entrySize": n }` declaration, or `nil` when the type is
+    /// not private (or the declaration holds no integer `entrySize`, which a
+    /// registered contract cannot: DPP refuses it). Read as declared, not
+    /// validated; see `isPrivate`.
+    public var privateEntrySize: Int? {
+        Self.privateEntrySize(inDocumentTypeSchema: schema)
+    }
+
+    /// Whether a document type's schema dictionary declares `private`.
+    public static func declaresPrivate(inDocumentTypeSchema schema: [String: Any]?) -> Bool {
+        schema?["private"] != nil
+    }
+
+    /// The `entrySize` of a document type schema's `private` declaration,
+    /// or `nil` when it declares none or holds no integer `entrySize`.
+    public static func privateEntrySize(inDocumentTypeSchema schema: [String: Any]?) -> Int? {
+        guard let declaration = schema?["private"] as? [String: Any],
+              let number = declaration["entrySize"] as? NSNumber,
+              // A Bool also bridges to NSNumber: not an entry size
+              CFGetTypeID(number) != CFBooleanGetTypeID()
+        else {
+            return nil
+        }
+        return number as? Int
     }
 
     /// Top-level properties frozen at document creation, sorted. Empty when
@@ -134,7 +184,9 @@ extension PersistentDocumentType {
     ///
     /// Derived from the persisted schema rather than stored, for the same
     /// reason as `immutability`: `schemaJSON` holds the whole document type
-    /// dictionary as authored, element schemas included, and a new stored
+    /// dictionary, element schemas included and an `items` property type
+    /// shorthand written in full (so an identifier element reads as
+    /// `.identifier`, a `bytes` one as `.byteArray`), and a new stored
     /// property on this model or on `PersistentProperty` would move an entity
     /// hash, which costs a schema version and a fixture store (see
     /// `DashModelContainer.modelTypes` and `DashModelMigrationTests`).
@@ -180,9 +232,10 @@ extension PersistentDocumentType {
     /// when it meets every rule judged: what
     /// `SDK.checkDocumentPropertyConstraints(serializedContract:documentType:propertiesJSON:ownerId:)`
     /// reports for the parent contract's stored platform serialization. As
-    /// there, the device clock stands in for the create's block time, and a
-    /// rule reading a block height or a `countOf` or `sumOf` total is not
-    /// judged.
+    /// there, the device clock stands in for the create's block time, a
+    /// stored time, height or revision read through `$old.` reads 0, and a
+    /// rule reading a block height the create records, a `countOf` or `sumOf`
+    /// total or a value of a referenced document is not judged.
     ///
     /// - Throws: `SDKError.invalidState` when the parent contract has no
     ///   stored serialization, or what the SDK call throws.
@@ -209,7 +262,10 @@ extension PersistentDocumentType {
         return serialization
     }
 
+    /// How many documents of this type are stored. Counted through the parent
+    /// contract: `documents` misses rows stored before the app linked them to
+    /// their type.
     public var documentCount: Int {
-        documents?.count ?? 0
+        dataContract?.documents.filter { $0.documentType == name }.count ?? 0
     }
 }

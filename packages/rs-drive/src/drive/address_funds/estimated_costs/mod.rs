@@ -1,1 +1,2 @@
 mod for_address_balance_update;
+mod for_address_public_key_insert;

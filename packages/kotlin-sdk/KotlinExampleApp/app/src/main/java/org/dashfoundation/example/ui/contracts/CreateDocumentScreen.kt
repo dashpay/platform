@@ -57,6 +57,7 @@ import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.LenientJson
 import org.dashfoundation.example.util.hexToBytes
@@ -118,11 +119,11 @@ fun CreateDocumentScreen(
     val contractFlow = remember(contractIdHex) {
         container.database.dataContractDao().observeById(contractIdBytes)
     }
-    val contract by contractFlow.collectAsStateWithLifecycle(initialValue = null)
+    val contract by contractFlow.collectEachAsStateWithLifecycle(initialValue = null)
 
-    val identities by container.database.identityDao()
-        .observeWalletOwnedByNetwork(network.ffiValue)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val identities by remember(network.ffiValue) {
+        container.database.identityDao().observeWalletOwnedByNetwork(network.ffiValue)
+    }.collectEachAsStateWithLifecycle(initialValue = emptyList())
     var owner by remember { mutableStateOf<IdentityEntity?>(null) }
     LaunchedEffect(identities) {
         if (owner == null) owner = identities.firstOrNull()
@@ -411,7 +412,7 @@ internal fun DocumentPropertyField(
                 modifier = Modifier.testTag(tag),
             )
 
-            type == "integer" || type == "number" -> OutlinedTextField(
+            isIntegerSchemaType(type) || type == "number" -> OutlinedTextField(
                 value = textValues[name].orEmpty(),
                 onValueChange = { new ->
                     textValues[name] = new.filter { it.isDigit() || it == '.' || it == '-' }
@@ -628,6 +629,11 @@ internal fun numericHint(prop: JsonObject): String {
  * objects rather than a JSON string. A typed array is built from
  * [listValues] by [typedArrayJson]. Throws on invalid `object` JSON and on a
  * typed array element, count or repeat consensus would refuse.
+ *
+ * With [trimStrings] false a string property is sent exactly as typed, as
+ * Swift's `CreateDocumentView.propertiesJSON` sends it: only an empty field
+ * is left out. The private entry create uses it, as the entry is sealed with
+ * the text the sender sees.
  */
 internal fun buildPropertiesJson(
     properties: JsonObject,
@@ -636,6 +642,7 @@ internal fun buildPropertiesJson(
     boolValues: Map<String, Boolean>,
     touchedBools: Set<String>,
     listValues: Map<String, List<String>> = emptyMap(),
+    trimStrings: Boolean = true,
 ): String = buildJsonObject {
     for ((name, propEl) in properties) {
         val prop = propEl as? JsonObject ?: continue
@@ -656,6 +663,13 @@ internal fun buildPropertiesJson(
                         raw.toDoubleOrNull()?.let { put(name, it) }
                     }
                 }
+            }
+
+            // A property that names its integer type (protocol version 16)
+            // takes a whole number only: a `u64` may be past a `Long`
+            in INTEGER_TYPE_NAMES -> {
+                val raw = textValues[name]?.trim().orEmpty()
+                raw.toBigIntegerOrNull()?.let { put(name, JsonPrimitive(it)) }
             }
 
             "array" -> {
@@ -693,7 +707,8 @@ internal fun buildPropertiesJson(
             }
 
             else -> {
-                val raw = textValues[name]?.trim().orEmpty()
+                val typed = textValues[name].orEmpty()
+                val raw = if (trimStrings) typed.trim() else typed
                 if (raw.isNotEmpty()) put(name, raw)
             }
         }

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod key_share_tests;
 mod v0;
 mod v1;
 mod v2;
@@ -5,11 +7,13 @@ mod v2;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 
+use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0MutableGetters;
 use crate::execution::types::block_execution_context::BlockExecutionContext;
 
 use crate::platform_types::platform::Platform;
 
 use crate::platform_types::platform_state::PlatformState;
+use crate::platform_types::platform_state::PlatformStateV0Methods;
 
 use crate::rpc::core::CoreRPCLike;
 use dpp::version::PlatformVersion;
@@ -36,6 +40,10 @@ where
     /// * `Result<Option<ValidatorSetUpdate>, Error>` - If the rotation is successful, it returns `Ok(Some(ValidatorSetUpdate))`
     ///   If there is no update, it returns `Ok(None)`. If there is an error, it returns `Error`.
     ///
+    /// An update that moves Tenderdash to a validator set whose members lack public key shares
+    /// gets the shares the local Core has by now, when it has them for every member (see
+    /// `complete_validator_key_shares`).
+    ///
     pub fn validator_set_update(
         &self,
         proposer_pro_tx_hash: [u8; 32],
@@ -43,7 +51,7 @@ where
         block_execution_context: &mut BlockExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ValidatorSetUpdate>, Error> {
-        match platform_version
+        let mut validator_set_update = match platform_version
             .drive_abci
             .methods
             .block_end
@@ -69,7 +77,23 @@ where
                 known_versions: vec![0, 1, 2],
                 received: version,
             })),
+        }?;
+
+        // The same at every protocol version, because member key shares are not consensus data:
+        // Tenderdash hashes a validator set by its threshold key and quorum hash only, the
+        // platform state is stored outside the GroveDB tree whose root hash this block already
+        // computed, and filling keys never changes whether an update is sent, its quorum or its
+        // validators. The block state it writes becomes the committed state, so the next block's
+        // check for a changed validator set compares two states that both hold the keys.
+        if let Some(update) = validator_set_update.as_mut() {
+            self.complete_validator_key_shares(
+                update,
+                &platform_state.current_validator_set_quorum_hash(),
+                block_execution_context.block_platform_state_mut(),
+            );
         }
+
+        Ok(validator_set_update)
     }
 }
 
@@ -106,6 +130,7 @@ mod tests {
             block_address_balance_changes: BTreeMap::new(),
             block_platform_state,
             proposer_results: None,
+            consensus_params_record: None,
         })
     }
 
@@ -157,7 +182,7 @@ mod tests {
         use dpp::block::block_info::BlockInfo;
         use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
         use dpp::block::extended_block_info::ExtendedBlockInfo;
-        use dpp::bls_signatures::{Bls12381G2Impl, SecretKey};
+        use dpp::bls::SecretKey;
         use dpp::core_types::validator::v0::ValidatorV0;
         use dpp::core_types::validator_set::v0::ValidatorSetV0;
         use dpp::core_types::validator_set::ValidatorSet;
@@ -185,13 +210,13 @@ mod tests {
             member_seeds: &[u8],
             rng: &mut StdRng,
         ) -> ValidatorSet {
-            let threshold_public_key = SecretKey::<Bls12381G2Impl>::random(&mut *rng).public_key();
+            let threshold_public_key = SecretKey::random(&mut *rng).public_key();
             let mut members = BTreeMap::new();
             for &seed in member_seeds {
                 let mut hash_bytes = [0u8; 32];
                 hash_bytes[31] = seed;
                 let pro_tx_hash = ProTxHash::from_byte_array(hash_bytes);
-                let public_key = Some(SecretKey::<Bls12381G2Impl>::random(&mut *rng).public_key());
+                let public_key = Some(SecretKey::random(&mut *rng).public_key());
                 let node_id = PubkeyHash::from_byte_array([seed; 20]);
                 let validator = ValidatorV0 {
                     pro_tx_hash,
@@ -407,7 +432,7 @@ mod tests {
 
             let mut rng = StdRng::seed_from_u64(45);
             let qh = quorum_hash_from_seed(1);
-            let threshold_pk = SecretKey::<Bls12381G2Impl>::random(&mut rng).public_key();
+            let threshold_pk = SecretKey::random(&mut rng).public_key();
             let empty_vs = ValidatorSet::V0(ValidatorSetV0 {
                 quorum_hash: qh,
                 quorum_index: None,
@@ -972,8 +997,8 @@ mod tests {
             );
         }
 
-        /// run_block_proposal v1 (protocol v15) moves `validator_set_update` from AFTER
-        /// the root-hash computation (its v0 position) to BEFORE it, so the reduced
+        /// run_block_proposal 2 (protocol version 17) moves `validator_set_update` from AFTER
+        /// the root-hash computation (its generation 0 position) to BEFORE it, so the reduced
         /// platform state written into the replicated state can carry the post-rotation
         /// next validator set. The only observable differences between the two call
         /// sites are (a) `block_state_info.app_hash` being set and (b) grovedb having
@@ -1028,7 +1053,7 @@ mod tests {
                 let mut proposer = [0u8; 32];
                 proposer[31] = proposer_seed;
 
-                // v1 ordering: rotation runs before the root hash exists and before any
+                // Generation 2 ordering: rotation runs before the root hash exists and before any
                 // reduced-state write.
                 let mut context_before_root_hash =
                     make_block_execution_context(platform_state.clone());
@@ -1040,7 +1065,7 @@ mod tests {
                     )
                     .expect("should succeed before root hash");
 
-                // v0 ordering: by the time rotation runs, the app hash has been computed
+                // Generation 0 ordering: by the time rotation runs, the app hash has been computed
                 // and set, and grovedb has received the block's writes (simulated here by
                 // a committed reduced-state write).
                 let reduced_platform_state = platform_state.to_reduced_platform_state(
@@ -1050,6 +1075,7 @@ mod tests {
                         proposer_pro_tx_hash: proposer.into(),
                     }),
                     1,
+                    None,
                 );
                 platform
                     .store_reduced_platform_state(&reduced_platform_state, None, platform_version)

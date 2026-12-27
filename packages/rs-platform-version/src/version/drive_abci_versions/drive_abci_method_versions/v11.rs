@@ -1,149 +1,188 @@
-use crate::version::drive_abci_versions::drive_abci_method_versions::{
-    DriveAbciBlockEndMethodVersions, DriveAbciBlockFeeProcessingMethodVersions,
-    DriveAbciBlockStartMethodVersions, DriveAbciCoreBasedUpdatesMethodVersions,
-    DriveAbciCoreChainLockMethodVersionsAndConstants, DriveAbciCoreInstantSendLockMethodVersions,
-    DriveAbciEngineMethodVersions, DriveAbciEpochMethodVersions,
-    DriveAbciFeePoolInwardsDistributionMethodVersions,
-    DriveAbciFeePoolOutwardsDistributionMethodVersions,
-    DriveAbciIdentityCreditWithdrawalMethodVersions, DriveAbciInitializationMethodVersions,
+use super::v10::DRIVE_ABCI_METHOD_VERSIONS_V10;
+use super::{
+    DkgMiningSchedule, DriveAbciCoreBasedUpdatesMethodVersions,
+    DriveAbciCoreChainLockMethodVersionsAndConstants, DriveAbciEngineMethodVersions,
+    DriveAbciIdentityCreditWithdrawalMethodVersions,
     DriveAbciMasternodeIdentitiesUpdatesMethodVersions, DriveAbciMethodVersions,
-    DriveAbciPlatformStateStorageMethodVersions, DriveAbciProtocolUpgradeMethodVersions,
-    DriveAbciStateTransitionProcessingMethodVersions, DriveAbciTokensProcessingMethodVersions,
+    DriveAbciProtocolUpgradeMethodVersions, DriveAbciStateTransitionProcessingMethodVersions,
     DriveAbciVotingMethodVersions,
 };
 
-/// Drive ABCI method versions 11. Introduced in protocol v15 for state sync:
-/// `run_block_proposal` 0 -> 1 (the reduced platform state is written into the replicated
-/// state each block, and `validator_set_update` moves above the root-hash computation so the
-/// stored reduced state is sufficient to reconstruct the post-rotation state), and
-/// `consensus_params_update` 1 -> 2 (emits evidence params when crossing to v15).
-/// Everything else matches `DRIVE_ABCI_METHOD_VERSIONS_V10`.
+/// Dash Core's DKG schedule (`llmq/params.h`) of the non-rotating quorum types, the ones chain
+/// locks are signed with. Frozen here rather than read from the dashcore dependency, so a
+/// dependency update cannot change which chain locks are rejected locally.
+const DKG_MINING_SCHEDULES_V1: &[DkgMiningSchedule] = &[
+    // llmq_50_60
+    DkgMiningSchedule {
+        quorum_type: 1,
+        interval: 24,
+        mining_window_start: 10,
+        mining_window_end: 18,
+    },
+    // llmq_400_60
+    DkgMiningSchedule {
+        quorum_type: 2,
+        interval: 288,
+        mining_window_start: 20,
+        mining_window_end: 28,
+    },
+    // llmq_400_85
+    DkgMiningSchedule {
+        quorum_type: 3,
+        interval: 576,
+        mining_window_start: 20,
+        mining_window_end: 48,
+    },
+    // llmq_100_67
+    DkgMiningSchedule {
+        quorum_type: 4,
+        interval: 24,
+        mining_window_start: 10,
+        mining_window_end: 18,
+    },
+    // llmq_25_67
+    DkgMiningSchedule {
+        quorum_type: 6,
+        interval: 24,
+        mining_window_start: 10,
+        mining_window_end: 18,
+    },
+    // llmq_test
+    DkgMiningSchedule {
+        quorum_type: 100,
+        interval: 24,
+        mining_window_start: 10,
+        mining_window_end: 18,
+    },
+    // llmq_devnet
+    DkgMiningSchedule {
+        quorum_type: 101,
+        interval: 24,
+        mining_window_start: 10,
+        mining_window_end: 18,
+    },
+    // llmq_test_v17
+    DkgMiningSchedule {
+        quorum_type: 102,
+        interval: 24,
+        mining_window_start: 10,
+        mining_window_end: 18,
+    },
+    // llmq_test_instantsend
+    DkgMiningSchedule {
+        quorum_type: 104,
+        interval: 24,
+        mining_window_start: 10,
+        mining_window_end: 18,
+    },
+    // llmq_test_platform
+    DkgMiningSchedule {
+        quorum_type: 106,
+        interval: 24,
+        mining_window_start: 10,
+        mining_window_end: 18,
+    },
+    // llmq_devnet_platform
+    DkgMiningSchedule {
+        quorum_type: 107,
+        interval: 24,
+        mining_window_start: 10,
+        mining_window_end: 18,
+    },
+];
+
+/// Drive ABCI method versions 11, introduced in protocol v15. Differs from v10 in the yes/no
+/// poll kind's voting methods (`voting.tally_votes_for_yes_no_vote_poll`,
+/// `keep_record_of_finished_yes_no_vote_poll`, `clean_up_after_yes_no_vote_polls_end` and
+/// `on_yes_no_vote_poll_finished` are `Some(0)`, `None` in every earlier table), in
+/// `core_based_updates.update_core_info`, which is 1 rather than 0: init chain and a block that
+/// move the chain locked Core height record, the first time they see it, that Core's V24 is
+/// active there (the coinbase of that Core block has payload version 4 or higher), and
+/// `update_core_info` does not ask Core again once it is recorded (the masternode list's
+/// operator key normalization reads the record too, as described below); in the asset unlocks
+/// it emits for withdrawals, described below; in the voter key of a masternode that returns to a
+/// voting address, described below; in the end of a contest, `voting.check_for_ended_vote_polls`
+/// being 2 rather than 1 (a contest whose winner's document does not decode, or cannot be
+/// written, is left open with no one awarded); in the consensus
+/// evidence policy; and in the chain lock verification. The chain lock changes only work as a
+/// whole:
+/// - `core_chain_lock.verify_chain_lock_locally` is 1 rather than 0: a chain lock is rejected
+///   locally only when Platform holds exactly the quorums active at its signing height, using
+///   Dash Core's DKG mining schedule in `core_chain_lock.dkg_mining_schedules`. When a quorum may
+///   have been mined after the last committed core height, or the signing height lies between
+///   the two stored chain lock quorum sets, the chain lock is left to Core instead of rejected.
+/// - `core_chain_lock.verify_chain_lock_through_core` is 1 rather than 0: Core's
+///   `verifychainlock` checks the signature of every chain lock left to Core before
+///   `submitchainlock`, which skips that check for a height Core already has a chain lock at or
+///   above. `verify_chain_lock_locally` 1 leaves to Core chain locks that 0 rejected, so it is
+///   only safe together with this check.
+/// - `engine.consensus_params_update` 2 installs the full evidence policy when it changes.
+/// - `protocol_upgrade.perform_events_on_first_block_of_protocol_change` is `Some(3)`:
+///   the first block crossing into protocol v15 migrates retained history after the other
+///   activation work, in the same transaction.
+///
+/// The operator payouts: `core_based_updates.update_masternode_list` and the step of it that
+/// changed, `core_based_updates.update_state_masternode_list`, are 2 rather than 1, which
+/// keeps the operator payout and the revived height of an updated masternode's Core diff, reads
+/// from Core (`protx info` at the block's chain locked height) the payout of an operator key
+/// change Core prints without one, and reads whether Core's V24 is active from the record
+/// `update_core_info` 1 writes before it; and
+/// `core_based_updates.masternode_updates.update_operator_identity` is 1 rather than 0, which
+/// reconciles every TRANSFER key of the operator identity it updates with the payout. The two only
+/// work together: version 0 adds a second key with the data of a payout Core re-sends, which fails
+/// the block.
+///
+/// The asset unlocks: `withdrawals.build_untied_withdrawal_transactions_from_documents` is 1
+/// rather than 0: a withdrawal pooled once `update_core_info` 1 has recorded Dash Core's V24 as
+/// active gets asset unlock payload version 2, whose txid every re-signed instance shares,
+/// unless its amount is Core dust. It reads the record and does not ask Core.
+///
+/// `core_based_updates.masternode_updates.update_voter_identity` is 1 rather than 0: a
+/// masternode that returns to a voting address it used before has the key of that address's
+/// voter identity re-enabled, where 0 re-enabled the key of the voter identity it was leaving.
 pub const DRIVE_ABCI_METHOD_VERSIONS_V11: DriveAbciMethodVersions = DriveAbciMethodVersions {
-    engine: DriveAbciEngineMethodVersions {
-        init_chain: 0,
-        check_tx: 0,
-        run_block_proposal: 1, // changed in v15
-        finalize_block_proposal: 0,
-        consensus_params_update: 2, // changed in v15
-    },
-    initialization: DriveAbciInitializationMethodVersions {
-        initial_core_height_and_time: 0,
-        create_genesis_state: 1,
-    },
-    core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
-        update_core_info: 0,
-        update_masternode_list: 0,
-        update_quorum_info: 0,
-        masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
-            get_voter_identity_key: 0,
-            get_operator_identity_keys: 0,
-            get_owner_identity_withdrawal_key: 0,
-            get_owner_identity_owner_key: 0,
-            get_voter_identifier_from_masternode_list_item: 0,
-            get_operator_identifier_from_masternode_list_item: 0,
-            create_operator_identity: 0,
-            create_owner_identity: 1,
-            create_voter_identity: 0,
-            disable_identity_keys: 0,
-            update_masternode_identities: 0,
-            update_operator_identity: 0,
-            update_owner_withdrawal_address: 1,
-            update_voter_identity: 0,
-        },
-    },
     protocol_upgrade: DriveAbciProtocolUpgradeMethodVersions {
-        check_for_desired_protocol_upgrade: 1,
-        upgrade_protocol_version_on_epoch_change: 0,
-        perform_events_on_first_block_of_protocol_change: Some(2), // changed: empties the contract cache first, so no read is billed at a fee cached under the old fee schedule
-        protocol_version_upgrade_percentage_needed: 67,
+        perform_events_on_first_block_of_protocol_change: Some(3),
+        ..DRIVE_ABCI_METHOD_VERSIONS_V10.protocol_upgrade
     },
-    block_fee_processing: DriveAbciBlockFeeProcessingMethodVersions {
-        add_process_epoch_change_operations: 0,
-        process_block_fees_and_validate_sum_trees: 1,
-    },
-    tokens_processing: DriveAbciTokensProcessingMethodVersions {
-        validate_token_aggregated_balance: 0,
+    engine: DriveAbciEngineMethodVersions {
+        consensus_params_update: 2,
+        ..DRIVE_ABCI_METHOD_VERSIONS_V10.engine
     },
     core_chain_lock: DriveAbciCoreChainLockMethodVersionsAndConstants {
-        choose_quorum: 0,
-        verify_chain_lock: 0,
-        verify_chain_lock_locally: 0,
-        verify_chain_lock_through_core: 0,
-        make_sure_core_is_synced_to_chain_lock: 0,
-        recent_block_count_amount: 2,
+        verify_chain_lock_locally: 1,
+        verify_chain_lock_through_core: 1,
+        dkg_mining_schedules: Some(DKG_MINING_SCHEDULES_V1),
+        ..DRIVE_ABCI_METHOD_VERSIONS_V10.core_chain_lock
     },
-    core_instant_send_lock: DriveAbciCoreInstantSendLockMethodVersions {
-        verify_recent_signature_locally: 0,
-    },
-    fee_pool_inwards_distribution: DriveAbciFeePoolInwardsDistributionMethodVersions {
-        add_distribute_block_fees_into_pools_operations: 1, // changed in v14: document ttl storage fees go to the lifetime storage fee pools
-        add_distribute_storage_fee_to_epochs_operations: 1, // changed in v14: claws each pending refund back from the epochs it was priced for
-    },
-    fee_pool_outwards_distribution: DriveAbciFeePoolOutwardsDistributionMethodVersions {
-        add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations: 1,
-        add_epoch_pool_to_proposers_payout_operations: 1, // changed: payouts are credited by the block's apply_drive_operations, which routes a repaid identity debt
-        find_oldest_epoch_needing_payment: 0,
-        fetch_reward_shares_list_for_masternode: 0,
-    },
-    withdrawals: DriveAbciIdentityCreditWithdrawalMethodVersions {
-        build_untied_withdrawal_transactions_from_documents: 0,
-        dequeue_and_build_unsigned_withdrawal_transactions: 0,
-        fetch_transactions_block_inclusion_status: 0,
-        pool_withdrawals_into_transactions_queue: 1,
-        update_broadcasted_withdrawal_statuses: 0,
-        rebroadcast_expired_withdrawal_documents: 2, // changed in v14: an expired withdrawal whose payout is Core dust is marked FAILED instead of re-signed
-        append_signatures_and_broadcast_withdrawal_transactions: 0,
-        has_pending_withdrawal_work: 0,
-        cleanup_expired_locks_of_withdrawal_amounts: 1, // changed in v14: also prunes expired entries of the credit inflows sum tree
-        record_credit_inflows_for_withdrawals: Some(0), // new in v14: the block's credit mints recorded as an inflow for the net daily withdrawal limit
-        record_total_credits_history_for_withdrawals: Some(0), // changed in v14: per-block total credits history for the day-lagged daily withdrawal limit
+    core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
+        update_core_info: 1, // changed in v15: records the chain locked Core height at which V24 is first seen active
+        update_masternode_list: 2,
+        update_state_masternode_list: 2, // changed in v15: keeps a diff's operator payouts and revived heights, reads from Core the payout of an operator key change printed without one, reads V24 from the Core fork record
+        masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
+            update_operator_identity: 1, // changed in v15: reconciles the TRANSFER keys of the identity it updates with the operator payout, without fallbacks
+            update_voter_identity: 1, // changed in v15: re-enables the voter key of the address a masternode returns to
+            ..DRIVE_ABCI_METHOD_VERSIONS_V10
+                .core_based_updates
+                .masternode_updates
+        },
+        ..DRIVE_ABCI_METHOD_VERSIONS_V10.core_based_updates
     },
     voting: DriveAbciVotingMethodVersions {
-        keep_record_of_finished_contested_resource_vote_poll: 0,
-        clean_up_after_vote_poll_end: 0,
-        clean_up_after_contested_resources_vote_poll_end: 1,
-        check_for_ended_vote_polls: 1, // changed in v14: a tie goes to the earliest contender; a contest without locking ignores its lock tally
-        tally_votes_for_contested_document_resource_vote_poll: 0,
-        award_document_to_winner: 0,
-        delay_vote_poll: 0,
-        run_dao_platform_events: 0,
-        remove_votes_for_removed_masternodes: 0,
+        check_for_ended_vote_polls: 2, // changed in v15: a contest whose winner's document does not decode, or cannot be written, is left open with no one awarded
+        tally_votes_for_yes_no_vote_poll: Some(0),
+        keep_record_of_finished_yes_no_vote_poll: Some(0),
+        clean_up_after_yes_no_vote_polls_end: Some(0),
+        on_yes_no_vote_poll_finished: Some(0),
+        ..DRIVE_ABCI_METHOD_VERSIONS_V10.voting
+    },
+    withdrawals: DriveAbciIdentityCreditWithdrawalMethodVersions {
+        build_untied_withdrawal_transactions_from_documents: 1, // changed in v15: asset unlock payload version 2 once V24 is recorded as active
+        ..DRIVE_ABCI_METHOD_VERSIONS_V10.withdrawals
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
-        execute_event: 1, // changed: deducts what a budgeted signing key spent from its remaining budget, and charges a document batch's gas sponsor instead of its signer
-        process_raw_state_transitions: 0,
-        // unchanged from V9: v1 since v13 (records the balance effects of paid-INVALID /
-        // unsuccessful-paid transitions)
-        process_validation_result: 1,
-        decode_raw_state_transitions: 1, // changed: refuses bytes left over after a raw state transition
-        validate_fees_of_event: 1, // changed: refuses an expired signing key and a spend the signing key's remaining budget does not cover, and judges a sponsored document batch's fee against its gas sponsor's balance
-        store_address_balances_to_recent_block_storage: Some(0),
-        cleanup_recent_block_storage_address_balances: Some(0),
-        // unchanged from V9: v1 since v13 (records shielded-spend transparent credits)
-        record_added_balance_outputs: 1,
+        execute_event: 2, // changed in v15: a paying gas sponsor owns the storage its batch writes
+        ..DRIVE_ABCI_METHOD_VERSIONS_V10.state_transition_processing
     },
-    epoch: DriveAbciEpochMethodVersions {
-        gather_epoch_info: 0,
-        get_genesis_time: 0,
-    },
-    block_start: DriveAbciBlockStartMethodVersions {
-        clear_drive_block_cache: 0,
-    },
-    block_end: DriveAbciBlockEndMethodVersions {
-        update_state_cache: 0,
-        update_drive_cache: 0,
-        validator_set_update: 2,
-        should_checkpoint: Some(0),
-        update_checkpoints: Some(0),
-        record_shielded_pool_anchor: Some(0),
-        prune_shielded_pool_anchors: Some(0),
-        record_token_shielded_pool_anchors: Some(0),
-        expire_documents: Some(0), // new in v14: document ttl cleanup
-    },
-    platform_state_storage: DriveAbciPlatformStateStorageMethodVersions {
-        fetch_platform_state: 1, // changed: reads structure 1 records together with their masternode and validator set entries
-        store_platform_state: 1, // changed: writes the base record every block and only the masternode and validator set entries that changed
-        fetch_reduced_platform_state: 0,
-        store_reduced_platform_state: 0,
-    },
+    ..DRIVE_ABCI_METHOD_VERSIONS_V10
 };

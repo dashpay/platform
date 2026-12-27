@@ -57,6 +57,8 @@ mod identity_top_up_from_addresses;
 pub mod identity_create_from_shielded_pool;
 /// Identity top up from shielded pool (pool to an existing identity)
 pub mod identity_top_up_from_shielded_pool;
+/// Module for the private document create from shielded pool transition (protocol version 15)
+pub mod private_document_create_from_shielded_pool;
 /// Module for shield transition validation
 pub mod shield;
 /// Module for shield from asset lock transition validation
@@ -125,18 +127,23 @@ pub(crate) mod test_helpers;
 
 #[cfg(test)]
 pub(in crate::execution) mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::rpc::core::MockCoreRPCLike;
+    use crate::test::helpers::dpns::set_dpns_preorder_hashes;
+    use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contracts::SystemDataContract;
     use dpp::fee::Credits;
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::{IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0};
     use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID, KeyType, Purpose, SecurityLevel, TimestampMillis};
     use dpp::prelude::{BlockHeight, Identifier, IdentityNonce};
     use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::tests::json_document::json_document_to_contract_with_ids;
+    use dpp::tests::json_document::{
+        json_document_to_contract_with_ids, written_for_protocol_version,
+    };
     use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
     use drive::query::DriveDocumentQuery;
     use platform_version::version::PlatformVersion;
@@ -184,7 +191,7 @@ pub(in crate::execution) mod tests {
     use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
     use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
     use dpp::state_transition::StateTransition;
-    use dpp::block::epoch::EpochIndex;
+    use dpp::block::epoch::{Epoch, EpochIndex};
     use dpp::tokens::calculate_token_id;
     use dpp::util::hash::hash_double;
     use dpp::util::strings::convert_to_homograph_safe_chars;
@@ -204,7 +211,9 @@ pub(in crate::execution) mod tests {
     use drive::drive::votes::paths::VotePollPaths;
     use drive::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::resolve::ContestedDocumentResourceVotePollResolver;
     use drive::fees::op::LowLevelDriveOperation;
+    use drive::error::Error as DriveError;
     use drive::grovedb::Element;
+    use drive::grovedb::Error as GroveError;
     use crate::execution::types::block_execution_context::BlockExecutionContext;
     use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0;
     use crate::expect_match;
@@ -227,6 +236,7 @@ pub(in crate::execution) mod tests {
     use dpp::tokens::token_amount_on_contract_token::{DocumentActionTokenCost, DocumentActionTokenEffect};
     use dpp::data_contract::document_type::accessors::DocumentTypeV0MutGetters;
     use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
+    use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 
     /// We add an identity, but we also add the same amount to system credits
     pub(in crate::execution) fn setup_identity_with_system_credits(
@@ -542,7 +552,6 @@ pub(in crate::execution) mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to add token balance to identity");
         platform
@@ -638,6 +647,7 @@ pub(in crate::execution) mod tests {
             block_address_balance_changes: Default::default(),
             block_platform_state: platform_state.clone(),
             proposer_results: None,
+            consensus_params_record: None,
         });
 
         // Process fees
@@ -685,6 +695,41 @@ pub(in crate::execution) mod tests {
         credits: Credits,
         platform_version: &PlatformVersion,
     ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
+        setup_masternode_owner_identity_with_transfer_key(
+            platform,
+            seed,
+            credits,
+            None,
+            platform_version,
+        )
+    }
+    pub(in crate::execution) fn setup_masternode_owner_identity_with_transfer_key(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        credits: Credits,
+        supplied_key: Option<IdentityPublicKey>,
+        platform_version: &PlatformVersion,
+    ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
+        setup_masternode_owner_identity_with_keys(
+            platform,
+            seed,
+            credits,
+            0,
+            supplied_key,
+            |_| {},
+            platform_version,
+        )
+    }
+
+    pub(in crate::execution) fn setup_masternode_owner_identity_with_keys(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        credits: Credits,
+        transfer_key_id: KeyID,
+        supplied_key: Option<IdentityPublicKey>,
+        adjust_keys: impl FnOnce(&mut BTreeMap<u32, IdentityPublicKey>),
+        platform_version: &PlatformVersion,
+    ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
         let mut signer = SimpleSigner::default();
 
         platform
@@ -696,7 +741,7 @@ pub(in crate::execution) mod tests {
 
         let (transfer_key, transfer_private_key) =
             IdentityPublicKey::random_masternode_transfer_key_with_rng(
-                0,
+                transfer_key_id,
                 &mut rng,
                 platform_version,
             )
@@ -710,18 +755,27 @@ pub(in crate::execution) mod tests {
             .public_key_hash()
             .expect("expected a public key hash");
 
+        let transfer_key = if let Some(supplied) = supplied_key {
+            supplied
+        } else {
+            signer.add_identity_public_key(transfer_key.clone(), transfer_private_key);
+            transfer_key
+        };
         let payout_address = transfer_key
             .public_key_hash()
-            .expect("expected a public key hash");
-
-        signer.add_identity_public_key(transfer_key.clone(), transfer_private_key);
+            .expect("expected a payout hash");
         signer.add_identity_public_key(owner_key.clone(), owner_private_key);
 
         let pro_tx_hash_bytes: [u8; 32] = rng.gen();
 
+        let mut public_keys = BTreeMap::from([
+            (transfer_key.id(), transfer_key.clone()),
+            (1, owner_key.clone()),
+        ]);
+        adjust_keys(&mut public_keys);
         let identity: Identity = IdentityV0 {
             id: pro_tx_hash_bytes.into(),
-            public_keys: BTreeMap::from([(0, transfer_key.clone()), (1, owner_key.clone())]),
+            public_keys,
             balance: credits,
             revision: 0,
         }
@@ -759,7 +813,7 @@ pub(in crate::execution) mod tests {
                 pro_tx_hash,
                 collateral_hash: Txid::from_byte_array(rng.gen()),
                 collateral_index: 0,
-                collateral_address: rng.gen(),
+                collateral_address: Some(rng.gen()),
                 operator_reward: 0.0,
                 state: DMNState {
                     service: SocketAddr::new(IpAddr::V4(random_ip), 19999),
@@ -767,14 +821,18 @@ pub(in crate::execution) mod tests {
                     pose_revived_height: None,
                     pose_ban_height: None,
                     revocation_reason: 0,
-                    owner_address,
+                    owner_address: Some(owner_address),
                     voting_address: rng.gen(),
-                    payout_address,
+                    payout_address: Some(stored_payout_address(payout_address)),
+                    payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,
                     platform_node_id: None,
-                    platform_p2p_port: None,
-                    platform_http_port: None,
+                    #[allow(deprecated)]
+                    legacy_platform_p2p_port: None,
+                    #[allow(deprecated)]
+                    legacy_platform_http_port: None,
+                    addresses: None,
                 },
             },
         );
@@ -789,13 +847,66 @@ pub(in crate::execution) mod tests {
         seed: u64,
         platform_version: &PlatformVersion,
     ) -> (Identifier, Identity, SimpleSigner, IdentityPublicKey) {
-        let mut signer = SimpleSigner::default();
-
         let mut rng = StdRng::seed_from_u64(seed);
 
         let (voting_key, voting_private_key) =
             IdentityPublicKey::random_voting_key_with_rng(0, &mut rng, platform_version)
                 .expect("expected to get key pair");
+
+        setup_masternode_voting_identity_with_key(
+            platform,
+            &mut rng,
+            voting_key,
+            voting_private_key,
+            platform_version,
+        )
+    }
+
+    /// As [`setup_masternode_voting_identity`], with a voting key of `key_type` in the shape
+    /// the system writes a masternode's voting key in: VOTING, HIGH, read only.
+    ///
+    /// The masternode is listed with the hash the key is found by as its voting address
+    /// (`IdentityPublicKey::public_key_hash`), which is what lets a vote signed with a key of
+    /// any type pass the checks a vote is held to. It is a test fixture for those checks: it
+    /// says nothing of how Core would name a voting key that is not an ECDSA key.
+    pub(in crate::execution) fn setup_masternode_voting_identity_with_key_type(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        key_type: KeyType,
+        platform_version: &PlatformVersion,
+    ) -> (Identifier, Identity, SimpleSigner, IdentityPublicKey) {
+        let mut rng = StdRng::seed_from_u64(seed);
+
+        let (mut voting_key, voting_private_key) =
+            IdentityPublicKey::random_key_with_known_attributes(
+                0,
+                &mut rng,
+                Purpose::VOTING,
+                SecurityLevel::HIGH,
+                key_type,
+                None,
+                platform_version,
+            )
+            .expect("expected to get key pair");
+        voting_key.set_read_only(true);
+
+        setup_masternode_voting_identity_with_key(
+            platform,
+            &mut rng,
+            voting_key,
+            voting_private_key,
+            platform_version,
+        )
+    }
+
+    fn setup_masternode_voting_identity_with_key(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        rng: &mut StdRng,
+        voting_key: IdentityPublicKey,
+        voting_private_key: [u8; 32],
+        platform_version: &PlatformVersion,
+    ) -> (Identifier, Identity, SimpleSigner, IdentityPublicKey) {
+        let mut signer = SimpleSigner::default();
 
         signer.add_identity_public_key(voting_key.clone(), voting_private_key);
 
@@ -848,7 +959,7 @@ pub(in crate::execution) mod tests {
                 pro_tx_hash,
                 collateral_hash: Txid::from_byte_array(rng.gen()),
                 collateral_index: 0,
-                collateral_address: rng.gen(),
+                collateral_address: Some(rng.gen()),
                 operator_reward: 0.0,
                 state: DMNState {
                     service: SocketAddr::new(IpAddr::V4(random_ip), 19999),
@@ -856,14 +967,18 @@ pub(in crate::execution) mod tests {
                     pose_revived_height: None,
                     pose_ban_height: None,
                     revocation_reason: 0,
-                    owner_address: rng.gen(),
+                    owner_address: Some(rng.gen()),
                     voting_address,
-                    payout_address: rng.gen(),
+                    payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                    payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,
                     platform_node_id: None,
-                    platform_p2p_port: None,
-                    platform_http_port: None,
+                    #[allow(deprecated)]
+                    legacy_platform_p2p_port: None,
+                    #[allow(deprecated)]
+                    legacy_platform_http_port: None,
+                    addresses: None,
                 },
             },
         );
@@ -888,6 +1003,27 @@ pub(in crate::execution) mod tests {
         }
 
         platform.state.store(Arc::new(platform_state));
+    }
+
+    /// The processing credits epoch 0 will distribute; the item is written by the first credit,
+    /// so before any it is missing, which is none.
+    pub(in crate::execution) fn processing_credits(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        platform_version: &PlatformVersion,
+    ) -> Credits {
+        match platform
+            .drive
+            .get_epoch_processing_credits_for_distribution(
+                &Epoch::new(0).expect("epoch"),
+                None,
+                platform_version,
+            ) {
+            Ok(credits) => credits,
+            Err(DriveError::GroveDB(error)) if matches!(*error, GroveError::PathKeyNotFound(_)) => {
+                0
+            }
+            Err(error) => panic!("expected the epoch's processing credits: {error:?}"),
+        }
     }
 
     #[allow(dead_code)]
@@ -941,6 +1077,10 @@ pub(in crate::execution) mod tests {
         let contract_id = DataContract::generate_data_contract_id_v0(identity_cow.id(), nonce);
 
         data_contract.set_id(contract_id);
+        // The contract's bytes were written before a property named its integer type: a
+        // contract registered from protocol version 16 names each
+        let data_contract = written_for_protocol_version(data_contract, platform_version)
+            .expect("expected the contract to name its integer types");
 
         // Create and sign the data contract create transition
         let state_transition = DataContractCreateTransition::new_from_data_contract(
@@ -1233,7 +1373,8 @@ pub(in crate::execution) mod tests {
             .expect("expected a profile document type");
 
         assert!(!domain.documents_mutable());
-        // Deletion is disabled with data trigger
+        // Deletion is refused by a data trigger on DPNS v2, and for a contested name
+        // alone by the one DPNS v3 binds (protocol version 15)
         assert!(domain.documents_can_be_deleted());
         assert!(domain.documents_transferable().is_transferable());
 
@@ -1338,20 +1479,24 @@ pub(in crate::execution) mod tests {
         let salt_1: [u8; 32] = rng.gen();
         let salt_2: [u8; 32] = rng.gen();
 
-        let mut salted_domain_buffer_1: Vec<u8> = vec![];
-        salted_domain_buffer_1.extend(salt_1);
-        salted_domain_buffer_1.extend((convert_to_homograph_safe_chars(name) + ".dash").as_bytes());
-
-        let salted_domain_hash_1 = hash_double(salted_domain_buffer_1);
-
-        let mut salted_domain_buffer_2: Vec<u8> = vec![];
-        salted_domain_buffer_2.extend(salt_2);
-        salted_domain_buffer_2.extend((convert_to_homograph_safe_chars(name) + ".dash").as_bytes());
-
-        let salted_domain_hash_2 = hash_double(salted_domain_buffer_2);
-
-        preorder_document_1.set("saltedDomainHash", salted_domain_hash_1.into());
-        preorder_document_2.set("saltedDomainHash", salted_domain_hash_2.into());
+        let preorder_owner = document_1.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_1,
+            preorder_owner,
+            &salt_1,
+            &convert_to_homograph_safe_chars(name),
+            "dash",
+            platform_version,
+        );
+        let preorder_owner = document_2.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_2,
+            preorder_owner,
+            &salt_2,
+            &convert_to_homograph_safe_chars(name),
+            "dash",
+            platform_version,
+        );
 
         document_1.set("preorderSalt", salt_1.into());
         document_2.set("preorderSalt", salt_2.into());
@@ -1486,6 +1631,8 @@ pub(in crate::execution) mod tests {
 
         let transaction = platform.drive.grove.start_transaction();
 
+        // One block after the preorders: from protocol version 15 a domain reveals a
+        // preorder made in an earlier block
         let processing_result = platform
             .platform
             .process_raw_state_transitions(
@@ -1494,12 +1641,15 @@ pub(in crate::execution) mod tests {
                     documents_batch_create_serialized_transition_2.clone(),
                 ],
                 platform_state,
-                &BlockInfo::default_with_time(
-                    platform_state
-                        .last_committed_block_time_ms()
-                        .unwrap_or_default()
-                        + 3000,
-                ),
+                &BlockInfo {
+                    height: 1,
+                    ..BlockInfo::default_with_time(
+                        platform_state
+                            .last_committed_block_time_ms()
+                            .unwrap_or_default()
+                            + 3000,
+                    )
+                },
                 &transaction,
                 platform_version,
                 false,
@@ -1798,6 +1948,8 @@ pub(in crate::execution) mod tests {
 
         let transaction = platform.drive.grove.start_transaction();
 
+        // One block after the preorders: from protocol version 15 a domain reveals a
+        // preorder made in an earlier block
         let processing_result = platform
             .platform
             .process_raw_state_transitions(
@@ -1806,12 +1958,15 @@ pub(in crate::execution) mod tests {
                     documents_batch_create_serialized_transition_2.clone(),
                 ],
                 platform_state,
-                &BlockInfo::default_with_time(
-                    platform_state
-                        .last_committed_block_time_ms()
-                        .unwrap_or_default()
-                        + 3000,
-                ),
+                &BlockInfo {
+                    height: 1,
+                    ..BlockInfo::default_with_time(
+                        platform_state
+                            .last_committed_block_time_ms()
+                            .unwrap_or_default()
+                            + 3000,
+                    )
+                },
                 &transaction,
                 platform_version,
                 false,
@@ -1959,13 +2114,15 @@ pub(in crate::execution) mod tests {
 
         let salt_1: [u8; 32] = rng.gen();
 
-        let mut salted_domain_buffer_1: Vec<u8> = vec![];
-        salted_domain_buffer_1.extend(salt_1);
-        salted_domain_buffer_1.extend((convert_to_homograph_safe_chars(name) + ".dash").as_bytes());
-
-        let salted_domain_hash_1 = hash_double(salted_domain_buffer_1);
-
-        preorder_document_1.set("saltedDomainHash", salted_domain_hash_1.into());
+        let preorder_owner = document_1.owner_id();
+        set_dpns_preorder_hashes(
+            &mut preorder_document_1,
+            preorder_owner,
+            &salt_1,
+            &convert_to_homograph_safe_chars(name),
+            "dash",
+            platform_version,
+        );
 
         document_1.set("preorderSalt", salt_1.into());
 
@@ -2055,17 +2212,22 @@ pub(in crate::execution) mod tests {
 
         let transaction = platform.drive.grove.start_transaction();
 
+        // One block after the preorder: from protocol version 15 a domain reveals a
+        // preorder made in an earlier block
         let processing_result = platform
             .platform
             .process_raw_state_transitions(
                 &[documents_batch_create_serialized_transition_1.clone()],
                 platform_state,
-                &BlockInfo::default_with_time(
-                    platform_state
-                        .last_committed_block_time_ms()
-                        .unwrap_or_default()
-                        + 3000,
-                ),
+                &BlockInfo {
+                    height: 1,
+                    ..BlockInfo::default_with_time(
+                        platform_state
+                            .last_committed_block_time_ms()
+                            .unwrap_or_default()
+                            + 3000,
+                    )
+                },
                 &transaction,
                 platform_version,
                 false,
@@ -2102,9 +2264,7 @@ pub(in crate::execution) mod tests {
             .document_type_for_name("domain")
             .expect("expected a profile document type");
 
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
 
         let dash_encoded = bincode::encode_to_vec(Value::Text("dash".to_string()), config)
             .expect("expected to encode the word dash");
@@ -2594,9 +2754,7 @@ pub(in crate::execution) mod tests {
             .document_type_for_name("domain")
             .expect("expected a profile document type");
 
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
 
         let dash_encoded = bincode::encode_to_vec(Value::Text("dash".to_string()), config)
             .expect("expected to encode the word dash");
@@ -2701,9 +2859,7 @@ pub(in crate::execution) mod tests {
             .document_type_for_name("domain")
             .expect("expected a profile document type");
 
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = PLATFORM_BINCODE_CONFIG;
 
         let dash_encoded = bincode::encode_to_vec(Value::Text("dash".to_string()), config)
             .expect("expected to encode the word dash");
@@ -2827,6 +2983,14 @@ pub(in crate::execution) mod tests {
             None,
             platform_version,
         )
+    }
+
+    /// Makes a token non-transferable (protocol version 14), as a `token_configuration_modification`
+    /// for the token contract helpers here.
+    pub(in crate::execution) fn make_token_non_transferable(
+        token_configuration: &mut TokenConfiguration,
+    ) {
+        token_configuration.set_transferable(false);
     }
 
     /// Like [`create_token_contract_with_owner_identity`], with the contract's creation epoch
@@ -3312,6 +3476,110 @@ pub(in crate::execution) mod tests {
             (owner_identity, signer, key)
         }
 
+        /// A chain with a contract listing keywords and a description, and the owner's `action`
+        /// on the first entry of `entry_type`, processed.
+        async fn owner_acts_on_entry(
+            entry_type: &str,
+            delete: bool,
+        ) -> StateTransitionExecutionResult {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let (_owner, signer, key) =
+                create_contract_with_keywords_and_description(&mut platform).await;
+            let search_contract =
+                load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                    .expect("load search contract");
+            let document_type = search_contract
+                .document_type_for_name(entry_type)
+                .expect("the entry type");
+            let mut entry = platform
+                .drive
+                .query_documents(
+                    DriveDocumentQuery::all_items_query(&search_contract, document_type, None),
+                    None,
+                    false,
+                    None,
+                    Some(platform_version.protocol_version),
+                )
+                .expect("query failed")
+                .documents()
+                .first()
+                .expect("the entry")
+                .clone();
+            let transition = if delete {
+                BatchTransition::new_document_deletion_transition_from_document(
+                    entry,
+                    document_type,
+                    &key,
+                    2,
+                    0,
+                    None,
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+            } else {
+                entry.set_revision(Some(entry.revision().unwrap_or_default() + 1));
+                entry.set("description", "updated description".into());
+                BatchTransition::new_document_replacement_transition_from_document(
+                    entry,
+                    document_type,
+                    &key,
+                    2,
+                    0,
+                    None,
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+            }
+            .expect("build the transition");
+            let transaction = platform.drive.grove.start_transaction();
+            let mut results = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition.serialize_to_bytes().expect("serialize")],
+                    &platform.state.load(),
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("process")
+                .into_execution_results();
+            results.remove(0)
+        }
+
+        /// The entries may leave state (`canBeDeleted: "onlyWhenConsumed"`), but not through
+        /// their owner, who can still edit a description.
+        #[tokio::test]
+        async fn should_let_the_owner_edit_a_description_and_delete_no_entry() {
+            for entry_type in ["contractKeywords", "shortDescription", "fullDescription"] {
+                assert_matches!(
+                    owner_acts_on_entry(entry_type, true).await,
+                    PaidConsensusError {
+                        error: ConsensusError::BasicError(
+                            BasicError::InvalidDocumentTransitionActionError { .. }
+                        ),
+                        ..
+                    },
+                    "{entry_type}"
+                );
+            }
+            for entry_type in ["shortDescription", "fullDescription"] {
+                assert_matches!(
+                    owner_acts_on_entry(entry_type, false).await,
+                    SuccessfulExecution { .. },
+                    "{entry_type}"
+                );
+            }
+        }
+
         #[tokio::test]
         async fn owner_can_update_short_description_document() {
             let platform_version = PlatformVersion::latest();
@@ -3603,13 +3871,14 @@ pub(in crate::execution) mod tests {
         /// vote-poll resolver. When `widen` is true the byteArray `maxItems` is
         /// flipped (the attack); when false the original contract is left in
         /// place (the control).
-        async fn run_contest_then_resolve(widen: bool) -> Result<(), crate::error::Error> {
+        async fn run_contest_then_resolve(
+            widen: bool,
+            platform_version: &'static PlatformVersion,
+        ) -> Result<(), crate::error::Error> {
             let mut platform = TestPlatformBuilder::new()
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_initial_state_structure();
-
-            let platform_version = PlatformVersion::latest();
 
             let mut rng = StdRng::seed_from_u64(0xB17E_A77A);
 
@@ -3836,10 +4105,15 @@ pub(in crate::execution) mod tests {
         /// rejects the widening (see the rs-dpp validate_byte_array_encoding
         /// tests). This test deliberately writes the corrupt state directly to
         /// grovedb (bypassing validation) to reproduce the consequence the
-        /// validation fix prevents.
+        /// validation fix prevents. Protocol version 14 (`check_for_ended_vote_polls`
+        /// 1); from protocol version 15 the contest is left open instead.
         #[tokio::test]
         async fn widening_byte_array_max_items_halts_vote_poll_resolver() {
-            let result = run_contest_then_resolve(true).await;
+            let result = run_contest_then_resolve(
+                true,
+                PlatformVersion::get(14).expect("expected protocol version 14"),
+            )
+            .await;
 
             assert!(
                 result.is_err(),
@@ -3867,12 +4141,26 @@ pub(in crate::execution) mod tests {
         /// only difference between the two runs is the `maxItems` flip.
         #[tokio::test]
         async fn contest_without_widening_resolves_successfully() {
-            let result = run_contest_then_resolve(false).await;
+            let result = run_contest_then_resolve(false, PlatformVersion::latest()).await;
 
             assert!(
                 result.is_ok(),
                 "control: without the byteArray widening the vote-poll resolver \
                  must succeed; got {:?}",
+                result
+            );
+        }
+
+        /// From protocol version 15 a contest whose top contenders hold documents that do
+        /// not decode is left open, and the block goes through.
+        #[tokio::test]
+        async fn should_leave_the_contest_open_when_no_contender_decodes_at_the_latest_protocol_version(
+        ) {
+            let result = run_contest_then_resolve(true, PlatformVersion::latest()).await;
+
+            assert!(
+                result.is_ok(),
+                "the block must go through; got {:?}",
                 result
             );
         }
@@ -4140,6 +4428,1033 @@ pub(in crate::execution) mod tests {
                 "control: a contest whose vote poll names its own contested index must resolve; \
                  got {:?}",
                 resolver_result
+            );
+        }
+    }
+
+    /// A contested index whose `fieldMatches` names a property outside the index (`label`,
+    /// while the index is `[normalizedParentDomainName, normalizedLabel]`). Two documents with
+    /// the same index values then take different paths: the one whose label matches joins a
+    /// contest, the other goes straight into the unique index. Through protocol version 14 no
+    /// check compares the two, and awarding the contest inserts into a unique index entry
+    /// already taken. From protocol version 15 registration
+    /// refuses such a contest, and for a contract registered earlier the document create's
+    /// state validation 3 refuses the second document while the contest is live.
+    mod contest_decided_by_index_values {
+        use super::*;
+        use crate::config::PlatformConfig;
+        use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::state::state_error::StateError;
+        use dpp::dashcore::Network;
+        use dpp::data_contract::config::DataContractConfig;
+        use dpp::data_contract::errors::DataContractError;
+        use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+        use dpp::state_transition::batch_transition::document_create_transition::DocumentCreateTransitionV0;
+        use dpp::state_transition::batch_transition::{
+            BatchTransitionV0, DocumentCreateTransition,
+        };
+        use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
+        use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+        use dpp::ProtocolError;
+        use crate::execution::types::execution_operation::ValidationOperation;
+        use crate::execution::types::state_transition_execution_context::{
+            StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+        };
+        use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::DocumentCreateTransitionActionValidation;
+        use crate::platform_types::platform::PlatformStateRef;
+        use dpp::validation::SimpleConsensusValidationResult;
+        use dpp::version::DefaultForPlatformVersion;
+        use drive::error::drive::DriveError as DriveInnerError;
+        use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::{
+            DocumentBaseTransitionAction, DocumentBaseTransitionActionV0,
+        };
+        use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::{
+            DocumentCreateTransitionAction, DocumentCreateTransitionActionV0,
+        };
+
+        const CONTRACT: &str = "tests/supporting_files/contract/dpns/dpns-contract-contested-field-match-outside-index.json";
+
+        /// [`CONTRACT`] with the parent domain optional, so a domain may leave a contested index
+        /// property out.
+        const OPTIONAL_PARENT_CONTRACT: &str = "tests/supporting_files/contract/dpns/dpns-contract-contested-field-match-outside-index-optional-parent.json";
+
+        /// A contest on `normalizedLabel`, a property of the index, whose match takes `""` but
+        /// not `"\0"`, two values sharing one index key.
+        const EMPTY_STRING_SPLIT_CONTRACT: &str =
+            "tests/supporting_files/contract/dpns/dpns-contract-contested-empty-string-split.json";
+
+        /// [`CONTRACT`] with the contested index over `[$ownerId, normalizedLabel]`.
+        const OWNER_ID_CONTRACT: &str = "tests/supporting_files/contract/dpns/dpns-contract-contested-field-match-outside-index-owner-id.json";
+
+        /// [`CONTRACT`] with an optional byte array `tag` in the contested index.
+        const BYTE_ARRAY_CONTRACT: &str = "tests/supporting_files/contract/dpns/dpns-contract-contested-field-match-outside-index-byte-array.json";
+
+        /// A `domain` of `owner_id` with the labels, under `parent` (none when `None`) and with
+        /// the `extra` properties, its id set for creation, and the entropy that set it.
+        #[allow(clippy::too_many_arguments)]
+        fn domain_document(
+            contract: &DataContract,
+            owner_id: Identifier,
+            rng: &mut StdRng,
+            label: &str,
+            normalized_label: &str,
+            parent: Option<&str>,
+            extra: &[(&str, Value)],
+            platform_version: &PlatformVersion,
+        ) -> (Document, Bytes32) {
+            let domain = contract
+                .document_type_for_name("domain")
+                .expect("expected a domain document type");
+
+            let entropy = Bytes32::random_with_rng(rng);
+
+            let mut document = domain
+                .random_document_with_identifier_and_entropy(
+                    rng,
+                    owner_id,
+                    entropy,
+                    DocumentFieldFillType::FillIfNotRequired,
+                    DocumentFieldFillSize::AnyDocumentFillSize,
+                    platform_version,
+                )
+                .expect("expected a random domain document");
+
+            match parent {
+                Some(parent) => {
+                    document.set("parentDomainName", parent.into());
+                    document.set("normalizedParentDomainName", parent.into());
+                }
+                None => {
+                    document.remove("parentDomainName");
+                    document.remove("normalizedParentDomainName");
+                }
+            }
+            document.set("label", label.into());
+            document.set("normalizedLabel", normalized_label.into());
+            document.set("records.identity", document.owner_id().into());
+            document.set("subdomainRules.allowSubdomains", false.into());
+            document.set("preorderSalt", rng.gen::<[u8; 32]>().into());
+            for (property, value) in extra {
+                document.set(property, value.clone());
+            }
+
+            document
+                .set_id_for_creation(domain, &entropy.0, 2, platform_version)
+                .expect("expected to set the document id");
+            (document, entropy)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        async fn create_domain(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            contract: &DataContract,
+            identity: &(Identity, SimpleSigner, IdentityPublicKey),
+            rng: &mut StdRng,
+            label: &str,
+            normalized_label: &str,
+            parent: Option<&str>,
+            extra: &[(&str, Value)],
+            contested: bool,
+            time_ms: u64,
+            platform_version: &PlatformVersion,
+        ) -> StateTransitionExecutionResult {
+            let (identity, signer, key) = identity;
+            let domain = contract
+                .document_type_for_name("domain")
+                .expect("expected a domain document type");
+            let (document, entropy) = domain_document(
+                contract,
+                identity.id(),
+                rng,
+                label,
+                normalized_label,
+                parent,
+                extra,
+                platform_version,
+            );
+            let owner_id = document.owner_id();
+            let create_transition: DocumentCreateTransition = DocumentCreateTransitionV0 {
+                base: DocumentBaseTransition::from_document(
+                    &document,
+                    domain,
+                    None,
+                    2,
+                    platform_version,
+                    None,
+                )
+                .expect("expected a base transition"),
+                entropy: entropy.0,
+                data: document.clone().properties_consumed(),
+                prefunded_voting_balance: contested.then(|| {
+                    (
+                        "parentNameAndLabel".to_string(),
+                        platform_version
+                            .fee_version
+                            .vote_resolution_fund_fees
+                            .contested_document_vote_resolution_fund_required_amount,
+                    )
+                }),
+            }
+            .into();
+
+            let inner_transition: BatchTransition = BatchTransitionV0 {
+                owner_id,
+                transitions: vec![create_transition.into()],
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            }
+            .into();
+            let mut transition: StateTransition = inner_transition.into();
+            transition
+                .sign_external(key, signer, Some(|_, _| Ok(SecurityLevel::HIGH)))
+                .await
+                .expect("expected to sign");
+
+            let serialized_transition = transition
+                .serialize_to_bytes()
+                .expect("expected to serialize the transition");
+
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[serialized_transition],
+                    &platform_state,
+                    &BlockInfo::default_with_time(time_ms),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process the state transition");
+
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit transaction");
+
+            processing_result.into_execution_results().remove(0)
+        }
+
+        /// [`run_on`] with [`CONTRACT`]: a contest on `dash`/`quantum` with the lowercase label,
+        /// then a second domain under `dash`.
+        async fn run(
+            protocol_version: u32,
+            second_label: &str,
+            second_normalized_label: &str,
+        ) -> (
+            StateTransitionExecutionResult,
+            StateTransitionExecutionResult,
+            Result<(), crate::error::Error>,
+        ) {
+            run_on(
+                CONTRACT,
+                protocol_version,
+                ("quantum", "quantum"),
+                (second_label, second_normalized_label),
+                Some("dash"),
+                &[],
+            )
+            .await
+        }
+
+        /// Stores the contract at `contract_path` without validating it, as a contract
+        /// registered at protocol version 14 is, opens a contest with the `contender`'s label and
+        /// normalized label, creates a second domain with `second`'s without prefunding, both
+        /// under `parent` (none when `None`) and with the `extra` properties, then advances past
+        /// the poll's end date and runs the resolver.
+        async fn run_on(
+            contract_path: &str,
+            protocol_version: u32,
+            contender_labels: (&str, &str),
+            second: (&str, &str),
+            parent: Option<&str>,
+            extra: &[(&str, Value)],
+        ) -> (
+            StateTransitionExecutionResult,
+            StateTransitionExecutionResult,
+            Result<(), crate::error::Error>,
+        ) {
+            let platform_config = PlatformConfig {
+                network: Network::Mainnet,
+                ..Default::default()
+            };
+            let mut platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(protocol_version)
+                .with_config(platform_config)
+                .build_with_mock_rpc()
+                .set_initial_state_structure();
+
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected a platform version");
+
+            let mut rng = StdRng::seed_from_u64(0x0F1E_1D00);
+
+            let contender = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+            let other = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+            let contract_owner = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+
+            let contract = setup_contract(
+                &platform.drive,
+                contract_path,
+                None,
+                Some(contract_owner.0.id().to_buffer()),
+                None::<fn(&mut DataContract)>,
+                None,
+                Some(platform_version),
+            );
+
+            let contested_result = create_domain(
+                &platform,
+                &contract,
+                &contender,
+                &mut rng,
+                contender_labels.0,
+                contender_labels.1,
+                parent,
+                extra,
+                true,
+                3000,
+                platform_version,
+            )
+            .await;
+
+            let second_result = create_domain(
+                &platform,
+                &contract,
+                &other,
+                &mut rng,
+                second.0,
+                second.1,
+                parent,
+                extra,
+                false,
+                4000,
+                platform_version,
+            )
+            .await;
+
+            let after_vote_poll_end = platform_version
+                .dpp
+                .voting_versions
+                .default_vote_poll_time_duration_mainnet_ms
+                + 10_000;
+
+            fast_forward_to_block(&platform, after_vote_poll_end, 900, 42, 0, false);
+
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+
+            let resolver_result = platform.check_for_ended_vote_polls(
+                &platform_state,
+                &platform_state,
+                &BlockInfo {
+                    time_ms: after_vote_poll_end,
+                    height: 900,
+                    core_height: 42,
+                    epoch: Default::default(),
+                },
+                Some(&transaction),
+                platform_version,
+            );
+
+            (contested_result, second_result, resolver_result)
+        }
+
+        /// Through protocol version 14 the second document is created outside the contest
+        /// with the contender's index values, and the award finds its unique index entry taken.
+        #[tokio::test]
+        async fn should_find_the_awarded_entry_taken_at_protocol_version_14() {
+            let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
+            json_document_to_contract_with_ids(CONTRACT, None, None, true, platform_version)
+                .expect("protocol version 14 registers the contract");
+
+            let (contested_result, second_result, resolver_result) =
+                run(14, "Quantum", "quantum").await;
+            assert_matches!(
+                contested_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "the contender must join the contest"
+            );
+            assert_matches!(
+                second_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "the uppercase label does not match, so the document is created outside the \
+                 contest with the same index values"
+            );
+            assert_matches!(
+                resolver_result,
+                Err(crate::error::Error::Drive(DriveError::Drive(
+                    DriveInnerError::CorruptedContractIndexes(_)
+                ))),
+                "awarding the contest must collide in the unique index"
+            );
+        }
+
+        /// From protocol version 15 registration refuses the contest.
+        #[test]
+        fn should_refuse_registering_the_contest_at_the_latest_protocol_version() {
+            let error = json_document_to_contract_with_ids(
+                CONTRACT,
+                None,
+                None,
+                true,
+                PlatformVersion::latest(),
+            )
+            .expect_err("registration must refuse a contest its index values do not decide");
+            assert_matches!(
+                error,
+                ProtocolError::ConsensusError(consensus_error)
+                    if matches!(
+                        consensus_error.as_ref(),
+                        ConsensusError::BasicError(BasicError::ContractError(
+                            DataContractError::InvalidContractStructure(_)
+                        ))
+                    )
+            );
+        }
+
+        /// From protocol version 15, for a contract registered earlier, the second document is
+        /// refused while the contest is live, and the award goes through.
+        #[tokio::test]
+        async fn should_refuse_the_create_taking_a_live_contests_values_at_the_latest_protocol_version(
+        ) {
+            let (contested_result, second_result, resolver_result) = run(
+                PlatformVersion::latest().protocol_version,
+                "Quantum",
+                "quantum",
+            )
+            .await;
+            assert_matches!(
+                contested_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "the contender must join the contest"
+            );
+            assert_matches!(
+                second_result,
+                StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::StateError(StateError::DuplicateUniqueIndexError(_)),
+                    ..
+                },
+                "a document outside the contest must not take the values of a live one"
+            );
+            assert!(
+                resolver_result.is_ok(),
+                "the award must find its unique index entry free; got {:?}",
+                resolver_result
+            );
+        }
+
+        /// CONTROL: the second domain has other index values, so it is created and the award
+        /// has a free slot.
+        #[tokio::test]
+        async fn should_award_when_the_second_document_has_other_index_values() {
+            let latest = PlatformVersion::latest().protocol_version;
+            let (contested_result, second_result, resolver_result) =
+                run(latest, "Quantun", "quantun").await;
+            assert_matches!(
+                contested_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            assert_matches!(
+                second_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            assert!(
+                resolver_result.is_ok(),
+                "control: got {:?}",
+                resolver_result
+            );
+        }
+
+        /// A domain leaving a contested index property out holds a null index value, and a
+        /// unique index entry holding a null is kept per document, apart from the entry the
+        /// award takes: protocol version 15 neither looks its contest up nor refuses it, even
+        /// while a contest for the same values is live, and the award goes through.
+        #[tokio::test]
+        async fn should_admit_a_create_with_a_null_index_value_beside_a_live_contest_at_the_latest_protocol_version(
+        ) {
+            let (contested_result, second_result, resolver_result) = run_on(
+                OPTIONAL_PARENT_CONTRACT,
+                PlatformVersion::latest().protocol_version,
+                ("quantum", "quantum"),
+                ("Quantum", "quantum"),
+                None,
+                &[],
+            )
+            .await;
+            assert_matches!(
+                contested_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "the contender must join the contest"
+            );
+            assert_matches!(
+                second_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "a document holding a null index value takes no entry from the contest"
+            );
+            assert!(
+                resolver_result.is_ok(),
+                "the award must go through; got {:?}",
+                resolver_result
+            );
+        }
+
+        /// An empty byte array encodes to an empty index key, like a missing value, so its
+        /// unique index entry is kept per document too: protocol version 15 admits a create
+        /// holding one beside a live contest for the same values, and the award goes through.
+        #[tokio::test]
+        async fn should_admit_a_create_with_an_empty_byte_array_index_value_beside_a_live_contest_at_the_latest_protocol_version(
+        ) {
+            let (contested_result, second_result, resolver_result) = run_on(
+                BYTE_ARRAY_CONTRACT,
+                PlatformVersion::latest().protocol_version,
+                ("quantum", "quantum"),
+                ("Quantum", "quantum"),
+                Some("dash"),
+                &[("tag", Value::Bytes(vec![]))],
+            )
+            .await;
+            assert_matches!(
+                contested_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "the contender must join the contest"
+            );
+            assert_matches!(
+                second_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "a document with an empty index key takes no entry from the contest"
+            );
+            assert!(
+                resolver_result.is_ok(),
+                "the award must go through; got {:?}",
+                resolver_result
+            );
+        }
+
+        /// A create's data never holds a system property, so no create can address the poll of a
+        /// contest over an index holding one (`$ownerId`), and no such contest can be live: a
+        /// create outside it is admitted, as at protocol version 14, with nothing read for it.
+        #[tokio::test]
+        async fn should_admit_a_create_on_a_contested_index_holding_a_system_property_at_the_latest_protocol_version(
+        ) {
+            let platform_config = PlatformConfig {
+                network: Network::Mainnet,
+                ..Default::default()
+            };
+            let mut platform = TestPlatformBuilder::new()
+                .with_latest_protocol_version()
+                .with_config(platform_config)
+                .build_with_mock_rpc()
+                .set_initial_state_structure();
+            let platform_version = PlatformVersion::latest();
+
+            let mut rng = StdRng::seed_from_u64(0x0F1E_1D02);
+            let creator = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+            let contract_owner = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+            let contract = setup_contract(
+                &platform.drive,
+                OWNER_ID_CONTRACT,
+                None,
+                Some(contract_owner.0.id().to_buffer()),
+                None::<fn(&mut DataContract)>,
+                None,
+                Some(platform_version),
+            );
+
+            let result = create_domain(
+                &platform,
+                &contract,
+                &creator,
+                &mut rng,
+                "Quantum",
+                "quantum",
+                Some("dash"),
+                &[],
+                false,
+                4000,
+                platform_version,
+            )
+            .await;
+            assert_matches!(
+                result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "a create outside a contest that can not be opened must be admitted"
+            );
+        }
+
+        /// `""` and `"\0"` share one index key, so a contest whose match tells them apart splits
+        /// documents with the same key. The poll is looked up by its path, which encodes the
+        /// values as index keys, so protocol version 15 finds the contest of `""` from a create
+        /// of `"\0"` and refuses it.
+        #[tokio::test]
+        async fn should_refuse_a_create_sharing_a_live_contests_index_key_at_the_latest_protocol_version(
+        ) {
+            let (contested_result, second_result, resolver_result) = run_on(
+                EMPTY_STRING_SPLIT_CONTRACT,
+                PlatformVersion::latest().protocol_version,
+                ("abc", ""),
+                ("abd", "\0"),
+                Some("dash"),
+                &[],
+            )
+            .await;
+            assert_matches!(
+                contested_result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "the empty normalized label matches, so its domain joins the contest"
+            );
+            assert_matches!(
+                second_result,
+                StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::StateError(StateError::DuplicateUniqueIndexError(_)),
+                    ..
+                },
+                "\"\\0\" does not match, and its domain would take the contest's index key"
+            );
+            assert!(
+                resolver_result.is_ok(),
+                "the award must find its unique index entry free; got {:?}",
+                resolver_result
+            );
+        }
+
+        /// From protocol version 15 a contract registered earlier with such a contest can no
+        /// longer be updated: an update carries the whole contract, which full validation
+        /// checks like a registration.
+        #[tokio::test]
+        async fn should_refuse_updating_a_contract_keeping_the_contest_at_the_latest_protocol_version(
+        ) {
+            let platform_config = PlatformConfig {
+                network: Network::Mainnet,
+                ..Default::default()
+            };
+            let mut platform = TestPlatformBuilder::new()
+                .with_latest_protocol_version()
+                .with_config(platform_config)
+                .build_with_mock_rpc()
+                .set_initial_state_structure();
+            let platform_version = PlatformVersion::latest();
+
+            let mut rng = StdRng::seed_from_u64(0x0F1E_1D01);
+            let (identity, signer, key) =
+                setup_identity(&mut platform, rng.gen(), dash_to_credits!(2.0));
+
+            // The fixture's config is version 0, which an update can no longer keep
+            let contract = setup_contract(
+                &platform.drive,
+                CONTRACT,
+                None,
+                Some(identity.id().to_buffer()),
+                Some(|contract: &mut DataContract| {
+                    contract.set_config(
+                        DataContractConfig::default_for_version(platform_version)
+                            .expect("expected the default config"),
+                    )
+                }),
+                None,
+                Some(platform_version),
+            );
+            let mut updated_contract = contract.clone();
+            updated_contract.set_version(2);
+
+            let transition = DataContractUpdateTransition::new_from_data_contract(
+                updated_contract,
+                &identity.into_partial_identity_info(),
+                key.id(),
+                1,
+                0,
+                &signer,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expected to create the update transition");
+            let serialized_transition = transition
+                .serialize_to_bytes()
+                .expect("expected to serialize the transition");
+
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[serialized_transition],
+                    &platform_state,
+                    &BlockInfo::default_with_time(3000),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process the state transition");
+
+            assert_matches!(
+                processing_result.into_execution_results().remove(0),
+                StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(BasicError::ContractError(
+                        DataContractError::InvalidContractStructure(_)
+                    )),
+                    ..
+                }
+            );
+        }
+
+        /// The create the transformer builds for `document`, outside any contest, in the block
+        /// [`create_domain`] gives the second domain.
+        fn create_action(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            contract: &DataContract,
+            document: &Document,
+            platform_version: &PlatformVersion,
+        ) -> DocumentCreateTransitionAction {
+            let contract_fetch_info = platform
+                .drive
+                .get_contract_with_fetch_info(
+                    contract.id().to_buffer(),
+                    false,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the contract")
+                .expect("expected the contract to be stored");
+            DocumentCreateTransitionAction::V0(DocumentCreateTransitionActionV0 {
+                base: DocumentBaseTransitionAction::V0(DocumentBaseTransitionActionV0 {
+                    id: document.id(),
+                    identity_contract_nonce: 2,
+                    document_type_name: "domain".to_string(),
+                    data_contract: contract_fetch_info,
+                    token_cost: None,
+                    gas_fees_paid_by: GasFeesPaidBy::default(),
+                    contract_gas_fees_paid_by: GasFeesPaidBy::default(),
+                    declared_action_fee: None,
+                    shielded_token_payment: None,
+                    external_token_payment: None,
+                }),
+                block_info: BlockInfo::default_with_time(4000),
+                data: document.properties().clone(),
+                prefunded_voting_balance: None,
+                current_store_contest_info: None,
+                should_store_contest_info: None,
+                property_constraint_reads: Default::default(),
+                moderated: false,
+                consumed_documents: Vec::new(),
+                derived_index_values: None,
+                decision_proposal: None,
+                change_set: None,
+            })
+        }
+
+        /// Validates `action` of `owner_id` against the committed state at `platform_version`,
+        /// returning the result and the operations billed for it.
+        fn validate_create_against_state(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            action: &DocumentCreateTransitionAction,
+            owner_id: Identifier,
+            platform_version: &PlatformVersion,
+        ) -> (SimpleConsensusValidationResult, Vec<ValidationOperation>) {
+            let platform_state = platform.state.load();
+            let platform_ref = PlatformStateRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+            };
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("expected an execution context");
+            let result = action
+                .clone()
+                .validate_state(
+                    &platform_ref,
+                    owner_id,
+                    &BlockInfo::default_with_time(4000),
+                    &mut Vec::new(),
+                    &mut execution_context,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to validate the create against state");
+            (result, execution_context.operations_consume())
+        }
+
+        /// Validates the second domain of [`CONTRACT`], `Quantum` under `dash`, against the
+        /// same state at document create state validation 2 and 3 of the latest protocol
+        /// version, after opening a contest for its index values when `open_contest`. Asserts
+        /// that version 3 bills what version 2 bills and then the poll's read, as one
+        /// precalculated operation with a processing fee and no storage fee, and returns
+        /// version 3's result.
+        async fn assert_the_contest_lookup_is_billed(
+            open_contest: bool,
+        ) -> SimpleConsensusValidationResult {
+            let platform_config = PlatformConfig {
+                network: Network::Mainnet,
+                ..Default::default()
+            };
+            let mut platform = TestPlatformBuilder::new()
+                .with_latest_protocol_version()
+                .with_config(platform_config)
+                .build_with_mock_rpc()
+                .set_initial_state_structure();
+            let platform_version = PlatformVersion::latest();
+
+            let mut rng = StdRng::seed_from_u64(0x0F1E_1D03);
+            let contender = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+            let other = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+            let contract_owner = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+            let contract = setup_contract(
+                &platform.drive,
+                CONTRACT,
+                None,
+                Some(contract_owner.0.id().to_buffer()),
+                None::<fn(&mut DataContract)>,
+                None,
+                Some(platform_version),
+            );
+
+            if open_contest {
+                assert_matches!(
+                    create_domain(
+                        &platform,
+                        &contract,
+                        &contender,
+                        &mut rng,
+                        "quantum",
+                        "quantum",
+                        Some("dash"),
+                        &[],
+                        true,
+                        3000,
+                        platform_version,
+                    )
+                    .await,
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "the contender must join the contest"
+                );
+            }
+
+            let owner_id = other.0.id();
+            let (document, _) = domain_document(
+                &contract,
+                owner_id,
+                &mut rng,
+                "Quantum",
+                "quantum",
+                Some("dash"),
+                &[],
+                platform_version,
+            );
+            let action = create_action(&platform, &contract, &document, platform_version);
+
+            let mut without_lookup = platform_version.clone();
+            without_lookup
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .batch_state_transition
+                .document_create_transition_state_validation = 2;
+
+            let (result_without_lookup, operations_without_lookup) =
+                validate_create_against_state(&platform, &action, owner_id, &without_lookup);
+            assert!(
+                result_without_lookup.is_valid(),
+                "version 2 looks no contest up and admits the create: {:?}",
+                result_without_lookup.errors
+            );
+            let (result, operations) =
+                validate_create_against_state(&platform, &action, owner_id, platform_version);
+
+            let (lookup, before_lookup) = operations
+                .split_last()
+                .expect("expected version 3 to bill operations");
+            assert_eq!(
+                before_lookup,
+                operations_without_lookup.as_slice(),
+                "version 3 must bill what version 2 bills before the lookup"
+            );
+            assert_matches!(
+                lookup,
+                ValidationOperation::PrecalculatedOperation(fee)
+                    if fee.processing_fee > 0 && fee.storage_fee == 0,
+                "version 3 must bill the poll's read last"
+            );
+            result
+        }
+
+        /// A lookup finding the live contest is billed with the refusal.
+        #[tokio::test]
+        async fn should_bill_the_contest_lookup_refusing_a_create_beside_a_live_contest_at_the_latest_protocol_version(
+        ) {
+            let result = assert_the_contest_lookup_is_billed(true).await;
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::StateError(
+                    StateError::DuplicateUniqueIndexError(_)
+                )]
+            );
+        }
+
+        /// A lookup finding no contest is billed with the admitted create.
+        #[tokio::test]
+        async fn should_bill_the_contest_lookup_admitting_a_create_without_a_contest_at_the_latest_protocol_version(
+        ) {
+            let result = assert_the_contest_lookup_is_billed(false).await;
+            assert!(result.is_valid(), "{:?}", result.errors);
+        }
+    }
+
+    /// A contested index keyed by a property path or a system property. A contested create
+    /// keys its vote poll by reading each index value from the document's top-level
+    /// properties, where such a property is never found, so no contested create can open or
+    /// join the contest. From protocol version 15 registration, and an update, which carries
+    /// the whole contract, refuse such an index.
+    mod contest_keyed_by_top_level_properties {
+        use super::*;
+        use crate::config::PlatformConfig;
+        use dpp::consensus::basic::BasicError;
+        use dpp::dashcore::Network;
+        use dpp::data_contract::config::DataContractConfig;
+        use dpp::data_contract::errors::DataContractError;
+        use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
+        use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+        use dpp::ProtocolError;
+
+        /// DPNS's contested index with `records.identity` in place of the parent domain.
+        const NESTED_PROPERTY_CONTRACT: &str =
+            "tests/supporting_files/contract/dpns/dpns-contract-contested-keyed-by-nested-property.json";
+
+        /// DPNS's contested index with `$ownerId` in place of the parent domain.
+        const OWNER_ID_CONTRACT: &str =
+            "tests/supporting_files/contract/dpns/dpns-contract-contested-keyed-by-owner-id.json";
+
+        /// From protocol version 15 registration refuses both shapes.
+        #[test]
+        fn should_refuse_registering_a_contest_keyed_by_a_nested_or_system_property_at_the_latest_protocol_version(
+        ) {
+            for contract_path in [NESTED_PROPERTY_CONTRACT, OWNER_ID_CONTRACT] {
+                let error = json_document_to_contract_with_ids(
+                    contract_path,
+                    None,
+                    None,
+                    true,
+                    PlatformVersion::latest(),
+                )
+                .expect_err("registration must refuse the contest");
+                assert_matches!(
+                    error,
+                    ProtocolError::ConsensusError(consensus_error)
+                        if matches!(
+                            consensus_error.as_ref(),
+                            ConsensusError::BasicError(BasicError::ContractError(
+                                DataContractError::InvalidContractStructure(_)
+                            ))
+                        ),
+                    "{contract_path}"
+                );
+            }
+        }
+
+        /// Protocol version 14 keeps registering both shapes.
+        #[test]
+        fn should_register_a_contest_keyed_by_a_nested_or_system_property_at_protocol_version_14() {
+            let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
+            for contract_path in [NESTED_PROPERTY_CONTRACT, OWNER_ID_CONTRACT] {
+                json_document_to_contract_with_ids(
+                    contract_path,
+                    None,
+                    None,
+                    true,
+                    platform_version,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("protocol version 14 must register {contract_path}: {error:?}")
+                });
+            }
+        }
+
+        /// From protocol version 15 a contract registered earlier with such an index can no
+        /// longer be updated: an update carries the whole contract, which full validation
+        /// checks like a registration.
+        #[tokio::test]
+        async fn should_refuse_updating_a_contract_keeping_a_contest_keyed_by_a_property_path_at_the_latest_protocol_version(
+        ) {
+            let platform_config = PlatformConfig {
+                network: Network::Mainnet,
+                ..Default::default()
+            };
+            let mut platform = TestPlatformBuilder::new()
+                .with_latest_protocol_version()
+                .with_config(platform_config)
+                .build_with_mock_rpc()
+                .set_initial_state_structure();
+            let platform_version = PlatformVersion::latest();
+
+            let mut rng = StdRng::seed_from_u64(0x0F1E_1D10);
+            let (identity, signer, key) =
+                setup_identity(&mut platform, rng.gen(), dash_to_credits!(2.0));
+
+            // The fixture's config is version 0, which an update can no longer keep
+            let contract = setup_contract(
+                &platform.drive,
+                NESTED_PROPERTY_CONTRACT,
+                None,
+                Some(identity.id().to_buffer()),
+                Some(|contract: &mut DataContract| {
+                    contract.set_config(
+                        DataContractConfig::default_for_version(platform_version)
+                            .expect("expected the default config"),
+                    )
+                }),
+                None,
+                Some(platform_version),
+            );
+            let mut updated_contract = contract.clone();
+            updated_contract.set_version(2);
+
+            let transition = DataContractUpdateTransition::new_from_data_contract(
+                updated_contract,
+                &identity.into_partial_identity_info(),
+                key.id(),
+                1,
+                0,
+                &signer,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expected to create the update transition");
+            let serialized_transition = transition
+                .serialize_to_bytes()
+                .expect("expected to serialize the transition");
+
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[serialized_transition],
+                    &platform_state,
+                    &BlockInfo::default_with_time(3000),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process the state transition");
+
+            assert_matches!(
+                processing_result.into_execution_results().remove(0),
+                StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(BasicError::ContractError(
+                        DataContractError::InvalidContractStructure(message)
+                    )),
+                    ..
+                } if message.contains("must be keyed by top-level properties")
             );
         }
     }

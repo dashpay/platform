@@ -4,6 +4,7 @@ use crate::drive::contract::moderation::types::{
 };
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::state_transition_action::action_convert_to_operations::in_the_owners_name::written_in_the_owners_name;
 use crate::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
 use crate::state_transition_action::contract::contract_user_moderation::v0::{
     ContractDocumentChangeContext, ContractDocumentDeletionContext,
@@ -317,25 +318,25 @@ impl DriveHighLevelOperationConverter for ContractUserModerationTransitionAction
                         let ContractDocumentChangeContext {
                             data_contract_fetch_info,
                             document,
+                            storage_holder_id,
                         } = document_change
                             .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
                             "a document field change action must carry what its validation built",
                         )))?;
                         // The document is updated the way a replace updates it, every index and
-                        // aggregate of its type included. Its storage flags name its owner, as a
-                        // replace's do: the moderator pays for the bytes the change adds, and a
-                        // refund of the document's storage stays the owner's, as it always was.
-                        let owner_id = document.owner_id();
-                        let storage_flags =
-                            StorageFlags::new_single_epoch(epoch.index, Some(owner_id.to_buffer()));
+                        // aggregate of its type included, in its owner's name: its storage flags
+                        // name the holder the validation read (protocol version 15 on), or else
+                        // its owner, and the moderator pays for the bytes the change adds.
+                        // `written_in_the_owners_name` builds exactly the document info a field
+                        // change is written with at every protocol version selecting this
+                        // conversion; the replace and price update conversions of protocol
+                        // version 16 share it, so a change to it changes these writes too
                         operations.push(DocumentOperation(DocumentOperationType::UpdateDocument {
-                            owned_document_info: OwnedDocumentInfo {
-                                document_info: DocumentOwnedInfo((
-                                    document,
-                                    Some(Cow::Owned(storage_flags)),
-                                )),
-                                owner_id: Some(owner_id.to_buffer()),
-                            },
+                            owned_document_info: written_in_the_owners_name(
+                                document,
+                                storage_holder_id,
+                                epoch,
+                            ),
                             contract_info: DataContractInfo::DataContractFetchInfo(
                                 data_contract_fetch_info,
                             ),
@@ -460,8 +461,12 @@ fn removal_record_size(removal: &ContractDocumentRemoval) -> Result<u32, Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::contract::DataContractFetchInfo;
     use dpp::data_contract::config::moderation::ContractModerationReason;
+    use dpp::document::{Document, DocumentV0};
     use dpp::platform_value::Identifier;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     fn action(
         action: ContractUserModerationAction,
@@ -547,6 +552,65 @@ mod tests {
             &ops[1],
             ContractModerationOperation(ContractModerationOperationType::RemoveWarnings { .. })
         ));
+    }
+
+    #[test]
+    fn should_write_a_field_change_in_the_name_of_the_storage_holder_or_else_the_owner() {
+        let platform_version = PlatformVersion::latest();
+        let epoch = Epoch::new(3).expect("epoch");
+        let owner = Identifier::from([0xCC; 32]);
+        let holder = Identifier::from([0xDD; 32]);
+
+        // Who the written storage flags name, and who keys the `$ownerId` index paths.
+        let written_for = |storage_holder_id: Option<Identifier>| {
+            let mut change = action(
+                ContractUserModerationAction::ChangeDocumentFields {
+                    document_type_name: "domain".to_string(),
+                    document_id: Identifier::from([0x77; 32]),
+                    fields: BTreeMap::new(),
+                    reason: ContractModerationReason::from_text("handled"),
+                },
+                false,
+            );
+            let ContractUserModerationTransitionAction::V0(v0) = &mut change;
+            v0.document_change = Some(ContractDocumentChangeContext {
+                data_contract_fetch_info: Arc::new(DataContractFetchInfo::dpns_contract_fixture(
+                    platform_version.protocol_version,
+                )),
+                document: Document::V0(DocumentV0 {
+                    id: Identifier::from([0x77; 32]),
+                    owner_id: owner,
+                    ..Default::default()
+                }),
+                storage_holder_id,
+            });
+            let ops = change
+                .into_high_level_drive_operations(&epoch, platform_version)
+                .expect("operations");
+            let Some(DocumentOperation(DocumentOperationType::UpdateDocument {
+                owned_document_info:
+                    OwnedDocumentInfo {
+                        document_info: DocumentOwnedInfo((_, Some(storage_flags))),
+                        owner_id: index_owner_id,
+                    },
+                ..
+            })) = ops.into_iter().last()
+            else {
+                panic!("a field change ends with the document's update");
+            };
+            (storage_flags.owner_id().copied(), index_owner_id)
+        };
+
+        // The holder the validation read is named, so the storage stays with it.
+        assert_eq!(
+            written_for(Some(holder)),
+            (Some(holder.to_buffer()), Some(owner.to_buffer()))
+        );
+        // Without one (every version before protocol version 15) the owner is named, as before.
+        assert_eq!(
+            written_for(None),
+            (Some(owner.to_buffer()), Some(owner.to_buffer()))
+        );
     }
 
     #[test]

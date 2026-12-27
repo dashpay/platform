@@ -7,6 +7,7 @@ use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::version::PlatformVersion;
 
 mod v0;
+mod v1;
 
 impl Drive {
     /// Verifies a proof containing potentially multiple epoch infos.
@@ -54,9 +55,17 @@ impl Drive {
                 ascending,
                 platform_version,
             ),
+            1 => Drive::verify_epoch_infos_v1(
+                proof,
+                current_epoch,
+                start_epoch,
+                count,
+                ascending,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_epoch_infos".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

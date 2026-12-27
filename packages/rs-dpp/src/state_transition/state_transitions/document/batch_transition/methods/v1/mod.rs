@@ -15,7 +15,7 @@ use crate::identity::IdentityPublicKey;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::{IdentityNonce, UserFeeIncrease};
 #[cfg(feature = "state-transition-signing")]
-use crate::shielded::OrchardBundleParams;
+use crate::shielded::{OrchardBundleParams, TokenClaimToPoolBundle};
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::methods::StateTransitionCreationOptions;
@@ -230,7 +230,8 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
     /// Creates a `StateTransition` claiming a distribution straight into the token's shielded
     /// pool as the notes in `bundle`. `claim_up_to` names the cycle-aligned moment a perpetual
     /// claim pays out to, so the bundle's value can be predicted; `owner_id` signs and pays the
-    /// credits fee.
+    /// credits fee. Passing plain `OrchardBundleParams` keeps version 0. Pass a
+    /// `TokenClaimToPoolBundle` with the amount to sign version 1.
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]
     async fn new_token_claim_to_pool_transition<S: Signer<IdentityPublicKey>>(
@@ -240,7 +241,7 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         token_contract_position: u16,
         distribution_type: TokenDistributionType,
         claim_up_to: Option<u64>,
-        bundle: OrchardBundleParams,
+        bundle: impl Into<TokenClaimToPoolBundle>,
         public_note: Option<String>,
         identity_public_key: &IdentityPublicKey,
         identity_contract_nonce: IdentityNonce,

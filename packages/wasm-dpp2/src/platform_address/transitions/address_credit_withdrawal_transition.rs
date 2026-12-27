@@ -30,7 +30,7 @@ export interface AddressCreditWithdrawalTransitionOptions {
     outputScript: CoreScript;
     pooling: CreditWithdrawalTransitionPoolingLike;
     coreFeePerByte: number;
-    feeStrategy?: FeeStrategyStep[];
+    feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
     userFeeIncrease?: number;
 }
 

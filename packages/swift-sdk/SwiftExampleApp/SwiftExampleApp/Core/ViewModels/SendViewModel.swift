@@ -11,6 +11,19 @@ enum SendFlow: Equatable {
     case shieldedToShielded      // Private transfer
     case shieldedToPlatform      // Unshield
     case shieldedToCore          // Withdrawal from shielded to L1
+    case identityToShielded      // Shield from an identity's credit balance (Type 21)
+
+    /// Whether the flow spends this wallet's account-0 shielded notes.
+    var spendsShieldedNotes: Bool {
+        switch self {
+        case .shieldedToShielded, .shieldedToPlatform, .shieldedToCore:
+            return true
+        // An identity shield spends identity credits, not notes.
+        case .coreToCore, .coreToShielded, .platformToPlatform, .platformToShielded,
+             .identityToShielded:
+            return false
+        }
+    }
 
     var displayName: String {
         switch self {
@@ -21,6 +34,7 @@ enum SendFlow: Equatable {
         case .shieldedToShielded: return "Shielded Transfer"
         case .shieldedToPlatform: return "Unshield"
         case .shieldedToCore: return "Withdrawal to Core"
+        case .identityToShielded: return "Shield from Identity"
         }
     }
 
@@ -33,23 +47,28 @@ enum SendFlow: Equatable {
         case .shieldedToShielded: return "arrow.left.arrow.right"
         case .shieldedToPlatform: return "lock.open"
         case .shieldedToCore: return "arrow.down.to.line"
+        case .identityToShielded: return "lock.shield"
         }
     }
 
-    /// Static fee estimate. Authoritative only for the non-shielded
-    /// flows (`coreToCore`, `platformToPlatform`); the shielded flows are
-    /// consensus-pinned and resolved through the Rust FFI estimator in
+    /// Static fee estimate, `nil` for a flow that has none. Authoritative
+    /// only for `coreToCore`; the shielded flows are consensus-pinned and
+    /// resolved through the Rust FFI estimator in
     /// `SendViewModel.estimateFee(for:)`, so their values here are only
     /// the FFI-unavailable fallback (the real fee is ~500x larger).
-    var estimatedFee: UInt64 {
+    ///
+    /// The flows that spend Platform-address credits (`platformToPlatform`,
+    /// `platformToShielded`) and the identity shield have no static figure:
+    /// their fee is the one Rust's preflight or estimator reports, and it is
+    /// not known until that answered.
+    var estimatedFee: UInt64? {
         switch self {
         case .coreToCore: return 500_000             // ~0.005 DASH
         case .coreToShielded: return 200_000
-        case .platformToPlatform: return 100_000_000 // ~0.001 DASH in credits
-        case .platformToShielded: return 200_000
         case .shieldedToShielded: return 300_000
         case .shieldedToPlatform: return 300_000
         case .shieldedToCore: return 500_000
+        case .platformToPlatform, .platformToShielded, .identityToShielded: return nil
         }
     }
 }
@@ -59,6 +78,7 @@ enum FundSource: String, CaseIterable, Identifiable {
     case core = "Core"
     case shielded = "Shielded"
     case platform = "Platform"
+    case identity = "Identity"
 
     var id: String { rawValue }
 
@@ -67,6 +87,7 @@ enum FundSource: String, CaseIterable, Identifiable {
         case .core: return "arrow.right"
         case .shielded: return "lock.shield"
         case .platform: return "square.stack.3d.up"
+        case .identity: return "person.crop.circle"
         }
     }
 
@@ -75,6 +96,7 @@ enum FundSource: String, CaseIterable, Identifiable {
         case .core: return .green
         case .shielded: return .purple
         case .platform: return .blue
+        case .identity: return .orange
         }
     }
 }
@@ -94,13 +116,33 @@ struct CoreRecipient: Identifiable, Equatable {
     var amountString: String = ""
 }
 
+/// Per-source balances of the Send screen, the one input to
+/// `SendViewModel.availableSources(_:)`. `platformAddresses` is the sum of
+/// the wallet's platform-address balances only, of both address types
+/// (P2PKH and P2PQKH). The screen's "Platform"
+/// balance row may fall back to identity credits before the first address
+/// sync, but those credits can only be sent through the Identity source.
+struct SendSourceBalances: Equatable {
+    var core: UInt64
+    /// Account 0's spendable credits as the wallet pushes them
+    /// (`spendableShieldedCredits(walletId:account: 0)`); a balance that is
+    /// not known yet is passed as 0, so the source is not offered.
+    var shielded: UInt64
+    var platformAddresses: UInt64
+    /// Largest balance of any one identity: one identity funds a shield.
+    var largestIdentity: UInt64
+}
+
 /// ViewModel for the Send Transaction screen.
 @MainActor
 class SendViewModel: ObservableObject {
     @Published var recipientAddress = "" {
         didSet { detectAddressType() }
     }
-    @Published var amountString = ""
+    @Published var amountString = "" {
+        // The Platform flows' fee belongs to one amount.
+        didSet { refreshEstimatedFee() }
+    }
     /// Extra Core outputs beyond the primary recipient. Only populated
     /// (and only consulted) on the `coreToCore` flow — every other flow
     /// ignores it. Empty by default so the screen looks identical to the
@@ -111,12 +153,60 @@ class SendViewModel: ObservableObject {
     /// at 32 UTF-8 bytes and does the 36-byte encoding.
     @Published var memoText = ""
     @Published var detectedAddressType: DashAddressType = .unknown
-    @Published var selectedSource: FundSource = .core
+    /// The source the send is funded from. Changed only through
+    /// [`selectSource(_:)`] (the user's tap) and
+    /// [`reconcileSource(available:)`] (the screen's offered sources).
+    @Published private(set) var selectedSource: FundSource = .core
+    /// The sources the screen currently offers, as last passed to
+    /// [`reconcileSource(available:)`]. A send is allowed only from one
+    /// of these.
+    @Published private(set) var offeredSources: [FundSource] = []
+    /// Whether `selectedSource` is the user's explicit choice rather than
+    /// the automatic default. An explicit choice is never replaced by
+    /// another source: when it stops being offered it stays selected and
+    /// Send is disabled until the user picks again. It ends only when the
+    /// user picks another source or the recipient changes to a different
+    /// known kind (Core, Orchard, Platform). Another address of the same
+    /// kind keeps it, and so does passing through an unparsable or empty
+    /// recipient while the user edits the address.
+    private(set) var sourceChosenByUser = false
+    /// The kind of the last recipient that parsed to a known kind.
+    private var lastRecipientKind: DashAddressType.Kind?
     @Published var detectedFlow: SendFlow?
     @Published var estimatedFee: UInt64?
     @Published var isSending = false
     @Published var error: String?
     @Published var successMessage: String?
+    /// A send that failed, presented by Rust's payment class
+    /// (`PaymentFailure`): its title and text, and whether it may be
+    /// retried. Never shown as a success. One that holds its slot
+    /// (`PaymentFailure.holdsSlot`) stays stored after its alert is
+    /// acknowledged, so `canSend` and `executeSend` refuse a second payment
+    /// until the user leaves the form.
+    @Published var paymentFailure: PaymentFailure?
+
+    /// Whether the stored failure forbids another submission from this form.
+    var isHeldByPaymentFailure: Bool { paymentFailure?.holdsSlot == true }
+
+    /// Acknowledge the failure alert. Returns whether the form must close:
+    /// a failure that holds its slot stays stored (the form stays refused)
+    /// and the form closes; a `.notSent` one is cleared, so a corrected
+    /// request may go.
+    func acknowledgePaymentFailure() -> Bool {
+        if isHeldByPaymentFailure { return true }
+        paymentFailure = nil
+        return false
+    }
+    /// The send was accepted but its effect is not confirmed yet (the
+    /// identity shield: the wallet only verified the identity's balance at
+    /// a block). Shown in its own "Submitted" alert, never as a success.
+    @Published var submittedMessage: String?
+
+    /// Whether the last send was an identity shield call after which the
+    /// wallet may have saved a debit record (it saves one before it
+    /// broadcasts). The screen then tells every open recovery list for the
+    /// wallet to re-read the Rust records.
+    private(set) var identityDebitMayHaveBeenSaved = false
 
     /// Per-output minimum credit amount (`min_output_amount`) the chain
     /// enforces for address-funds transitions, resolved on the Rust side from
@@ -146,6 +236,142 @@ class SendViewModel: ObservableObject {
     /// static `SendFlow.estimatedFee` placeholder in `estimateFee(for:)`.
     @Published var shieldedFeeEstimates: [PlatformWalletManager.ShieldedFeeKind: UInt64] = [:]
 
+    /// Identity funding an `.identityToShielded` send, and its credit
+    /// balance. The view owns the identity rows, so it pushes both in
+    /// (`SendTransactionView.syncSelectedIdentity()`), the same way it
+    /// pushes `platformMinOutputAmount`.
+    @Published var selectedIdentityId: Data?
+    @Published var selectedIdentityBalance: UInt64 = 0
+
+    // MARK: - Platform → Platform preflight
+
+    /// Platform payment account that funds a `.platformToPlatform` send,
+    /// pushed in by the view, which owns the balance rows. `nil` while the
+    /// wallet has no funded account.
+    @Published var platformSenderAccountIndex: UInt32? {
+        didSet { refreshEstimatedFee() }
+    }
+
+    /// Rust's last answer about a Platform → Platform transfer
+    /// (`preflightTransferWithP2pqkh`). It speaks only for the request it
+    /// carries: see `activePlatformTransferQuote`.
+    @Published private(set) var platformTransferQuote: PlatformTransferQuote?
+
+    /// A preflight that gave no answer, with the request it was for.
+    @Published private var platformTransferQuoteFailure:
+        (request: PlatformTransferQuote.Request, message: String)?
+
+    /// Why the preflight of the current request gave no answer, `nil` when
+    /// it did or none failed for this request.
+    var platformTransferQuoteError: String? {
+        guard let failure = platformTransferQuoteFailure,
+              failure.request == platformTransferRequest,
+              activePlatformTransferQuote == nil else { return nil }
+        return failure.message
+    }
+
+    /// The transfer the form describes now, `nil` while the flow is another
+    /// one or the account, recipient or amount is not valid yet.
+    var platformTransferRequest: PlatformTransferQuote.Request? {
+        guard detectedFlow == .platformToPlatform,
+              let accountIndex = platformSenderAccountIndex,
+              case .platform(let storageBytes) = detectedAddressType,
+              let minOutput = platformMinOutputAmount,
+              let credits = amountCredits, credits >= minOutput
+        else { return nil }
+        return PlatformTransferQuote.Request(
+            accountIndex: accountIndex, destination: storageBytes, credits: credits)
+    }
+
+    /// The preflight's answer for the transfer the form describes now.
+    /// `nil` until Rust answered for exactly this account, recipient and
+    /// amount.
+    var activePlatformTransferQuote: PlatformTransferQuote? {
+        guard let quote = platformTransferQuote,
+              quote.request == platformTransferRequest else { return nil }
+        return quote
+    }
+
+    /// Store a preflight's answer. One for another request than the
+    /// current one stays inactive.
+    func applyPlatformTransferQuote(_ quote: PlatformTransferQuote) {
+        platformTransferQuote = quote
+        platformTransferQuoteFailure = nil
+        refreshEstimatedFee()
+    }
+
+    /// A preflight of `request` gave no answer.
+    func applyPlatformTransferQuoteFailure(
+        _ message: String, for request: PlatformTransferQuote.Request
+    ) {
+        platformTransferQuote = nil
+        platformTransferQuoteFailure = (request: request, message: message)
+        refreshEstimatedFee()
+    }
+
+    /// Ask Rust for the fee of the transfer the form describes now and
+    /// store the answer, also when an earlier answer for the same transfer
+    /// is held: a refusal may have had a passing cause. One proof query; no
+    /// mnemonic is read and nothing is signed. An answer that arrives after
+    /// the form moved on to another request is dropped: answers can come
+    /// back out of order.
+    func resolvePlatformTransferQuote(
+        addressWallet: ManagedPlatformAddressWallet,
+        signer: KeychainSigner
+    ) async {
+        guard let request = platformTransferRequest else { return }
+        do {
+            let preflight = try await addressWallet.preflightTransferWithP2pqkh(
+                accountIndex: request.accountIndex,
+                destinations: request.destinations,
+                signer: signer
+            )
+            guard request == platformTransferRequest else { return }
+            applyPlatformTransferQuote(PlatformTransferQuote(request: request, preflight: preflight))
+        } catch {
+            guard request == platformTransferRequest else { return }
+            applyPlatformTransferQuoteFailure(PlatformRefusalText.describe(error), for: request)
+        }
+    }
+
+    // MARK: - Platform → Shielded preflight
+
+    /// The Platform payment account a `.platformToShielded` send spends.
+    static let platformShieldPaymentAccount: UInt32 = 0
+
+    /// Rust's last answer about shielding from the payment account
+    /// (`shieldedShieldPreflightWithP2pqkh`), pushed in by the view and
+    /// read again right before the spend.
+    @Published private(set) var platformShieldQuote: PlatformShieldQuote?
+
+    func applyPlatformShieldQuote(_ quote: PlatformShieldQuote?) {
+        platformShieldQuote = quote
+        refreshEstimatedFee()
+    }
+
+    /// Why the known preflight refuses a shield of the typed amount, `nil`
+    /// when it allows it or none is known yet.
+    var platformShieldRefusal: String? {
+        guard let quote = platformShieldQuote, let credits = amountCredits, credits > 0
+        else { return nil }
+        return quote.refusal(forAmount: credits)
+    }
+
+    /// Read the shield preflight and store it. Cached balances only: no
+    /// network call, no mnemonic.
+    @discardableResult
+    func resolvePlatformShieldQuote(
+        walletManager: PlatformWalletManager,
+        walletId: Data
+    ) async throws -> PlatformShieldQuote {
+        let account = Self.platformShieldPaymentAccount
+        let preflight = try await walletManager.shieldedShieldPreflightWithP2pqkh(
+            walletId: walletId, paymentAccount: account)
+        let quote = PlatformShieldQuote(paymentAccount: account, preflight: preflight)
+        applyPlatformShieldQuote(quote)
+        return quote
+    }
+
     private let network: Network
 
     init(network: Network) {
@@ -174,27 +400,6 @@ class SendViewModel: ObservableObject {
     /// shielded send flows that read `amountDuffs` stay self-documenting
     /// (Core uses duffs; Platform / shielded use credits).
     var amountDuffs: UInt64? { amount }
-
-    /// The recipient's 20-byte platform address hash, when the typed/scanned
-    /// recipient resolves to a platform address (`detectedAddressType ==
-    /// .platform`). `nil` for every other address type or a malformed
-    /// payload.
-    ///
-    /// This is the SAME already-decoded payload `executeSend`'s
-    /// `.platformToPlatform` branch reads — `detectedAddressType` is
-    /// populated by `DashAddress.parse` (via the `recipientAddress` `didSet`),
-    /// and the 21-byte platform payload is `[type byte] + [20-byte hash]`
-    /// (see rs-dpp/src/address_funds/platform_address.rs). We slice the hash
-    /// out here rather than re-running any address decoding, so the view can
-    /// exclude an own-wallet recipient that collides with a candidate source
-    /// input — mirroring `TransferPlatformAddressView.sourceInputHashes` and
-    /// the Rust Auto selector, which forbid an address being both an input
-    /// and an output of the same transfer.
-    var platformRecipientHash: Data? {
-        guard case .platform(let payload) = detectedAddressType,
-              payload.count == 21 else { return nil }
-        return payload.subdata(in: 1..<21)
-    }
 
     // MARK: - Multi-recipient (coreToCore only)
 
@@ -336,7 +541,10 @@ class SendViewModel: ObservableObject {
     }
 
     var canSend: Bool {
-        guard let flow = detectedFlow, !isSending else { return false }
+        guard let flow = detectedFlow, !isSending, !isHeldByPaymentFailure else { return false }
+        // A source the screen no longer offers (its balance went away, or
+        // it was never offered) must not be sent from.
+        guard offeredSources.contains(selectedSource) else { return false }
         // An over-limit memo would be rejected by Rust; block here so
         // the user sees the red counter rather than a backend error.
         // Only the shielded → shielded path carries a memo, so a stale
@@ -373,18 +581,64 @@ class SendViewModel: ObservableObject {
             // `TransferPlatformAddressView`. An unresolved floor (`nil`) keeps
             // the gate CLOSED (never *under*-gates); it loads on appear.
             guard let minOutput = platformMinOutputAmount else { return false }
-            return (amountCredits ?? 0) >= minOutput
-        case .platformToShielded,
-             .shieldedToShielded, .shieldedToPlatform, .shieldedToCore:
+            guard (amountCredits ?? 0) >= minOutput else { return false }
+            // The fee is Rust's: no send until the preflight answered for
+            // this exact transfer and said it can go.
+            return activePlatformTransferQuote?.canTransfer == true
+        case .platformToShielded:
+            // No send until Rust's preflight is in and does not refuse the
+            // amount; the spend reads it again in any case.
+            return (amountCredits ?? 0) > 0 && platformShieldQuote != nil
+                && platformShieldRefusal == nil
+        case .shieldedToShielded, .shieldedToPlatform, .shieldedToCore:
             return (amountCredits ?? 0) > 0
+        case .identityToShielded:
+            return identityShieldIsAffordable
         }
     }
 
+    /// Send gate for `.identityToShielded`: an identity is selected, the
+    /// amount is > 0, the fee floor is resolved, and amount + floor fits the
+    /// identity's balance (overflow-checked). The wallet arms its retry guard
+    /// for a Type 21 shield before the chain checks the balance, so a request
+    /// the chain refuses would block further shields from that identity until
+    /// the user abandons it. An unresolved floor keeps the gate closed.
+    var identityShieldIsAffordable: Bool {
+        guard selectedIdentityId != nil,
+              !identityShieldAmountTooPrecise,
+              let feeFloor = shieldedFeeEstimates[.shieldFromIdentity],
+              let amount = amountCredits, amount > 0
+        else { return false }
+        let (total, overflow) = amount.addingReportingOverflow(feeFloor)
+        return !overflow && total <= selectedIdentityBalance
+    }
+
+    /// Sources offered for the screen's balances. The Platform source counts
+    /// platform-address funds only: identity credits fund the Identity source.
+    func availableSources(_ balances: SendSourceBalances) -> [FundSource] {
+        availableSources(
+            coreBalance: balances.core,
+            shieldedBalance: balances.shielded,
+            platformBalance: balances.platformAddresses,
+            identityBalance: balances.largestIdentity
+        )
+    }
+
+    /// The typed amount has a nonzero digit beyond one credit, which the
+    /// credits parser would round down. Only the identity shield refuses it;
+    /// the other flows keep their existing parsing.
+    var identityShieldAmountTooPrecise: Bool {
+        hasDigitsBeyondPrecision(amountString, decimals: 11)
+    }
+
     /// Determine which fund sources are available based on destination and balances.
-    func availableSources(
+    /// `identityBalance` is the largest balance of any one identity of the
+    /// wallet, since a single identity funds an identity shield.
+    private func availableSources(
         coreBalance: UInt64,
         shieldedBalance: UInt64,
-        platformBalance: UInt64
+        platformBalance: UInt64,
+        identityBalance: UInt64
     ) -> [FundSource] {
         var sources: [FundSource] = []
         switch detectedAddressType {
@@ -398,6 +652,8 @@ class SendViewModel: ObservableObject {
             // ShieldFromAssetLock. Appended last so the private
             // shielded → shielded path stays the auto-selected default.
             if coreBalance > 0 { sources.append(.core) }
+            // Type 21 ShieldFromIdentity, last for the same reason.
+            if identityBalance > 0 { sources.append(.identity) }
         case .platform:
             if platformBalance > 0 { sources.append(.platform) }
             if shieldedBalance > 0 { sources.append(.shielded) }
@@ -419,11 +675,128 @@ class SendViewModel: ObservableObject {
         }
 
         let parsed = DashAddress.parse(trimmed, network: network)
+        noteRecipientKind(parsed.type.kind)
         detectedAddressType = parsed.type
         updateFlow()
     }
 
+    /// A recipient of a different known kind offers different sources,
+    /// so the next reconcile picks that kind's default again. An unknown
+    /// recipient is an address being edited, not a new kind.
+    private func noteRecipientKind(_ kind: DashAddressType.Kind) {
+        guard kind != .unknown else { return }
+        if let lastRecipientKind, lastRecipientKind != kind {
+            sourceChosenByUser = false
+        }
+        lastRecipientKind = kind
+    }
+
+    // MARK: - Source selection
+
+    /// The user picked `source` from the offered list.
+    func selectSource(_ source: FundSource) {
+        guard offeredSources.contains(source) else { return }
+        selectedSource = source
+        sourceChosenByUser = true
+        updateFlow()
+    }
+
+    /// Apply the screen's currently offered sources (in their default
+    /// order). Call it whenever the offered list changes, for example when
+    /// a balance that gates a source arrives after the recipient was
+    /// typed. Without an explicit choice the first offered source is
+    /// selected. An explicit choice stays selected whether or not it is
+    /// offered: a send never moves to a source the user did not pick (a
+    /// shielded payment silently becoming a transparent one).
+    func reconcileSource(available: [FundSource]) {
+        offeredSources = available
+        if !sourceChosenByUser, let first = available.first {
+            selectedSource = first
+        }
+        updateFlow()
+    }
+
+    /// Whether the user's explicit choice is not offered right now for a
+    /// recipient the screen understands. The screen says so and Send
+    /// stays disabled until the user picks an offered source.
+    var chosenSourceUnavailable: Bool {
+        sourceChosenByUser
+            && detectedAddressType.kind != .unknown
+            && !offeredSources.contains(selectedSource)
+    }
+
+    static let routeChangedMessage =
+        "The payment route or recipient changed after Send was tapped. Review it and tap Send again."
+
+    static let identityChangedMessage =
+        "The source identity changed after Send was tapped. Review it and tap Send again."
+
+    static let amountChangedMessage =
+        "The amount changed after Send was tapped. Review it and tap Send again."
+
+    /// The flow a tap may dispatch, or `nil` after setting the reason.
+    /// A send already running admits nothing and changes no state (a second
+    /// tap before the disabled state renders must not reset the first). The
+    /// route, recipient and amount must still be the ones tapped, so every
+    /// flow sends the tapped amount.
+    func admitSend(
+        tappedFlow: SendFlow?,
+        tappedRecipient: String,
+        tappedAmountText: String,
+        accountZeroShieldedBalance: UInt64?
+    ) -> SendFlow? {
+        guard !isSending else { return nil }
+        guard let flow = flowToSend(tappedFlow: tappedFlow, tappedRecipient: tappedRecipient),
+              Self.mayDispatch(flow, accountZeroShieldedBalance: accountZeroShieldedBalance)
+        else {
+            error = Self.routeChangedMessage
+            return nil
+        }
+        guard amountString == tappedAmountText else {
+            error = Self.amountChangedMessage
+            return nil
+        }
+        return flow
+    }
+
+    /// The identity an identity shield debits: the one selected when Send
+    /// was tapped, and only while it is still the selected one, so a pick
+    /// made after the tap never changes which identity pays.
+    func identityToSend(tappedIdentityId: Data?) -> Data? {
+        guard let tappedIdentityId, tappedIdentityId == selectedIdentityId else { return nil }
+        return tappedIdentityId
+    }
+
+    /// Whether `flow` may be dispatched given the account-0 shielded
+    /// balance read from the published wallet state at dispatch time. A
+    /// shielded spend needs a known, non-zero balance; the offered list
+    /// can lag behind a balance update that landed after the tap. Other
+    /// flows do not spend shielded notes and are not affected.
+    nonisolated static func mayDispatch(_ flow: SendFlow, accountZeroShieldedBalance: UInt64?) -> Bool {
+        guard flow.spendsShieldedNotes else { return true }
+        guard let balance = accountZeroShieldedBalance else { return false }
+        return balance > 0
+    }
+
+    /// The flow to send when Send was tapped while `tappedFlow` was shown
+    /// for `tappedRecipient`: `nil` unless that is still the current flow,
+    /// its source is still offered, and the recipient text is unchanged,
+    /// so an asynchronous send never runs a route or pays a recipient
+    /// other than the one the user confirmed.
+    func flowToSend(tappedFlow: SendFlow?, tappedRecipient: String) -> SendFlow? {
+        guard let tappedFlow, tappedFlow == detectedFlow,
+              recipientAddress == tappedRecipient,
+              offeredSources.contains(selectedSource) else { return nil }
+        return tappedFlow
+    }
+
     func updateFlow() {
+        guard offeredSources.contains(selectedSource) else {
+            // A source that is not offered has no route to show or send.
+            detectedFlow = nil
+            estimatedFee = nil
+            return
+        }
         switch (detectedAddressType, selectedSource) {
         case (.core, .core):
             detectedFlow = .coreToCore
@@ -435,6 +808,8 @@ class SendViewModel: ObservableObject {
             detectedFlow = .platformToShielded
         case (.orchard, .core):
             detectedFlow = .coreToShielded
+        case (.orchard, .identity):
+            detectedFlow = .identityToShielded
         case (.platform, .platform):
             detectedFlow = .platformToPlatform
         case (.platform, .shielded):
@@ -442,7 +817,13 @@ class SendViewModel: ObservableObject {
         default:
             detectedFlow = nil
         }
-        estimatedFee = detectedFlow.map(estimateFee(for:))
+        refreshEstimatedFee()
+    }
+
+    /// Recompute `estimatedFee` for the current flow and inputs.
+    private func refreshEstimatedFee() {
+        let fee = detectedFlow.flatMap(estimateFee(for:))
+        if fee != estimatedFee { estimatedFee = fee }
     }
 
     /// Resolve the estimated fee (in the flow's settlement unit) for the
@@ -454,17 +835,27 @@ class SendViewModel: ObservableObject {
     ///
     /// The estimates are for 2 Orchard actions — the exact action count
     /// isn't known until the builder selects notes; a single-note spend
-    /// with change (the common case) serializes to 2 actions. The
-    /// transparent `Shield` (`platformToShielded`) reserves the same
-    /// `compute_minimum_shielded_fee(2)` base as its structure-check
-    /// minimum, so it shares the transfer kind. When the view hasn't
+    /// with change (the common case) serializes to 2 actions. When the
+    /// view hasn't
     /// resolved a fee (or the FFI errored) we fall back to the static enum
     /// placeholder rather than surfacing a fee of nil for a flow we can
-    /// otherwise send.
-    private func estimateFee(for flow: SendFlow) -> UInt64 {
+    /// otherwise send. `.identityToShielded` is the exception: its floor
+    /// gates Send, so it has no placeholder and stays `nil` until resolved.
+    ///
+    /// The Platform-address flows have no estimate of their own: the fee is
+    /// the reserve Rust's preflight reported (`feeReserve` for a transfer,
+    /// `feeReserveCredits` for a shield), `nil` until it answered.
+    private func estimateFee(for flow: SendFlow) -> UInt64? {
         let kind: PlatformWalletManager.ShieldedFeeKind?
         switch flow {
-        case .shieldedToShielded, .platformToShielded, .coreToShielded:
+        case .identityToShielded:
+            return shieldedFeeEstimates[.shieldFromIdentity]
+        case .platformToPlatform:
+            return activePlatformTransferQuote?.feeLimit
+        case .platformToShielded:
+            guard let quote = platformShieldQuote, quote.canShield else { return nil }
+            return quote.feeReserveCredits
+        case .shieldedToShielded, .coreToShielded:
             // Type 18 ShieldFromAssetLock carves the same
             // `compute_minimum_shielded_fee` base as the Shield/transfer
             // path; its fee is denominated in credits (deducted from the
@@ -474,7 +865,7 @@ class SendViewModel: ObservableObject {
             kind = .unshield
         case .shieldedToCore:
             kind = .withdrawal
-        case .coreToCore, .platformToPlatform:
+        case .coreToCore:
             kind = nil
         }
         guard let kind else { return flow.estimatedFee }
@@ -486,20 +877,35 @@ class SendViewModel: ObservableObject {
     func executeSend(
         sdk: SDK,
         walletManager: PlatformWalletManager,
-        shieldedService: ShieldedService,
         platformState: AppState,
         wallet: PersistentWallet,
         platformWallet: ManagedPlatformWallet?,
         platformAddressWallet: ManagedPlatformAddressWallet?,
         signer: KeychainSigner?,
         senderAccountIndex: UInt32,
-        modelContext: ModelContext
+        modelContext: ModelContext,
+        tappedFlow: SendFlow?,
+        tappedRecipient: String,
+        tappedIdentityId: Data?,
+        tappedAmountText: String
     ) async {
-        guard let flow = detectedFlow else { return }
+        // A failure that may have left the wallet or holds a lock stays
+        // stored: never pay again from this form.
+        guard !isHeldByPaymentFailure else { return }
+        guard let flow = admitSend(
+            tappedFlow: tappedFlow,
+            tappedRecipient: tappedRecipient,
+            tappedAmountText: tappedAmountText,
+            accountZeroShieldedBalance: walletManager.spendableShieldedCredits(
+                walletId: wallet.walletId, account: 0)
+        ) else { return }
 
         isSending = true
         error = nil
         successMessage = nil
+        paymentFailure = nil
+        submittedMessage = nil
+        identityDebitMayHaveBeenSaved = false
         defer { isSending = false }
 
         do {
@@ -525,22 +931,32 @@ class SendViewModel: ObservableObject {
                 // broadcast releases its UTXO reservation for retry. The
                 // builder validates addresses against `self.network`, which
                 // the Rust side re-checks against the wallet's own network.
-                let builder = try CoreTransactionBuilder(network: network)
-                for recipient in recipients {
-                    try builder.addOutput(
-                        address: recipient.address,
-                        amountDuffs: recipient.amountDuffs
+                // Building and signing send nothing, so their failure leaves
+                // the form editable; only the broadcast's failure is a
+                // payment failure.
+                let signedTx: FinalizedCoreTransaction
+                let coreWallet: ManagedCoreWallet
+                do {
+                    let builder = try CoreTransactionBuilder(network: network)
+                    for recipient in recipients {
+                        try builder.addOutput(
+                            address: recipient.address,
+                            amountDuffs: recipient.amountDuffs
+                        )
+                    }
+                    signedTx = try builder.finalizeAtomic(
+                        wallet: platformWallet,
+                        accountType: .bip44,
+                        accountIndex: senderAccountIndex
                     )
+                    coreWallet = try platformWallet.coreWallet()
+                } catch {
+                    self.error = error.localizedDescription
+                    return
                 }
-                let signedTx = try builder.finalizeAtomic(
-                    wallet: platformWallet,
-                    accountType: .bip44,
-                    accountIndex: senderAccountIndex
-                )
                 // Core acceptance, rather than a successful peer socket write,
                 // is the boundary for showing payment success.
-                let outcome = try platformWallet.coreWallet()
-                    .broadcastTransactionWithOutcome(signedTx)
+                let outcome = try coreWallet.broadcastTransactionWithOutcome(signedTx)
                 applyCoreBroadcastOutcome(outcome, recipientCount: recipients.count)
 
             case .platformToPlatform:
@@ -552,53 +968,50 @@ class SendViewModel: ObservableObject {
                     error = "Signer not available"
                     return
                 }
-                guard case .platform(let payload) = detectedAddressType else {
+                guard case .platform(let storageBytes) = detectedAddressType else {
                     error = "Recipient is not a platform address"
-                    return
-                }
-                guard payload.count == 21 else {
-                    error = "Platform address must be 21 bytes (got \(payload.count))"
                     return
                 }
                 guard let credits = amountCredits else {
                     error = "Invalid amount"
                     return
                 }
-                // Map bech32m wire byte → FFI storage discriminant.
-                // See rs-dpp/src/address_funds/platform_address.rs:41-47.
-                let bech32mByte = payload[0]
-                let ffiAddressType: UInt8
-                switch bech32mByte {
-                case 0xb0: ffiAddressType = 0  // P2PKH
-                case 0x80: ffiAddressType = 1  // P2SH
-                default:
-                    error = "Unknown platform address type byte 0x\(String(bech32mByte, radix: 16))"
+                // The typed transfer pays an address of any type. Which types
+                // the network credits is Rust's decision: below protocol
+                // version 16 it refuses a post-quantum recipient, from 16 a
+                // P2PKH or P2SH one, in both cases before anything is sent.
+                // Input selection over both address types, fee strategy, and
+                // the surplus (left on the source addresses in the
+                // credit-balance model) are all owned by the Rust Auto path —
+                // no change address to pass.
+                //
+                // The fee limit is the reserve the preflight showed for this
+                // exact transfer. Without one nothing is sent.
+                let request = PlatformTransferQuote.Request(
+                    accountIndex: senderAccountIndex, destination: storageBytes, credits: credits)
+                guard let quote = platformTransferQuote, quote.request == request,
+                      let maxFeeCredits = quote.feeLimit
+                else {
+                    error = Self.platformFeeNotKnownMessage
                     return
                 }
-                // The Rust FFI's `PlatformAddressFFI → PlatformAddress`
-                // conversion (rs-platform-wallet-ffi/src/platform_address_types.rs,
-                // `impl TryFrom<PlatformAddressFFI>`) accepts P2PKH only;
-                // sending to a P2SH platform address would surface a
-                // P2SH-specific rejection from Rust. Fail fast here with a
-                // user-readable message instead.
-                guard ffiAddressType == 0 else {
-                    error = "P2SH platform addresses aren't supported yet. Use a P2PKH recipient."
+                let updated: [ManagedPlatformAddressWallet.UpdatedBalance]
+                do {
+                    updated = try await addressWallet.transferWithP2pqkh(
+                        accountIndex: request.accountIndex,
+                        destinations: request.destinations,
+                        maxFeeCredits: maxFeeCredits,
+                        signer: signer
+                    )
+                } catch where Self.isFeeAboveLimitWithNothingSent(error) {
+                    // Refused before anything was signed. Show the new fee:
+                    // the next preflight makes it the limit of a second tap.
+                    platformTransferQuote = nil
+                    refreshEstimatedFee()
+                    self.error = PlatformRefusalText.describe(error)
+                    await resolvePlatformTransferQuote(addressWallet: addressWallet, signer: signer)
                     return
                 }
-                let hash = payload.subdata(in: 1..<21)
-                let output = ManagedPlatformAddressWallet.TransferOutput(
-                    addressType: ffiAddressType,
-                    hash: hash,
-                    credits: credits
-                )
-                // Input selection, fee strategy, and the surplus (left on
-                // the source addresses in the credit-balance model) are all
-                // owned by the Rust Auto path — no change address to pass.
-                let updated = try await addressWallet.transfer(
-                    accountIndex: senderAccountIndex,
-                    outputs: [output],
-                    signer: signer
-                )
 
                 // Belt-and-suspenders: apply the post-broadcast
                 // balances/nonces returned by `transfer` to SwiftData
@@ -716,56 +1129,56 @@ class SendViewModel: ObservableObject {
                     resolver: MnemonicResolver(),
                     account: 0,
                     toCoreAddress: trimmed,
-                    amount: amountCredits,
-                    coreFeePerByte: 1
+                    amount: amountCredits
                 )
                 successMessage = "Withdrawal submitted"
 
             case .platformToShielded:
                 // Platform → Shielded (Type 15): spend credits from
-                // the wallet's first Platform Payment account into
-                // the bound shielded pool. Credits scale.
+                // the wallet's first Platform Payment account, from its
+                // addresses of both types, into the bound shielded pool.
+                // Credits scale.
                 guard let amountCredits else {
                     error = "Invalid amount"
                     return
                 }
                 _ = platformState
                 _ = sdk
-                // `shieldedShield` has no recipient parameter — Rust
-                // always shields into this wallet's own default Orchard
-                // address (shieldedAccount 0). If the user typed a
-                // *different* Orchard address we'd report success while
-                // nothing reached that recipient, so constrain this path
-                // to self-shield only.
-                let enteredRecipient = recipientAddress
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                // Resolve THIS wallet's own default Orchard address from
-                // the engine rather than the single-mirror
-                // `shieldedService` (which tracks `firstWallet`). Every
-                // loaded wallet is engine-bound, so `shieldedDefaultAddress`
-                // resolves for the wallet actually being sent from.
-                let ownShieldedAddress = walletManager.shieldedDisplayAddress(
-                    walletId: wallet.walletId,
-                    network: network
-                )
-                if !enteredRecipient.isEmpty,
-                   enteredRecipient != ownShieldedAddress {
-                    // Don't advertise "leave it blank": a blank recipient
-                    // clears `detectedFlow` upstream (detectAddressType →
-                    // updateFlow), so `canSend` disables the button and
-                    // this branch is only reachable with a non-empty
-                    // address. Tell the user to enter their own.
-                    error = "Shield always sends to your own shielded "
-                        + "address; enter your own shielded address as "
-                        + "the recipient"
+                if let message = selfShieldRecipientError(
+                    walletManager: walletManager,
+                    walletId: wallet.walletId
+                ) {
+                    error = message
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
-                try await walletManager.shieldedShield(
+                // The fee the screen showed is the shield's limit: Rust
+                // plans the inputs again and refuses, before signing, a
+                // shield that would keep more. The preflight is also read
+                // again here, so the screen then shows the new fee and
+                // nothing is sent when it refuses the amount. A preflight
+                // that fails spent nothing: its error is not a payment
+                // failure.
+                let shownFeeReserve = platformShieldQuote?.feeReserveCredits
+                let quote: PlatformShieldQuote
+                do {
+                    quote = try await resolvePlatformShieldQuote(
+                        walletManager: walletManager, walletId: wallet.walletId)
+                } catch {
+                    self.error = "The shield could not be checked, so nothing was sent: "
+                        + PlatformRefusalText.describe(error)
+                    return
+                }
+                if let refusal = quote.refusal(forAmount: amountCredits) {
+                    error = "\(refusal) Nothing was sent."
+                    return
+                }
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
+                try await walletManager.shieldedShieldWithP2pqkh(
                     walletId: wallet.walletId,
                     shieldedAccount: 0,
-                    paymentAccount: 0,
+                    paymentAccount: quote.paymentAccount,
                     amount: amountCredits,
+                    maxFeeCredits: shownFeeReserve ?? quote.feeReserveCredits,
                     addressSigner: signer
                 )
                 successMessage = "Shielding complete"
@@ -827,23 +1240,214 @@ class SendViewModel: ObservableObject {
                 )
                 successMessage = "Shield submitted — the note arrives on "
                     + "the recipient's next shielded sync."
+
+            case .identityToShielded:
+                guard let identityId = identityToSend(tappedIdentityId: tappedIdentityId) else {
+                    error = Self.identityChangedMessage
+                    return
+                }
+                // Re-checked here so a stale enabled tap cannot reach the
+                // wallet with an amount the identity cannot cover.
+                guard identityShieldIsAffordable,
+                      let amountCredits
+                else {
+                    error = "Select an identity whose balance covers the "
+                        + "amount plus the estimated fee"
+                    return
+                }
+                if let message = selfShieldRecipientError(
+                    walletManager: walletManager,
+                    walletId: wallet.walletId
+                ) {
+                    error = message
+                    return
+                }
+                // Signs with the identity's TRANSFER key.
+                let identitySigner = KeychainSigner(modelContainer: modelContext.container, network: network)
+                do {
+                    try await walletManager.shieldedShieldFromIdentity(
+                        walletId: wallet.walletId,
+                        shieldedAccount: 0,
+                        identityId: identityId,
+                        amount: amountCredits,
+                        identitySigner: identitySigner
+                    )
+                    identityDebitMayHaveBeenSaved = Self.identityShieldMayHaveSavedDebit(after: nil)
+                } catch {
+                    identityDebitMayHaveBeenSaved = Self.identityShieldMayHaveSavedDebit(after: error)
+                    throw error
+                }
+                applyIdentityShieldSubmitted()
             }
 
-        } catch PlatformWalletError.shieldedSpendUnconfirmed {
-            // The shielded operation (shield / unshield / transfer / withdraw)
-            // was broadcast and accepted, but its execution result couldn't be
-            // confirmed — it may already be on chain. Rust intentionally KEEPS
-            // any spent notes' reservations, so this must NOT be presented as a
-            // retryable failure: retrying would rebuild the bundle and could
-            // double-execute if the original landed. Surface it through the
-            // non-error (success) path so the UI doesn't invite a retry; the
-            // next shielded sync reconciles the outcome.
-            successMessage = "Transaction may have gone through — waiting for "
-                + "the next shielded sync to confirm. Do not retry."
         } catch {
-            self.error = error.localizedDescription
+            applySendFailure(error, flow: flow)
         }
     }
+
+    nonisolated static let platformFeeNotKnownMessage =
+        "The fee for this transfer is not known yet. Wait for it to show, then tap Send again."
+
+    /// Whether `error` is the wallet's refusal of a transfer whose fee would
+    /// be above the limit shown, classed by Rust as nothing sent.
+    nonisolated static func isFeeAboveLimitWithNothingSent(_ error: Error) -> Bool {
+        guard case .feeAboveLimit? = PlatformRefusalText.refusal(of: error) else { return false }
+        return PlatformRefusalText.sentNothing(error)
+    }
+
+    /// Whether the wallet may have saved an identity debit record after a
+    /// `shieldedShieldFromIdentity` call that threw `error` (`nil`: it
+    /// returned normally, so a record was saved). Only the refusals the
+    /// wallet makes before saving anything say no; every other outcome may
+    /// follow a saved record, so the recovery lists must re-read.
+    nonisolated static func identityShieldMayHaveSavedDebit(after error: Error?) -> Bool {
+        guard let error else { return true }
+        guard let walletError = error as? PlatformWalletError else { return true }
+        switch walletError {
+        case .shieldedIdentityDebitPending, .insufficientIdentityCredits,
+             .identityBalanceUnavailable, .protocolVersionNotActive,
+             .sdkPinnedBelowProtocolVersion, .invalidParameter:
+            return false
+        default:
+            return true
+        }
+    }
+
+    /// Outcome of a normal return from `shieldedShieldFromIdentity`. That
+    /// return is not proof the debit executed: the wallet verified the
+    /// identity's balance at a block, and the activity row stays pending
+    /// until the scan sees the note. So it is "submitted", not a success.
+    func applyIdentityShieldSubmitted() {
+        error = nil
+        successMessage = nil
+        paymentFailure = nil
+        submittedMessage = Self.identityShieldSubmittedMessage
+    }
+
+    /// Route a failed send to the right outcome.
+    ///
+    /// Every flow (Core, Platform, shielded, the identity shield) presents
+    /// its failure by Rust's payment class (`PaymentFailure`), never by the
+    /// error's case or code: a retry only for a retryable `.notSent`, the
+    /// held lock's resume for `.lockHeld`, and a wait for a payment that may
+    /// have left (never "failed"). An identity shield refused with nothing
+    /// sent keeps this flow's wording (`identityShieldRefusalMessage`) as the
+    /// failure's text. An error that is not an SDK error (an input check
+    /// before any send) shows as its own message; any wallet error, one
+    /// without a class included, is a payment failure.
+    func applySendFailure(_ failure: Error, flow: SendFlow) {
+        successMessage = nil
+        submittedMessage = nil
+        guard let classified = PaymentFailure.ofPayment(failure) else {
+            error = failure.localizedDescription
+            return
+        }
+        if flow == .identityToShielded,
+           let walletError = failure as? PlatformWalletError,
+           case .notSent? = walletError.delivery,
+           let message = Self.identityShieldRefusalMessage(walletError) {
+            paymentFailure = PaymentFailure(payment: walletError.payment, detail: message)
+            return
+        }
+        paymentFailure = classified
+    }
+
+    /// Wallet refusals of an identity shield that happen before anything is
+    /// saved, built or sent, with wording for this flow. `nil` for any other
+    /// error, whose own description is shown.
+    nonisolated static func identityShieldRefusalMessage(_ error: PlatformWalletError) -> String? {
+        switch error {
+        case .shieldedIdentityDebitPending:
+            return identityDebitPendingMessage
+        case .insufficientIdentityCredits(_, let required, let available, _):
+            return "The identity's balance on Platform is too low for this shield: "
+                + "it needs \(formatCredits(required)) including the fee and has "
+                + "\(formatCredits(available)). Nothing was sent."
+        case .identityBalanceUnavailable:
+            return "The identity's balance could not be read from Platform, so "
+                + "the shield was not attempted. Nothing was sent."
+        case .protocolVersionNotActive:
+            return "This network has not activated shielding from an identity yet. "
+                + "Nothing was sent."
+        case .sdkPinnedBelowProtocolVersion:
+            return "This app's SDK is pinned below the protocol version that "
+                + "shields from an identity. Nothing was sent."
+        default:
+            return nil
+        }
+    }
+
+    nonisolated static func formatCredits(_ credits: UInt64) -> String {
+        formatCreditsAsDash(credits)
+    }
+
+    /// Whether a shielded operation's error means it may already be on
+    /// chain, so no retry is offered: Rust classed the payment as maybe sent
+    /// (a spend whose result is not proved, a state transition the SDK could
+    /// not confirm, any other verdict no proof backs) or as holding an asset
+    /// lock. Read from the error's payment class, never from its case.
+    nonisolated static func mayHaveGoneThrough(_ error: PlatformWalletError) -> Bool {
+        switch error.delivery {
+        case .maybeSent, .lockHeld: return true
+        case .notSent, nil: return false
+        }
+    }
+
+    // MARK: - Self-shield recipient
+
+    /// Error for a self-shield (`.platformToShielded`, `.identityToShielded`)
+    /// whose recipient is not this wallet's own default Orchard address, or
+    /// `nil` when it is. Neither wrapper takes a recipient: Rust always
+    /// shields into shielded account 0's default address, so another typed
+    /// address would report success while nothing reached it.
+    ///
+    /// The own address is resolved per wallet from the engine, not from the
+    /// single-mirror `shieldedService` (which tracks `firstWallet`). A blank
+    /// recipient never gets here (it clears `detectedFlow`), so the message
+    /// asks for the own address instead of suggesting leaving it blank.
+    private func selfShieldRecipientError(
+        walletManager: PlatformWalletManager,
+        walletId: Data
+    ) -> String? {
+        Self.selfShieldRecipientProblem(
+            entered: recipientAddress,
+            ownAddress: walletManager.shieldedDisplayAddress(
+                walletId: walletId,
+                network: network
+            )
+        )
+    }
+
+    nonisolated static let selfShieldRecipientMessage =
+        "Shield always sends to your own shielded address; enter your own "
+        + "shielded address as the recipient"
+
+    /// Why `entered` is not this wallet's own shielded address, or `nil`.
+    /// Bech32m decodes case-insensitively, so case does not matter; an empty
+    /// recipient and an unknown own address are refused.
+    nonisolated static func selfShieldRecipientProblem(entered: String, ownAddress: String?) -> String? {
+        let enteredRecipient = entered.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !enteredRecipient.isEmpty,
+              let ownAddress,
+              enteredRecipient.lowercased() == ownAddress.lowercased()
+        else { return selfShieldRecipientMessage }
+        return nil
+    }
+
+    // MARK: - Identity shield messages
+
+    nonisolated static let identityShieldSubmittedMessage =
+        "Shield from identity submitted. Its Shielded Activity row stays "
+        + "pending until the shielded sync sees the new note."
+
+    /// Wallet-scoped on purpose: an unreadable record blocks shields from
+    /// every identity in the wallet, and the error then names the requested
+    /// identity, not the record's.
+    nonisolated static let identityDebitPendingMessage =
+        "An earlier shield from an identity in this wallet is still unresolved, "
+        + "or its record could not be read, so a new one was not sent. See "
+        + "In-Progress Identity Shields in Shielded Activity: the wallet resolves "
+        + "readable ones on a shielded sync, and you can stop retrying any of them there."
 
     /// Apply the authoritative Core broadcast outcome to the send UI. Kept as
     /// a small pure state transition so rejected/unknown can be regression
@@ -858,13 +1462,25 @@ class SendViewModel: ObservableObject {
             successMessage = recipientCount > 1
                 ? "Payment sent to \(recipientCount) recipients"
                 : "Payment sent"
-        case .rejected(_, let reason):
+        case .rejected(_, let reason, let payment):
+            // Read by Rust's class of the result, as for any other payment
+            // failure: one that holds its slot (no class included) keeps
+            // the form refused.
             successMessage = nil
-            error = "Payment rejected by Dash Core: \(reason)"
-        case .unknown(let txid, let reason):
+            paymentFailure = PaymentFailure(
+                payment: payment,
+                detail: "Payment rejected by Dash Core: \(reason)"
+            )
+        case .unknown(let txid, let reason, let payment):
+            // The broadcast may have reached the network. The hold follows
+            // Rust's class of the result, as for any other payment failure
+            // (one without a class also holds the form).
             successMessage = nil
-            error = "Payment status could not be verified (\(txid)). "
-                + "It may already have been accepted; do not retry. \(reason)"
+            paymentFailure = PaymentFailure(
+                payment: payment,
+                detail: "Payment status could not be verified (\(txid)). "
+                    + "It may already have been accepted; do not retry. \(reason)"
+            )
         }
     }
 }

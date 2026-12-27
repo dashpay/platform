@@ -2,7 +2,7 @@ use crate::abci::app::{
     BlockExecutionApplication, PlatformApplication, StateSyncApplication, TransactionalApplication,
 };
 use crate::abci::handler;
-use crate::abci::handler::error::error_into_exception;
+use crate::abci::handler::error::{error_into_exception, HandlerError};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_execution_context::BlockExecutionContext;
@@ -78,7 +78,10 @@ impl<'a, C> TransactionalApplication<'a> for ConsensusAbciApplication<'a, C> {
     /// create and store a new transaction
     fn start_transaction(&self) {
         let transaction = self.platform.drive.grove.start_transaction();
-        self.transaction.write().unwrap().replace(transaction);
+        self.transaction
+            .write()
+            .expect("poisoned only after a panic, which stops the node")
+            .replace(transaction);
     }
 
     fn transaction(&self) -> &RwLock<Option<Transaction<'a>>> {
@@ -90,7 +93,7 @@ impl<'a, C> TransactionalApplication<'a> for ConsensusAbciApplication<'a, C> {
         let transaction = self
             .transaction
             .write()
-            .unwrap()
+            .expect("poisoned only after a panic, which stops the node")
             .take()
             .ok_or(Error::Execution(ExecutionError::NotInTransaction(
                 "trying to commit a transaction, but we are not in one",
@@ -208,6 +211,10 @@ where
         &self,
         request: proto::RequestInitChain,
     ) -> Result<proto::ResponseInitChain, proto::ResponseException> {
+        // Tenderdash initializes the chain when it syncs by blocks. A state sync restore it
+        // started before that is over.
+        self.abandon_state_sync_restore()
+            .map_err(error_into_exception)?;
         handler::init_chain(self, request).map_err(error_into_exception)
     }
 
@@ -215,14 +222,30 @@ where
         &self,
         _request: proto::RequestQuery,
     ) -> Result<proto::ResponseQuery, proto::ResponseException> {
-        unreachable!("query is not implemented for consensus ABCI application")
+        let error = HandlerError::Unimplemented(
+            "query is not supported by the consensus ABCI application".to_string(),
+        );
+
+        Ok(proto::ResponseQuery {
+            code: error.code(),
+            log: error.message(),
+            ..Default::default()
+        })
     }
 
     fn check_tx(
         &self,
         _request: proto::RequestCheckTx,
     ) -> Result<proto::ResponseCheckTx, proto::ResponseException> {
-        unreachable!("check_tx is not implemented for consensus ABCI application")
+        let error = HandlerError::Unimplemented(
+            "check_tx is not supported by the consensus ABCI application".to_string(),
+        );
+
+        Ok(proto::ResponseCheckTx {
+            code: error.code(),
+            info: error.response_info().map_err(error_into_exception)?,
+            ..Default::default()
+        })
     }
 
     fn extend_vote(

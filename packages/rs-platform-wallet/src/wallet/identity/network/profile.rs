@@ -1,31 +1,50 @@
 //! DashPay profile sync + create/update.
 
+use crate::WalletResult;
 use std::sync::Arc;
 
-use dpp::document::DocumentV0Getters;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::document::{Document, DocumentV0Getters};
+use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
-#[cfg(test)]
-use dpp::identity::identity_public_key::Purpose;
 use dpp::identity::signer::Signer;
-use dpp::identity::KeyType;
 use dpp::identity::SecurityLevel;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::dashpay::ProfileFields;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::platform::Fetch;
+use dash_sdk::Sdk;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contracts::SystemDataContract;
+use dpp::prelude::DataContract;
+
+use super::signing_key::SigningAttempts;
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::{ContactProfileEntry, DashPayProfile};
+use crate::wallet::identity::types::dashpay::payment_address::{
+    PLATFORM_PAYMENT_ADDRESS, POST_QUANTUM_PLATFORM_PAYMENT_ADDRESS,
+};
+use crate::wallet::identity::types::dashpay::profile::platform_address_updates;
+use crate::wallet::identity::{
+    calculate_avatar_hash, calculate_dhash_fingerprint, normalize_persisted_profile,
+    ContactProfileEntry, DashPayProfile, PaymentAddressUpdate, ProfileUpdate,
+};
+use crate::{
+    published_platform_address, valid_platform_payment_address, valid_transparent_payment_address,
+    validated_shielded_address, ProfilePaymentAddressKind, ProfilePaymentAddressSupport,
+};
 
-// Profile documents require HIGH or CRITICAL authentication; MASTER is reserved
-// for identity operations and cannot authorize an ordinary document write. A key
-// bound to another contract or document type is skipped, a key without limits is
-// preferred, and an expired one or one the signer cannot sign with is skipped.
 fn profile_signing_key<'a>(
     identity: &'a Identity,
     dashpay_contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     super::usable_authentication_key(
         identity,
@@ -33,31 +52,42 @@ fn profile_signing_key<'a>(
         dashpay_contract_id,
         "profile",
         &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-        &[KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160],
+        &WALLET_SIGNING_KEY_TYPES,
+        stopped,
     )
 }
 
-// ---------------------------------------------------------------------------
-// Sync profiles
-// ---------------------------------------------------------------------------
+fn required_profile_signing_key(
+    identity: &Identity,
+    dashpay_contract_id: Identifier,
+    signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
+) -> WalletResult<IdentityPublicKey> {
+    profile_signing_key(identity, dashpay_contract_id, signer, stopped)?
+        .cloned()
+        .ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(
+                "No HIGH or CRITICAL authentication key found on identity \
+                 (required for document state transitions)"
+                    .to_string(),
+            )
+        })
+}
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Fetch DashPay profile documents from Platform for all managed
-    /// identities and cache them on [`ManagedIdentity`].
+    /// Fetch the DashPay profile of every identity the wallet holds from
+    /// Platform and cache it on [`ManagedIdentity`]. Only a profile that
+    /// changed is stored, and an identity whose profile is gone from Platform
+    /// has its cached one cleared.
     ///
-    /// Fetches in `In`-chunks (one query per ≤`CONTACT_PROFILE_IN_CAP` ids, not
-    /// N+1) with per-chunk failure isolation, and persists only when the
-    /// fetched profile differs from the cached one — a `None` result clears the
-    /// cache only when a profile is currently stored (both arms guarded so a
-    /// no-change sweep writes nothing). Returns the number of identities whose
-    /// cached profile changed.
-    pub async fn sync_profiles(&self) -> Result<u32, PlatformWalletError> {
-        // 1. Collect all managed identity IDs under a short read lock.
+    /// Returns how many of the wallet's identities have a profile document on
+    /// Platform, whether or not their cached profile changed. A document with
+    /// no field the wallet keeps still counts, though it is cached as no
+    /// profile. A failed fetch is an error and leaves every cached profile as
+    /// it was.
+    pub async fn sync_profiles(&self) -> WalletResult<u32> {
         let identity_ids: Vec<Identifier> = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info().await?;
             info.identity_manager
                 .all_identities()
                 .into_iter()
@@ -69,401 +99,228 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             return Ok(0);
         }
 
-        // 2. The DashPay contract (process-wide cache — no
-        //    per-call re-parse, no network round-trip).
         let dashpay_contract = super::dashpay_contract()?;
 
-        // 3. Fetch (no guard held) in `In`-chunks. A chunk failure logs and
-        //    continues so the other chunks still land; an id present in the
-        //    chunk but absent from the result is confirmed-absent (`None`).
-        let mut fetched: std::collections::BTreeMap<Identifier, Option<DashPayProfile>> =
-            std::collections::BTreeMap::new();
-        for chunk in identity_ids.chunks(CONTACT_PROFILE_IN_CAP) {
-            match self
-                .fetch_contact_profiles_chunk(&dashpay_contract, chunk)
-                .await
-            {
-                Ok(found) => {
-                    for id in chunk {
-                        fetched.insert(*id, found.get(id).cloned().flatten());
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "Failed to fetch an own-profile chunk; will retry next sweep"
-                    );
-                }
-            }
-        }
+        // Keyed by owner: a present key is a profile document on Platform, its
+        // value the profile the wallet caches from it.
+        let found = self
+            .fetch_profiles(&dashpay_contract, &identity_ids)
+            .await?;
 
-        // 4. Under the write guard: persist-on-change only (mirror the
-        //    None-arm's is_some guard for both directions).
-        let mut changed = 0u32;
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let mut with_profile = 0u32;
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
-        for (identity_id, profile) in fetched {
+        for identity_id in identity_ids {
             let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) else {
                 continue;
             };
+            let document = found.get(&identity_id);
+            if document.is_some() {
+                with_profile += 1;
+            }
+            let profile = document.cloned().flatten();
             if managed.dashpay().profile == profile {
                 continue;
             }
             managed.set_dashpay_profile(profile, &self.persister);
-            changed += 1;
         }
 
-        Ok(changed)
+        Ok(with_profile)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Profile create / update — external-signer variants
-// ---------------------------------------------------------------------------
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Create a DashPay profile document using an externally-supplied
-    /// signer.
-    ///
-    /// Mirrors [`Self::create_profile`] but signing is routed through
-    /// the supplied `&S: Signer<IdentityPublicKey>`. The signing key
-    /// is resolved from the identity's active HIGH or CRITICAL ECDSA
-    /// authentication keys (full public key or HASH160) — the signer
-    /// is responsible for producing a signature for whatever key is
-    /// picked. Keys `signer.can_sign_with` rejects are skipped.
-    ///
-    /// All other behavior — avatar hashing, document construction,
-    /// local cache update via the persister — is identical to the
-    /// legacy variant.
-    pub async fn create_profile_with_external_signer<S>(
+    pub(crate) async fn create_profile_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
-        input: crate::wallet::identity::ProfileUpdate,
+        input: ProfileUpdate,
         signer: &S,
-    ) -> Result<crate::wallet::identity::DashPayProfile, PlatformWalletError>
+    ) -> WalletResult<DashPayProfile>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        use dpp::data_contract::accessors::v0::DataContractV0Getters;
-        use dpp::document::Document;
-        use dpp::document::DocumentV0;
+        let signer = &SigningAttempts::new(signer);
+        // Everything up to the first signature refuses without sending anything.
+        let (dashpay_contract, fields, first_key) = async {
+            let dashpay_contract = self.profile_write_contract(&input).await?;
+            let fields = profile_fields(input)?;
+            let first_key = self
+                .profile_signing_key_now(identity_id, dashpay_contract.id(), signer)
+                .await?;
+            Ok::<_, PlatformWalletError>((dashpay_contract, fields, first_key))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
+        let (dashpay_contract, fields) = (&dashpay_contract, &fields);
+        let (created, owner_balance, metadata) = signer
+            .sign_with_a_usable_key_after(
+                first_key,
+                || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
+                |signing_key| async move {
+                    self.core
+                        .sdk
+                        .create_profile_with_owner_balance_and_metadata(
+                            dashpay_contract,
+                            *identity_id,
+                            fields.clone(),
+                            &signing_key,
+                            signer,
+                        )
+                        .await
+                        .map_err(PlatformWalletError::Sdk)
+                },
+            )
+            .await?;
 
-        // 1. The DashPay data contract (process-wide cache).
-        let dashpay_contract = super::dashpay_contract()?;
+        Ok(self
+            .record_own_profile_write(identity_id, &created, owner_balance, metadata)
+            .await)
+    }
 
-        // 2. Compute avatar hashes when raw bytes are provided.
-        let (avatar_hash, avatar_fingerprint) = if let Some(ref bytes) = input.avatar_bytes {
-            let hash = crate::wallet::identity::calculate_avatar_hash(bytes);
-            let fingerprint = crate::wallet::identity::calculate_dhash_fingerprint(bytes)
-                .map_err(PlatformWalletError::InvalidIdentityData)?;
-            (Some(hash), Some(fingerprint))
-        } else {
-            (None, None)
-        };
+    pub(crate) async fn update_profile_with_external_signer<S>(
+        &self,
+        identity_id: &Identifier,
+        input: ProfileUpdate,
+        signer: &S,
+    ) -> WalletResult<DashPayProfile>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let signer = &SigningAttempts::new(signer);
+        // Everything up to the first signature refuses without sending anything.
+        let (dashpay_contract, fields, first_key) = async {
+            let dashpay_contract = self.profile_write_contract(&input).await?;
+            let fields = profile_fields(input)?;
+            let first_key = self
+                .profile_signing_key_now(identity_id, dashpay_contract.id(), signer)
+                .await?;
+            Ok::<_, PlatformWalletError>((dashpay_contract, fields, first_key))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
+        let (dashpay_contract, fields) = (&dashpay_contract, &fields);
+        let (merged, owner_balance, metadata) = signer
+            .sign_with_a_usable_key_after(
+                first_key,
+                || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
+                |signing_key| async move {
+                    self.core
+                        .sdk
+                        .update_profile_with_owner_balance_and_metadata(
+                            dashpay_contract,
+                            *identity_id,
+                            fields.clone(),
+                            &signing_key,
+                            signer,
+                        )
+                        .await
+                        .map_err(PlatformWalletError::Sdk)
+                },
+            )
+            .await?;
 
-        // 3. Build the document property map.
-        let mut properties = std::collections::BTreeMap::new();
-        if let Some(ref name) = input.display_name {
-            properties.insert("displayName".to_string(), Value::Text(name.clone()));
-        }
-        if let Some(ref msg) = input.public_message {
-            properties.insert("publicMessage".to_string(), Value::Text(msg.clone()));
-        }
-        if let Some(ref url) = input.avatar_url {
-            properties.insert("avatarUrl".to_string(), Value::Text(url.clone()));
-        }
-        if let Some(hash) = avatar_hash {
-            properties.insert("avatarHash".to_string(), Value::Bytes32(hash));
-        }
-        if let Some(fp) = avatar_fingerprint {
-            properties.insert("avatarFingerprint".to_string(), Value::Bytes(fp.to_vec()));
-        }
+        Ok(self
+            .record_own_profile_write(identity_id, &merged, owner_balance, metadata)
+            .await)
+    }
 
-        // 4. Look up identity + signing key. The identity_index is not
-        // needed here — the signer is supplied externally.
-        let signing_key = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+    async fn profile_write_contract(
+        &self,
+        input: &ProfileUpdate,
+    ) -> WalletResult<Arc<DataContract>> {
+        match self.validate_payment_address_update(input).await? {
+            Some(network_contract) => Ok(network_contract),
+            None => super::dashpay_contract(),
+        }
+    }
+
+    async fn profile_signing_key_now(
+        &self,
+        identity_id: &Identifier,
+        dashpay_contract_id: Identifier,
+        signer: &impl Signer<IdentityPublicKey>,
+    ) -> WalletResult<IdentityPublicKey> {
+        let identity = {
+            let info = self.core.ledger().read().await?;
             let managed = info
                 .identity_manager
                 .managed_identity(identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            let identity = managed.identity.clone();
-            drop(wm);
-            profile_signing_key(&identity, dashpay_contract.id(), signer)?
-                .cloned()
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(
-                        "No HIGH or CRITICAL authentication key found on identity \
-                         (required for document state transitions)"
-                            .to_string(),
-                    )
-                })?
+            managed.identity.clone()
         };
-
-        let stub_document = Document::V0(DocumentV0 {
-            contract_version: None,
-            id: Identifier::from([0u8; 32]),
-            owner_id: *identity_id,
-            properties,
-            revision: None,
-            created_at: None,
-            updated_at: None,
-            transferred_at: None,
-            created_at_block_height: None,
-            updated_at_block_height: None,
-            transferred_at_block_height: None,
-            created_at_core_block_height: None,
-            updated_at_core_block_height: None,
-            transferred_at_core_block_height: None,
-            creator_id: None,
-            moderated_at: None,
-            moderated_by: None,
-        });
-
-        let profile_document_type = dashpay_contract
-            .document_type_for_name("profile")
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to get profile document type: {e}"
-                ))
-            })?
-            .to_owned_document_type();
-
-        let _result_doc = self
-            .sdk_writer
-            .put_document(super::sdk_writer::PutDocumentParams {
-                document: stub_document,
-                document_type: profile_document_type,
-                signing_public_key: signing_key,
-                signer: signer as &(dyn Signer<IdentityPublicKey> + Send + Sync),
-            })
-            .await?;
-
-        let profile = crate::wallet::identity::DashPayProfile {
-            display_name: input.display_name,
-            bio: input.public_message.clone(),
-            avatar_url: input.avatar_url,
-            avatar_hash,
-            avatar_fingerprint,
-            public_message: input.public_message,
-        };
-
-        {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-                if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
-                    managed.set_dashpay_profile(Some(profile.clone()), &self.persister);
-                }
-            }
-        }
-
-        Ok(profile)
+        required_profile_signing_key(
+            &identity,
+            dashpay_contract_id,
+            signer,
+            &self.core.sdk.stopped_key_types(),
+        )
     }
 
-    /// Update an existing DashPay profile document using an
-    /// externally-supplied signer.
-    ///
-    /// Mirrors [`Self::update_profile`] but signing is routed through
-    /// the supplied `&S: Signer<IdentityPublicKey>`.
-    pub async fn update_profile_with_external_signer<S>(
+    pub(super) async fn record_own_profile_write(
         &self,
         identity_id: &Identifier,
-        input: crate::wallet::identity::ProfileUpdate,
-        signer: &S,
-    ) -> Result<crate::wallet::identity::DashPayProfile, PlatformWalletError>
-    where
-        S: Signer<IdentityPublicKey> + Send + Sync,
-    {
-        use dpp::data_contract::accessors::v0::DataContractV0Getters;
-        use dpp::document::Document;
-        use dpp::document::DocumentV0;
-        use dpp::document::INITIAL_REVISION;
-
-        // 1. The DashPay contract (process-wide cache).
-        let dashpay_contract = super::dashpay_contract()?;
-
-        // 2. Fetch existing profile document for ID + revision + its
-        //    current property map (seed for the read-modify-write merge).
-        let (existing_doc_id, current_revision, existing_properties) = {
-            use dash_sdk::platform::FetchMany;
-
-            let query = single_profile_query(&dashpay_contract, identity_id);
-
-            let docs = Document::fetch_many(&self.sdk, query)
-                .await
-                .map_err(PlatformWalletError::Sdk)?;
-
-            match docs.into_values().next() {
-                Some(Some(doc)) => {
-                    let id = doc.id();
-                    let rev = doc.revision().unwrap_or(INITIAL_REVISION);
-                    (id, rev, doc.properties().clone())
-                }
-                _ => {
-                    return Err(PlatformWalletError::InvalidIdentityData(
-                        "No existing profile document found to update".to_string(),
-                    ));
-                }
-            }
-        };
-
-        // 3. Compute avatar hashes only when new bytes are provided.
-        //    Without new bytes the existing avatar fields are retained by
-        //    the read-modify-write merge below (seeded from the on-platform
-        //    document), so no local-cache fallback is needed.
-        let (avatar_hash, avatar_fingerprint) = if let Some(ref bytes) = input.avatar_bytes {
-            let hash = crate::wallet::identity::calculate_avatar_hash(bytes);
-            let fingerprint = crate::wallet::identity::calculate_dhash_fingerprint(bytes)
-                .map_err(PlatformWalletError::InvalidIdentityData)?;
-            (Some(hash), Some(fingerprint))
-        } else {
-            (None, None)
-        };
-
-        // 4. Read-modify-write: seed from the existing document's
-        //    properties so a partial update preserves sibling fields,
-        //    then overlay only the caller-provided fields.
-        let properties =
-            merge_profile_properties(existing_properties, &input, avatar_hash, avatar_fingerprint);
-
-        // The returned profile overwrites the local cache, so it must
-        // reflect the merged on-platform state, not the partial input.
-        let returned_profile = profile_from_properties(&properties);
-
-        // 5. Look up signing key.
-        let signing_key = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            let managed = info
-                .identity_manager
-                .managed_identity(identity_id)
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            let identity = managed.identity.clone();
-            drop(wm);
-            profile_signing_key(&identity, dashpay_contract.id(), signer)?
-                .cloned()
-                .ok_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(
-                        "No HIGH or CRITICAL authentication key found on identity \
-                         (required for document state transitions)"
-                            .to_string(),
-                    )
-                })?
-        };
-
-        let updated_document = Document::V0(DocumentV0 {
-            contract_version: None,
-            id: existing_doc_id,
-            owner_id: *identity_id,
-            properties,
-            revision: Some(current_revision + 1),
-            created_at: None,
-            updated_at: None,
-            transferred_at: None,
-            created_at_block_height: None,
-            updated_at_block_height: None,
-            transferred_at_block_height: None,
-            created_at_core_block_height: None,
-            updated_at_core_block_height: None,
-            transferred_at_core_block_height: None,
-            creator_id: None,
-            moderated_at: None,
-            moderated_by: None,
-        });
-
-        let profile_document_type = dashpay_contract
-            .document_type_for_name("profile")
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to get profile document type: {e}"
-                ))
-            })?
-            .to_owned_document_type();
-
-        let _result_doc = self
-            .sdk_writer
-            .put_document(super::sdk_writer::PutDocumentParams {
-                document: updated_document,
-                document_type: profile_document_type,
-                signing_public_key: signing_key,
-                signer: signer as &(dyn Signer<IdentityPublicKey> + Send + Sync),
-            })
-            .await?;
-
-        let profile = returned_profile;
-
-        {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-                if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
-                    managed.set_dashpay_profile(Some(profile.clone()), &self.persister);
-                }
+        document: &Document,
+        owner_balance: Option<Credits>,
+        metadata: ResponseMetadata,
+    ) -> DashPayProfile {
+        self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
+            .await;
+        let profile = cacheable_profile(document.properties());
+        let mut state = self.core.ledger().write().await;
+        if let Ok(info) = &mut state {
+            if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
+                managed.set_dashpay_profile(profile.clone(), &self.persister);
             }
         }
-
-        Ok(profile)
+        profile.unwrap_or_default()
     }
 }
 
-// ---------------------------------------------------------------------------
-// Property-map helpers (read-modify-write merge + parse)
-// ---------------------------------------------------------------------------
-
-/// Read-modify-write merge of a [`ProfileUpdate`] onto the property map of
-/// the existing on-platform profile document.
-///
-/// A profile update is **partial**: only the fields the caller set change.
-/// Seeding from `existing` and overlaying just the provided fields
-/// preserves sibling fields (publicMessage, avatarUrl, …) that a
-/// fresh-map build would silently drop — the on-platform data loss this
-/// guards against. Avatar hash/fingerprint are overlaid only when the
-/// caller supplied new avatar bytes (`avatar_hash`/`avatar_fingerprint`
-/// are `Some`); otherwise the existing avatar fields are retained.
-fn merge_profile_properties(
-    mut existing: std::collections::BTreeMap<String, Value>,
-    input: &crate::wallet::identity::ProfileUpdate,
-    avatar_hash: Option<[u8; 32]>,
-    avatar_fingerprint: Option<[u8; 8]>,
-) -> std::collections::BTreeMap<String, Value> {
-    if let Some(name) = &input.display_name {
-        existing.insert("displayName".to_string(), Value::Text(name.clone()));
-    }
-    if let Some(msg) = &input.public_message {
-        existing.insert("publicMessage".to_string(), Value::Text(msg.clone()));
-    }
-    if let Some(url) = &input.avatar_url {
-        existing.insert("avatarUrl".to_string(), Value::Text(url.clone()));
-    }
-    if let Some(hash) = avatar_hash {
-        existing.insert("avatarHash".to_string(), Value::Bytes32(hash));
-    }
-    if let Some(fp) = avatar_fingerprint {
-        existing.insert("avatarFingerprint".to_string(), Value::Bytes(fp.to_vec()));
-    }
-    existing
+fn profile_fields(input: ProfileUpdate) -> WalletResult<ProfileFields> {
+    let (platform_payment_address, post_quantum_platform_payment_address) =
+        platform_address_updates(input.platform_payment_address);
+    let (avatar_hash, avatar_fingerprint) = if let Some(bytes) = &input.avatar_bytes {
+        let hash = calculate_avatar_hash(bytes);
+        let fingerprint =
+            calculate_dhash_fingerprint(bytes).map_err(PlatformWalletError::InvalidIdentityData)?;
+        (Some(hash), Some(fingerprint))
+    } else {
+        (None, None)
+    };
+    Ok(ProfileFields {
+        display_name: input.display_name,
+        public_message: input.public_message,
+        avatar_url: input.avatar_url,
+        avatar_hash,
+        avatar_fingerprint,
+        core_payment_address: input.core_payment_address,
+        platform_payment_address,
+        shielded_address: input.shielded_address,
+        post_quantum_platform_payment_address,
+    })
 }
 
-/// Parse a profile document's property map into a [`DashPayProfile`].
-/// Empty strings are normalized to `None`. `avatarHash`/`avatarFingerprint`
-/// are read via `as_bytes_slice` so both `Bytes` and the sized `Bytes32`
-/// representation round-trip.
-fn profile_from_properties(
-    props: &std::collections::BTreeMap<String, Value>,
-) -> crate::wallet::identity::DashPayProfile {
+fn payment_address_updates(
+    input: &ProfileUpdate,
+) -> [(ProfilePaymentAddressKind, &PaymentAddressUpdate); 3] {
+    [
+        (ProfilePaymentAddressKind::Core, &input.core_payment_address),
+        (
+            ProfilePaymentAddressKind::Platform,
+            &input.platform_payment_address,
+        ),
+        (ProfilePaymentAddressKind::Shielded, &input.shielded_address),
+    ]
+}
+
+fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) -> DashPayProfile {
     let text = |key: &str| {
         props
             .get(key)
             .and_then(|v: &Value| v.as_str().map(ToString::to_string))
             .filter(|s| !s.is_empty())
     };
-    // `publicMessage` from the contract is the bio/about-me field.
     let public_message = text("publicMessage");
     let avatar_hash = props
         .get("avatarHash")
@@ -473,55 +330,106 @@ fn profile_from_properties(
         .get("avatarFingerprint")
         .and_then(|v: &Value| v.as_bytes_slice().ok())
         .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok());
+    let address = |property: &str| props.get(property).and_then(|v| v.as_bytes_slice().ok());
 
-    crate::wallet::identity::DashPayProfile {
+    normalize_persisted_profile(DashPayProfile {
         display_name: text("displayName"),
         bio: public_message.clone(),
         avatar_url: text("avatarUrl"),
         avatar_hash,
         avatar_fingerprint,
         public_message,
-    }
+        core_payment_address: address("corePaymentAddress").map(<[u8]>::to_vec),
+        platform_payment_address: published_platform_address(
+            address(POST_QUANTUM_PLATFORM_PAYMENT_ADDRESS),
+            address(PLATFORM_PAYMENT_ADDRESS),
+        ),
+        shielded_address: address("shieldedAddress").map(<[u8]>::to_vec),
+    })
 }
 
-// ---------------------------------------------------------------------------
-// Contact-profile sync
-// ---------------------------------------------------------------------------
-
-/// Max length of a DashPay `avatarUrl` (DIP-15). Longer is rejected.
 const MAX_AVATAR_URL_LEN: usize = 2048;
-/// Platform `In`-clause cardinality cap; also the profile-fetch chunk size.
-const CONTACT_PROFILE_IN_CAP: usize = 100;
-/// Re-fetch / re-check window for a cached contact profile. A present profile
-/// is refreshed and a confirmed-absent one re-checked at most once per window,
-/// bounding sync cost without the (unprovable-as-a-batch) `$updatedAt`
-/// incremental query.
-const CONTACT_PROFILE_REFRESH_MS: u64 = 60 * 60_000;
+/// Re-fetch / re-check window for a cached contact profile that no state
+/// transition stream covers: a present profile is refreshed and a
+/// confirmed-absent one re-checked at most once per window, so a contact's
+/// rename shows within about a window plus one DashPay sweep interval.
+const CONTACT_PROFILE_REFRESH_MS: u64 = 60_000;
 
-/// An `avatarUrl` is cached only if it is a bounded `https://` URL. An
-/// attacker-controlled `http:` / `file:` / `javascript:` / oversized URL is
-/// dropped before it can reach the persistent cache and the UI's image loader
-/// (SSRF / tracking-pixel vector).
+/// The window for a contact profile a state transition stream covers
+/// ([`refresh_window_ms`]). The stream reports the contact's changes, so this
+/// check only finds one the stream left out: a node can skip a match, and no
+/// proof shows it.
+const STREAMED_CONTACT_PROFILE_REFRESH_MS: u64 = 3_600_000;
+
 fn is_valid_avatar_url(url: &str) -> bool {
     !url.is_empty() && url.len() <= MAX_AVATAR_URL_LEN && url.starts_with("https://")
 }
 
-/// Whether a contact id should be (re)fetched this sweep: never-checked ids
-/// always, otherwise only past the refresh window. The window applies equally
-/// to present and confirmed-absent entries — for the latter it is the negative
-/// cache that stops a profile-less contact being re-queried every sweep.
-fn should_fetch_profile(entry: Option<&ContactProfileEntry>, now_ms: u64) -> bool {
-    match entry {
-        None => true,
-        Some(e) => now_ms.saturating_sub(e.checked_at_ms) >= CONTACT_PROFILE_REFRESH_MS,
+/// The refresh window of a cached contact profile proved at `proved_at`,
+/// while a working stream delivers every profile change from the block
+/// `streamed_from` on (`None`: no stream does).
+///
+/// The stream covers the profile only when the proof is of the block before
+/// `streamed_from` or a later one: between an older proof and the stream's
+/// first block, a change would reach the wallet from neither. An unknown
+/// height (an entry restored from persistence) is not covered either, so
+/// after a relaunch, and after a stream that had to start again live, every
+/// contact is read once at the polling window before the long one applies.
+fn refresh_window_ms(proved_at: Option<u64>, streamed_from: Option<u64>) -> u64 {
+    match (proved_at, streamed_from) {
+        (Some(height), Some(from)) if height.saturating_add(1) >= from => {
+            STREAMED_CONTACT_PROFILE_REFRESH_MS
+        }
+        _ => CONTACT_PROFILE_REFRESH_MS,
     }
 }
 
-/// Apply a freshly-fetched profile (`Some`) or confirmed-absent result
-/// (`None`) to the cache with **full-replace** semantics (NOT a field merge —
-/// a contact who removed a field must lose it), returning whether the stored
-/// profile changed so the caller persists only on change. `checked_at_ms` is
-/// always refreshed; a pure timestamp bump is not a change.
+/// Whether a contact id should be (re)fetched this sweep: never-checked ids
+/// always, otherwise only past `window_ms`, for present and
+/// confirmed-absent entries alike. The window is measured both ways: a check
+/// stamped a window or more in the future (the clock moved back since) is
+/// due too, or the contact would freeze until the clock caught up with it,
+/// while a small step back keeps the once-per-window rate.
+fn should_fetch_profile(entry: Option<&ContactProfileEntry>, window_ms: u64, now_ms: u64) -> bool {
+    match entry {
+        None => true,
+        Some(e) => now_ms.abs_diff(e.checked_at_ms) >= window_ms,
+    }
+}
+
+/// Take a fetched profile proved at `height`, received at `now_ms`, into the
+/// cache through [`apply_fetched_profile`], unless the cached entry came from
+/// a higher proof: a node one block behind must not revert a newer profile.
+/// A refused answer is still a check, so it stamps `checked_at_ms` and the
+/// contact waits a full window; the cached profile and its height stay.
+/// Returns whether the cached profile changed.
+fn take_fetched_profile(
+    cache: &mut std::collections::BTreeMap<Identifier, ContactProfileEntry>,
+    heights: &mut std::collections::BTreeMap<Identifier, u64>,
+    contact_id: Identifier,
+    fetched: Option<DashPayProfile>,
+    height: u64,
+    now_ms: u64,
+) -> bool {
+    if heights.get(&contact_id).is_some_and(|held| height < *held) {
+        if let Some(entry) = cache.get_mut(&contact_id) {
+            entry.checked_at_ms = now_ms;
+        }
+        tracing::debug!(
+            contact = %contact_id,
+            height,
+            "Ignoring a contact profile proved below the cached one"
+        );
+        return false;
+    }
+    heights.insert(contact_id, height);
+    apply_fetched_profile(cache, contact_id, fetched, now_ms)
+}
+
+/// Apply a freshly-fetched profile (`Some`) or confirmed-absent result (`None`) to the cache with
+/// **full-replace** semantics (NOT a field merge — a contact who removed a field must lose it),
+/// returning whether the stored profile changed so the caller persists only on change.
+/// `checked_at_ms` is always refreshed; a pure timestamp bump is not a change.
 fn apply_fetched_profile(
     cache: &mut std::collections::BTreeMap<Identifier, ContactProfileEntry>,
     contact_id: Identifier,
@@ -543,36 +451,80 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch and cache **contact** profiles — established contacts + pending
     /// incoming-request senders — so the UI can show their name/avatar.
     ///
-    /// Mirrors Android's
-    /// `updateContactProfiles`: iterate the full contact set every sweep
-    /// (so a contact established before this shipped is backfilled, and a
-    /// dropped fetch self-heals next sweep), skip recently-checked ids,
-    /// fetch in `In`-chunks with per-chunk failure isolation, and write the
-    /// per-owner cache with full-replace + persist-on-change. Contacts that
-    /// are themselves managed identities are skipped (their own
-    /// `dashpay_profile` is authoritative). Display-only: a failure never
-    /// aborts the sweep. Returns the number of cache entries changed.
+    /// It iterates the full contact set every sweep (so a contact
+    /// established before this shipped is backfilled, and a dropped fetch is
+    /// retried next sweep), and fetches the contacts that are due. A contact
+    /// is due when it was never checked, when its refresh window has passed
+    /// since its last check, or when a stream match reported a change of its
+    /// profile that no read has seen yet
+    /// ([`Self::note_contact_profile_change`]). It fetches per owner with
+    /// failure isolation and writes the per-owner cache with full-replace +
+    /// persist-on-change. Contacts that are themselves managed identities are
+    /// skipped (their own `dashpay_profile` is authoritative). Display-only: a
+    /// failure never aborts the sweep. Returns the number of cache entries
+    /// changed.
     ///
-    /// Fetching pending senders' profiles is an accepted privacy cost: an
-    /// observer could link the `$ownerId In [...]` query to our inbound set,
-    /// but the DAPI node that serves our `toUserId == me` query already sees
-    /// that whole set, so the profile fetch adds little.
+    /// **The refresh window.** This call assumes no stream: every contact is
+    /// refetched once per `CONTACT_PROFILE_REFRESH_MS` (a minute), so a rename
+    /// shows within about a minute plus one DashPay sweep interval. Android's
+    /// `updateContactProfiles` refetches on every 15 s pass. The DashPay
+    /// coordinator's sweep says from which block the state transition watch
+    /// streams profile changes, when it does; a contact the stream covers
+    /// ([`refresh_window_ms`]) is then read when a match reports its change,
+    /// and otherwise once per `STREAMED_CONTACT_PROFILE_REFRESH_MS` (an hour).
     ///
-    /// Profiles are refetched after `CONTACT_PROFILE_REFRESH_MS` rather than by
-    /// `$updatedAt`: `$ownerId In [...] AND $updatedAt > marker` cannot be
-    /// proven in one query (an `In` on the first index field plus a range on
-    /// the second is not a contiguous index range). A per-owner `$updatedAt`
-    /// query would lose the batching.
-    pub async fn sync_contact_profiles(&self) -> Result<u32, PlatformWalletError> {
+    /// Fetching contacts' profiles is an accepted privacy cost: the
+    /// `$ownerId In [...]` query shows a DAPI node the contacts it names. For
+    /// public contact requests the node serving our `toUserId == me` query
+    /// sees that set already; contacts made through private requests are not
+    /// visible there and are exposed by this query alone. Without a stream
+    /// the query names every contact once per window. With one it names the
+    /// contact whose profile changed, and every contact once an hour; the
+    /// stream's own filter names no contact.
+    ///
+    /// One `$ownerId In [...]` query goes out per owner and batch of up to
+    /// 100 due contacts. An `$updatedAt` filter on the `[$ownerId, $updatedAt]`
+    /// index could be proven in one query too, but a profile missing from a
+    /// filtered answer may be unchanged or deleted, so the full lookup, which
+    /// proves absence, is used.
+    ///
+    /// A restored entry is due unless it was checked within the polling
+    /// window: its proof height is not known, so no stream covers it yet, and
+    /// the first sweep after a relaunch normally refetches every contact. The
+    /// restore makes names show before that sweep, and is the baseline the
+    /// sweep compares its answers to, so an unchanged profile is not stored.
+    ///
+    /// A changed cache is stored as a full snapshot and must be confirmed
+    /// durable: until it is, every sweep stores a fresh snapshot again,
+    /// changed or not, since a refused store may still have been written in
+    /// part, and an accepted one may still be lost by its flush.
+    ///
+    /// One sweep runs at a time per wallet: a call made while another is
+    /// running waits for it, then plans from the check times it left, so an
+    /// earlier sweep's answers never land after a later one's and move a
+    /// check time back.
+    pub async fn sync_contact_profiles(&self) -> WalletResult<u32> {
+        self.sync_contact_profiles_streamed_from(None).await
+    }
+
+    /// [`Self::sync_contact_profiles`], told that a working stream delivers
+    /// every profile change from the block `streamed_from` on (`None`: no
+    /// stream does), which decides each contact's refresh window
+    /// ([`refresh_window_ms`]).
+    pub(crate) async fn sync_contact_profiles_streamed_from(
+        &self,
+        streamed_from: Option<u64>,
+    ) -> WalletResult<u32> {
+        let _turn = self.operations.contact_profile_sync_turn.lock().await;
         let now_ms = crate::util::now_ms();
         let dashpay_contract = super::dashpay_contract()?;
 
-        // 1. Under a read guard: per owner, the contact ids worth fetching
-        //    this sweep (established ∪ pending senders, minus own identities,
-        //    minus recently-checked).
-        let plan: Vec<(Identifier, Vec<Identifier>)> = {
-            let wm = self.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+        // 1. Under a read guard: per owner, the contact ids due this sweep
+        //    (established ∪ pending senders, minus own identities, minus those
+        //    checked within their window with no change reported since), and
+        //    whether any owner still owes a durable store.
+        let (plan, unsettled): (Vec<(Identifier, Vec<Identifier>)>, bool) = {
+            let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
             let own: std::collections::BTreeSet<Identifier> = info
@@ -582,110 +534,117 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .map(|i| i.id())
                 .collect();
 
-            own.iter()
+            let plan = own
+                .iter()
                 .filter_map(|owner_id| {
                     let managed = info.identity_manager.managed_identity(owner_id)?;
-                    let mut targets: std::collections::BTreeSet<Identifier> = managed
-                        .dashpay()
-                        .established_contacts()
-                        .keys()
-                        .copied()
-                        .collect();
-                    targets.extend(
-                        managed
-                            .dashpay()
-                            .incoming_contact_requests()
-                            .keys()
-                            .copied(),
-                    );
+                    let dashpay = managed.dashpay();
+                    let targets: std::collections::BTreeSet<Identifier> =
+                        dashpay.contact_profile_targets().copied().collect();
                     let to_fetch: Vec<Identifier> = targets
                         .into_iter()
                         .filter(|id| !own.contains(id))
                         .filter(|id| {
-                            should_fetch_profile(managed.dashpay().contact_profiles.get(id), now_ms)
+                            dashpay.contact_profile_changes.contains_key(id)
+                                || should_fetch_profile(
+                                    dashpay.contact_profiles.get(id),
+                                    refresh_window_ms(
+                                        dashpay.contact_profile_heights.get(id).copied(),
+                                        streamed_from,
+                                    ),
+                                    now_ms,
+                                )
                         })
                         .collect();
                     (!to_fetch.is_empty()).then_some((*owner_id, to_fetch))
                 })
-                .collect()
+                .collect();
+            let unsettled = own.iter().any(|owner_id| {
+                info.identity_manager
+                    .managed_identity(owner_id)
+                    .is_some_and(|managed| managed.dashpay().contact_profiles_unsettled)
+            });
+            (plan, unsettled)
         };
 
-        if plan.is_empty() {
+        if plan.is_empty() && !unsettled {
             return Ok(0);
         }
 
-        // 2. Fetch (no guard held). Per chunk: one `In` query over ≤IN_CAP
-        //    owner ids; a chunk failure logs and continues so the others
-        //    still land. An id present in the chunk but absent from the
-        //    result is confirmed-absent (cached as `None` — the negative
-        //    cache).
-        // One owner's fetched contacts: each contact id paired with its profile, or
-        // `None` when confirmed-absent (the negative cache).
-        type OwnerContactProfiles = Vec<(Identifier, Option<DashPayProfile>)>;
-        let mut results: Vec<(Identifier, OwnerContactProfiles)> = Vec::new();
+        // 2. Fetch (no guard held). Per owner: one call; a failure logs and
+        //    continues so the other owners still land. Every requested id is
+        //    answered, `None` when confirmed-absent (the negative cache), with
+        //    the height of its proof, and stamped with the time it arrived, so
+        //    a slow sweep does not date a later owner's check back to planning.
+        let mut results: Vec<(Identifier, Vec<FetchedContactProfile>, u64)> = Vec::new();
         for (owner_id, to_fetch) in plan {
-            let mut owner_results: OwnerContactProfiles = Vec::new();
-            for chunk in to_fetch.chunks(CONTACT_PROFILE_IN_CAP) {
-                match self
-                    .fetch_contact_profiles_chunk(&dashpay_contract, chunk)
-                    .await
-                {
-                    Ok(found) => {
-                        for id in chunk {
-                            owner_results.push((*id, found.get(id).cloned().flatten()));
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            owner = %owner_id,
-                            error = %e,
-                            "Failed to fetch a contact-profile chunk; will retry next sweep"
-                        );
-                    }
-                }
-            }
-            if !owner_results.is_empty() {
-                results.push((owner_id, owner_results));
-            }
-        }
-
-        // 3. Under the write guard: full-replace, persist-on-change.
-        let mut written = 0u32;
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
-                return Ok(0);
-            };
-            for (owner_id, owner_results) in results {
-                let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) else {
-                    continue;
-                };
-                for (contact_id, profile) in owner_results {
-                    if apply_fetched_profile(
-                        managed.dashpay_contact_profiles_mut(),
-                        contact_id,
-                        profile,
-                        now_ms,
-                    ) {
-                        written += 1;
-                    }
-                }
-                // Persist one changeset per owner. Every owner reaching here had
-                // ≥1 profile (re)fetched this sweep, so `checked_at_ms` advanced
-                // for at least one contact — persist unconditionally, not only on
-                // content change, so the refresh-cache timestamps are durable. A
-                // cold start otherwise reverts each timestamp to the last
-                // content-changing sweep and re-fetches every still-fresh profile.
-                // No meaningful write amplification: the store is paired with the
-                // network fetch that just ran, and fetches are gated to once per
-                // `CONTACT_PROFILE_REFRESH_MS` per contact. A failed store
-                // self-heals on the next sweep.
-                if let Err(e) = self.persister.store(managed.snapshot_changeset().into()) {
+            match self
+                .fetch_profiles_with_heights(&dashpay_contract, &to_fetch)
+                .await
+            {
+                Ok(fetched) => results.push((owner_id, fetched, crate::util::now_ms())),
+                Err(e) => {
                     tracing::warn!(
                         owner = %owner_id,
                         error = %e,
-                        "Failed to persist contact profiles; will retry next sweep"
+                        "Failed to fetch the contact profiles; will retry next sweep"
                     );
+                }
+            }
+        }
+
+        // 3. Under the write guard: full-replace, refusing older proofs, and
+        //    settling the changes a stream reported at or below each proof;
+        //    then a durable store for every owner whose cache is not yet
+        //    settled.
+        let mut written = 0u32;
+        {
+            let Ok(mut info) = self.core.ledger().write().await else {
+                return Ok(0);
+            };
+            for (owner_id, fetched, received_ms) in results {
+                let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) else {
+                    continue;
+                };
+                for (contact_id, profile, height) in fetched {
+                    let (cache, heights, unsettled) = managed.dashpay_contact_profile_sync_mut();
+                    if take_fetched_profile(
+                        cache,
+                        heights,
+                        contact_id,
+                        profile,
+                        height,
+                        received_ms,
+                    ) {
+                        *unsettled = true;
+                        written += 1;
+                    }
+                    managed.settle_dashpay_contact_profile_change(&contact_id, height);
+                }
+            }
+            let owners: Vec<Identifier> = info
+                .identity_manager
+                .all_identities()
+                .into_iter()
+                .map(|i| i.id())
+                .collect();
+            for owner_id in owners {
+                let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) else {
+                    continue;
+                };
+                if !managed.dashpay().contact_profiles_unsettled {
+                    continue;
+                }
+                match self
+                    .persister
+                    .store_durably(managed.snapshot_changeset().into())
+                {
+                    Ok(()) => *managed.dashpay_contact_profile_sync_mut().2 = false,
+                    Err(e) => tracing::warn!(
+                        owner = %owner_id,
+                        error = %e,
+                        "Contact profiles not stored durably; will store them again next sweep"
+                    ),
                 }
             }
         }
@@ -693,442 +652,247 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(written)
     }
 
-    /// Run one `$ownerId In [chunk]` profile query, returning the present
-    /// profiles keyed by owner id (absent ids are simply missing). The
-    /// `profile` `ownerId` index is unique, so the set lookup needs no
-    /// pagination (≤1 profile per owner). The query is built by
-    /// [`contact_profiles_chunk_query`].
-    async fn fetch_contact_profiles_chunk(
+    /// Take a state transition stream's word that `changed_id` created,
+    /// replaced or deleted its profile in the block at `height`. When it is an
+    /// established contact, or a pending sender, of an identity of this
+    /// wallet, that contact is due at the next sweep, and at every later one
+    /// until a profile read is proved at `height` or above: a node still
+    /// behind the change answers with the profile from before it. Returns
+    /// whether a contact became due. Anyone else's change is dropped here, and
+    /// so is one the cached profile was already proved at or above.
+    ///
+    /// The mark is kept in memory only. A relaunch loses it together with
+    /// every proof height, so the first sweeps after it read each contact at
+    /// the polling window ([`refresh_window_ms`]).
+    pub(crate) async fn note_contact_profile_change(
+        &self,
+        changed_id: &Identifier,
+        height: u64,
+    ) -> bool {
+        let owners: Vec<Identifier> = {
+            let Ok(info) = self.core.ledger().read().await else {
+                return false;
+            };
+            if info.identity_manager.managed_identity(changed_id).is_some() {
+                return false;
+            }
+            info.identity_manager
+                .managed_identities()
+                .filter(|managed| {
+                    managed
+                        .dashpay()
+                        .owes_contact_profile_read(changed_id, height)
+                })
+                .map(|managed| managed.id())
+                .collect()
+        };
+        if owners.is_empty() {
+            return false;
+        }
+        let Ok(mut info) = self.core.ledger().write().await else {
+            return false;
+        };
+        let mut noted = false;
+        for owner_id in owners {
+            if let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) {
+                noted |= managed.note_dashpay_contact_profile_change(*changed_id, height);
+            }
+        }
+        noted
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn published_shielded_address(
+        &self,
+        identity_id: &Identifier,
+    ) -> WalletResult<Option<[u8; 43]>> {
+        let dashpay_contract = super::dashpay_contract()?;
+        Ok(self
+            .fetch_profiles(&dashpay_contract, &[*identity_id])
+            .await?
+            .remove(identity_id)
+            .flatten()
+            .and_then(|profile| profile.shielded_address)
+            .and_then(|address| validated_shielded_address(&address)))
+    }
+
+    /// Fetch profiles through [`Sdk::get_profiles`](dash_sdk::Sdk::get_profiles)
+    /// ([`fetch_cacheable_profiles`]).
+    async fn fetch_profiles(
         &self,
         dashpay_contract: &Arc<dpp::data_contract::DataContract>,
-        chunk: &[Identifier],
-    ) -> Result<std::collections::BTreeMap<Identifier, Option<DashPayProfile>>, PlatformWalletError>
-    {
-        use dash_sdk::platform::FetchMany;
-        use dpp::document::Document;
+        owner_ids: &[Identifier],
+    ) -> WalletResult<std::collections::BTreeMap<Identifier, Option<DashPayProfile>>> {
+        fetch_cacheable_profiles(&self.core.sdk, dashpay_contract, owner_ids).await
+    }
 
-        if chunk.is_empty() {
-            return Ok(Default::default());
-        }
-        let query = contact_profiles_chunk_query(dashpay_contract, chunk);
-
-        let docs = Document::fetch_many(&self.sdk, query)
+    /// Fetch the profiles of `owner_ids` through
+    /// [`Sdk::get_profiles_with_heights`](dash_sdk::Sdk::get_profiles_with_heights):
+    /// every id answered, `None` when it has no (cacheable) profile, with the
+    /// height of the proof that answered for it.
+    async fn fetch_profiles_with_heights(
+        &self,
+        dashpay_contract: &Arc<dpp::data_contract::DataContract>,
+        owner_ids: &[Identifier],
+    ) -> WalletResult<Vec<FetchedContactProfile>> {
+        let answers = self
+            .core
+            .sdk
+            .get_profiles_with_heights(dashpay_contract, owner_ids)
             .await
             .map_err(PlatformWalletError::Sdk)?;
-
-        let mut out = std::collections::BTreeMap::new();
-        for (_doc_id, maybe_doc) in docs {
-            let Some(doc) = maybe_doc else { continue };
-            let owner = doc.owner_id();
-            let mut profile = profile_from_properties(doc.properties());
-            // Drop an untrusted avatar URL rather than caching it.
-            if profile
-                .avatar_url
-                .as_deref()
-                .is_some_and(|u| !is_valid_avatar_url(u))
-            {
-                profile.avatar_url = None;
-            }
-            // A doc that parses to no populated field is treated as
-            // confirmed-absent (negative cache), not a cached-present empty
-            // profile — so self-heal keeps it honest.
-            let entry = (profile != DashPayProfile::default()).then_some(profile);
-            out.insert(owner, entry);
-        }
-        Ok(out)
+        Ok(answers
+            .into_iter()
+            .map(|(owner, (doc, height))| {
+                let profile = doc.and_then(|doc| cacheable_profile(doc.properties()));
+                (owner, profile, height)
+            })
+            .collect())
     }
 }
 
-/// Build the single-owner `profile` fetch query WHERE `$ownerId = identity_id`
-/// (`limit 1` — profile is unique per owner). Used by the external-signer
-/// update's read-modify-write seed to fetch the current document's
-/// id/revision/properties.
-fn single_profile_query(
-    dashpay_contract: &Arc<dpp::data_contract::DataContract>,
-    identity_id: &Identifier,
-) -> dash_sdk::platform::DocumentQuery {
-    use dash_sdk::drive::query::{WhereClause, WhereOperator};
-    use dpp::platform_value::platform_value;
+/// A contact's fetched profile (`None` when confirmed-absent) and the height
+/// of the proof that answered for it.
+type FetchedContactProfile = (Identifier, Option<DashPayProfile>, u64);
 
-    dash_sdk::platform::DocumentQuery {
-        select: dash_sdk::drive::query::SelectProjection::documents(),
-        data_contract: Arc::clone(dashpay_contract),
-        document_type_name: "profile".to_string(),
-        where_clauses: vec![WhereClause {
-            field: "$ownerId".to_string(),
-            operator: WhereOperator::Equal,
-            value: platform_value!(identity_id),
-        }],
-        time_range_clauses: vec![],
-        integer_range_clauses: vec![],
-        sub_queries: vec![],
-        group_by: vec![],
-        having: vec![],
-        order_by_clauses: vec![],
-        limit: 1,
-        offset: None,
-        start: None,
-    }
-}
-
-/// Build the `$ownerId In [chunk]` profile fetch query for one chunk.
+/// The DashPay profile `identity_id` publishes on Platform now, fetched with
+/// proof, in the form every wallet read hands a profile over
+/// ([`cacheable_profile`]: the parsing the profile caches use, an untrusted
+/// avatar URL dropped). `None` when the identity has no profile, or its
+/// profile holds no field the wallet keeps. An identity the network does not
+/// hold has no profile, so it is `None` as well: the read does not ask
+/// whether the identity exists.
 ///
-/// `In` is a range operator, so DAPI requires a matching `orderBy` on the
-/// range field or it rejects the query with "missing order by for range".
-/// The `$ownerId` index is unique, so ordering does not change the result
-/// set (≤1 profile per owner) — the `orderBy` is only there to satisfy that
-/// range-orderBy rule.
-fn contact_profiles_chunk_query(
-    dashpay_contract: &Arc<dpp::data_contract::DataContract>,
-    chunk: &[Identifier],
-) -> dash_sdk::platform::DocumentQuery {
-    use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
-    use dpp::platform_value::{platform_value, Value};
+/// Needs no wallet and no key. Reads nothing from, and writes nothing to, any
+/// wallet's profile caches; a wallet's own and contact profiles keep coming
+/// from its sync.
+pub async fn fetch_dashpay_profile(
+    sdk: &Sdk,
+    identity_id: Identifier,
+) -> Result<Option<DashPayProfile>, PlatformWalletError> {
+    let dashpay_contract = super::dashpay_contract()?;
+    Ok(
+        fetch_cacheable_profiles(sdk, &dashpay_contract, &[identity_id])
+            .await?
+            .remove(&identity_id)
+            .flatten(),
+    )
+}
 
-    let in_values = Value::Array(chunk.iter().map(|id| platform_value!(id)).collect());
-    dash_sdk::platform::DocumentQuery {
-        select: dash_sdk::drive::query::SelectProjection::documents(),
-        data_contract: Arc::clone(dashpay_contract),
-        document_type_name: "profile".to_string(),
-        where_clauses: vec![WhereClause {
-            field: "$ownerId".to_string(),
-            operator: WhereOperator::In,
-            value: in_values,
-        }],
-        time_range_clauses: vec![],
-        integer_range_clauses: vec![],
-        sub_queries: vec![],
-        group_by: vec![],
-        having: vec![],
-        order_by_clauses: vec![OrderClause {
-            field: "$ownerId".to_string(),
-            ascending: true,
-        }],
-        limit: CONTACT_PROFILE_IN_CAP as u32,
-        offset: None,
-        start: None,
+/// Fetch profiles through [`Sdk::get_profiles`](dash_sdk::Sdk::get_profiles),
+/// returning the present profiles keyed by owner id (absent ids are simply
+/// missing), each in its cached form ([`cacheable_profile`]). The `profile`
+/// `ownerId` index is unique, so the set lookup needs no pagination (≤1
+/// profile per owner).
+async fn fetch_cacheable_profiles(
+    sdk: &Sdk,
+    dashpay_contract: &Arc<DataContract>,
+    owner_ids: &[Identifier],
+) -> WalletResult<std::collections::BTreeMap<Identifier, Option<DashPayProfile>>> {
+    let docs = sdk
+        .get_profiles(dashpay_contract, owner_ids)
+        .await
+        .map_err(PlatformWalletError::Sdk)?;
+
+    Ok(docs
+        .into_iter()
+        .map(|(owner, doc)| (owner, cacheable_profile(doc.properties())))
+        .collect())
+}
+
+fn cacheable_profile(props: &std::collections::BTreeMap<String, Value>) -> Option<DashPayProfile> {
+    let mut profile = profile_from_properties(props);
+    if profile
+        .avatar_url
+        .as_deref()
+        .is_some_and(|u| !is_valid_avatar_url(u))
+    {
+        profile.avatar_url = None;
     }
+    (profile != DashPayProfile::default()).then_some(profile)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::signing_key::tests::KeyFilter;
-    use super::*;
-    use crate::wallet::identity::ProfileUpdate;
-    use std::collections::BTreeMap;
+mod tests;
 
-    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::version::PlatformVersion;
+impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
+    /// Which payment addresses a profile write may set on the connected
+    /// network: the fields the network's DashPay `profile` type has, and the
+    /// shielded address only in a build with shielded support.
+    pub async fn payment_address_support(&self) -> WalletResult<ProfilePaymentAddressSupport> {
+        let contract = self.network_dashpay_contract().await?;
+        let profile = profile_type(&contract)?;
+        let has = |kind: ProfilePaymentAddressKind| {
+            kind.property_names()
+                .iter()
+                .any(|property| profile.properties().contains_key(*property))
+        };
+        Ok(ProfilePaymentAddressSupport {
+            core: has(ProfilePaymentAddressKind::Core),
+            platform: has(ProfilePaymentAddressKind::Platform),
+            shielded: has(ProfilePaymentAddressKind::Shielded) && cfg!(feature = "shielded"),
+        })
+    }
 
-    fn profile_key(key_type: KeyType, security_level: SecurityLevel) -> IdentityPublicKeyV0 {
-        IdentityPublicKeyV0 {
-            id: 1,
-            purpose: Purpose::AUTHENTICATION,
-            security_level,
-            key_type,
-            data: vec![1; key_type.default_size()].into(),
-            ..Default::default()
+    async fn network_dashpay_contract(&self) -> WalletResult<DataContract> {
+        DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
+            .await?
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidIdentityData(
+                    "DashPay contract is not available".to_string(),
+                )
+            })
+    }
+
+    async fn validate_payment_address_update(
+        &self,
+        input: &ProfileUpdate,
+    ) -> WalletResult<Option<Arc<DataContract>>> {
+        let updates = payment_address_updates(input);
+        if updates
+            .iter()
+            .all(|(_, patch)| !matches!(patch, PaymentAddressUpdate::Set(_)))
+        {
+            return Ok(None);
         }
-    }
-
-    fn identity_with_key(key: IdentityPublicKeyV0) -> Identity {
-        let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
-        identity.add_public_key(key.into());
-        identity
-    }
-
-    const DASHPAY: [u8; 32] = [0xDA; 32];
-
-    fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
-        profile_signing_key(identity, Identifier::from(DASHPAY), &KeyFilter(|_| true)).unwrap()
-    }
-
-    #[test]
-    fn should_reject_a_key_bound_to_another_contract() {
-        use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
-
-        let mut elsewhere = profile_key(KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH);
-        elsewhere.contract_bounds = Some(ContractBounds::SingleContract {
-            id: Identifier::from([0x0E; 32]),
-        });
-        assert!(pick(&identity_with_key(elsewhere)).is_none());
-
-        let mut dashpay = profile_key(KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH);
-        dashpay.contract_bounds = Some(ContractBounds::SingleContractDocumentType {
-            id: Identifier::from(DASHPAY),
-            document_type_name: "profile".to_string(),
-        });
-        assert!(pick(&identity_with_key(dashpay)).is_some());
-    }
-
-    #[test]
-    fn should_select_high_and_critical_ecdsa_profile_keys() {
-        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160] {
-            for level in [SecurityLevel::HIGH, SecurityLevel::CRITICAL] {
-                let identity = identity_with_key(profile_key(key_type, level));
-                assert!(pick(&identity).is_some(), "{key_type:?}/{level:?}");
+        for (kind, patch) in updates {
+            if let PaymentAddressUpdate::Set(bytes) = patch {
+                let valid = match kind {
+                    ProfilePaymentAddressKind::Core => valid_transparent_payment_address(bytes),
+                    ProfilePaymentAddressKind::Platform => valid_platform_payment_address(bytes),
+                    ProfilePaymentAddressKind::Shielded => {
+                        validated_shielded_address(bytes).is_some()
+                    }
+                };
+                if !valid {
+                    return Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "Invalid or unsupported {}",
+                        kind.property_name_of(bytes)
+                    )));
+                }
             }
         }
-    }
-
-    #[test]
-    fn should_reject_ineligible_profile_keys() {
-        let empty = Identity::default_versioned(PlatformVersion::latest()).unwrap();
-        assert!(pick(&empty).is_none());
-        for key_type in [
-            KeyType::BLS12_381,
-            KeyType::BIP13_SCRIPT_HASH,
-            KeyType::EDDSA_25519_HASH160,
-        ] {
-            assert!(pick(&identity_with_key(profile_key(
-                key_type,
-                SecurityLevel::HIGH
-            )))
-            .is_none());
-        }
-        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160] {
-            for level in [SecurityLevel::MASTER, SecurityLevel::MEDIUM] {
-                assert!(pick(&identity_with_key(profile_key(key_type, level))).is_none());
-            }
-            let mut key = profile_key(key_type, SecurityLevel::HIGH);
-            key.disabled_at = Some(1);
-            assert!(pick(&identity_with_key(key)).is_none());
-            let mut key = profile_key(key_type, SecurityLevel::CRITICAL);
-            key.purpose = Purpose::TRANSFER;
-            assert!(pick(&identity_with_key(key)).is_none());
-        }
-    }
-
-    #[test]
-    fn should_select_high_hash160_from_reported_identity_layout() {
-        let mut identity =
-            identity_with_key(profile_key(KeyType::ECDSA_HASH160, SecurityLevel::HIGH));
-        let mut master = profile_key(KeyType::ECDSA_HASH160, SecurityLevel::MASTER);
-        master.id = 0;
-        identity.add_public_key(master.into());
-        let mut transfer = profile_key(KeyType::ECDSA_HASH160, SecurityLevel::CRITICAL);
-        transfer.id = 2;
-        transfer.purpose = Purpose::TRANSFER;
-        identity.add_public_key(transfer.into());
-        assert_eq!(pick(&identity), identity.public_keys().get(&1));
-    }
-
-    fn existing_full() -> BTreeMap<String, Value> {
-        let mut m = BTreeMap::new();
-        m.insert("displayName".to_string(), Value::Text("Alice".into()));
-        m.insert(
-            "publicMessage".to_string(),
-            Value::Text("hello world".into()),
-        );
-        m.insert(
-            "avatarUrl".to_string(),
-            Value::Text("https://x/a.png".into()),
-        );
-        m.insert("avatarHash".to_string(), Value::Bytes32([7u8; 32]));
-        m.insert(
-            "avatarFingerprint".to_string(),
-            Value::Bytes(vec![1, 2, 3, 4, 5, 6, 7, 8]),
-        );
-        m
-    }
-
-    /// A partial update (only `displayName`) must NOT wipe sibling fields.
-    /// Contrasts the fixed read-modify-write (seed from existing) against
-    /// the old fresh-map build (empty seed), which dropped them — so the
-    /// test would fail against the pre-fix behavior.
-    #[test]
-    fn partial_update_preserves_sibling_fields() {
-        let input = ProfileUpdate {
-            display_name: Some("Alice 2".to_string()),
-            ..Default::default()
-        };
-
-        // Fixed: seed from the existing on-platform properties.
-        let merged = merge_profile_properties(existing_full(), &input, None, None);
-        assert_eq!(
-            merged.get("displayName").and_then(|v| v.as_str()),
-            Some("Alice 2")
-        );
-        assert_eq!(
-            merged.get("publicMessage").and_then(|v| v.as_str()),
-            Some("hello world"),
-        );
-        assert_eq!(
-            merged.get("avatarUrl").and_then(|v| v.as_str()),
-            Some("https://x/a.png"),
-        );
-        assert!(merged.contains_key("avatarHash"));
-        assert!(merged.contains_key("avatarFingerprint"));
-
-        // The old behavior — building a fresh/empty map — is exactly what
-        // caused the data loss: the same overlay drops every field the
-        // caller didn't set.
-        let buggy = merge_profile_properties(BTreeMap::new(), &input, None, None);
-        assert!(
-            !buggy.contains_key("publicMessage"),
-            "regression guard: a fresh/empty seed wipes sibling fields"
-        );
-        assert!(!buggy.contains_key("avatarUrl"));
-    }
-
-    /// Avatar fields are overlaid only when new bytes are supplied;
-    /// otherwise the existing avatar is retained through the merge.
-    #[test]
-    fn avatar_overlaid_only_when_new_bytes_present() {
-        let input = ProfileUpdate {
-            display_name: Some("x".into()),
-            ..Default::default()
-        };
-
-        // No new avatar bytes => existing avatar retained.
-        let merged = merge_profile_properties(existing_full(), &input, None, None);
-        let prof = profile_from_properties(&merged);
-        assert_eq!(prof.avatar_hash, Some([7u8; 32]));
-        assert_eq!(prof.avatar_fingerprint, Some([1, 2, 3, 4, 5, 6, 7, 8]));
-
-        // New avatar bytes => overlaid.
-        let merged2 =
-            merge_profile_properties(existing_full(), &input, Some([9u8; 32]), Some([9u8; 8]));
-        let prof2 = profile_from_properties(&merged2);
-        assert_eq!(prof2.avatar_hash, Some([9u8; 32]));
-        assert_eq!(prof2.avatar_fingerprint, Some([9u8; 8]));
-    }
-
-    /// The returned profile (which overwrites the local cache) reflects
-    /// the merged state, not the partial input — so a partial update does
-    /// not wipe the local mirror either.
-    #[test]
-    fn returned_profile_reflects_merge_not_input() {
-        let input = ProfileUpdate {
-            display_name: Some("Alice 2".into()),
-            ..Default::default()
-        };
-        let merged = merge_profile_properties(existing_full(), &input, None, None);
-        let prof = profile_from_properties(&merged);
-        assert_eq!(prof.display_name.as_deref(), Some("Alice 2"));
-        assert_eq!(prof.public_message.as_deref(), Some("hello world"));
-        assert_eq!(prof.bio.as_deref(), Some("hello world"));
-        assert_eq!(prof.avatar_url.as_deref(), Some("https://x/a.png"));
-    }
-
-    // --- contact-profile sync helpers ---
-
-    /// Only bounded `https://` avatar URLs are cached — `http:`, scheme
-    /// tricks, oversized, and empty are rejected (SSRF / tracking-pixel).
-    #[test]
-    fn avatar_url_validation_allows_only_bounded_https() {
-        assert!(is_valid_avatar_url("https://example.com/a.png"));
-        assert!(!is_valid_avatar_url("http://example.com/a.png"));
-        assert!(!is_valid_avatar_url("javascript:alert(1)"));
-        assert!(!is_valid_avatar_url("file:///etc/passwd"));
-        assert!(!is_valid_avatar_url(""));
-        let too_long = format!("https://x/{}", "a".repeat(MAX_AVATAR_URL_LEN));
-        assert!(!is_valid_avatar_url(&too_long));
-    }
-
-    /// A never-checked id is fetched; a recently-checked one is skipped; a
-    /// stale one (past the window) is re-fetched. Holds for both a present
-    /// and a confirmed-absent (negative-cache) entry.
-    #[test]
-    fn should_fetch_respects_refresh_window_for_present_and_absent() {
-        let now = 10 * CONTACT_PROFILE_REFRESH_MS;
-        assert!(should_fetch_profile(None, now), "never-checked => fetch");
-
-        for profile in [Some(DashPayProfile::default()), None] {
-            let recent = ContactProfileEntry {
-                profile: profile.clone(),
-                checked_at_ms: now - 1, // just checked
-            };
-            assert!(
-                !should_fetch_profile(Some(&recent), now),
-                "recently-checked => skip (negative cache for absent)"
-            );
-            let stale = ContactProfileEntry {
-                profile,
-                checked_at_ms: now - CONTACT_PROFILE_REFRESH_MS,
-            };
-            assert!(
-                should_fetch_profile(Some(&stale), now),
-                "past the window => re-fetch / re-check"
-            );
-        }
-    }
-
-    /// Full-replace + persist-on-change: a new id changes; the same profile
-    /// again does not (only the timestamp bumps); a different profile and a
-    /// present→absent transition both change. Removed fields disappear.
-    #[test]
-    fn apply_fetched_profile_full_replace_and_change_detection() {
-        let mut cache: BTreeMap<Identifier, ContactProfileEntry> = BTreeMap::new();
-        let id = Identifier::from([0xC1; 32]);
-        let with_avatar = DashPayProfile {
-            display_name: Some("Bob".into()),
-            avatar_url: Some("https://x/b.png".into()),
-            ..Default::default()
-        };
-
-        // First write changes; checked_at recorded.
-        assert!(apply_fetched_profile(
-            &mut cache,
-            id,
-            Some(with_avatar.clone()),
-            100
-        ));
-        assert_eq!(cache[&id].checked_at_ms, 100);
-
-        // Identical profile again: no change, but the timestamp advances.
-        assert!(!apply_fetched_profile(
-            &mut cache,
-            id,
-            Some(with_avatar),
-            200
-        ));
-        assert_eq!(cache[&id].checked_at_ms, 200);
-
-        // Contact removed their avatar: full-replace drops it (a merge would
-        // have kept it) — this is a change.
-        let no_avatar = DashPayProfile {
-            display_name: Some("Bob".into()),
-            avatar_url: None,
-            ..Default::default()
-        };
-        assert!(apply_fetched_profile(&mut cache, id, Some(no_avatar), 300));
-        assert_eq!(cache[&id].profile.as_ref().unwrap().avatar_url, None);
-
-        // Present -> confirmed-absent is a change and caches the negative.
-        assert!(apply_fetched_profile(&mut cache, id, None, 400));
-        assert!(cache[&id].profile.is_none());
-    }
-
-    /// DAPI rejects any query that uses a range where-operator without a
-    /// matching `orderBy` on the range field ("missing order by for range").
-    /// The profile chunk query filters by `$ownerId In [...]` — a range op —
-    /// so every range clause it builds must carry an `orderBy` on its field.
-    /// Guarded against vacuous truth: the query must actually contain a range
-    /// clause, otherwise the invariant would pass trivially.
-    #[test]
-    fn contact_profiles_chunk_query_orders_by_every_range_field() {
-        let contract = crate::wallet::identity::network::dashpay_contract()
-            .expect("DashPay system contract loads");
-        let chunk = vec![Identifier::new([1u8; 32]), Identifier::new([2u8; 32])];
-
-        let query = contact_profiles_chunk_query(&contract, &chunk);
-
-        // Non-vacuous: there is at least one range where-clause to satisfy.
-        assert!(
-            query.where_clauses.iter().any(|wc| wc.operator.is_range()),
-            "expected a range where-clause (e.g. $ownerId In [...])"
-        );
-
-        for wc in &query.where_clauses {
-            if wc.operator.is_range() {
-                assert!(
-                    query.order_by_clauses.iter().any(|oc| oc.field == wc.field),
-                    "range clause on `{}` has no matching orderBy; DAPI rejects \
-                     this with \"missing order by for range\"",
-                    wc.field
-                );
+        let contract = self.network_dashpay_contract().await?;
+        let profile = profile_type(&contract)?;
+        for (kind, patch) in updates {
+            if let PaymentAddressUpdate::Set(bytes) = patch {
+                let property = kind.property_name_of(bytes);
+                if !profile.properties().contains_key(property) {
+                    return Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "The connected network does not support {property} yet"
+                    )));
+                }
             }
         }
+        Ok(Some(Arc::new(contract)))
     }
 }
+
+fn profile_type(contract: &DataContract) -> WalletResult<DocumentTypeRef<'_>> {
+    contract
+        .document_type_for_name("profile")
+        .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))
+}
+
+#[cfg(test)]
+mod address_patch_tests;

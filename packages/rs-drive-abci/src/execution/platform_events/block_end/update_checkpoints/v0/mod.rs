@@ -44,12 +44,11 @@ where
 
         // Build the checkpoint path: <checkpoints_path>/<block_height>
         // (defaults to db_path/checkpoints)
-        let checkpoint_path = state_sync_config
-            .resolved_checkpoints_path(&self.config.db_path)
-            .join(block_height.to_string());
+        let checkpoints_path = state_sync_config.resolved_checkpoints_path(&self.config.db_path);
+        let checkpoint_path = checkpoints_path.join(block_height.to_string());
 
         // Create the checkpoints directory if it doesn't exist
-        std::fs::create_dir_all(checkpoint_path.parent().unwrap()).map_err(|err| {
+        std::fs::create_dir_all(&checkpoints_path).map_err(|err| {
             Error::Drive(IOErrorWithInfoString(
                 err.into(),
                 "trying to create checkpoint directory".to_owned(),
@@ -135,6 +134,7 @@ mod tests {
             block_address_balance_changes: BTreeMap::new(),
             block_platform_state,
             proposer_results: None,
+            consensus_params_record: None,
         })
     }
 

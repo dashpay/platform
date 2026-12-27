@@ -3,8 +3,17 @@
 //! creates and replaces of a document's own owner.
 
 use super::*;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
+use crate::execution::validation::state_transition::batch::{
+    read_property_constraint_aggregates_for_moderator_change,
+    read_property_constraint_aggregates_for_restore,
+};
 use dpp::data_contract::config::v0::{DataContractConfigGettersV0, DataContractConfigSettersV0};
 use dpp::data_contract::config::DataContractConfig;
+use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+use dpp::version::DefaultForPlatformVersion;
 use drive::config::DriveConfig;
 
 const REPORT: &str = "report";
@@ -18,6 +27,7 @@ const JSON_SCHEMA: u32 = 10101;
 const DOCUMENT_PROPERTY_CONSTRAINT_VIOLATED: u32 = 10422;
 const NOTICE: &str = "notice";
 const CARD: &str = "card";
+const BADGE: &str = "badge";
 
 /// A report of a post, which its author can not replace, which moderators may delete, and
 /// whose `status` and `resolution` only they write, queried by who handled it last and when.
@@ -103,6 +113,31 @@ fn card_schema() -> Value {
             "grade": { "type": "integer", "minimum": 0, "maximum": 10, "position": 1 },
         },
         "required": ["name"],
+        "additionalProperties": false,
+    })
+}
+
+/// A badge its owner retitles on every replace, whose `level` only moderators write and never
+/// lower, written at most four times
+fn badge_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "moderatorAbilities": { "changeFields": ["level"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "level": { "type": "integer", "minimum": 0, "maximum": 10, "position": 1 },
+        },
+        "required": ["title"],
+        "propertyConstraints": {
+            "atMostFourWrites": { "lessThanOrEqual": ["$revision", 4] },
+            "levelNeverDrops": {
+                "greaterThanOrEqual": [
+                    { "ifAbsent": ["level", 0] },
+                    { "ifAbsent": ["$old.level", 0] }
+                ]
+            },
+            "titleChangesOnEveryEdit": { "notEqual": ["title", "$old.title"] },
+        },
         "additionalProperties": false,
     })
 }
@@ -207,14 +242,19 @@ async fn create_ticket(
         .await
 }
 
-/// A replacement of `document`, a ticket, by `actor`, its owner
-async fn replace_ticket(setup: &Setup, actor: &Actor, document: Document) -> StateTransition {
+/// A replacement of `document`, of the type `document_type_name`, by `actor`, its owner
+async fn replacement_of(
+    setup: &Setup,
+    actor: &Actor,
+    document_type_name: &str,
+    document: Document,
+) -> StateTransition {
     BatchTransition::new_document_replacement_transition_from_document(
         document,
         setup
             .contract
-            .document_type_for_name(TICKET)
-            .expect("expected the ticket type"),
+            .document_type_for_name(document_type_name)
+            .expect("expected the document type"),
         &actor.key,
         actor.contract_nonce(),
         0,
@@ -550,7 +590,7 @@ async fn should_let_only_moderators_write_those_fields_in_their_own_documents() 
     assert_success(&setup.process(&create_ticket, &transaction));
     ticket.set("slot", Value::U64(4));
     ticket.increment_revision().expect("expected a revision");
-    let sets_the_slot = replace_ticket(&setup, &setup.user, ticket.clone()).await;
+    let sets_the_slot = replacement_of(&setup, &setup.user, TICKET, ticket.clone()).await;
     assert_paid_with_code(
         &setup.process(&sets_the_slot, &transaction),
         DOCUMENT_MODERATOR_FIELD_NOT_WRITABLE,
@@ -573,7 +613,7 @@ async fn should_let_only_moderators_write_those_fields_in_their_own_documents() 
     let mut stale = ticket.clone();
     stale.set("title", Value::Text("scanner".to_string()));
     stale.properties_mut().remove("slot");
-    let stale_replace = replace_ticket(&setup, &setup.user, stale).await;
+    let stale_replace = replacement_of(&setup, &setup.user, TICKET, stale).await;
     assert_paid_with_code(
         &setup.process(&stale_replace, &transaction),
         INVALID_DOCUMENT_REVISION,
@@ -586,7 +626,7 @@ async fn should_let_only_moderators_write_those_fields_in_their_own_documents() 
     changes_the_slot
         .increment_revision()
         .expect("expected a revision");
-    let replace = replace_ticket(&setup, &setup.user, changes_the_slot).await;
+    let replace = replacement_of(&setup, &setup.user, TICKET, changes_the_slot).await;
     assert_paid_with_code(
         &setup.process(&replace, &transaction),
         DOCUMENT_MODERATOR_FIELD_NOT_WRITABLE,
@@ -596,7 +636,7 @@ async fn should_let_only_moderators_write_those_fields_in_their_own_documents() 
     drops_the_slot
         .increment_revision()
         .expect("expected a revision");
-    let replace = replace_ticket(&setup, &setup.user, drops_the_slot).await;
+    let replace = replacement_of(&setup, &setup.user, TICKET, drops_the_slot).await;
     assert_paid_with_code(
         &setup.process(&replace, &transaction),
         DOCUMENT_MODERATOR_FIELD_NOT_WRITABLE,
@@ -606,7 +646,7 @@ async fn should_let_only_moderators_write_those_fields_in_their_own_documents() 
     keeps_the_slot
         .increment_revision()
         .expect("expected a revision");
-    let replace = replace_ticket(&setup, &setup.user, keeps_the_slot).await;
+    let replace = replacement_of(&setup, &setup.user, TICKET, keeps_the_slot).await;
     assert_success(&setup.process(&replace, &transaction));
     let replaced = setup
         .stored_document(TICKET, ticket.id(), Some(&transaction))
@@ -1005,7 +1045,7 @@ async fn should_stamp_a_moderator_who_writes_the_fields_in_their_own_documents()
         .expect("expected the ticket");
     renamed.set("title", Value::Text("scanner".to_string()));
     renamed.increment_revision().expect("expected a revision");
-    let replace = replace_ticket(&setup, &setup.user, renamed).await;
+    let replace = replacement_of(&setup, &setup.user, TICKET, renamed).await;
     assert_success(&setup.process_at(&replace, BLOCK_TIME_MS + 3_000, &transaction));
     let replaced = setup
         .stored_document(TICKET, ticket.id(), Some(&transaction))
@@ -1027,7 +1067,7 @@ async fn should_stamp_a_moderator_who_writes_the_fields_in_their_own_documents()
         .expect("expected the ticket");
     reslotted.set("slot", Value::U64(7));
     reslotted.increment_revision().expect("expected a revision");
-    let replace = replace_ticket(&setup, &setup.moderator, reslotted).await;
+    let replace = replacement_of(&setup, &setup.moderator, TICKET, reslotted).await;
     assert_success(&setup.process_at(&replace, BLOCK_TIME_MS + 4_000, &transaction));
     let mut retitled = setup
         .stored_document(TICKET, own.id(), Some(&transaction))
@@ -1036,7 +1076,7 @@ async fn should_stamp_a_moderator_who_writes_the_fields_in_their_own_documents()
     assert_eq!(retitled.moderated_by(), Some(setup.moderator.id()));
     retitled.set("title", Value::Text("chair".to_string()));
     retitled.increment_revision().expect("expected a revision");
-    let replace = replace_ticket(&setup, &setup.moderator, retitled).await;
+    let replace = replacement_of(&setup, &setup.moderator, TICKET, retitled).await;
     assert_success(&setup.process_at(&replace, BLOCK_TIME_MS + 6_000, &transaction));
     let kept = setup
         .stored_document(TICKET, own.id(), Some(&transaction))
@@ -1152,4 +1192,675 @@ async fn should_prove_a_whole_number_set_on_a_number_field() {
     setup.commit(transaction);
     let proved = setup.assert_change_proved(&weigh);
     assert_eq!(proved.get("weight"), Some(&Value::Float(2.0)));
+}
+
+/// A moderator's change of fields is judged only against the rules reading a field it changes,
+/// of the document or of the stored version under `$old.`, `$revision`, which it moves, or a
+/// total. `titleChangesOnEveryEdit` judges the owner's replaces and leaves the moderator's
+/// changes alone, though they keep the title.
+#[tokio::test]
+async fn should_judge_a_field_change_by_the_rules_reading_what_it_changes() {
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::latest(),
+        |contract| {
+            add_document_type(contract, POST, post_schema(true));
+            add_document_type(contract, BADGE, badge_schema());
+        },
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (badge, create) = setup
+        .create_document_of_type_with(&setup.user, BADGE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+    let change_level =
+        |level: u64| change_action(BADGE, badge.id(), platform_value!({ "level": level }));
+
+    let raise = setup.moderate(&setup.moderator, change_level(2)).await;
+    assert_success(&setup.process(&raise, &transaction));
+    let lower = setup.moderate(&setup.moderator, change_level(1)).await;
+    assert_paid_with_code(
+        &setup.process(&lower, &transaction),
+        DOCUMENT_PROPERTY_CONSTRAINT_VIOLATED,
+    );
+    let raise_again = setup.moderate(&setup.moderator, change_level(5)).await;
+    assert_success(&setup.process(&raise_again, &transaction));
+
+    // The owner's replace is judged against every rule: one keeping the title is refused
+    let stored = setup
+        .stored_document(BADGE, badge.id(), Some(&transaction))
+        .expect("expected the badge");
+    assert_eq!(stored.revision(), Some(3));
+    let mut kept = stored.clone();
+    kept.increment_revision().unwrap();
+    let keeps_title = replacement_of(&setup, &setup.user, BADGE, kept).await;
+    assert_paid_with_code(
+        &setup.process(&keeps_title, &transaction),
+        DOCUMENT_PROPERTY_CONSTRAINT_VIOLATED,
+    );
+    let mut retitled = stored;
+    retitled.set("title", Value::Text("second".to_string()));
+    retitled.increment_revision().unwrap();
+    let retitle = replacement_of(&setup, &setup.user, BADGE, retitled).await;
+    assert_success(&setup.process(&retitle, &transaction));
+
+    // A fifth write is refused by the rule reading `$revision`, which the change moves
+    let fifth = setup.moderate(&setup.moderator, change_level(6)).await;
+    assert_paid_with_code(
+        &setup.process(&fifth, &transaction),
+        DOCUMENT_PROPERTY_CONSTRAINT_VIOLATED,
+    );
+    let stored = setup
+        .stored_document(BADGE, badge.id(), Some(&transaction))
+        .expect("expected the badge");
+    assert_eq!(stored.revision(), Some(4));
+    assert!(stored
+        .get("level")
+        .is_some_and(|level| level.equal_underlying_data(&Value::U64(5))));
+}
+
+/// A badge whose `level`, which only moderators write, its owner never sets: a rule reading
+/// `$actorId` (protocol version 16), the identity signing each write.
+fn owner_never_levels_badge_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "moderatorAbilities": { "changeFields": ["level"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "level": { "type": "integer", "minimum": 0, "maximum": 10, "position": 1 },
+        },
+        "required": ["title"],
+        "propertyConstraints": {
+            "ownerNeverLevels": {
+                "anyOf": [
+                    { "absent": "level" },
+                    { "notEqual": ["$actorId", "$ownerId"] }
+                ]
+            },
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// A rule reading the actor judges the owner's own replace, not a moderator's change: the
+/// moderator raises the level, which the rule does not judge, and the owner's replace keeping
+/// the level is refused by it.
+#[tokio::test]
+async fn should_judge_the_owners_replace_but_not_a_moderators_change_by_a_rule_reading_the_actor() {
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::latest(),
+        |contract| {
+            add_document_type(contract, POST, post_schema(true));
+            add_document_type(contract, BADGE, owner_never_levels_badge_schema());
+        },
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (badge, create) = setup
+        .create_document_of_type_with(&setup.user, BADGE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+
+    let raise = setup
+        .moderate(
+            &setup.moderator,
+            change_action(BADGE, badge.id(), platform_value!({ "level": 2u64 })),
+        )
+        .await;
+    assert_success(&setup.process(&raise, &transaction));
+
+    // The owner's own replace, keeping the level the moderator set, is refused
+    let stored = setup
+        .stored_document(BADGE, badge.id(), Some(&transaction))
+        .expect("expected the badge");
+    let mut retitled = stored;
+    retitled.set("title", Value::Text("second".to_string()));
+    retitled.increment_revision().unwrap();
+    let retitle = replacement_of(&setup, &setup.user, BADGE, retitled).await;
+    assert_paid_with_code(
+        &setup.process(&retitle, &transaction),
+        DOCUMENT_PROPERTY_CONSTRAINT_VIOLATED,
+    );
+}
+
+const PLAQUE: &str = "plaque";
+
+/// A plaque only its owner writes, by a rule reading `$actorId` (protocol version 16), and of
+/// which an owner keeps at most five, by a rule reading the actor and a total; whose `level`
+/// moderators write, and which they delete and restore.
+fn owner_only_plaque_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "moderatorAbilities": { "delete": true, "changeFields": ["level"] },
+        "indices": [
+            { "name": "byOwner", "properties": [{ "$ownerId": "asc" }], "countable": "countable" }
+        ],
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "level": { "type": "integer", "minimum": 0, "maximum": 10, "position": 1 },
+        },
+        "required": ["title"],
+        "propertyConstraints": {
+            "ownerOnly": { "equal": ["$actorId", "$ownerId"] },
+            "ownerKeepsFew": {
+                "anyOf": [
+                    { "notEqual": ["$actorId", "$ownerId"] },
+                    { "lessThanOrEqual": [{ "countOf": ["plaque", { "$ownerId": "$ownerId" }] }, 5] }
+                ]
+            },
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// Moderation's own authority decides a moderator's change of the fields a type keeps for its
+/// moderators, and a restore: a rule holding every write to the document's owner judges
+/// neither, nor does one reading the actor and a total, whose total is then not read. The moderator changes the owner's plaque and the contract owner restores it once
+/// deleted; a stranger, neither its owner nor a moderator, is refused the change by moderation.
+#[tokio::test]
+async fn should_judge_moderation_writes_by_moderation_not_by_rules_reading_the_actor() {
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::latest(),
+        |contract| add_document_type(contract, PLAQUE, owner_only_plaque_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (plaque, create) = setup
+        .create_document_of_type_with(&setup.user, PLAQUE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+
+    let raise = setup
+        .moderate(
+            &setup.moderator,
+            change_action(PLAQUE, plaque.id(), platform_value!({ "level": 2u64 })),
+        )
+        .await;
+    assert_success(&setup.process(&raise, &transaction));
+    let strangers = setup
+        .moderate(
+            &setup.stranger,
+            change_action(PLAQUE, plaque.id(), platform_value!({ "level": 3u64 })),
+        )
+        .await;
+    assert_paid_with_code(
+        &setup.process(&strangers, &transaction),
+        IDENTITY_NOT_CONTRACT_MODERATOR,
+    );
+    setup.commit(transaction);
+    let raised = setup
+        .stored_document(PLAQUE, plaque.id(), None)
+        .expect("expected the plaque");
+    assert!(raised
+        .get("level")
+        .is_some_and(|level| level.equal_underlying_data(&Value::U64(2))));
+    let bytes = setup.document_bytes(PLAQUE, &raised);
+
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let delete = setup
+        .moderate(&setup.moderator, delete_action(PLAQUE, plaque.id()))
+        .await;
+    assert_success(&setup.process_at(&delete, BLOCK_TIME_MS + 4_000, &transaction));
+    let restore = setup
+        .moderate(&setup.owner, restore_action(PLAQUE, bytes))
+        .await;
+    assert_success(&setup.process_at(&restore, BLOCK_TIME_MS + 5_000, &transaction));
+    setup.commit(transaction);
+    assert_eq!(
+        setup.stored_document(PLAQUE, plaque.id(), None),
+        Some(raised)
+    );
+}
+
+/// The totals only a rule reading the actor reads are not read for a moderator's change or a
+/// restore, which judge no such rule: on the plaque, whose only total is read by one, neither
+/// reads nor bills anything.
+#[tokio::test]
+async fn should_read_no_total_only_a_rule_reading_the_actor_reads_for_moderation() {
+    let platform_version = PlatformVersion::latest();
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        platform_version,
+        |contract| add_document_type(contract, PLAQUE, owner_only_plaque_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (plaque, create) = setup
+        .create_document_of_type_with(&setup.user, PLAQUE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+    setup.commit(transaction);
+    let stored = setup
+        .stored_document(PLAQUE, plaque.id(), None)
+        .expect("expected the plaque");
+
+    let mut context =
+        StateTransitionExecutionContext::default_for_platform_version(platform_version)
+            .expect("a context");
+    let changed = read_property_constraint_aggregates_for_moderator_change(
+        &setup.platform.drive,
+        &setup.contract,
+        PLAQUE,
+        &stored,
+        &stored,
+        &BlockInfo::default(),
+        &mut context,
+        None,
+        platform_version,
+    )
+    .expect("the change's totals");
+    let restored = read_property_constraint_aggregates_for_restore(
+        &setup.platform.drive,
+        &setup.contract,
+        PLAQUE,
+        &stored,
+        &BlockInfo::default(),
+        &mut context,
+        None,
+        platform_version,
+    )
+    .expect("the restore's totals");
+    assert!(changed.is_empty() && restored.is_empty());
+    assert!(context.operations_slice().is_empty(), "nothing is billed");
+}
+
+const SHARED_BADGE: &str = "sharedBadge";
+
+/// A badge whose title anyone may change, by document permissions (protocol version 16), and
+/// whose `level` moderators write.
+fn shared_badge_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "documentsMutable": true,
+        "moderatorAbilities": { "changeFields": ["level"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "level": { "type": "integer", "minimum": 0, "maximum": 10, "position": 1 },
+        },
+        "required": ["title"],
+        "additionalProperties": false,
+        "permissions": {
+            "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["title"] },
+            "anyoneRetitles": { "roles": "$authenticated", "actions": ["replace"], "fields": ["title"] },
+        },
+    })
+}
+
+/// A moderator's change of the fields a type keeps for its moderators leaves `$editorId` as
+/// the last document write left it: the stranger who retitled the owner's badge stays its
+/// editor, beside the moderator's stamp.
+#[tokio::test]
+async fn should_keep_the_editor_through_a_moderators_change() {
+    let platform_version = PlatformVersion::latest();
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        platform_version,
+        |contract| add_document_type(contract, SHARED_BADGE, shared_badge_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (badge, create) = setup
+        .create_document_of_type_with(&setup.user, SHARED_BADGE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+
+    let mut retitled = badge.clone();
+    retitled.set("title", Value::Text("second".to_string()));
+    retitled.increment_revision().expect("expected a revision");
+    let retitle = BatchTransition::new_document_replacement_transition_from_document(
+        retitled,
+        setup
+            .contract
+            .document_type_for_name(SHARED_BADGE)
+            .expect("expected the badge type"),
+        &setup.stranger.key,
+        setup.stranger.contract_nonce(),
+        0,
+        None,
+        &setup.stranger.signer,
+        platform_version,
+        Some(StateTransitionCreationOptions {
+            signer_identity_id: Some(setup.stranger.id()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("expected the replacement");
+    assert_success(&setup.process(&retitle, &transaction));
+    let edited = setup
+        .stored_document(SHARED_BADGE, badge.id(), Some(&transaction))
+        .expect("expected the badge");
+    assert_eq!(edited.owner_id(), setup.user.id());
+    assert_eq!(edited.editor_id(), Some(setup.stranger.id()));
+
+    let raise = setup
+        .moderate(
+            &setup.moderator,
+            change_action(SHARED_BADGE, badge.id(), platform_value!({ "level": 2u64 })),
+        )
+        .await;
+    assert_success(&setup.process(&raise, &transaction));
+    let raised = setup
+        .stored_document(SHARED_BADGE, badge.id(), Some(&transaction))
+        .expect("expected the badge");
+    assert_eq!(raised.moderated_by(), Some(setup.moderator.id()));
+    assert_eq!(
+        raised.editor_id(),
+        Some(setup.stranger.id()),
+        "the moderator's change keeps the editor"
+    );
+}
+
+const SCORED_BADGE: &str = "scoredBadge";
+
+/// A badge whose title anyone may change, by document permissions (protocol version 16), and
+/// whose `score`, a float, moderators write.
+fn scored_badge_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "documentsMutable": true,
+        "moderatorAbilities": { "changeFields": ["score"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "score": { "type": "number", "position": 1 },
+        },
+        "required": ["title"],
+        "additionalProperties": false,
+        "permissions": {
+            "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["title"] },
+            "anyoneRetitles": { "roles": "$authenticated", "actions": ["replace"], "fields": ["title"] },
+        },
+    })
+}
+
+/// A scored badge by `actor` titled "first", with `score` when given
+async fn create_scored_badge(
+    setup: &Setup,
+    actor: &Actor,
+    score: Option<f64>,
+) -> (Document, StateTransition) {
+    setup
+        .create_document_of_type_with(actor, SCORED_BADGE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+            if let Some(score) = score {
+                properties.insert("score".to_string(), Value::Float(score));
+            }
+        })
+        .await
+}
+
+/// On a type with permissions a replace changing a moderators' float from zero to negative
+/// zero, which the document stores apart, writes that field: the moderator who owns the badge
+/// writes it as a moderator and is stamped, and an owner who does not moderate is refused by
+/// moderation, as for any other change of the field.
+#[tokio::test]
+async fn should_judge_a_change_to_negative_zero_of_a_moderators_field_as_a_write_of_it() {
+    let platform_version = PlatformVersion::latest();
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        platform_version,
+        |contract| add_document_type(contract, SCORED_BADGE, scored_badge_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+
+    let (own, create) = create_scored_badge(&setup, &setup.moderator, Some(0.0)).await;
+    assert_success(&setup.process_at(&create, BLOCK_TIME_MS + 1_000, &transaction));
+    let mut negated = setup
+        .stored_document(SCORED_BADGE, own.id(), Some(&transaction))
+        .expect("expected the badge");
+    negated.set("score", Value::Float(-0.0));
+    negated.increment_revision().expect("expected a revision");
+    let replace = replacement_of(&setup, &setup.moderator, SCORED_BADGE, negated).await;
+    assert_success(&setup.process_at(&replace, BLOCK_TIME_MS + 2_000, &transaction));
+    let written = setup
+        .stored_document(SCORED_BADGE, own.id(), Some(&transaction))
+        .expect("expected the badge");
+    assert!(
+        matches!(written.get("score"), Some(Value::Float(score)) if score.is_sign_negative()),
+        "expected the negative zero stored, got {:?}",
+        written.get("score")
+    );
+    assert_eq!(written.moderated_at(), Some(BLOCK_TIME_MS + 2_000));
+    assert_eq!(written.moderated_by(), Some(setup.moderator.id()));
+
+    // The moderators wrote the user's score; the user, who does not moderate, may not negate it
+    let (theirs, create) = create_scored_badge(&setup, &setup.user, None).await;
+    assert_success(&setup.process(&create, &transaction));
+    let set_zero = setup
+        .moderate(
+            &setup.moderator,
+            change_action(SCORED_BADGE, theirs.id(), platform_value!({ "score": 0.0 })),
+        )
+        .await;
+    assert_success(&setup.process(&set_zero, &transaction));
+    let mut negated = setup
+        .stored_document(SCORED_BADGE, theirs.id(), Some(&transaction))
+        .expect("expected the badge");
+    negated.set("score", Value::Float(-0.0));
+    negated.increment_revision().expect("expected a revision");
+    let replace = replacement_of(&setup, &setup.user, SCORED_BADGE, negated).await;
+    assert_paid_with_code(
+        &setup.process(&replace, &transaction),
+        DOCUMENT_MODERATOR_FIELD_NOT_WRITABLE,
+    );
+}
+
+/// At protocol version 15, which parses no rule reading the actor, a moderator's change is
+/// judged by the rules reading what it changes as before: one breaking `levelNeverDrops` is
+/// refused, one keeping it passes.
+#[tokio::test]
+async fn should_judge_a_moderators_change_by_the_rules_reading_what_it_changes_at_protocol_version_15(
+) {
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::get(15).expect("expected protocol version 15"),
+        |contract| add_document_type(contract, BADGE, badge_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (badge, create) = setup
+        .create_document_of_type_with(&setup.user, BADGE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+    let set = setup
+        .moderate(
+            &setup.moderator,
+            change_action(BADGE, badge.id(), platform_value!({ "level": 3u64 })),
+        )
+        .await;
+    assert_success(&setup.process(&set, &transaction));
+
+    let drop = setup
+        .moderate(
+            &setup.moderator,
+            change_action(BADGE, badge.id(), platform_value!({ "level": 1u64 })),
+        )
+        .await;
+    assert_paid_with_code(
+        &setup.process(&drop, &transaction),
+        DOCUMENT_PROPERTY_CONSTRAINT_VIOLATED,
+    );
+    let raise = setup
+        .moderate(
+            &setup.moderator,
+            change_action(BADGE, badge.id(), platform_value!({ "level": 4u64 })),
+        )
+        .await;
+    assert_success(&setup.process(&raise, &transaction));
+}
+
+const SEAL: &str = "seal";
+
+/// A seal whose `mark`, a byte array, only moderators write
+fn seal_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "moderatorAbilities": { "changeFields": ["mark"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "mark": { "type": "array", "byteArray": true, "maxItems": 16, "position": 1 },
+        },
+        "required": ["title"],
+        "additionalProperties": false,
+    })
+}
+
+/// A list of integers that are not bytes (`Value::U64`) passes the schema check, which reads
+/// the JSON form, and the document serializer does not read it. Document validation refuses it
+/// from protocol version 15, and the mempool gives that refusal, so the change is refused
+/// unpaid: nobody is charged and a block holding it is rejected.
+#[tokio::test]
+async fn should_refuse_unpaid_a_moderator_change_writing_a_byte_array_of_integers_that_are_not_bytes(
+) {
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::latest(),
+        |contract| add_document_type(contract, SEAL, seal_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (seal, create_seal) = setup
+        .create_document_of_type_with(&setup.user, SEAL, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create_seal, &transaction));
+    setup.commit(transaction);
+
+    let moderator_balance = setup.balance(setup.moderator.id(), None);
+    let not_bytes = setup
+        .moderate(
+            &setup.moderator,
+            change_action(
+                SEAL,
+                seal.id(),
+                platform_value!({ "mark": [Value::U64(1), Value::U64(2)] }),
+            ),
+        )
+        .await;
+    let errors = setup.check_tx(&not_bytes);
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [ConsensusError::BasicError(BasicError::JsonSchemaError(error))]
+                if error.keyword() == "byteArray" && error.instance_path() == "/mark/0"
+        ),
+        "{errors:?}"
+    );
+    let transaction = setup.platform.drive.grove.start_transaction();
+    assert_unpaid_with_code(&setup.process(&not_bytes, &transaction), JSON_SCHEMA);
+    setup.commit(transaction);
+    assert_eq!(setup.balance(setup.moderator.id(), None), moderator_balance);
+
+    // A member out of byte range is a schema violation, paid as every other refusal is
+    let out_of_range = setup
+        .moderate(
+            &setup.moderator,
+            change_action(
+                SEAL,
+                seal.id(),
+                platform_value!({ "mark": [Value::U64(300)] }),
+            ),
+        )
+        .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    assert_paid_with_code(&setup.process(&out_of_range, &transaction), JSON_SCHEMA);
+    setup.commit(transaction);
+
+    // Written as bytes, the change is stored
+    let bytes = setup
+        .moderate(
+            &setup.moderator,
+            change_action(
+                SEAL,
+                seal.id(),
+                platform_value!({ "mark": Value::Bytes(vec![1, 2]) }),
+            ),
+        )
+        .await;
+    assert!(setup.check_tx(&bytes).is_empty());
+    let transaction = setup.platform.drive.grove.start_transaction();
+    assert_success(&setup.process(&bytes, &transaction));
+    assert_eq!(
+        setup
+            .stored_document(SEAL, seal.id(), Some(&transaction))
+            .expect("expected the seal to stay")
+            .get("mark"),
+        Some(&Value::Bytes(vec![1, 2]))
+    );
+}
+
+/// Protocol version 14 is unchanged: document validation passes the list and writing the
+/// document fails, an internal error rather than a consensus error. A block holding the change
+/// is rejected there too, so refusing it unpaid from protocol version 15 leaves blocks as they
+/// were.
+#[tokio::test]
+async fn should_keep_handling_a_moderator_change_writing_such_a_byte_array_as_before_at_protocol_version_14(
+) {
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::get(14).expect("expected protocol version 14"),
+        |contract| add_document_type(contract, SEAL, seal_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (seal, create_seal) = setup
+        .create_document_of_type_with(&setup.user, SEAL, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create_seal, &transaction));
+    setup.commit(transaction);
+
+    let not_bytes = setup
+        .moderate(
+            &setup.moderator,
+            change_action(
+                SEAL,
+                seal.id(),
+                platform_value!({ "mark": [Value::U64(1), Value::U64(2)] }),
+            ),
+        )
+        .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let execution = setup.process(&not_bytes, &transaction);
+    assert!(
+        matches!(execution, StateTransitionExecutionResult::InternalError(..)),
+        "expected the change to end as an internal error at protocol version 14, got \
+         {execution:?}"
+    );
 }

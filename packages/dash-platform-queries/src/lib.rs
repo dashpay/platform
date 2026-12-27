@@ -17,7 +17,7 @@ pub mod documents;
 pub mod dpns_usernames;
 pub mod error;
 pub mod mock;
-pub mod transition;
+pub mod subscriptions;
 pub mod types;
 
 pub use error::Error;

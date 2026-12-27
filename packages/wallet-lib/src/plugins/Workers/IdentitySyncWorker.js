@@ -1,4 +1,6 @@
-const { default: loadDpp, Identity } = require('@dashevo/wasm-dpp');
+const {
+  default: loadDpp, Identity, IdentityPublicKey, KeyType, publicKeyDataFromPrivateKey,
+} = require('@dashevo/wasm-dpp');
 const GrpcErrorCodes = require('@dashevo/grpc-common/lib/server/error/GrpcErrorCodes');
 
 const Worker = require('../Worker');
@@ -23,6 +25,9 @@ class IdentitySyncWorker extends Worker {
       ],
       ...options,
     });
+
+    // The discovery pass running now, which every caller of `execute` joins
+    this.discovery = null;
   }
 
   // eslint-disable-next-line
@@ -31,7 +36,31 @@ class IdentitySyncWorker extends Worker {
     await loadDpp();
   }
 
-  async execute() {
+  /**
+   * Runs a discovery pass, or joins the one that is running, so that callers asking at once (the
+   * periodic sync, an allocation) share one set of lookups. Every caller gets the pass's result or
+   * rejection: `execWorker` reports a rejection as an 'error' event, an allocation
+   * (`Account#getUnusedIdentityIndex`) propagates it.
+   *
+   * @return {Promise<void>}
+   */
+  execute() {
+    if (!this.discovery) {
+      this.discovery = this.discover().finally(() => {
+        this.discovery = null;
+      });
+    }
+
+    return this.discovery;
+  }
+
+  /**
+   * One discovery pass: stores the id of every identity found by the master key of an identity
+   * index, until `gapLimit` indexes in a row hold none.
+   *
+   * @return {Promise<void>}
+   */
+  async discover() {
     const walletStore = this.storage.getWalletStore(this.walletId);
     const indexedIds = await walletStore.getIndexedIdentityIds();
 
@@ -66,30 +95,19 @@ class IdentitySyncWorker extends Worker {
         index += 1;
       }
 
-      const { privateKey } = this.identities.getIdentityHDKeyByIndex(index, 0);
-      const publicKey = privateKey.toPublicKey();
+      const identityBuffer = await this.findIdentityByMasterKey(index);
 
-      let identityBuffer;
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        identityBuffer = await this.transport.getIdentityByPublicKeyHash(
-          publicKey.hash,
-        );
-      } catch (e) {
-        // if identity is not preset then increment gap count
-        // and stop sync if gap limit is reached
-        if (e.code === GrpcErrorCodes.NOT_FOUND) {
-          gapCount += 1;
+      // if identity is not preset then increment gap count
+      // and stop sync if gap limit is reached
+      if (identityBuffer === undefined) {
+        gapCount += 1;
 
-          if (gapCount >= this.gapLimit) {
-            break;
-          }
-
-          // eslint-disable-next-line no-continue
-          continue;
-        } else {
-          throw e;
+        if (gapCount >= this.gapLimit) {
+          break;
         }
+
+        // eslint-disable-next-line no-continue
+        continue;
       }
 
       // If it's not an undefined and not a buffer or Identifier (which inherits Buffer),
@@ -113,6 +131,69 @@ class IdentitySyncWorker extends Worker {
           index,
         );
     }
+  }
+
+  /**
+   * Looks up the identity at `identityIndex` by the hash of its master key (key 0), which the
+   * wallet registered as a secp256k1 key, or, on a network at protocol version 16 or later, as an
+   * ML_DSA_65 key derived from the wallet's BIP39 seed. A wallet without a BIP39 seed looks for the
+   * secp256k1 key only.
+   *
+   * Both hashes are looked up. When they find two different identities, the slot is in
+   * conflict and an error naming it is thrown, rather than keeping whichever was found first.
+   *
+   * @param {number} identityIndex
+   * @return {Promise<Buffer|undefined>} the identity, or undefined when none is found
+   */
+  async findIdentityByMasterKey(identityIndex) {
+    const { privateKey } = this.identities.getIdentityHDKeyByIndex(identityIndex, 0);
+    const publicKeyHashes = [privateKey.toPublicKey().hash];
+
+    if (this.identities.hasBIP39Seed()) {
+      const mlDsaPrivateKey = await this.identities.getIdentityPrivateKeyByIndex(
+        identityIndex,
+        0,
+        KeyType.ML_DSA_65,
+      );
+      const mlDsaMasterKey = new IdentityPublicKey(1);
+      mlDsaMasterKey.setType(KeyType.ML_DSA_65);
+      mlDsaMasterKey.setData(publicKeyDataFromPrivateKey(KeyType.ML_DSA_65, mlDsaPrivateKey));
+      // A Buffer, as the transport's lookup takes it (`Transport#getIdentityByPublicKeyHash`)
+      publicKeyHashes.push(Buffer.from(mlDsaMasterKey.hash()));
+    }
+
+    const found = [];
+    for (const publicKeyHash of publicKeyHashes) {
+      let identityBuffer;
+      try {
+        identityBuffer = await this.transport.getIdentityByPublicKeyHash(publicKeyHash);
+      } catch (e) {
+        if (e.code !== GrpcErrorCodes.NOT_FOUND) {
+          throw e;
+        }
+      }
+
+      if (identityBuffer !== undefined) {
+        found.push(identityBuffer);
+      }
+    }
+
+    if (found.length < 2) {
+      return found[0];
+    }
+
+    const identityId = (identityBuffer) => (Buffer.isBuffer(identityBuffer)
+      ? Identity.fromBuffer(identityBuffer).getId().toString()
+      : String(identityBuffer));
+    const [first, second] = found.map(identityId);
+    if (first !== second) {
+      throw new Error(
+        `Identity index ${identityIndex} is in conflict: its secp256k1 master key belongs to `
+        + `identity ${first} and its ML_DSA_65 master key to identity ${second}`,
+      );
+    }
+
+    return found[0];
   }
 }
 

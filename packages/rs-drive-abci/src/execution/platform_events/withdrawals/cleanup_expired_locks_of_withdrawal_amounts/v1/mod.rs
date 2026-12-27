@@ -5,20 +5,20 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 
 use dpp::version::PlatformVersion;
-use drive::drive::identity::withdrawals::paths::{
-    get_withdrawal_credit_inflows_sum_tree_path_vec, get_withdrawal_transactions_sum_tree_path_vec,
-};
-use drive::grovedb::{MaybeTree, PathQuery, QueryItem, Transaction};
-use drive::util::grove_operations::BatchDeleteApplyType;
+use dpp::withdrawal::core_credit_pool_unlock_limit::core_credit_pool_window_blocks;
+use drive::grovedb::Transaction;
 
 impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
-    /// Version 1 differs from version 0 in also pruning the expired entries of the credit
-    /// inflows sum tree, which exists from protocol version 14: both trees are keyed by the
-    /// block time their entries stop counting toward the daily withdrawal limit, on the same
-    /// 25 hour schedule, and both are pruned with the same per-block limit.
+    /// Version 1 differs from version 0 in also pruning the trees of the withdrawal limit that
+    /// exist from protocol version 14, each with the same per-block limit:
+    ///
+    /// * the expired entries of the credit inflows sum tree, keyed like the reservations by
+    ///   the block time they stop counting toward the daily withdrawal limit;
+    /// * the recorded Core credit pool balances older than the farthest window start the
+    ///   Core-anchored limit reads (Core's credit pool window back).
     pub(super) fn cleanup_expired_locks_of_withdrawal_amounts_v1(
         &self,
         block_info: &BlockInfo,
@@ -35,41 +35,26 @@ where
             return Ok(());
         }
 
-        let mut batch_operations = vec![];
+        // The Core-anchored limit never reads a balance older than its farthest window start.
+        let oldest_read_core_height =
+            block_info
+                .core_height
+                .checked_sub(core_credit_pool_window_blocks(
+                    self.config.network,
+                    platform_version,
+                )?);
 
-        for path in [
-            get_withdrawal_transactions_sum_tree_path_vec(),
-            get_withdrawal_credit_inflows_sum_tree_path_vec(),
-        ] {
-            let mut path_query = PathQuery::new_single_query_item(
-                path,
-                QueryItem::RangeTo(..block_info.time_ms.to_be_bytes().to_vec()),
-            );
-
-            path_query.query.limit = Some(limit);
-
-            self.drive.batch_delete_items_in_path_query(
-                &path_query,
-                true,
-                // we know that we are not deleting a subtree
-                BatchDeleteApplyType::StatefulBatchDelete {
-                    is_known_to_be_subtree_with_sum: Some(MaybeTree::NotTree),
-                },
+        // Moved into Drive unchanged, so protocol versions 14 and 15, which select this generation
+        // too, delete the same entries as they did, in the same order and in one batch
+        self.drive
+            .remove_expired_withdrawal_limit_entries(
+                block_info.time_ms,
+                oldest_read_core_height,
+                limit,
                 Some(transaction),
-                &mut batch_operations,
-                &platform_version.drive,
-            )?;
-        }
-
-        self.drive.apply_batch_low_level_drive_operations(
-            None,
-            Some(transaction),
-            batch_operations,
-            &mut vec![],
-            &platform_version.drive,
-        )?;
-
-        Ok(())
+                platform_version,
+            )
+            .map_err(Error::Drive)
     }
 }
 
@@ -172,5 +157,50 @@ mod tests {
             // The entry exactly at the block time is not expired yet (strict `<`).
             assert_eq!(keys, vec![now_ms.to_be_bytes().to_vec()]);
         }
+    }
+
+    /// Recorded Core credit pool balances older than the farthest window start the
+    /// Core-anchored limit reads are pruned by Core height.
+    #[test]
+    fn should_prune_core_credit_pool_balances_older_than_the_window() {
+        let platform_version = PlatformVersion::latest();
+        let platform = TestPlatformBuilder::new()
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_initial_state_structure();
+        let transaction = platform.drive.grove.start_transaction();
+
+        platform
+            .drive
+            .record_core_credit_pool_blocks(
+                &[(423, 1), (424, 1), (425, 1)],
+                Some(&transaction),
+                platform_version,
+            )
+            .expect("expected to record the blocks");
+
+        platform
+            .cleanup_expired_locks_of_withdrawal_amounts_v1(
+                &BlockInfo {
+                    time_ms: 1_000_000,
+                    height: 100,
+                    core_height: 1000,
+                    epoch: Epoch::default(),
+                },
+                &transaction,
+                platform_version,
+            )
+            .expect("expected the cleanup to succeed");
+
+        // Core's mainnet window at 1000 starts at 424: 423 goes.
+        assert_eq!(
+            platform
+                .drive
+                .fetch_core_credit_pool_balances(0..=1000, Some(&transaction), platform_version)
+                .expect("expected the balances")
+                .into_keys()
+                .collect::<Vec<_>>(),
+            vec![424, 425]
+        );
     }
 }

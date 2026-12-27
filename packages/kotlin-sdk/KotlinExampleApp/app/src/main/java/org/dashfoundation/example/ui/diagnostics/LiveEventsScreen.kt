@@ -1,0 +1,485 @@
+package org.dashfoundation.example.ui.diagnostics
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.subscriptions.EventSubscription
+import org.dashfoundation.dashsdk.subscriptions.SubscriptionEvent
+import org.dashfoundation.dashsdk.subscriptions.SubscriptionFilter
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.di.LocalAppState
+import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.util.toHex
+
+/** A running subscription as the Live events screen reads it: an [EventSubscription] in the app. */
+interface LiveSubscription {
+    val events: Flow<SubscriptionEvent>
+    val resumeHeight: StateFlow<ULong?>
+    fun cancel()
+}
+
+/** What the Live events screen subscribes through: [Sdk.subscribeToEvents] in the app, a fake in tests. */
+fun interface LiveEventsSubscriber {
+    fun subscribe(filters: List<SubscriptionFilter>, fromBlockHeight: ULong?): LiveSubscription
+}
+
+/** [Sdk.subscribeToEvents] with the SDK's default settings. */
+fun Sdk.liveEventsSubscriber(): LiveEventsSubscriber = LiveEventsSubscriber { filters, from ->
+    subscribeToEvents(filters, from).asLiveSubscription()
+}
+
+private fun EventSubscription.asLiveSubscription(): LiveSubscription {
+    val subscription = this
+    return object : LiveSubscription {
+        override val events: Flow<SubscriptionEvent> = subscription.events
+        override val resumeHeight: StateFlow<ULong?> = subscription.resumeHeight
+        override fun cancel() = subscription.cancel()
+    }
+}
+
+/** Where the Live events screen keeps each filter's resume height. */
+interface ResumeHeightStore {
+    suspend fun load(key: String): ULong?
+    suspend fun save(key: String, height: ULong)
+}
+
+/** [ResumeHeightStore] in the app's DataStore, one entry per filter key. */
+class DataStoreResumeHeightStore(private val dataStore: DataStore<Preferences>) : ResumeHeightStore {
+    override suspend fun load(key: String): ULong? =
+        dataStore.data.map { it[preferenceKey(key)]?.toULongOrNull() }.first()
+
+    override suspend fun save(key: String, height: ULong) {
+        dataStore.edit { it[preferenceKey(key)] = height.toString() }
+    }
+
+    private fun preferenceKey(key: String) = stringPreferencesKey("liveEvents.resumeHeight.$key")
+}
+
+/** The filter the Live events screen subscribes with. */
+sealed interface LiveFilterChoice {
+    /** The key its resume height is saved under on [networkName]. */
+    fun storeKey(networkName: String): String
+
+    fun filters(): List<SubscriptionFilter>
+
+    /** Document transitions on one contract, optionally of one document type. */
+    data class Documents(val contractId: String, val documentType: String?) : LiveFilterChoice {
+        override fun storeKey(networkName: String) =
+            "$networkName.documents.$contractId.${documentType ?: "*"}"
+
+        override fun filters() = listOf(SubscriptionFilter.Documents(contractId, documentType))
+    }
+
+    /** Transitions touching the platform addresses of one wallet. */
+    data class WalletAddresses(val walletIdHex: String, val addresses: List<String>) : LiveFilterChoice {
+        override fun storeKey(networkName: String) = "$networkName.addresses.$walletIdHex"
+
+        override fun filters() = listOf(SubscriptionFilter.Addresses(addresses))
+    }
+}
+
+/** One received event as the list shows it. */
+data class LiveEventRow(
+    val kind: String,
+    val height: ULong?,
+    val hashHex: String?,
+    val matchedFilters: List<UInt>,
+)
+
+internal fun SubscriptionEvent.toRow(): LiveEventRow = when (this) {
+    is SubscriptionEvent.StateTransition -> LiveEventRow(
+        kind = "State transition",
+        height = blockHeight,
+        hashHex = stateTransitionHash.toHex(),
+        matchedFilters = matchedFilters,
+    )
+    is SubscriptionEvent.Checkpoint -> LiveEventRow("Checkpoint", blockHeight, null, emptyList())
+    SubscriptionEvent.Interrupted -> LiveEventRow("Interrupted", null, null, emptyList())
+    SubscriptionEvent.Resumed -> LiveEventRow("Resumed", null, null, emptyList())
+}
+
+/**
+ * State of the Live events screen. The view model owns the subscription, so no screen holds
+ * a native handle: Stop and leaving the screen cancel it, and the SDK destroys the handle as
+ * its collection ends. Every rule of the subscription is the Rust SDK's; this keeps the
+ * received events, shows the resume height Rust reports and saves it per filter and network,
+ * so a later start can resume from it.
+ */
+class LiveEventsViewModel(private val store: ResumeHeightStore) : ViewModel() {
+
+    sealed interface Status {
+        data object Idle : Status
+        data object Running : Status
+
+        /** Stopped by the user, or the subscription ended. */
+        data object Stopped : Status
+        data class Failed(val message: String) : Status
+    }
+
+    var status by mutableStateOf<Status>(Status.Idle)
+        private set
+
+    /** Newest first, at most [MAX_ROWS]. */
+    var rows by mutableStateOf<List<LiveEventRow>>(emptyList())
+        private set
+
+    /** The running (or last) subscription's resume height. */
+    var resumeHeight by mutableStateOf<ULong?>(null)
+        private set
+
+    /** The saved resume height of the filter last shown. */
+    var savedHeight by mutableStateOf<ULong?>(null)
+        private set
+
+    private var subscription: LiveSubscription? = null
+    private var collectJob: Job? = null
+    private var shownKey: String? = null
+
+    /** Show the saved resume height of [choice] on [networkName]; null clears it. */
+    fun showSaved(choice: LiveFilterChoice?, networkName: String) {
+        val key = choice?.storeKey(networkName)
+        if (key != shownKey) {
+            // The height shown belongs to another filter: it is not this one's to resume from.
+            savedHeight = null
+        }
+        shownKey = key
+        if (key == null) return
+        viewModelScope.launch {
+            val saved = runCatching { store.load(key) }.getOrNull()
+            if (shownKey == key) savedHeight = saved
+        }
+    }
+
+    /**
+     * Subscribe with [choice] through [subscriber], from the saved resume height when
+     * [fromSaved] and there is one, otherwise live. Does nothing while one runs.
+     */
+    fun start(
+        subscriber: LiveEventsSubscriber,
+        choice: LiveFilterChoice,
+        networkName: String,
+        fromSaved: Boolean,
+    ) {
+        if (status == Status.Running) return
+        val key = choice.storeKey(networkName)
+        val from = if (fromSaved) savedHeight else null
+        val started = try {
+            subscriber.subscribe(choice.filters(), from)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            status = Status.Failed(e.message ?: e.toString())
+            return
+        }
+        subscription = started
+        rows = emptyList()
+        resumeHeight = null
+        status = Status.Running
+        val heights = viewModelScope.launch {
+            started.resumeHeight.filterNotNull().collect { height -> keep(key, height) }
+        }
+        collectJob = viewModelScope.launch {
+            try {
+                started.events.collect { event -> rows = (listOf(event.toRow()) + rows).take(MAX_ROWS) }
+                status = Status.Stopped
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = Status.Failed(e.message ?: e.toString())
+            } finally {
+                heights.cancel()
+                // The height read as the collection ended, also after a cancel or an error.
+                started.resumeHeight.value?.let { height ->
+                    withContext(NonCancellable) { keep(key, height) }
+                }
+                if (subscription === started) subscription = null
+            }
+        }
+    }
+
+    /** Cancel the running subscription; it ends [Status.Stopped]. */
+    fun stop() {
+        subscription?.cancel()
+    }
+
+    private suspend fun keep(key: String, height: ULong) {
+        resumeHeight = height
+        if (shownKey == key) savedHeight = height
+        try {
+            store.save(key, height)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The screen keeps showing it; the next height saves again.
+        }
+    }
+
+    override fun onCleared() {
+        subscription?.cancel()
+    }
+
+    companion object {
+        const val MAX_ROWS = 200
+    }
+}
+
+/**
+ * Live events: subscribe to committed state transitions (protocol version 16) with one
+ * filter, documents on a contract (optionally of one type) or the active wallet's platform
+ * addresses, and see the events arrive with the resume height Rust reports. The resume height
+ * is saved per filter; "Resume from saved height" starts from it. Mirrors
+ * `LiveEventsView.swift`; state and rules: [LiveEventsViewModel].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LiveEventsScreen(navController: NavHostController) {
+    val container = LocalAppContainer.current
+    val appState = LocalAppState.current
+    val state: LiveEventsViewModel = viewModel {
+        LiveEventsViewModel(DataStoreResumeHeightStore(container.dataStore))
+    }
+
+    val sdk by appState.sdk.collectAsStateWithLifecycle()
+    val network by appState.currentNetwork.collectAsStateWithLifecycle()
+    val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
+
+    var useAddresses by remember { mutableStateOf(false) }
+    var contractId by remember { mutableStateOf("") }
+    var documentType by remember { mutableStateOf("") }
+
+    // The active wallet, as the app's sync services pick it: the smallest wallet id.
+    val noWallets = remember { MutableStateFlow<Map<String, ManagedPlatformWallet>>(emptyMap()) }
+    val wallets by (manager?.wallets ?: noWallets).collectAsStateWithLifecycle()
+    val activeWallet = wallets.entries.minByOrNull { it.key }?.value
+    val addresses by remember(activeWallet) {
+        activeWallet?.let { wallet ->
+            container.database.platformAddressDao().observeByWallet(wallet.walletId)
+                .map { rows -> rows.map { it.address }.sorted() }
+        } ?: emptyFlow()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val choice: LiveFilterChoice? = when {
+        useAddresses -> activeWallet?.takeIf { addresses.isNotEmpty() }?.let {
+            LiveFilterChoice.WalletAddresses(it.walletIdHex, addresses)
+        }
+        contractId.isNotBlank() -> LiveFilterChoice.Documents(
+            contractId.trim(),
+            documentType.trim().ifEmpty { null },
+        )
+        else -> null
+    }
+    LaunchedEffect(choice?.storeKey(network.networkName)) {
+        state.showSaved(choice, network.networkName)
+    }
+    val running = state.status == LiveEventsViewModel.Status.Running
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Live Events") },
+                navigationIcon = {
+                    IconButton(onClick = { navController.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            FormSection(title = "Filter") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !useAddresses,
+                        onClick = { useAddresses = false },
+                        enabled = !running,
+                        label = { Text("Documents") },
+                        modifier = Modifier.testTag("liveEvents.filter.documents"),
+                    )
+                    FilterChip(
+                        selected = useAddresses,
+                        onClick = { useAddresses = true },
+                        enabled = !running,
+                        label = { Text("Wallet addresses") },
+                        modifier = Modifier.testTag("liveEvents.filter.addresses"),
+                    )
+                }
+                if (useAddresses) {
+                    LabeledContent(
+                        "Wallet",
+                        activeWallet?.walletIdHex?.take(12)?.let { "$it…" } ?: "No wallet loaded",
+                    )
+                    LabeledContent(
+                        "Platform addresses",
+                        addresses.size.toString(),
+                        modifier = Modifier.testTag("liveEvents.walletAddressesText"),
+                    )
+                    Text(
+                        "Names every listed address to the nodes streamed from, so they learn " +
+                            "the addresses belong together.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = contractId,
+                        onValueChange = { contractId = it },
+                        label = { Text("Data contract id (base58)") },
+                        singleLine = true,
+                        enabled = !running,
+                        modifier = Modifier.fillMaxWidth().testTag("liveEvents.contractIdField"),
+                    )
+                    OutlinedTextField(
+                        value = documentType,
+                        onValueChange = { documentType = it },
+                        label = { Text("Document type (optional)") },
+                        singleLine = true,
+                        enabled = !running,
+                        modifier = Modifier.fillMaxWidth().testTag("liveEvents.documentTypeField"),
+                    )
+                }
+            }
+
+            FormSection(title = "Subscription") {
+                LabeledContent(
+                    "Status",
+                    when (val s = state.status) {
+                        LiveEventsViewModel.Status.Idle -> "Not started"
+                        LiveEventsViewModel.Status.Running -> "Running"
+                        LiveEventsViewModel.Status.Stopped -> "Stopped"
+                        is LiveEventsViewModel.Status.Failed -> "Failed: ${s.message}"
+                    },
+                    modifier = Modifier.testTag("liveEvents.statusText"),
+                )
+                LabeledContent(
+                    "Resume height",
+                    state.resumeHeight?.toString() ?: "None yet",
+                    modifier = Modifier.testTag("liveEvents.resumeHeightText"),
+                )
+                LabeledContent(
+                    "Saved height",
+                    state.savedHeight?.toString() ?: "None",
+                    modifier = Modifier.testTag("liveEvents.savedHeight"),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val current = sdk ?: return@Button
+                            val picked = choice ?: return@Button
+                            state.start(current.liveEventsSubscriber(), picked, network.networkName, fromSaved = false)
+                        },
+                        enabled = sdk != null && choice != null && !running,
+                        modifier = Modifier.testTag("liveEvents.startButton"),
+                    ) { Text("Start") }
+                    OutlinedButton(
+                        onClick = {
+                            val current = sdk ?: return@OutlinedButton
+                            val picked = choice ?: return@OutlinedButton
+                            state.start(current.liveEventsSubscriber(), picked, network.networkName, fromSaved = true)
+                        },
+                        enabled = sdk != null && choice != null && !running && state.savedHeight != null,
+                        modifier = Modifier.testTag("liveEvents.resumeButton"),
+                    ) { Text("Resume from saved height") }
+                }
+                OutlinedButton(
+                    onClick = { state.stop() },
+                    enabled = running,
+                    modifier = Modifier.testTag("liveEvents.stopButton"),
+                ) { Text("Stop") }
+                Text(
+                    "Needs a network at protocol version 16. A checkpoint means every match " +
+                        "through its height was delivered; matched filters are the node's word. " +
+                        "Events can repeat after a reconnect or a resume.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            FormSection(title = "Events (${state.rows.size})") {
+                if (state.rows.isEmpty()) {
+                    Text(
+                        "No events yet",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                state.rows.forEachIndexed { index, row ->
+                    Column(modifier = Modifier.fillMaxWidth().testTag("liveEvents.row.$index")) {
+                        LabeledContent(row.kind, row.height?.let { "Height $it" } ?: "")
+                        row.hashHex?.let { hash ->
+                            Text(
+                                hash,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        if (row.matchedFilters.isNotEmpty()) {
+                            Text(
+                                "Matched filters: ${row.matchedFilters.joinToString()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

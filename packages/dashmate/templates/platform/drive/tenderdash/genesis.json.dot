@@ -1,1 +1,1 @@
-{{=JSON.stringify(it.platform.drive.tenderdash.genesis,null,2)}}
+{{=JSON.stringify(it.tenderdashGenesis,null,2)}}

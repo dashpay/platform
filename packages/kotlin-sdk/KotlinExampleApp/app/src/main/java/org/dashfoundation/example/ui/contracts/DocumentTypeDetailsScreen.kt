@@ -43,9 +43,13 @@ import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.CountDocuments
 import org.dashfoundation.example.navigation.Documents
 import org.dashfoundation.example.navigation.NewDocument
+import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.example.navigation.PrivateDocumentEntries
+import org.dashfoundation.example.navigation.PrivateDocumentEntryCreate
 import org.dashfoundation.example.navigation.SumAverageDocuments
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.hexToBytes
 
 /**
@@ -80,7 +84,7 @@ fun DocumentTypeDetailsScreen(
     val contractFlow = remember(contractIdHex) {
         container.database.dataContractDao().observeById(contractId)
     }
-    val contract by contractFlow.collectAsStateWithLifecycle(initialValue = null)
+    val contract by contractFlow.collectEachAsStateWithLifecycle(initialValue = null)
 
     var expandedIndices by rememberSaveable { mutableStateOf(setOf<String>()) }
     var constraintsSection by remember(contractIdHex, typeName) {
@@ -136,28 +140,43 @@ fun DocumentTypeDetailsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            FormSection(title = "Actions") {
-                TextButton(
-                    onClick = { navController.navigate(NewDocument(contractIdHex, typeName)) },
-                    modifier = Modifier.testTag("documentType.newDocument"),
-                ) { Text("New Document") }
-            }
-
-            FormSection(title = "Queries") {
-                TextButton(
-                    onClick = { navController.navigate(Documents(contractIdHex, typeName)) },
-                    modifier = Modifier.testTag("documentType.browseDocuments"),
-                ) { Text("Browse Documents") }
-                TextButton(
-                    onClick = { navController.navigate(CountDocuments(contractIdHex, typeName)) },
-                    modifier = Modifier.testTag("documentType.countDocuments"),
-                ) { Text("Count Documents") }
-                TextButton(
-                    onClick = {
-                        navController.navigate(SumAverageDocuments(contractIdHex, typeName))
+            // A private type takes no ordinary document and refuses document queries: its
+            // entries are appended by an anonymous shielded transition and read with wallet keys
+            if (isPrivateDocumentType(schema)) {
+                PrivateTypeSection(
+                    schema,
+                    canCreateEntries = remember { runCatching { Sdk.hasShielded() }.getOrDefault(false) },
+                    onReadEntries = {
+                        navController.navigate(PrivateDocumentEntries(contractIdHex, typeName))
                     },
-                    modifier = Modifier.testTag("documentType.sumAverageDocuments"),
-                ) { Text("Sum / Average Documents") }
+                    onCreateEntry = {
+                        navController.navigate(PrivateDocumentEntryCreate(contractIdHex, typeName))
+                    },
+                )
+            } else {
+                FormSection(title = "Actions") {
+                    TextButton(
+                        onClick = { navController.navigate(NewDocument(contractIdHex, typeName)) },
+                        modifier = Modifier.testTag("documentType.newDocument"),
+                    ) { Text("New Document") }
+                }
+
+                FormSection(title = "Queries") {
+                    TextButton(
+                        onClick = { navController.navigate(Documents(contractIdHex, typeName)) },
+                        modifier = Modifier.testTag("documentType.browseDocuments"),
+                    ) { Text("Browse Documents") }
+                    TextButton(
+                        onClick = { navController.navigate(CountDocuments(contractIdHex, typeName)) },
+                        modifier = Modifier.testTag("documentType.countDocuments"),
+                    ) { Text("Count Documents") }
+                    TextButton(
+                        onClick = {
+                            navController.navigate(SumAverageDocuments(contractIdHex, typeName))
+                        },
+                        modifier = Modifier.testTag("documentType.sumAverageDocuments"),
+                    ) { Text("Sum / Average Documents") }
+                }
             }
 
             FormSection(title = "Document Type Information") {
@@ -185,7 +204,7 @@ fun DocumentTypeDetailsScreen(
                     if (capabilities.documentsMutable) "Yes" else "No",
                 )
                 val immutability = documentTypeImmutability(schema)
-                if (!immutability.isEmpty) {
+                if (immutability.immutable.isNotEmpty()) {
                     LabeledContent(
                         "Immutable Properties",
                         immutability.immutable.sorted().joinToString(", "),
@@ -197,9 +216,21 @@ fun DocumentTypeDetailsScreen(
                         )
                     }
                 }
+                if (immutability.conditional.isNotEmpty()) {
+                    LabeledContent(
+                        "Immutable Under a Condition",
+                        immutability.conditional.toSortedMap()
+                            .map { (property, condition) -> "$property when $condition" }
+                            .joinToString(", "),
+                    )
+                }
                 LabeledContent(
                     "Can Be Deleted",
                     if (capabilities.canBeDeleted) "Yes" else "No",
+                )
+                LabeledContent(
+                    "Can Be Erased",
+                    if (capabilities.canBeErased) "Yes" else "No",
                 )
                 LabeledContent(
                     "Transferable",
@@ -404,8 +435,9 @@ private fun PropertyConstraintsFormSection(section: PropertyConstraintsSection) 
 
 /**
  * One `propertyConstraints` rule: its name, the rule as declared, what it
- * reads, the system times and heights and the totals it reads, and whether an owner change
- * is judged against it too
+ * reads, the system times, heights and revisions, the stored version, the totals and the
+ * values of referenced documents it reads, and whether an owner change is judged against it
+ * too
  * (← `PropertyConstraintRowView` in DocumentTypeDetailsView.swift).
  */
 @Composable
@@ -413,7 +445,9 @@ private fun PropertyConstraintRow(rule: DocumentPropertyConstraint) {
     val prettyRule = remember(rule) { rule.prettyRuleJson }
     val reads = remember(rule) { propertyConstraintReadsText(rule) }
     val systemReads = remember(rule) { propertyConstraintSystemReadsText(rule) }
+    val storedReads = remember(rule) { propertyConstraintStoredReadsText(rule) }
     val totals = remember(rule) { propertyConstraintTotalsText(rule) }
+    val referenced = remember(rule) { propertyConstraintReferencedReadsText(rule) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -462,6 +496,19 @@ private fun PropertyConstraintRow(rule: DocumentPropertyConstraint) {
                 color = MaterialTheme.colorScheme.tertiary,
             )
         }
+        if (storedReads != null) {
+            Text(
+                storedReads,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.testTag("documentType.propertyConstraint.${rule.name}.readsStored"),
+            )
+            Text(
+                PROPERTY_CONSTRAINT_STORED_READS_NOTE,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+        }
         if (totals != null) {
             Text(
                 totals,
@@ -475,10 +522,24 @@ private fun PropertyConstraintRow(rule: DocumentPropertyConstraint) {
                 color = MaterialTheme.colorScheme.tertiary,
             )
         }
+        if (referenced != null) {
+            Text(
+                referenced,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.testTag("documentType.propertyConstraint.${rule.name}.readsReferenced"),
+            )
+            Text(
+                PROPERTY_CONSTRAINT_REFERENCED_NOTE,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+        }
         if (rule.readsOwner) {
             Text(
-                "Reads \$ownerId, the document's owner: transfers and purchases are judged " +
-                    "against this rule too.",
+                "Reads the owner (\$ownerId, \$old.\$ownerId, the owner before the write, " +
+                    "or a total that depends on the owner): transfers and purchases are " +
+                    "judged against this rule too.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.tertiary,
             )

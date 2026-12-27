@@ -1,4 +1,5 @@
 use crate::replay::{LoadedRequest, ReplayItem};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use hex::encode as hex_encode;
 use serde::de::value;
 use serde::de::Error as DeError;
@@ -11,6 +12,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Lines};
 use std::path::{Path, PathBuf};
+use tenderdash_abci::proto::abci::RequestInitChain;
 use tenderdash_abci::proto::serializers::timestamp::to_rfc3339_nanos;
 use time::OffsetDateTime;
 
@@ -202,7 +204,32 @@ fn parse_request_variant(
     let normalized = tag.trim_start_matches("Request");
 
     match normalized {
-        "InitChain" => deserialize_to_loaded(inner, LoadedRequest::InitChain).map(Some),
+        "InitChain" => {
+            // Read the old version before deserialization. The current VersionParams
+            // only contains consensus_version, so serde discards app_version.
+            let legacy_version = inner
+                .field("consensus_params")
+                .and_then(|params| params.field("version"))
+                .and_then(|version| version.field("app_version"))
+                .map(ParsedValue::to_string_value);
+            let mut request = RequestInitChain::deserialize(inner)?;
+            let public =
+                request.chain_id == "evo1" || request.chain_id.starts_with("dash-testnet-");
+            if !public && request.app_state_bytes.is_empty() {
+                if let Some(version) = legacy_version
+                    .transpose()?
+                    .as_deref()
+                    .map(str::parse::<u32>)
+                    .transpose()?
+                    .filter(|v| *v > 0)
+                {
+                    request.app_state_bytes =
+                        format!(r#"{{"version":1,"initial_protocol_version":{version}}}"#)
+                            .into_bytes();
+                }
+            }
+            Ok(Some(LoadedRequest::InitChain(request)))
+        }
         "Info" => deserialize_to_loaded(inner, LoadedRequest::Info).map(Some),
         "PrepareProposal" => deserialize_to_loaded(inner, LoadedRequest::Prepare).map(Some),
         "ProcessProposal" => deserialize_to_loaded(inner, LoadedRequest::Process).map(Some),
@@ -245,7 +272,7 @@ impl<'a> DebugValueParser<'a> {
         if self.consume("Some(") {
             let value = self.parse_value()?;
             self.skip_ws();
-            self.expect(')')?;
+            self.require_char(')')?;
             return Ok(value);
         }
 
@@ -278,7 +305,7 @@ impl<'a> DebugValueParser<'a> {
                 self.pos += 1;
                 let value = self.parse_value()?;
                 self.skip_ws();
-                self.expect(')')?;
+                self.require_char(')')?;
                 Ok(ParsedValue::Tagged {
                     tag: ident,
                     value: Box::new(value),
@@ -289,7 +316,7 @@ impl<'a> DebugValueParser<'a> {
     }
 
     fn parse_object(&mut self, tag: Option<String>) -> Result<ParsedValue, ParseError> {
-        self.expect('{')?;
+        self.require_char('{')?;
         let mut map = BTreeMap::new();
         loop {
             self.skip_ws();
@@ -299,7 +326,7 @@ impl<'a> DebugValueParser<'a> {
             }
             let key = normalize_field_key(self.parse_identifier()?);
             self.skip_ws();
-            self.expect(':')?;
+            self.require_char(':')?;
             let value = self.parse_value()?;
             map.insert(key, value);
             self.skip_ws();
@@ -317,7 +344,7 @@ impl<'a> DebugValueParser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<ParsedValue, ParseError> {
-        self.expect('[')?;
+        self.require_char('[')?;
         let mut values = Vec::new();
         loop {
             self.skip_ws();
@@ -336,7 +363,7 @@ impl<'a> DebugValueParser<'a> {
     }
 
     fn parse_string(&mut self) -> Result<ParsedValue, ParseError> {
-        self.expect('"')?;
+        self.require_char('"')?;
         let mut output = String::new();
         while let Some(ch) = self.next_char() {
             match ch {
@@ -391,7 +418,7 @@ impl<'a> DebugValueParser<'a> {
         }
     }
 
-    fn expect(&mut self, expected: char) -> Result<(), ParseError> {
+    fn require_char(&mut self, expected: char) -> Result<(), ParseError> {
         self.skip_ws();
         match self.peek_char() {
             Some(ch) if ch == expected => {
@@ -449,6 +476,14 @@ enum ParsedValue {
 }
 
 impl ParsedValue {
+    fn field(&self, name: &str) -> Option<&Self> {
+        match self {
+            Self::Tagged { value, .. } => value.field(name),
+            Self::Object(map) => map.get(name),
+            _ => None,
+        }
+    }
+
     fn into_object(self) -> Result<BTreeMap<String, ParsedValue>, Box<dyn std::error::Error>> {
         match self {
             ParsedValue::Object(map) => Ok(map),
@@ -470,6 +505,24 @@ impl ParsedValue {
         match normalize_type_tag(&tag) {
             "Timestamp" => Ok(ParsedValue::String(format_timestamp(value)?)),
             "Duration" => Ok(ParsedValue::String(format_duration(value)?)),
+            "Data" => {
+                // Block.Data uses a base64 serde adapter for its transaction list.
+                // Debug prints byte arrays, which the generic string visitor reads as hex.
+                let mut fields = value.into_object()?;
+                if let Some(ParsedValue::Array(txs)) = fields.get_mut("txs") {
+                    for tx in txs {
+                        if let ParsedValue::Array(bytes) = tx {
+                            let bytes = array_to_bytes(std::mem::take(bytes))
+                                .map_err(|err| ParseError::new(err.to_string()))?;
+                            *tx = ParsedValue::String(STANDARD.encode(bytes));
+                        }
+                    }
+                }
+                Ok(ParsedValue::Tagged {
+                    tag,
+                    value: Box::new(ParsedValue::Object(fields)),
+                })
+            }
             "VoteExtension" => Ok(ParsedValue::Tagged {
                 tag,
                 value: Box::new(normalize_vote_extension(value)?),
@@ -869,7 +922,10 @@ impl<'de> Deserializer<'de> for ParsedValue {
             }
             ParsedValue::Object(map) => {
                 if map.len() == 1 {
-                    let (tag, value) = map.into_iter().next().unwrap();
+                    let (tag, value) = map
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| value::Error::custom("empty enum representation"))?;
                     visitor.visit_enum(TaggedEnumAccess { tag, value })
                 } else {
                     Err(value::Error::custom(format!(
@@ -1033,6 +1089,10 @@ fn parse_number_value(value: ParsedValue, field: &str) -> Result<i128, ParseErro
 }
 
 fn array_to_hex(values: Vec<ParsedValue>) -> Result<String, value::Error> {
+    array_to_bytes(values).map(hex_encode)
+}
+
+fn array_to_bytes(values: Vec<ParsedValue>) -> Result<Vec<u8>, value::Error> {
     let mut bytes = Vec::with_capacity(values.len());
     for value in values {
         let byte = match value {
@@ -1052,8 +1112,9 @@ fn array_to_hex(values: Vec<ParsedValue>) -> Result<String, value::Error> {
         };
         bytes.push(byte);
     }
-    Ok(hex_encode(bytes))
+    Ok(bytes)
 }
+
 fn deserialize_to_loaded<T, F>(
     value: ParsedValue,
     wrap: F,
@@ -1069,11 +1130,56 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::PlatformConfig;
+    use crate::platform_types::platform_state::PlatformStateV0Methods;
+    use crate::test::helpers::setup::TestPlatformBuilder;
+    use dpp::bls::SecretKey;
+    use dpp::dashcore::hashes::Hash;
+    use dpp::dashcore::{BlockHash, ChainLock, Network, QuorumHash};
+    use dpp::dashcore_rpc::dashcore_rpc_json::{
+        ExtendedQuorumDetails, ExtendedQuorumListResult, QuorumInfoResult, SoftforkInfo,
+        SoftforkType,
+    };
+    use rand::{rngs::StdRng, SeedableRng};
+    use std::collections::HashMap;
 
     fn parse_from_log(raw: &str) -> LoadedRequest {
         parse_logged_request(raw)
             .expect("log line should parse")
             .expect("request should not be filtered out")
+    }
+
+    #[test]
+    fn should_preserve_private_genesis_version_from_legacy_logs() {
+        for (chain, version, expected) in [
+            (
+                "private",
+                12,
+                br#"{"version":1,"initial_protocol_version":12}"#.as_slice(),
+            ),
+            ("private", 0, &[]),
+            ("dash-testnet-51", 12, &[]),
+            ("evo1", 12, &[]),
+        ] {
+            let raw = TESTNET_INIT_CHAIN
+                .replace("dash-testnet-51", chain)
+                .replace("app_version: 1", &format!("app_version: {version}"));
+            let LoadedRequest::InitChain(request) = parse_from_log(&raw) else {
+                panic!("expected InitChain");
+            };
+            assert_eq!(request.app_state_bytes, expected);
+        }
+    }
+
+    #[test]
+    fn should_keep_explicit_private_genesis_state() {
+        let raw = TESTNET_INIT_CHAIN
+            .replace("dash-testnet-51", "private")
+            .replace("app_state_bytes: []", "app_state_bytes: [123, 125]");
+        let LoadedRequest::InitChain(request) = parse_from_log(&raw) else {
+            panic!("expected InitChain");
+        };
+        assert_eq!(request.app_state_bytes, b"{}");
     }
 
     #[test]
@@ -1083,9 +1189,102 @@ mod tests {
     }
 
     #[test]
-    fn parses_init_chain_from_testnet_log() {
-        let request = parse_from_log(TESTNET_INIT_CHAIN);
-        assert!(matches!(request, LoadedRequest::InitChain(_)));
+    fn should_preserve_legacy_init_chain_duration_as_nanoseconds() {
+        let LoadedRequest::InitChain(request) = parse_from_log(TESTNET_INIT_CHAIN) else {
+            panic!("expected InitChain");
+        };
+        let params = request.consensus_params.unwrap();
+        let duration = params.evidence.unwrap().max_age_duration.unwrap();
+        assert_eq!(serde_json::to_value(duration).unwrap(), "172800000000000");
+        let block = params.block.unwrap();
+        assert_eq!((block.max_witness_bytes, block.witness_retention), (0, 0));
+    }
+
+    #[test]
+    fn should_replay_public_init_chain_at_protocol_one() {
+        for (network, chain_id) in [
+            (Network::Testnet, "dash-testnet-51"),
+            (Network::Mainnet, "evo1"),
+        ] {
+            let raw = TESTNET_INIT_CHAIN.replace("dash-testnet-51", chain_id);
+            let LoadedRequest::InitChain(request) = parse_from_log(&raw) else {
+                panic!("expected InitChain");
+            };
+            let mut config = PlatformConfig::default_for_network(network);
+            config.abci.chain_id = chain_id.into();
+            let mut platform = TestPlatformBuilder::new()
+                .with_config(config)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes();
+
+            // Hold Core inputs fixed so the genesis root isolates the protocol selection.
+            let quorum_type = platform.config.validator_set.quorum_type;
+            let chain_lock_type = platform.config.chain_lock.quorum_type;
+            let instant_lock_type = platform.config.instant_lock.quorum_type;
+            let rpc = &mut platform.core_rpc;
+            rpc.expect_get_fork_info().returning(|_| {
+                Ok(Some(SoftforkInfo {
+                    softfork_type: SoftforkType::Bip9,
+                    active: true,
+                    height: Some(1),
+                    bip9: None,
+                }))
+            });
+            rpc.expect_get_best_chain_lock().returning(|| {
+                Ok(ChainLock {
+                    block_height: 1,
+                    block_hash: BlockHash::all_zeros(),
+                    signature: [0; 96].into(),
+                })
+            });
+            rpc.expect_get_block_time_from_height().returning(|_| Ok(0));
+            let quorum_hash = QuorumHash::from_byte_array([1; 32]);
+            rpc.expect_get_quorum_listextended().returning(move |_| {
+                let details = ExtendedQuorumDetails {
+                    creation_height: 1,
+                    quorum_index: None,
+                    mined_block_hash: BlockHash::all_zeros(),
+                    num_valid_members: 0,
+                    health_ratio: 1.0,
+                };
+                Ok(ExtendedQuorumListResult {
+                    quorums_by_type: HashMap::from([
+                        (chain_lock_type, HashMap::new()),
+                        (instant_lock_type, HashMap::new()),
+                        (quorum_type, HashMap::from([(quorum_hash, details)])),
+                    ]),
+                })
+            });
+            rpc.expect_get_quorum_info().returning(move |_, _, _| {
+                Ok(QuorumInfoResult {
+                    height: 1,
+                    quorum_type,
+                    quorum_hash,
+                    quorum_index: 0,
+                    mined_block: vec![],
+                    members: vec![],
+                    quorum_public_key: SecretKey::random(&mut StdRng::seed_from_u64(1))
+                        .public_key()
+                        .to_bytes()
+                        .to_vec(),
+                    secret_key_share: None,
+                })
+            });
+            let tx = platform.drive.grove.start_transaction();
+            let response = platform.init_chain(request, &tx).expect("public genesis");
+            assert_eq!(
+                platform
+                    .state
+                    .load()
+                    .current_protocol_version_in_consensus(),
+                1
+            );
+            assert!(response.consensus_params.is_none());
+            assert_eq!(
+                hex::encode(response.app_hash),
+                "c598019101d19233bc4718adfae8aa0f4a559315f20bb2c54d2b193006f7f468"
+            );
+        }
     }
 
     #[test]

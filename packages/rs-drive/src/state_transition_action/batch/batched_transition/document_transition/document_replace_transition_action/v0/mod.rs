@@ -1,6 +1,12 @@
+use dpp::consensus::ConsensusError;
+use dpp::data_contract::document_type::permissions::ChangeSet;
+use dpp::fee::Credits;
 pub mod transformer;
 
-use dpp::data_contract::document_type::property_constraints::AggregateRead;
+use dpp::data_contract::document_type::property_constraints::{
+    AggregateRead, StoredSystemValues,
+};
+use crate::state_transition_action::batch::batched_transition::document_transition::property_constraint_reads::PropertyConstraintReads;
 use dpp::document::{Document, DocumentV0};
 use dpp::identity::TimestampMillis;
 use dpp::platform_value::{Identifier, Value};
@@ -66,11 +72,40 @@ pub struct DocumentReplaceTransitionActionV0 {
     /// The moderator who last wrote those fields: the stored document's, or the owner's, as
     /// `moderated_at`
     pub moderated_by: Option<Identifier>,
-    /// The `countOf` and `sumOf` totals the document type's `propertyConstraints` rules
-    /// read, each as it will be once this write is done, read from state when the action is
-    /// built; `None` when the rules judging the write read none, and boxed, since only
-    /// such a write holds any and the action is one variant of a large enum.
-    pub property_constraint_aggregates: Option<Box<BTreeMap<AggregateRead, i128>>>,
+    /// The identity writing this revision when it is not the document's owner, which the
+    /// written document records as `$editorId`: set on a document type with permissions
+    /// (protocol version 16) when the signer is not the stored owner, never carried over from
+    /// the stored document. `None` when the owner writes it.
+    pub editor_id: Option<Identifier>,
+    /// What the document type's `propertyConstraints` rules read beyond the document,
+    /// attached once the action is built ([`PropertyConstraintReads`]): the `countOf` and
+    /// `sumOf` totals, each as it will be once this write is done, and the system values of
+    /// the stored version it replaces, which a rule reads through `$old.`.
+    pub property_constraint_reads: Option<Box<PropertyConstraintReads>>,
+    /// The owner of the stored document, when the replace is written in its name by another
+    /// identity, which document permissions grant from protocol version 16; `None` when the
+    /// signer owns it.
+    pub stored_owner_id: Option<Identifier>,
+    /// Whoever holds the stored document's storage, as its storage flags name, when read;
+    /// `None` for the owner.
+    pub storage_holder_id: Option<Identifier>,
+    /// The bar (a ban or a live suspension) contract moderation let this action through
+    /// under, on a document type with permissions: the action then goes on only for the
+    /// document's owner. `None` when no bar applies.
+    pub bar: Option<ConsensusError>,
+    /// What the replace changes, as a document type's permissions judge it, and the document
+    /// it replaces, which the decision reads: computed where the action is built on a type
+    /// with permissions; `None` on any other type. Boxed, since only such a replace holds them.
+    pub judged: Option<Box<JudgedReplace>>,
+}
+
+/// What a permission decision on a replace reads that the replace does not carry otherwise.
+#[derive(Debug, Clone)]
+pub struct JudgedReplace {
+    /// What the replace changes, as the decision judges it
+    pub change_set: ChangeSet,
+    /// The document the replace replaces, as stored
+    pub stored: Document,
 }
 
 /// document replace transition action accessors v0
@@ -127,6 +162,13 @@ pub trait DocumentReplaceTransitionActionAccessorsV0 {
     /// The moderator who last wrote the document's moderator fields
     fn moderated_by(&self) -> Option<Identifier>;
 
+    /// The identity writing this revision when it is not the document's owner
+    fn editor_id(&self) -> Option<Identifier>;
+
+    /// Records the identity writing this revision when it is not the document's owner, `None`
+    /// when the owner writes it
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>);
+
     /// Stamps the document as written at `moderated_at` by `moderator`, a moderator of the
     /// contract whose replace changes fields only moderators write
     fn set_moderated(&mut self, moderated_at: TimestampMillis, moderator: Identifier);
@@ -137,6 +179,45 @@ pub trait DocumentReplaceTransitionActionAccessorsV0 {
 
     /// Sets the totals the rules judging this write read, once they are read from state
     fn set_property_constraint_aggregates(&mut self, aggregates: BTreeMap<AggregateRead, i128>);
+
+    /// The owner, times, heights and revision of the stored version this write replaces,
+    /// which a rule reads through `$old.`, when anything the document type declares reads them
+    fn stored_system_values(&self) -> Option<&StoredSystemValues>;
+
+    /// Sets the system values of the stored version this write replaces, once it is read
+    fn set_stored_system_values(&mut self, values: StoredSystemValues);
+
+    /// The owner of the stored document the replace is written in the name of, `None` when the
+    /// signer owns it
+    fn stored_owner_id(&self) -> Option<Identifier>;
+
+    /// Whoever holds the stored document's storage, `None` for its owner
+    fn storage_holder_id(&self) -> Option<Identifier>;
+
+    /// The bar contract moderation let the replace through under, on a document type with
+    /// permissions; `None` when no bar applies
+    fn bar(&self) -> Option<&ConsensusError>;
+
+    /// Records the bar contract moderation let the replace through under
+    fn set_bar(&mut self, bar: ConsensusError);
+
+    /// What a permission decision on the replace reads, on a type with permissions
+    fn judged(&self) -> Option<&JudgedReplace>;
+
+    /// Records what a permission decision on the replace reads
+    fn set_judged(&mut self, judged: JudgedReplace);
+
+    /// Keeps the stored document's listing at `price`: a replace carries only schema
+    /// properties, so without this it writes the document without one
+    fn keep_price(&mut self, price: Credits);
+
+    /// Writes the replace in the name of `stored_owner_id`, the stored document's owner, its
+    /// storage held by `storage_holder_id`
+    fn set_written_in_the_name_of(
+        &mut self,
+        stored_owner_id: Identifier,
+        storage_holder_id: Option<Identifier>,
+    );
 }
 
 /// document from replace transition v0
@@ -227,6 +308,7 @@ impl DocumentFromReplaceTransitionActionV0 for Document {
                 creator_id: *creator_id,
                 moderated_at: *moderated_at,
                 moderated_by: *moderated_by,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {
@@ -286,6 +368,7 @@ impl DocumentFromReplaceTransitionActionV0 for Document {
                 creator_id,
                 moderated_at,
                 moderated_by,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {

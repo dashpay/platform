@@ -175,6 +175,33 @@ pub fn validate_identity_nonce_update(
     SimpleConsensusValidationResult::new()
 }
 
+/// Validate a batch item against the stored contract nonce, including its missing bitmap.
+/// Drive reserves the high bits for that bitmap and only fills gaps strictly inside the
+/// window. The first nonce must be below the window size, while a later jump may equal it.
+pub fn validate_identity_contract_nonce_against_stored(
+    stored: Option<IdentityNonce>,
+    candidate: IdentityNonce,
+    identity_id: Identifier,
+) -> SimpleConsensusValidationResult {
+    let error = if candidate == 0 || candidate > IDENTITY_NONCE_VALUE_FILTER {
+        MergeIdentityNonceResult::InvalidNonce
+    } else if let Some(existing) = stored {
+        let tip = existing & IDENTITY_NONCE_VALUE_FILTER;
+        if tip.saturating_sub(candidate) >= MAX_MISSING_IDENTITY_REVISIONS {
+            MergeIdentityNonceResult::NonceTooFarInPast
+        } else {
+            return validate_identity_nonce_update(existing, candidate, identity_id);
+        }
+    } else if candidate >= MAX_MISSING_IDENTITY_REVISIONS {
+        MergeIdentityNonceResult::NonceTooFarInFuture
+    } else {
+        return SimpleConsensusValidationResult::new();
+    };
+    SimpleConsensusValidationResult::new_with_error(
+        InvalidIdentityNonceError::new(identity_id, stored, candidate, error).into(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use crate::consensus::state::state_error::StateError;

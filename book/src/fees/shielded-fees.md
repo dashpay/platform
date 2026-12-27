@@ -13,6 +13,12 @@ platform enforces a minimum.
 This chapter explains the fee model, how it is validated, and how it differs from
 the transparent and address-based fee systems.
 
+From protocol version 16, add the [archive fee](overview.md#archive-fee)
+to the flat fee before proving a pool spend. Exact-fee transitions bind
+that sum in the bundle. For withdrawals, top-ups and unshielding, subtract
+both fees from the gross amount to find the net payout. A change of wire
+form can require a new proof.
+
 ## The Problem: Fees in a Privacy System
 
 In a transparent state transition like `AddressFundsTransfer`, the platform can see
@@ -39,12 +45,13 @@ The fee is derived differently depending on the shielded transition type:
 |---|---|---|
 | **Shield** | `fee = metered(storage + processing) + shielded_verification_fee`, paid from transparent address inputs | Charged on the transparent side (not from `value_balance`), on top of the shielded amount. The storage and processing of the note/nullifier writes are **metered** by GroveDB; only the ZK compute fee (`proof + num_actions × per_action_processing`) is added on top. Skipped by the `value_balance`-based shielded fee validation; enforced through the address-input fee path. See [Entry-Transition Fees](#entry-transition-fees-shield-shieldfromassetlock-and-shieldfromidentity). |
 | **ShieldedTransfer** | `fee = value_balance` (pinned to the minimum) | The entire `value_balance` is the fee and must equal `compute_minimum_shielded_fee(num_actions)` exactly (overpayment is rejected). Nothing leaves the pool except the fee. |
-| **Unshield** | `fee = compute_minimum_shielded_fee(num_actions) + unshield_address_storage_fee` | `value_balance` (the transition's `unshielding_amount`) is the **gross** amount leaving the pool. The output address receives `unshielding_amount − fee`; validation requires `unshielding_amount ≥ fee`. Unshield also writes the net to the output platform address (`AddBalanceToAddress`), a real storage write priced on top of the base shielded minimum (`unshield_address_storage_fee = 222 × per_byte_rate`, ≈6.08M credits, flat regardless of action count — 222 bytes is the *storage* portion of the ≈6.24M metered address write) so the address write is covered and the proof fee isn't diverted to pay for it. See [Per-Action Storage Fee](#3-per-action-storage-fee). |
+| **Unshield** | `fee = compute_minimum_shielded_fee(num_actions) + unshield_address_storage_fee` | `value_balance` (the transition's `unshielding_amount`) is the **gross** amount leaving the pool. The output address receives `unshielding_amount − fee`; validation requires `unshielding_amount ≥ fee`. Unshield also writes the net to the output platform address (`AddBalanceToAddress`), a real storage write priced on top of the base shielded minimum (`unshield_address_storage_fee = shielded_unshield_address_storage_bytes × per_byte_rate`, flat regardless of action count: 222 effective bytes, ≈6.08M credits, through protocol version 15, and 246, ≈6.74M credits, from protocol version 16, where a new `P2pqkh` address has a 33 byte key. The allowance is the *storage* portion of the metered address write) so the address write is covered and the proof fee isn't diverted to pay for it. See [Per-Action Storage Fee](#3-per-action-storage-fee). |
 | **ShieldedWithdrawal** | `fee = compute_minimum_shielded_fee(num_actions) + withdrawal_document_storage_fee` | `value_balance` (`unshielding_amount`) is the **gross** amount leaving the pool. The Core withdrawal document receives `unshielding_amount − fee` (which must also clear `MIN_WITHDRAWAL_AMOUNT`). Unlike the other pool-paid transitions, ShieldedWithdrawal also **writes a Core withdrawal document** — a real document insert into the withdrawals contract plus its index entries (`AddWithdrawalDocument`), with a real metered cost of ≈110M credits that is **flat regardless of action count**. That cost is priced on top of the base shielded minimum as a flat ~4,100-byte storage component (`withdrawal_document_storage_fee = 4100 × per_byte_rate`), so the document write is covered and the proof-verification fee isn't diverted from the proposer to pay for it. See [Per-Action Storage Fee](#3-per-action-storage-fee). |
 | **ShieldFromAssetLock** | `pool_fee = compute_minimum_shielded_fee(num_actions) + asset_lock_base_cost`, paid from the asset lock | The flat shielded minimum plus the asset-lock processing base cost is routed to the fee pools. Any remaining asset-lock value (the *surplus*) goes to an optional signed `surplus_output` platform address, or — if none is set — folds into the fee pools up to `shielded_implicit_fee_cap`. See [Entry-Transition Fees](#entry-transition-fees-shield-shieldfromassetlock-and-shieldfromidentity). |
 | **IdentityCreateFromShieldedPool** | `total_fee = metered(insert_nullifiers + AddNewIdentity(identity + N keys)) + shielded_verification_fee`, **moved from the new identity's balance** | `value_balance` is a **fixed `denomination`** (a member of the versioned set `{0.1, 0.3, 0.5, 1.0}` DASH) and must equal it EXACTLY. The new identity is created holding the full `denomination`, funded by decrementing the shielded pool by exactly that amount — a move *between* two balance trees (like `Unshield`'s pool→address), so the global system-credit supply is unchanged (**no** `AddToSystemCredits`); the fee is then **moved** from that balance into the fee pools, so the identity ends with `denomination − total_fee`. Unlike the flat pool-paid transitions, the `AddNewIdentity` write grows with the key count, so the cost is **metered** (not a flat carve) — only the ZK compute fee (`compute_shielded_verification_fee`) is added on top, exactly like the transparent `Shield`. The client predicts it offline with `compute_shielded_identity_create_fee(num_actions, num_keys)`; consensus rejects `denomination < total_fee` with `IdentityInsufficientBalanceError`. |
 | **ShieldFromIdentity** | `fee = metered(storage + processing) + shielded_verification_fee`, paid from the funding identity's balance | Identity balance to pool (protocol version 14). Charged exactly like `Shield`, but on the identity side: the identity signature covers the whole outputs-only bundle, the metered note writes and identity writes go through the standard identity-paid path (`IdentityCreditTransferToAddresses` model), and only the ZK compute fee is added as `additional_fixed_fee_cost`. `user_fee_increase` applies. The identity must hold `amount + fee`; consensus rejects a short balance with `IdentityInsufficientBalanceError`. The pool and the identity are both balance trees, so no system-credit adjustment is emitted. See [Entry-Transition Fees](#entry-transition-fees-shield-shieldfromassetlock-and-shieldfromidentity). |
 | **IdentityTopUpFromShieldedPool** | `fee = compute_shielded_identity_top_up_fee(num_actions)` = `compute_minimum_shielded_fee(num_actions) + identity_balance_storage_fee`, carved from `value_balance` | Shielded pool to an EXISTING identity's balance (protocol version 14). `value_balance` (the transition's `topUpAmount`) is the gross amount leaving the pool; the identity receives `topUpAmount - fee` and validation requires `topUpAmount >= fee`. Same flat pool-paid model as `Unshield`, with the identity balance write as a flat component built like `Unshield`'s address write but calibrated to its measured cost: the top-up rewrites the existing identity's balance element and its Merk path (320 replaced bytes, 175,320 credits of processing, no storage), folded into one flat figure with headroom like the other shielded components, so `identity_balance_storage_fee = 8 x per_byte_rate` (`SHIELDED_IDENTITY_TOP_UP_BALANCE_STORAGE_BYTES`). The target identity and gross amount are bound into the Orchard sighash; the identity must already exist; no system-credit adjustment. |
+| **PrivateDocumentCreateFromShieldedPool** | `fee = value_balance == compute_private_document_create_from_shielded_pool_fee(num_actions, entries, entry_size)` = `compute_minimum_shielded_fee(num_actions) + entries × ((entry_size + entry_overhead_bytes) × per_byte_rate + entry_processing_fee)` | Entries appended to a private document type's store (protocol version 15), with no identity. As for `ShieldedTransfer`, the whole `value_balance` is the fee and must equal it exactly. Each entry pays its own bytes plus `entry_overhead_bytes` (32: Drive's 16-byte header and GroveDB's 1 to 3 bytes of framing, measured the same at every position and chunk power) at the storage rate, and a flat `entry_processing_fee` of 10,000,000 credits (both in `fee_version.private_document`): an entry is downloaded and trial-decrypted by every wallet of the type, so the flat part prices a flood of entries, not the work of storing one. The contract, the type name and every entry are bound into the Orchard sighash. From protocol version 16 a create of version 1 names its targets, each a contract, a private type, a bucket and the entries appended there, and may name up to 4 of them (`max_private_document_targets_per_transition`): its fee is `compute_private_document_create_targets_fee(num_actions, targets)` = `compute_minimum_shielded_fee(num_actions)` once plus each target's entries at that target's entry size, so entries sent together pay one bundle where sending them apart pays one each. Every target, in order, is bound into the sighash (`private_document_create_targets_extra_sighash_data`). The fee is the same in every bucket. |
 
 ### Token shielded pool fees
 
@@ -104,6 +111,14 @@ is funded by a consumed asset lock with no metering anchor, so it pays the flat
 is the on-wire action count of the bundle (a single-output, spends-disabled Orchard bundle
 pads to 2 actions, so the minimum is the 2-action fee).
 
+Every action of an outputs-only bundle still reveals a nullifier, that of a dummy spend,
+which becomes the new note's `rho`. From protocol version 14 the entry transitions record
+those nullifiers and refuse one repeated inside the bundle or already recorded
+(`NullifierAlreadySpentError`), as the spends do, so every revealed nullifier is recorded
+once. `Shield` and `ShieldFromIdentity` meter the nullifier writes like the rest of their
+storage; `ShieldFromAssetLock`'s flat fee already prices a note and a nullifier write per
+action (see [Per-Action Storage Fee](#3-per-action-storage-fee)).
+
 ### Shield
 
 `Shield` is charged like any other address-funded transition: GroveDB **meters** the
@@ -135,8 +150,8 @@ compute` funding gate is `validate_fees_of_event`.
 `ShieldFromIdentity` (protocol version 14) is `Shield` with the identity balance as
 the funding side. It is identity-signed (TRANSFER key, identity nonce) like
 `IdentityCreditTransferToAddresses`, and carries the same outputs-only Orchard bundle
-as `Shield`. The fee model is identical to `Shield`'s: GroveDB meters the note
-inserts and the identity balance and nonce writes, and the shielded compute fee is
+as `Shield`. The fee model is identical to `Shield`'s: GroveDB meters the note and
+nullifier inserts and the identity balance and nonce writes, and the shielded compute fee is
 added as `additional_fixed_fee_cost`:
 
 ```
@@ -146,13 +161,18 @@ identity_balance_after = identity_balance_before - amount - fee
 
 `user_fee_increase` applies to the metered processing portion. The stateless
 floor requires `identity_balance >= amount + compute_shielded_identity_balance_write_fee`,
-the conservative complete fee (`compute_minimum_shielded_fee` plus the flat
-`SHIELDED_IDENTITY_BALANCE_WRITE_STORAGE_BYTES` identity-write component at the
-storage rate: 20 effective bytes covering the nonce and balance rewrites, which add no
-storage but replace 883 bytes of Merk path for a measured 466,760 credits of
-processing, folded into one flat figure with headroom like the other shielded
-components), so an identity that could not pay the complete fee is refused before the
-Orchard proof is verified. The authoritative gate is the identity-paid fee
+the conservative complete admission estimate: `compute_minimum_shielded_fee`, plus
+PV14's versioned `shielded_identity_action_write_storage_bytes` (400 effective
+bytes per action) and `shielded_identity_balance_write_storage_bytes` (500 flat
+bytes), each priced at the storage rate. The allowances cover the complete
+execution-event estimate: note/nullifier writes at the estimator's depth 16,
+identity nonce/balance writes at its maximum-element depth, and the signature
+and state-read validation context. They are admission reserves, not physical
+payload sizes or changes to the actual metered charge. For two actions the
+base wallet estimate is `114,140,000 + (2 × 400 + 500) × 27,400 = 149,760,000`
+credits. Historical tables preserve the preceding zero per-action and 20-byte
+flat allowance. An identity that could not pay the
+complete fee is therefore refused before the Orchard proof is verified. The authoritative gate is the identity-paid fee
 validation of the execution event (`Paid`), which rejects with
 `IdentityInsufficientBalanceError`. The identity balance and the pool total are
 both terms of the block conservation equation, so the converter emits no
@@ -225,11 +245,10 @@ min_fee = proof_verification_fee + num_actions × (processing_fee + storage_fee)
 ### 1. Proof Verification Fee (per bundle)
 
 A single Halo 2 ZK proof covers the entire bundle regardless of action count.
-Verifying it is the most expensive operation — benchmarked at approximately
-30× the cost of a per-action signature verification. This is a fixed cost per
-bundle.
+The bundle's base verification work is benchmarked at approximately 5 ms.
+This is a fixed cost per bundle.
 
-**Current value:** `100,000,000` credits (100M)
+**Protocol version 14 value:** `40,000,000` credits (40M)
 
 ### 2. Per-Action Processing Fee
 
@@ -241,17 +260,14 @@ batch verification. For a spend-bearing action that marginal work includes:
 - Nullifier duplicate check (hash + tree lookup)
 - Note commitment insertion into the Sinsemilla-based Merkle tree
 
-Output-only entry transitions (Shield / ShieldFromAssetLock) do no spends or
-nullifier checks, but each output action still enlarges the proof and so carries
+Output-only entry transitions (Shield / ShieldFromAssetLock / ShieldFromIdentity) do
+no spends, but each output action still enlarges the proof and so carries
 the same per-action processing charge — this fee tracks the marginal verification
-work, not a fixed per-action checklist.
+work, not a fixed per-action checklist. From protocol version 14 it also prices the
+check of the nullifier each of their actions reveals.
 
-The fee is calibrated at roughly a 4.5:1 ratio against the fixed
-proof-verification fee (100M : 22M) rather than the looser ratio used before the
-recalibration. (Note the two ratios on this page use different baselines: the
-“30×” in §1 is the proof fee relative to a single RedPallas signature
-verification, whereas this 4.5:1 is the proof fee relative to the per-action
-processing fee.)
+At protocol version 14, the proof and per-action fees are versioned independently.
+Their numerical ratio is about 1.8:1 (40M : 22M).
 
 **Current value:** `22,000,000` credits (22M)
 
@@ -261,33 +277,33 @@ Each action permanently stores data in two places:
 
 | Storage | Bytes | Contents |
 |---|---|---|
-| BulkAppendTree (commitment tree) | 280 | 32 cmx + 32 rho + 216 encrypted note |
+| BulkAppendTree (commitment tree) | 312 | 32 cmx + 32 rho + 32 cv_net + 216 encrypted note |
 | Nullifier tree | 32 | nullifier key (value is empty) |
-| **Total** | **312** | |
+| **Total physical payload** | **344** | |
 
-The storage fee is derived from the platform's existing per-byte storage rates:
+Protocol version 14 prices a 550-byte allowance per action, covering the physical
+payload and database framing, at the platform's per-byte storage rates:
 
 ```
-storage_fee_per_action = 312 × (storage_disk_usage_credit_per_byte
+storage_fee_per_action = 550 × (storage_disk_usage_credit_per_byte
                               + storage_processing_credit_per_byte)
-                       = 312 × (27,000 + 400)
-                       = 312 × 27,400
-                       = 8,548,800
+                       = 550 × (27,000 + 400)
+                       = 550 × 27,400
+                       = 15,070,000
 ```
 
-This is not a separate constant — it is computed dynamically from the storage fee
-version, ensuring shielded storage costs stay consistent with transparent storage
-costs as fee parameters evolve.
+The byte allowance is versioned. Its per-byte rates come from the storage fee
+version, so the fee tracks changes to those rates.
 
 ## Fee Table
 
-Combining all three components:
+Combining all three components at protocol version 14:
 
 | Actions | Proof Fee | Processing | Storage | Total Minimum Fee |
 |---|---|---|---|---|
-| 2 | 100,000,000 | 44,000,000 | 17,097,600 | **161,097,600** |
-| 3 | 100,000,000 | 66,000,000 | 25,646,400 | **191,646,400** |
-| 4 | 100,000,000 | 88,000,000 | 34,195,200 | **222,195,200** |
+| 2 | 40,000,000 | 44,000,000 | 30,140,000 | **114,140,000** |
+| 3 | 40,000,000 | 66,000,000 | 45,210,000 | **151,210,000** |
+| 4 | 40,000,000 | 88,000,000 | 60,280,000 | **188,280,000** |
 
 Note: The Orchard protocol requires a minimum of 2 actions per bundle for privacy
 (even a single-input single-output transfer produces 2 actions with a dummy padding
@@ -298,15 +314,26 @@ The totals above are the **base** `compute_minimum_shielded_fee` and apply direc
 add a flat component on top of this base:
 
 - **`Unshield` adds the output-address write cost**: a flat
-  `unshield_address_storage_fee = 222 × per_byte_rate = 222 × 27,400 = 6,082,800` credits,
-  independent of action count. So the 2-action Unshield fee is
-  `161,097,600 + 6,082,800 = 167,180,400` credits (and likewise `+6,082,800` at every action
-  count). See the [Fee Extraction](#fee-extraction-by-transition-type) Unshield row for why this
+  `unshield_address_storage_fee = shielded_unshield_address_storage_bytes × per_byte_rate`,
+  independent of action count. The allowance is a constant of the protocol version's validation
+  table, sized to the storage a balance written to a new address takes:
+  - through protocol version 15, 222 effective bytes, `222 × 27,400 = 6,082,800` credits at the
+    current storage rate;
+  - from protocol version 16, 246 effective bytes, `246 × 27,400 = 6,740,400` credits. A new
+    `P2pqkh` address has a 33 byte key where the earlier address types have 21, and its
+    balance takes 6,723,000 credits of storage.
+
+  With the base of protocol versions 14 and 15 above, the 2-action Unshield fee is
+  `114,140,000 + 6,082,800 = 120,222,800` credits at those versions, and
+  `114,140,000 + 6,740,400 = 120,880,400` credits from protocol version 16. Protocol version
+  13 has another base, so its total differs (168,934,000 credits for two actions).
+
+  See the [Fee Extraction](#fee-extraction-by-transition-type) Unshield row for why this
   component exists.
 - **`ShieldedWithdrawal` adds the Core withdrawal-document storage cost**: a flat
   `withdrawal_document_storage_fee = 4100 × per_byte_rate = 4100 × 27,400 = 112,340,000` credits,
   independent of action count. So the 2-action ShieldedWithdrawal fee is
-  `161,097,600 + 112,340,000 = 273,437,600` credits (and likewise `+112,340,000` at every action
+  `114,140,000 + 112,340,000 = 226,480,000` credits (and likewise `+112,340,000` at every action
   count). See the [Fee Extraction](#fee-extraction-by-transition-type) ShieldedWithdrawal row for
   why this component exists.
 - **`IdentityTopUpFromShieldedPool` adds the identity balance write cost**: a flat
@@ -360,8 +387,9 @@ pub struct DriveAbciValidationConstants {
     pub minimum_pool_notes_for_outgoing: u64,
     pub shielded_anchor_retention_blocks: u64,
     pub shielded_anchor_pruning_interval: u64,
-    pub shielded_proof_verification_fee: u64,      // 100_000_000
+    pub shielded_proof_verification_fee: u64,      // 40_000_000 at protocol 14
     pub shielded_per_action_processing_fee: u64,    // 22_000_000
+    pub shielded_storage_bytes_per_action: u64,     // 550 at protocol 14
     pub shielded_implicit_fee_cap: u64,             // 20_000_000_000 (0.2 DASH)
 }
 ```
@@ -370,15 +398,15 @@ The `shielded_implicit_fee_cap` bounds the surplus that a `ShieldFromAssetLock` 
 implicitly donate to the fee pools when no `surplus_output` is set (see
 [Entry-Transition Fees](#entry-transition-fees-shield-shieldfromassetlock-and-shieldfromidentity)).
 
-The storage component is not a separate constant — it is derived at runtime from
+The storage component is derived at runtime from
 `fee_version.storage.storage_disk_usage_credit_per_byte` and
 `fee_version.storage.storage_processing_credit_per_byte`, multiplied by the
-constant `SHIELDED_STORAGE_BYTES_PER_ACTION = 312`.
+versioned `shielded_storage_bytes_per_action` allowance.
 
 This design means:
 - **Proof and processing fees** can be tuned independently via version bumps
 - **Storage fees** automatically track changes to the platform-wide storage rates
-- No "magic number" for storage cost exists in the version constants
+- **Storage allowances** can be calibrated independently of the per-byte rates
 
 ## How Fees Flow After Validation
 
@@ -398,7 +426,7 @@ leaving the pool. Of that, `unshielding_amount − fee_amount` is credited to th
 platform address (`Unshield`) or written into the Core withdrawal document
 (`ShieldedWithdrawal`), and `fee_amount` is booked as the transition fee. For `Unshield`
 that fee is `compute_shielded_unshield_fee` — the base fee **plus** the flat
-`AddBalanceToAddress` output-write storage cost (`+6,082,800` credits), since `Unshield`
+`AddBalanceToAddress` output-write storage cost (the versioned allowance above), since `Unshield`
 also writes the net to a transparent platform address. For `ShieldedWithdrawal` it is
 `compute_shielded_withdrawal_fee` — the same base fee **plus** the flat Core
 withdrawal-document storage cost (`+112,340,000` credits), since ShieldedWithdrawal also

@@ -17,11 +17,12 @@
 //! same on its per-In fan-out branch.
 
 use super::super::super::drive_document_average_query::{AverageEntry, DocumentAverageResponse};
-use super::super::super::drive_document_sum_query::index_picker::find_summable_index_for_where_clauses;
+use super::super::super::drive_document_sum_query::index_picker::find_summable_index_with_counts_for_where_clauses;
 use super::super::super::drive_document_sum_query::DriveDocumentSumQuery;
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::query::sum_width::element_count_and_sum;
 use crate::query::ResolvedTimeRange;
 use crate::query::{WhereClause, WhereOperator};
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -43,7 +44,7 @@ impl Drive {
     ///
     /// Returns [`DocumentAverageResponse::Entries`].
     #[allow(clippy::too_many_arguments)]
-    pub fn execute_document_count_and_sum_per_in_value_no_proof(
+    pub(crate) fn execute_document_count_and_sum_per_in_value_no_proof(
         &self,
         contract_id: [u8; 32],
         document_type: DocumentTypeRef,
@@ -80,17 +81,18 @@ impl Drive {
             .cloned()
             .collect();
 
-        // Open a short-lived shared read transaction if the caller
-        // didn't provide one. Multiple per-In branches read grovedb
-        // separately; without a shared snapshot a concurrent block
-        // commit could slip between branches and produce a
-        // `(count, sum)` pair from inconsistent state. Read-only; the
-        // local transaction is dropped without commit at the end.
+        // Open a short-lived shared snapshot read transaction if the
+        // caller didn't provide one (a plain transaction reads the latest
+        // committed state on every read). Multiple per-In branches read
+        // grovedb separately; without a shared snapshot a concurrent block
+        // commit could slip between branches and produce a `(count, sum)`
+        // pair from inconsistent state. Read-only; the local transaction
+        // is dropped without commit at the end.
         let local_tx;
         let effective_transaction: TransactionArg = if transaction.is_some() {
             transaction
         } else {
-            local_tx = self.grove.start_transaction();
+            local_tx = self.grove.start_snapshot_read_transaction();
             Some(&local_tx)
         };
 
@@ -120,13 +122,13 @@ impl Drive {
                 value: value.clone(),
             });
 
-            let index = find_summable_index_for_where_clauses(
+            let index = find_summable_index_with_counts_for_where_clauses(
                 document_type.indexes(),
                 &clauses_for_value,
                 &sum_property,
                 resolved_time_ranges,
+                platform_version,
             )
-            .filter(|idx| idx.countable.is_countable())
             .ok_or_else(|| {
                 Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(
                     "average query requires an index that declares BOTH \
@@ -168,7 +170,7 @@ impl Drive {
             let mut sum_acc: i64 = 0;
             for elem in results.elements.iter() {
                 if let QueryResultElement::ElementResultItem(element) = elem {
-                    let (c, s) = element.count_sum_value_or_default();
+                    let (c, s) = element_count_and_sum(element)?;
                     count_acc = count_acc.checked_add(c).ok_or_else(|| {
                         Error::Query(QuerySyntaxError::Unsupported(
                             "per-In-value count-and-sum overflowed u64 on the count axis \
@@ -196,7 +198,7 @@ impl Drive {
                 in_key: None,
                 key,
                 count: Some(count),
-                sum: Some(sum),
+                sum: Some(i128::from(sum)),
             })
             .collect();
         if !left_to_right {

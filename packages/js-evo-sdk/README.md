@@ -14,15 +14,20 @@ Evo SDK provides a high-level, strongly-typed interface for interacting with [Da
 - [Install](#install)
 - [Usage](#usage)
 - [Facades](#facades)
+- [Document queries that need protocol version 14](#document-queries-that-need-protocol-version-14)
 - [Ranked queries](#ranked-queries)
+- [Querying the elements of a list (`contains`, `containsAny`)](#querying-the-elements-of-a-list-contains-containsany)
 - [Document references (`refersTo`)](#document-references-refersto)
 - [Building a document create transition by hand](#building-a-document-create-transition-by-hand)
+- [Action fees (`actionFeeAgreement`)](#action-fees-actionfeeagreement)
 - [Immutable properties (`immutable`)](#immutable-properties-immutable)
 - [Property constraints (`propertyConstraints`)](#property-constraints-propertyconstraints)
 - [How a document type is stored (`documentTypeLayout`)](#how-a-document-type-is-stored-documenttypelayout)
 - [What a document costs (`documentCreateCost`)](#what-a-document-costs-documentcreatecost)
 - [Chained queries (provable semi-join)](#chained-queries-provable-semi-join)
 - [Composite queries (a page plus its sub-queries)](#composite-queries-a-page-plus-its-sub-queries)
+- [Giving up a DPNS name](#giving-up-a-dpns-name)
+- [Subscribing to state transitions](#subscribing-to-state-transitions)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -32,11 +37,11 @@ Evo SDK provides a high-level, strongly-typed interface for interacting with [Da
 npm install @dashevo/evo-sdk
 ```
 
-The package is ESM-only (`"type": "module"`). In CommonJS projects, use dynamic `import()`. Requires Node.js >= 18.18.
+The package is ESM-only (`"type": "module"`). In CommonJS projects, use dynamic `import()`. Requires Node.js >= 22.
 
 ## Usage
 
-Trusted mode is required for all queries. It pre-fetches quorum public keys so the SDK can verify Platform proofs.
+Queries need a source of quorum public keys so the SDK can verify Platform proofs: trusted mode pre-fetches them from the network's quorum service, and [verified mode](#verified-quorum-keys) proves them from a checkpoint.
 
 ```typescript
 import { EvoSDK } from '@dashevo/evo-sdk';
@@ -59,12 +64,16 @@ console.log('Current epoch:', epoch.index);
 | `addresses` | `string[]` | — | Seed masternode addresses. Required for non-trusted devnet; optional for other networks (replaces built-in defaults). |
 | `devnetName` | `string` | — | Short name of the devnet (e.g. `'paloma'`). Required when `network: 'devnet'` and `trusted: true` (used to derive the quorum URL); ignored otherwise — only valid when `network === 'devnet'`. |
 | `quorumUrl` | `string` | — | Override the trusted-context quorum base URL. Only meaningful when `trusted: true`. Useful for staging endpoints or devnets where the public DNS isn't deployed yet. |
-| `proofs` | `boolean` | `true` | Setting to `false` disables proof requests where supported, but unproved mode is limited — several query paths (e.g. document fetches) force proofs regardless, and some query builders reject the unproved path. Mainly intended for mock/offline replay. |
-| `version` | `number` | latest | Platform protocol version. |
+| `verified` | `boolean` | `false` | Prove every Platform quorum key with a DIP 175 proof from a checkpoint instead of trusting the quorum service, which then only relays proofs. Mainnet and testnet only; exclusive with `trusted`. See [Verified quorum keys](#verified-quorum-keys). |
+| `checkpoint` | `QuorumProofState` | built-in | Where proofs start from: a ChainLocked block you checked independently. Only valid with `verified: true`. |
+| `continuation` | `QuorumProofContinuation` | — | Where a previous session got to, saved from `sdk.verifiedContinuation()`. Exclusive with `checkpoint`; only valid with `verified: true`. |
+| `quorumRelays` | `string[]` | public quorum service | 1 to 8 relay base URLs serving `/proofs` (`https`, or `http` on loopback only). Only valid with `verified: true`. |
+| `proofs` | `boolean` | `true` | With `false`, a read whose answer is taken from a proof is refused before anything is sent, in most cases with a `Config` error, and that is most reads: contracts, documents, tokens, groups, votes, balances and more. What still works are the reads that need no proof (such as `system.status()`, `system.currentQuorumsInfo()`, `epoch.finalizedInfos()` and `identities.fetchUnproved()`) and a few that ask for one regardless of this setting (such as `identities.contractKeys()`). Mainly intended for mock/offline replay. |
+| `version` | `number` | — | Pins the platform protocol version. When unset, the SDK follows the network's protocol version. |
 | `logs` | `string` | — | Tracing/log filter for the underlying Wasm SDK. Accepts simple levels (`'info'`, `'debug'`, …) or a full `EnvFilter` string. |
 | `settings` | `{ connectTimeoutMs?, timeoutMs?, retries?, banFailedAddress? }` | — | DAPI client transport settings. |
 
-Preset factories are available as convenience: `EvoSDK.testnet()`, `EvoSDK.mainnet()`, `EvoSDK.testnetTrusted()`, `EvoSDK.mainnetTrusted()`, `EvoSDK.local()`, `EvoSDK.localTrusted()` (the last two target a dashmate local node), and the devnet factories `EvoSDK.devnet(name, options)` / `EvoSDK.devnetTrusted(name, options)`.
+Preset factories are available as convenience: `EvoSDK.testnet()`, `EvoSDK.mainnet()`, `EvoSDK.testnetTrusted()`, `EvoSDK.mainnetTrusted()`, `EvoSDK.testnetVerified()`, `EvoSDK.mainnetVerified()`, `EvoSDK.local()`, `EvoSDK.localTrusted()` (the last two target a dashmate local node), and the devnet factories `EvoSDK.devnet(name, options)` / `EvoSDK.devnetTrusted(name, options)`.
 
 ```typescript
 // Trusted devnet — quorum URL auto-derived from the devnet name.
@@ -78,12 +87,43 @@ const local = EvoSDK.devnet('paloma', {
 await local.connect();
 ```
 
+### Verified quorum keys
+
+`trusted: true` takes quorum public keys from the network's quorum service on trust. On mainnet and testnet, `verified: true` proves each key instead, from a checkpoint built into the SDK, with Dash Core's DIP 175 quorum proofs; the quorum service only relays them, and a relay that lies can delay requests but cannot make the SDK accept a forged key. Nothing is prefetched at `connect()`: a key is proven the first time a response signed by its quorum is verified. Neither `trusted` nor `verified` is on by default.
+
+```typescript
+// One key per network: a continuation only resumes an SDK of the network that saved it.
+const key = 'dash-continuation.testnet';
+const options = {}; // or { quorumRelays: ['https://relay.example'] }
+const saved = localStorage.getItem(key);
+let sdk: EvoSDK;
+try {
+  sdk = EvoSDK.testnetVerified({ ...options, continuation: saved ? JSON.parse(saved) : undefined });
+  await sdk.connect();
+} catch (error) {
+  if (!saved) throw error;
+  // Start again from the built-in checkpoint. If that works, the saved continuation was
+  // the problem, and it would fail every later load too: drop it.
+  sdk = EvoSDK.testnetVerified(options);
+  await sdk.connect();
+  localStorage.removeItem(key);
+}
+
+// ... later: proofs grow with the age of the state they start from, so save where they got to.
+const continuation = sdk.verifiedContinuation();
+if (continuation) localStorage.setItem(key, JSON.stringify(continuation));
+```
+
+A continuation is `{ anchor, states }`: an anchor, the newest verified state more than one DKG interval (24 blocks) below the lowest Core height of a response the SDK verified, which a Platform quorum signed (the session's own starting point if it verified none, or if no kept state is that far below it, as with a recent custom checkpoint; a response that fails verification never counts), so the next session can still prove the heights Platform reports, which only rise, including a key verified at a height from evidence up to that interval below it, for a quorum that has just retired; and the newer verified states, so proofs stay short. Save the whole continuation, not just the newest state: Platform's heights are often below it, and no key at or below a lone starting state can be proven. Like the checkpoint, a continuation is trust configuration; only pass back one the SDK saved. A continuation does not record the checkpoint it started from, so it stays trusted after an SDK release replaces that checkpoint; if a release's notes say to, drop saved continuations.
+
+`EvoSDK.mainnetVerified()` is the mainnet counterpart. The public mainnet quorum service does not serve proofs yet, so pass `quorumRelays` that do. `verified` throws on `local` and `devnet`, together with `trusted: true`, or with `quorumUrl`; `checkpoint`, `continuation` and `quorumRelays` throw without it, `checkpoint` and `continuation` together throw, and `connect()` rejects `verified` with `proofs: false`.
+
 Static helpers are also exported:
 
 - `await EvoSDK.setLogLevel(filter)` — configure the underlying Wasm SDK's tracing globally.
 - `await EvoSDK.getLatestVersionNumber()` — return the latest Platform protocol version supported by the bundled Wasm SDK.
-- `sdk.version()` — the protocol version this SDK currently uses. Unpinned SDKs seed at a per-network floor (13 on mainnet, testnet and local; 14 on devnets) and ratchet upward from verified response metadata. On mainnet and testnet the Wasm SDK persists the learned version in `localStorage` under `dash-sdk.protocol-version.<network>` and seeds the next SDK with it, so the first proved request of a later page load already runs at the network's version. Passing `version` pins the SDK and disables both the ratchet and the persistence.
-- Data contracts fetched through the SDK are cached in the trusted context and, on mainnet and testnet, persisted in `localStorage` under `dash-sdk.contracts.<network>`. The next SDK seeds its cache from that store, so the first proved document query of a later page load needs no contract round trip. A document stamped with a newer `$contractVersion` than the cached contract drops the entry and refetches the contract; `removeCachedContract` clears both the cache and the stored copy.
+- `sdk.version()` — the protocol version this SDK currently uses. Unpinned SDKs start at protocol version 14 on every network and ratchet upward from verified response metadata. On mainnet and testnet the Wasm SDK saves the learned version in `localStorage` under `dash-sdk.protocol-version.<network>`. On the next page load a saved version replaces the default only if this build knows it and it is above the default. A restored version can still be behind the network after an upgrade, until the next verified response raises it. A network still on protocol version 13 (a local one on an older release) needs `version: 13`: the default is above it and is never lowered. Passing `version` pins the SDK and disables both the ratchet and the persistence.
+- Data contracts fetched through the SDK are cached in the trusted or verified context and, on mainnet and testnet, persisted in `localStorage` under `dash-sdk.contracts.<network>` (`dash-sdk.contracts.<network>.verified` for a verified SDK, so it never starts from contracts proved with trusted keys). The next SDK seeds its cache from that store, so the first proved document query of a later page load needs no contract round trip. A document stamped with a newer `$contractVersion` than the cached contract drops the entry and refetches the contract; `removeCachedContract` clears both the cache and the stored copy.
 - `await EvoSDK.maxRankedLimit()` — the hard ceiling on a [ranked / having-range](#ranked-queries) `limit`.
 - `await EvoSDK.rankedAverageScale()` — the fixed-point divisor for the `avg` axis of a ranked / having-range result.
 - `await EvoSDK.maxPrefixInBranches()` — the hard ceiling on the element count of a branching `in` [prefix pin](#ranked-queries).
@@ -94,23 +134,146 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 
 | Facade | Description |
 |--------|-------------|
-| [`sdk.addresses`](src/addresses/facade.ts) | Query balances, transfer credits, withdraw to L1 |
+| [`sdk.addresses`](src/addresses/facade.ts) | Query balances and stored public keys, transfer credits, withdraw to L1 |
 | [`sdk.identities`](src/identities/facade.ts) | Fetch, create, update, and top up identities |
+| [`sdk.batch`](src/batch/facade.ts) | Sign, submit and resolve one ordered list of document and token actions |
 | [`sdk.documents`](src/documents/facade.ts) | Query, create, replace, delete, and transfer documents; aggregate `count` / `sum` / `average` over indexed fields; `ranked` top-K and `having` range queries over ranked indexes |
 | [`sdk.contracts`](src/contracts/facade.ts) | Fetch, publish, and update data contracts |
 | [`sdk.tokens`](src/tokens/facade.ts) | Mint, burn, transfer, freeze tokens and query balances |
-| [`sdk.dpns`](src/dpns/facade.ts) | Register and resolve Dash Platform names |
+| [`sdk.dpns`](src/dpns/facade.ts) | Register and resolve Dash Platform names; delete or tombstone a name its owner gives up |
 | [`sdk.epoch`](src/epoch/facade.ts) | Query epoch information and evonode proposed blocks |
+| [`sdk.events`](src/events/facade.ts) | Subscribe to committed state transitions that match filters, as an async iterable |
 | [`sdk.protocol`](src/protocol/facade.ts) | Protocol version upgrade state and voting |
 | [`sdk.stateTransitions`](src/state-transitions/facade.ts) | Broadcast and wait for state transitions |
 | [`sdk.system`](src/system/facade.ts) | System status, quorum info, and total credits |
 | [`sdk.group`](src/group/facade.ts) | Group membership, actions, and contested resources |
 | [`sdk.voting`](src/voting/facade.ts) | Contested resource vote states and polls |
-| [`sdk.shielded`](src/shielded/facade.ts) | Query shielded pool state, encrypted notes, anchors, and nullifier status |
+| [`sdk.shielded`](src/shielded/facade.ts) | Query shielded pool state, encrypted notes, anchors, and nullifier status. `encryptedNotes(startIndex, count)` reads from a multiple of 2048 only: see its documentation |
 | [`sdk.encryptedFor`](src/encrypted-for/facade.ts) | Encrypt and decrypt the byte properties a document type declares `encryptedFor`, for any contract |
 | [`sdk.moderationCharters`](src/moderation-charters/facade.ts) | Read a contract's seated charter, its team, proposals and join requests; build join and resignation requests |
+| [`sdk.decisionProposals`](src/decision-proposals/facade.ts) | Build, edit, list and read decision proposals; read their polls and vote on them as a masternode |
+| [`sdk.decisionProposals.multipleChoice`](src/decision-proposals/multiple-choice-facade.ts) | Build, edit, list and read multiple choice proposals and their choices; read the vote among the choices and vote in it as a masternode |
 
-A `wallet` namespace is also exported with utilities for BIP39 mnemonic generation and validation, BIP44/DIP9/DIP13 key derivation (path helpers included), extended-key conversion (`xprvToXpub`, `deriveChildPublicKey`), key-pair generation and import (`generateKeyPair`, `keyPairFromWif`, `keyPairFromHex`), public-key-to-address conversion, address validation, message signing, and Dashpay contact-key derivation. See [`src/wallet/functions.ts`](src/wallet/functions.ts) for the full list.
+A `wallet` namespace is also exported with utilities for BIP39 mnemonic generation and validation, BIP44/DIP9/DIP13 key derivation (path helpers included), extended-key conversion (`xprvToXpub`, `deriveChildPublicKey`), key-pair generation and import (`generateKeyPair`, `keyPairFromWif`, `keyPairFromHex`), public-key-to-address conversion, address validation, message signing, Dashpay contact-key derivation, and post-quantum identity keys from a BIP39 seed or mnemonic (`deriveIdentityKey`, `newIdentityKeys` for the keys a new identity registers: four post-quantum keys, and its two key exchange keys where the network has the key exchange contract, and `identitySignerFromSeed`; `identities.checkCreateKeys` and `identities.findFromSeed` check those keys at the network's protocol version and find the identities a seed registered). See [`src/wallet/functions.ts`](src/wallet/functions.ts) for the full list.
+
+## Atomic batches
+
+`sdk.batch.builder(options)` returns a `BatchBuilder`. Pass each action as a tagged
+`BatchItem`, or pass the entire array to `sdk.batch.build(items, options)`.
+The active protocol limits the count. On a network capped at one, the following
+two-item example fails before submission and neither operation is sent separately.
+
+```ts
+import { VerifiedBatchFinalState } from '@dashevo/evo-sdk';
+
+const intent = await sdk.batch.builder({ ownerId, balance, identityKey, signer })
+  .add({ type: 'documentCreate', document })
+  .add({ type: 'token', transition })
+  .build();
+
+await intent.submit();
+const wait = await intent.wait();
+if (wait.result instanceof VerifiedBatchFinalState) {
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.entries);
+  console.log(wait.result.batchEntries);
+}
+console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
+console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
+```
+
+Use a document with its original entropy for a create. Supply a `TokenTransition`
+with nonce `0n` for automatic assignment. Rust reserves the nonce ranges and signs.
+Keep the intent across timeouts. Wait again, resubmit the same signed bytes or
+call `resolveByHash()` to look for a verified receipt. Call `reconcileNonces()` to
+settle reservations against proved state and `free()` when finished with the intent.
+
+All four full-transition waits and `BatchIntent.wait()` return a
+`StateTransitionWaitResult`. Read the payload through `wait.result`, including
+`wait.result.items` for a merged batch. The optional `wait.ownerBalance` is in
+credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
+from the state proof or a verified success receipt.
+
+A merged `VerifiedBatchFinalState` gives the affected state at `metadata.height`. Each
+`BatchItemResult` has its wire index, kind and entries. Shared entries appear in
+`batchEntries`. A value may reflect a later item. Unknown kinds use `type: 'other'`
+with the original numeric tag where available. Unknown keys retain their raw path
+and key. A single item keeps its ordinary proof under `result`.
+
+The `AffectedState` guarantee remains the same with or without a receipt.
+Only a verified receipt establishes inclusion and the execution code at its
+own block height. An absent receipt leaves merged execution unresolved.
+Strict `broadcastAndWait` and `waitForResponse` accept a result whose proof
+only authenticates the affected state (a merged snapshot, a balance transfer,
+an identity create or a document delete from protocol version 16, among others)
+only with a verified receipt carrying code zero. A verified nonzero code proves
+a paid refusal. A V1 transition refusal without a receipt leaves execution
+unresolved and raises
+`ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
+a contract create's or update's refusal when a proved block shows it.
+`broadcastAndWait` returns a proved refusal as Platform's verdict only for those
+kinds and leaves any other kind's unconfirmed, as an asset-lock or
+address-funded flow cannot account for its charge. A node
+that reports it could not build the proof is a node failure: the wait asks
+another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
+`broadcastAndWaitForAffectedState` to accept a verified snapshot alone. From
+protocol version 16 every wait, a batch intent's included, uses V1 and asks for
+a receipt; below it, every wait uses V0.
+
+A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
+credits. The local check covers the fee floor. The node may require a higher
+reserve at admission. Fund the difference to preserve atomicity. An app can
+give each new user the reserve once by funding their identity or transferring
+credits. Success charges actual costs and leaves unused credits available.
+For a refusal, `error.refusal` carries a `consensusError` or `missingDetail`,
+an optional `itemIndex` and an optional receipt. Treat node details and the
+index as hints. Only `provedIncludedPaid` indicates a proved paid refusal.
+
+## The state before the block
+
+From protocol version 16 a wait also asks the node for a proof of the same keys
+at the block before the one that executed the transition. Every
+`StateTransitionWaitResult` carries the answer as `stateBeforeBlock`:
+
+```ts
+const wait = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+const before = wait.stateBeforeBlock.verified; // StateBeforeBlock | undefined
+if (before) {
+  // Block wait.metadata.height - 1, verified against its own quorum signature
+  console.log(before.metadata.height, before.metadata.timeMs);
+  console.log(before.result, before.ownerBalance); // the keys before the block, wait.result after it
+} else {
+  console.log(wait.stateBeforeBlock.type); // 'notInResponse' | 'notReadable'
+}
+```
+
+`before.result` uses the proof result classes of `wait.result` (a batch is read
+per item as a `VerifiedBatchFinalState`). `before.ownerBalance` is the owner's
+balance in that block for the kinds whose proof carries it. A missing state
+before the block (`notInResponse`) is normal: a node proves it only when the
+wait reached it before that block was finalized, and within its limits. It
+comes only beside the transition's receipt in that block, so `wait.receipt` is
+set whenever `stateBeforeBlock.type` is not `notInResponse`.
+`notReadable` means this SDK cannot read the one the node sent. One that the
+node sent and that does not verify fails the whole wait. Pass
+`{ proveStateBeforeBlock: false }` in the settings to not ask for it. The
+typed facade methods (`documents.create`, `tokens.mint` and the like) keep
+returning their values and do not expose it; use `sdk.batch`,
+`stateTransitions.signIdentityTransition` or the `stateTransitions` waits.
+
+## Document queries that need protocol version 14
+
+Ranked and `having` queries, `contains` and `containsAny`, `timeRange` and `integerRange` selections, chained and composite queries, several `in` clauses in one documents query, and a `startAt` / `startAfter` cursor on a document type whose documents are summed are served from protocol version 14. Until a verified answer shows the network running it, the SDK refuses such a query without sending it, with a `ProtocolVersionNotActive` error naming the feature, and no node is banned:
+
+```ts
+try {
+  return await sdk.documents.ranked(query);
+} catch (e) {
+  if (e.name !== 'ProtocolVersionNotActive' || e.isRetriable) throw e;
+  // The network does not serve ranked queries yet: hide the leaderboard.
+}
+```
+
+A fresh SDK asks the network for its version once before the first such query, so it does not have to be seeded at the network's version. An SDK pinned below 14 keeps refusing these queries after the network activates 14 (the message says it is pinned): raise the pin. A query that cannot be answered as asked, for example `groupBy` on `sdk.documents.query`, which returns the documents themselves, is refused before sending with an `InvalidArgument` error. See [Protocol Versions in the SDK](../../book/src/sdk/protocol-versions.md).
 
 ## Ranked queries
 
@@ -157,11 +320,61 @@ for (const entry of page.entries) {
 }
 ```
 
-Each pin is a `==`, except that at most **one** may be a branching `in` carrying 2..=`await EvoSDK.maxPrefixInBranches()` elements — one secondary walk per element, merged into a single proved page. Several `in`s would multiply into a cartesian product of walks inside one proof, so they are rejected. A single-element `in` normalizes to `==` and never spends that budget. Range operators cannot pin a prefix at all.
+A leading property that is a typed array (protocol version 14+) is pinned with `contains`, which names one element the way `==` names one value:
+
+```ts
+// The most liked posts tagged `dash`, from a ranked index on [tags, postId].
+const page = await sdk.documents.ranked({
+  dataContractId: SOCIAL,
+  documentTypeName: 'like',
+  groupBy: 'postId',
+  aggregate: { type: 'count' },
+  limit: 10,
+  where: [['tags', 'contains', 'dash']],
+});
+```
+
+Each pin is a `==` (or a `contains`), except that at most **one** may be a branching `in` carrying 2..=`await EvoSDK.maxPrefixInBranches()` elements — one secondary walk per element, merged into a single proved page. Several `in`s would multiply into a cartesian product of walks inside one proof, so they are rejected. A single-element `in` normalizes to `==` and never spends that budget. Range operators cannot pin a prefix at all, and neither can `containsAny`, which would count a document once per element it holds.
 
 A branching `in` cannot combine with a non-zero `offset`: rank-skip is attested from one secondary's counted commitments, and there is no counted structure over a branch union. Page one prefix at a time (`==` plus `offset`), or drop the offset.
 
 `sdk.documents.having()` bounds the same axis by value instead of by position (`{ operator: '>', value: 100 }`), and `rankedWithProof` / `havingWithProof` return the proof and block metadata alongside the result.
+
+## Querying the elements of a list (`contains`, `containsAny`)
+
+From protocol version 14, an index can name a typed array (a list property such as a post's `hashtags` or `mentions`). The platform enters the document once under each distinct element, and two operators read it:
+
+```ts
+// Posts tagged `dash`, newest first.
+const posts = await sdk.documents.query({
+  dataContractId: SOCIAL,
+  documentTypeName: 'post',
+  where: [['hashtags', 'contains', 'dash']],
+  orderBy: [['$createdAt', 'desc']],
+  limit: 20,
+});
+
+// Posts that mention an identity (base58 or bytes).
+const mentions = await sdk.documents.query({
+  dataContractId: SOCIAL,
+  documentTypeName: 'post',
+  where: [['mentions', 'contains', identityId]],
+});
+
+// Posts tagged `dash` or `news`: each post once, walked tag by tag.
+const either = await sdk.documents.query({
+  dataContractId: SOCIAL,
+  documentTypeName: 'post',
+  where: [['hashtags', 'containsAny', ['dash', 'news']]],
+  orderBy: [['hashtags', 'asc'], ['$createdAt', 'desc']],
+});
+```
+
+- `contains` takes one value of the element type and pages like `==`, cursors included (the cursor's document must hold the element).
+- `containsAny` takes 1 to 100 values and needs an `orderBy` on the array, which sets the order the elements are walked in. A post holding several of them comes back once, where it first appears; the limit counts every entry walked, so a page can be short, and there is no `startAt` or `startAfter`.
+- No other operator may name a typed array, and an index naming one is read only with its elements bound.
+
+Counts are per element: `sdk.documents.count` with `contains` counts the documents holding it, and `containsAny` grouped by the array gives one count per element. A ranked query grouped by the array ranks its elements, for example the most used hashtags, and one pinned with `contains` ranks within one element (see [Pinning a compound index](#pinning-a-compound-index)). A count over several elements at once is refused, since it would count a document once per element it holds, and so is `containsAny` beside a range clause; the SDK refuses to verify such a count too.
 
 ## Contracts the app already holds
 
@@ -178,14 +391,24 @@ for (const { bytes } of bundledContracts) {
 
 // Revalidate after first paint, proved. Versions only: the contracts come
 // back only for the ids that changed.
-const latest = await sdk.contracts.getLatestVersions({ contractIds: bundledContracts.map((c) => c.id) });
-const stale = bundledContracts.filter((c) => latest.get(c.id)?.version !== c.version).map((c) => c.id);
-if (stale.length > 0) {
-  await sdk.contracts.getMany(stale); // replaces the seeded entries in the cache
+try {
+  const latest = await sdk.contracts.getLatestVersions({ contractIds: bundledContracts.map((c) => c.id) });
+  const stale = bundledContracts.filter((c) => latest.get(c.id)?.version !== c.version).map((c) => c.id);
+  if (stale.length > 0) {
+    await sdk.contracts.getMany(stale); // replaces the seeded entries in the cache
+  }
+} catch (e) {
+  // A retriable refusal means the SDK could not learn the network's version: try the
+  // check again later, like any failed request.
+  if (e.name !== 'ProtocolVersionNotActive' || e.isRetriable) throw e;
+  // The network has not activated protocol version 14 yet: keep the snapshot and rely on
+  // the `$contractVersion` check below.
 }
 ```
 
-A seeded contract that the network has since updated is also caught without the check: the SDK drops a cached contract on the first document stamped with a newer `$contractVersion` (see the contract cache note above), and the next query fetches the current one.
+`getLatestVersions` is one of the queries that only protocol 14 nodes serve. Until the network has activated protocol 14, the SDK refuses it without sending it (`ProtocolVersionNotActive`), so no node is banned for an answer it cannot give. The refusal is retriable only when the SDK could not learn the network's version; see [Features from Protocol Version 14](../../book/src/sdk/protocol-version-gate.md).
+
+A seeded contract that the network has since updated is also caught without the check: the SDK drops a cached contract on the first document stamped with a newer `$contractVersion` (see the contract cache note above), and the next query fetches the current one. When such a document holds properties the cached contract does not know, the query fails instead, with an error named `StaleDataContract`: call `sdk.contracts.fetch(contractId)`, which replaces the cached contract, and repeat the query. No node is banned for it.
 
 ## Document references (`refersTo`)
 
@@ -206,6 +429,25 @@ for (const ref of contract.documentTypeReferences('note')) {
   // the writer's own `$ownerId`: a write gate such as
   // `{ '$ownerId': '$ownerId' }` lets only the referenced document's current
   // owner create or replace the referring document.
+  // Between two typed arrays, e.g. `where: { tags: 'tags' }`, the equality
+  // compares lists: the same elements in the same order, a list left out
+  // being the empty one.
+  // A value may instead be a condition object with one key, as the schema
+  // writes it: `{ const: v }`, `{ notEqual: b }`, `{ in: [v1, v2] }`, an
+  // ordering such as `{ lessThanOrEqual: 'amount' }` or
+  // `{ greaterThan: '$updatedAt' }` (a bound is a referring property,
+  // `'$ownerId'`, a time or height, or `{ const: v }`; an integer past
+  // Number.MAX_SAFE_INTEGER is a bigint), or, of a typed array,
+  // `{ contains: 'tag' }` (a referring property or `'$ownerId'` the list must
+  // hold) or `{ containsAll: 'tags' }` (a referring typed array whose every
+  // element the list must hold). Tell the two apart by type:
+  for (const [referenced, value] of Object.entries(ref.where ?? {})) {
+    if (typeof value === 'string') {
+      // an equality with the referring property `value`
+    } else {
+      // a condition, e.g. { in: ['open', 'extended'] }
+    }
+  }
   console.log(ref.path, ref.type);
 }
 
@@ -269,6 +511,29 @@ From protocol version 14 the id of a new document commits to the identity contra
 A document whose values fall under a contested index enters a contest, and its create must state the most it pays into the contest's fund: without it, or stating less than the fund to join, Platform refuses the create with error 40114 and still charges its fees. From protocol version 14 that fund doubles once the contest holds 250 contenders and again for every 50 more. `sdk.documents.create` states it itself. For a transition built by hand, `sdk.documents.contestFundToJoin(document)` reads the contest's contenders (one proved query per 100) and returns the `PrefundedVotingBalance` to pass, the contested index's name and the fund to join now, or `undefined` for a document that joins no contest. Without the SDK, pass the document's contract as `dataContract` to `new DocumentCreateTransition(...)`: a contested document then states the contest's fund on its contested index, what joining costs below 250 contenders, and `contestFund` replaces that amount.
 
 From protocol version 14 a create may state more, as headroom for contenders joining before it lands: `new PrefundedVotingBalance({ indexName: prefundedVotingBalance.indexName, credits: 2n * prefundedVotingBalance.credits })`. Platform charges only the fund to join, but the identity must hold what the create states. Before 14 the stated amount must be exactly the contest's fund, and a create stating more is refused.
+
+## Action fees (`actionFeeAgreement`)
+
+From protocol version 14 a document type may charge a fee for an action (its `actionFees`: an `owner` part paid to the contract owner and a `moderators` part paid to its moderators). The contract is read when the transition executes, not when it was signed, so every transition on an action that charges a fee carries an action fee agreement naming the fee its signer saw. Without one Platform refuses the transition with error 40132, with other amounts 40133, and when the executing epoch's fee multiplier is above what the agreement tolerates 40134. Each refusal still spends the identity contract nonce, and charges no action fee.
+
+`create`, `replace`, `delete`, `transfer`, `purchase` and `setPrice` take it as `actionFeeAgreement`, a `DocumentActionFeeAgreement`. `DocumentActionFeeAgreement.forDocumentTypeAction` builds it from a contract, or returns `undefined` when the document type charges nothing for the action. Pass it the contract you showed the user, never one fetched behind their back at signing time, so that a fee changed since is refused instead of paid. For the same reason `knownPermille` is the fee multiplier the fee you showed was priced with (the current epoch's is `(await sdk.epoch.current()).feeMultiplierPermille`), not one read at signing time:
+
+```ts
+import { DocumentActionFeeAgreement } from '@dashevo/evo-sdk';
+
+// `shownContract` and `shownFeeMultiplierPermille` are what the fee the user saw was priced from
+const actionFeeAgreement = DocumentActionFeeAgreement.forDocumentTypeAction(
+  shownContract,
+  'post',
+  'create', // or 'replace', 'delete', 'transfer', 'purchase', 'updatePrice'
+  // How far above the known multiplier (in percent) the multiplier of the epoch the transition
+  // executes in may be. Required unless the fee is fixed, which names none (one given is only checked).
+  { knownPermille: shownFeeMultiplierPermille, increaseTolerancePercent: 20 },
+);
+await sdk.documents.create({ document, identityKey, signer, actionFeeAgreement });
+```
+
+A fixed fee (`pricing: 'fixed'`) names no `feeMultiplier`, and a fee priced by the multiplier (any type without `pricing: 'fixed'`) must name one: getting that wrong is refused as 40133, and `forDocumentTypeAction` reads it off the contract. An agreement on an action that charges nothing is ignored. On a document type an elected contract moderates, `moderators` may name exactly the share of the declared part the contract's seated moderation charter takes (its `moderatorsShare`, in percent, rounded down to the credit); any other lower amount is refused (40139). A transition built by hand passes a `DocumentActionFeeAgreement` as `actionFeeAgreement` to `new DocumentCreateTransition(...)` and the other document transition constructors. The SDK refuses an agreement before it reserves a nonce when it runs a protocol version before 14.
 
 ## Encrypted properties (`encryptedFor`)
 
@@ -380,6 +645,107 @@ await sdk.documents.create({ document: resignation, identityKey, signer });
 
 The leader reads either with `sdk.encryptedFor.decrypt`.
 
+## Decision proposals
+
+From protocol version 15 any identity can put a yes/no question to the masternodes: a `proposal` document of the decision proposals system contract (`3iNyoNwjCTkb7XS3RHyWUtLx7pgC6AFAEQNNDHzxqngF`). Creating it opens the proposal's vote poll, and the owner pays the decision proposal fund, 0.5 Dash, on top of the fees. The result is signaling only. `sdk.decisionProposals` builds proposals for `sdk.documents`, reads them with proved queries, and reads and answers their polls by the proposal's id:
+
+```ts
+// A question that passes with more than 60% yes, if at least 10% of the network answers
+const draft = await sdk.decisionProposals.build({
+  ownerId: identity.id,
+  title: 'Raise the block size?',
+  description: 'Yes doubles it; no keeps it.',
+  url: 'https://forum.dash.org/t/block-size',
+  passPercent: 60,                                     // 50 to 80
+  minimumTurnoutPercent: 10,                           // 0 to 50
+  endDate: BigInt(Date.now() + 14 * 24 * 3600 * 1000), // 1 to 4 weeks after the creating block
+});
+const proposal = await sdk.documents.create({ document: draft, identityKey, signer });
+
+// The text can be edited for a day; the rule and the end date never change
+const edited = await sdk.decisionProposals.buildEdit(proposal, { title: 'Raise the block size to 4 MB?' });
+await sdk.documents.replace({ document: edited, identityKey, signer });
+
+// The open proposals, closing soonest first; an identity's; every proposal, newest first
+const open = await sdk.decisionProposals.byEndDate({ endDateFrom: BigInt(Date.now()), limit: 20 });
+const mine = await sdk.decisionProposals.byOwner({ ownerId: identity.id });
+const latest = await sdk.decisionProposals.byCreatedAt({ limit: 10 });
+
+// The poll: its tallies while it runs, its result once it closes
+const state = await sdk.decisionProposals.pollState(proposal.id);
+if (state?.status === 'finished') console.log(state.result.passed);
+
+// A masternode answers 'yes', 'no' or 'abstain' with its voting key
+await sdk.decisionProposals.vote({
+  masternodeProTxHash: proTxHash,
+  proposalId: proposal.id,
+  voteChoice: 'yes',
+  votingKey,
+  signer: votingSigner,
+});
+const answer = await sdk.decisionProposals.masternodeVote(proTxHash, proposal.id);
+```
+
+`sdk.voting.masternodeVote` also answers a yes/no poll as `sdk.voting.votePollsByEndDate` lists it, with `voteChoice: 'yes' | 'no' | 'abstain'`.
+
+### Multiple choice proposals
+
+A question with more than two answers is a `multipleChoiceProposal` document of the same contract, and each answer is a `choice` document. The choices contend in a masternode vote that the first choice opens, and the one with the most votes is kept. `sdk.decisionProposals.multipleChoice` builds both for `sdk.documents`, and reads and answers the vote by the proposal's id. A choice is named by its document id, in a vote and in the vote's state:
+
+```ts
+const multipleChoice = sdk.decisionProposals.multipleChoice;
+
+// Described by a document of an elected-moderation contract, at a url, or both.
+// The owner pays the processing fee on top of the fees; the create does not state it.
+const fee = await multipleChoice.processingFee(); // 0.2 Dash, in credits
+const draft = await multipleChoice.build({
+  ownerId: identity.id,
+  title: 'Which block size?',
+  descriptionDocument: { id: postId, contractId: forumContractId, documentType: 'post' },
+  url: 'https://forum.dash.org/t/block-size',
+  open: true, // anyone may enter choices; false leaves them to the owner
+});
+const proposal = await sdk.documents.create({ document: draft, identityKey, signer });
+
+// The title, url and description document can be edited for two hours; `open` never changes
+const edited = await multipleChoice.buildEdit(proposal, { title: 'Which block size, then?' });
+await sdk.documents.replace({ document: edited, identityKey, signer });
+
+// A choice pays the contest fund, which the create states itself
+const fund = await multipleChoice.choiceFund(proposal.id); // 0.1 Dash until the vote holds 250 choices
+const choiceDraft = await multipleChoice.buildChoice({
+  ownerId: identity.id,
+  proposalId: proposal.id,
+  title: 'Double it',
+  description: 'Twice the size it is today.',
+});
+const choice = await sdk.documents.create({ document: choiceDraft, identityKey, signer });
+
+// An identity's proposals; every proposal, newest first
+const mine = await multipleChoice.byOwner({ ownerId: identity.id });
+const latest = await multipleChoice.byCreatedAt({ limit: 10 });
+
+// The vote: every choice with its tally while it runs, its result once it ended
+const vote = await multipleChoice.voteState(proposal.id);
+for (const [choiceId, { choice: document, voteTally }] of vote.choices) {
+  console.log(choiceId, document?.properties.title, voteTally);
+}
+if (vote.result) console.log(vote.result.keptChoiceId?.toBase58());
+const kept = await multipleChoice.keptChoice(proposal.id);
+
+// A masternode answers with a choice's document id, 'abstain' or 'noneOfTheChoices'
+await multipleChoice.vote({
+  masternodeProTxHash: proTxHash,
+  proposalId: proposal.id,
+  voteChoice: { choiceId: choice.id },
+  votingKey,
+  signer: votingSigner,
+});
+const given = await multipleChoice.masternodeVote(proTxHash, proposal.id);
+```
+
+`multipleChoice.votePoll(proposal.id)` gives the vote as a vote poll for `sdk.voting` and the contested resource queries.
+
 ## Immutable properties (`immutable`)
 
 From protocol version 14 a mutable document type can freeze some of its top-level properties with the doctype-level `immutable` list, while the rest of the document stays replaceable. An entry naming a property freezes it at creation. An entry `{ property, when }` freezes it for any replace its condition holds for: the condition takes the grammar of a `propertyConstraints` rule, is judged on the document the replace writes (whose `$updatedAt` is the replace's block time), and reads the stored document through `$old.` paths.
@@ -451,7 +817,7 @@ From protocol version 14 a document type can declare rules its documents' proper
 }
 ```
 
-The comparisons are `equal`, `notEqual`, `lessThan`, `lessThanOrEqual`, `greaterThan` and `greaterThanOrEqual`, and the operators `add` and `multiply` (two or more operands) and `subtract`, `divide`, `modulo` and `power` (exactly two). `{ "in": [expression, [values]] }` holds if the expression takes one of two or more distinct integer values. A string property (an enum, say) is compared with `{ "equal": ["status", { "const": "closed" }] }` or `notEqual`, with another string property (`{ "notEqual": ["fromCurrency", "toCurrency"] }`), or listed with `{ "in": ["status", ["open", "pending"]] }`; a constant must be one of the property's `enum` values, and a string the document leaves out equals none, unless `{ "ifAbsent": ["status", "open"] }` gives it a default. Identifier properties compare the same way, with base58 constants: `{ "equal": ["paymentToken", { "const": "<base58>" }] }`, `{ "notEqual": ["buyerId", "sellerId"] }`, or `{ "in": ["paymentToken", ["<base58>", "<base58>"]] }`. `$ownerId`, the document's owner, is an identifier operand as well (`{ "equal": ["authorId", "$ownerId"] }`), and a transfer or purchase that would break such a rule is refused. `{ "startsWith": ["url", { "const": "https://" }] }` and `endsWith` test a string property's start or end, byte for byte, against a constant or another string property. `{ "contains": ["participants", "$ownerId"] }` holds when a typed array property has an element equal to the value, looked for as the array's elements are (an integer expression, a string or an identifier), so `{ "not": { "contains": ["labels", { "const": "used" }] } }` refuses a label; the array is reported as a read of kind `elements`. `anyOf` holds if at least one of two or more conditions holds, `allOf` if every one does, `not` if its one condition does not, `{ "ifThen": [a, b] }` if `b` holds whenever `a` does (evaluating `b` only then), and `{ "ifThenElse": [a, b, c] }` if `b` holds when `a` does and `c` when it does not; `{ "notIn": [expression, [values]] }` is an `in` negated, and `min`, `max` (two or more operands) and `abs` (one) join the arithmetic; conditions are checked in order and `anyOf` stops at the first that holds, so `{ "anyOf": [{ "equal": ["b", 0] }, { "equal": [{ "divide": ["a", "b"] }, 2] }] }` never divides by zero. An operand may read an integer or a boolean property (true as 1, false as 0), or a size: `{ "length": path }` and `{ "byteLength": path }` give the characters and UTF-8 bytes of a string property, and `{ "count": path }` the items of an array or the bytes of a byte array, so `{ "lessThanOrEqual": [{ "count": "tags" }, "maxTags"] }` holds a list to its own limit (a size read is reported with kind `length` or `count`). A type that lists `$createdAt`, `$updatedAt` or `$transferredAt` (or any of them with `BlockHeight` or `CoreBlockHeight` appended) in `required` may read it too: `{ "lessThanOrEqual": [{ "subtract": ["endsAt", "$createdAt"] }, 604800000] }` keeps a listing to a week, and since a price update sets `$updatedAt` and a transfer or purchase `$transferredAt`, each is judged against the rules reading those. `{ "countOf": [type, filter] }` and `{ "sumOf": [type, property, filter] }` read a total from state, how many documents of a type of the same contract match the filter or what an integer property adds up to over them, as the type's count or sum trees keep it once the write is done: `{ "lessThanOrEqual": [{ "countOf": ["listing", { "$ownerId": "$ownerId" }] }, 10] }` on `listing` keeps every owner at ten listings or fewer. The filter maps keys of the counted type (or `$ownerId`) to values read from the document being written, and may be left out for a whole-type total; the type needs `documentsCountable` or `documentsSummable` for a whole-type total, and an index whose properties are exactly the filter's keys (countable, or summing the property) otherwise. A property the document leaves out counts as 0, or as the value of an `ifAbsent` operand naming it; `{ "present": path }` and `{ "absent": path }` tell a property left out from one set to 0, and may name a property of any type. The arithmetic is exact over 128-bit integers, and `divide` and `modulo` are Euclidean, so a remainder is never negative. The rules are fixed when the document type is created.
+The comparisons are `equal`, `notEqual`, `lessThan`, `lessThanOrEqual`, `greaterThan` and `greaterThanOrEqual`, and the operators `add` and `multiply` (two or more operands) and `subtract`, `divide`, `modulo` and `power` (exactly two). `{ "in": [expression, [values]] }` holds if the expression takes one of two or more distinct integer values. A string property (an enum, say) is compared with `{ "equal": ["status", { "const": "closed" }] }` or `notEqual`, with another string property (`{ "notEqual": ["fromCurrency", "toCurrency"] }`), or listed with `{ "in": ["status", ["open", "pending"]] }`; a constant must be one of the property's `enum` values, and a string the document leaves out equals none, unless `{ "ifAbsent": ["status", "open"] }` gives it a default. Identifier properties compare the same way, with base58 constants: `{ "equal": ["paymentToken", { "const": "<base58>" }] }`, `{ "notEqual": ["buyerId", "sellerId"] }`, or `{ "in": ["paymentToken", ["<base58>", "<base58>"]] }`. `$ownerId`, the document's owner, is an identifier operand as well (`{ "equal": ["authorId", "$ownerId"] }`), and a transfer or purchase that would break such a rule is refused. `{ "startsWith": ["url", { "const": "https://" }] }` and `endsWith` test a string property's start or end, byte for byte, against a constant or another string property. `{ "contains": ["participants", "$ownerId"] }` holds when a typed array property has an element equal to the value, looked for as the array's elements are (an integer expression, a string or an identifier), so `{ "not": { "contains": ["labels", { "const": "used" }] } }` refuses a label; the array is reported as a read of kind `elements`. `anyOf` holds if at least one of two or more conditions holds, `allOf` if every one does, `not` if its one condition does not, `{ "ifThen": [a, b] }` if `b` holds whenever `a` does (evaluating `b` only then), and `{ "ifThenElse": [a, b, c] }` if `b` holds when `a` does and `c` when it does not; `{ "notIn": [expression, [values]] }` is an `in` negated, and `min`, `max` (two or more operands) and `abs` (one) join the arithmetic; conditions are checked in order and `anyOf` stops at the first that holds, so `{ "anyOf": [{ "equal": ["b", 0] }, { "equal": [{ "divide": ["a", "b"] }, 2] }] }` never divides by zero. An operand may read an integer or a boolean property (true as 1, false as 0), or a size: `{ "length": path }` and `{ "byteLength": path }` give the characters and UTF-8 bytes of a string property, and `{ "count": path }` the items of an array or the bytes of a byte array, so `{ "lessThanOrEqual": [{ "count": "tags" }, "maxTags"] }` holds a list to its own limit (a size read is reported with kind `length` or `count`). `{ "countPresent": [path, path, ...] }` is how many of two or more properties the document holds, each as `present` tests it, so `{ "equal": [{ "countPresent": ["email", "phone", "handle"] }, 1] }` asks for exactly one of them and `{ "in": [{ "countPresent": [...] }, [1, 2]] }` for one or two (each path is reported with kind `presence`). A type that lists `$createdAt`, `$updatedAt` or `$transferredAt` (or any of them with `BlockHeight` or `CoreBlockHeight` appended) in `required` may read it too: `{ "lessThanOrEqual": [{ "subtract": ["endsAt", "$createdAt"] }, 604800000] }` keeps a listing to a week, and since a price update sets `$updatedAt` and a transfer or purchase `$transferredAt`, each is judged against the rules reading those. `{ "countOf": [type, filter] }` and `{ "sumOf": [type, property, filter] }` read a total from state, how many documents of a type of the same contract match the filter or what an integer property adds up to over them, as the type's count or sum trees keep it once the write is done: `{ "lessThanOrEqual": [{ "countOf": ["listing", { "$ownerId": "$ownerId" }] }, 10] }` on `listing` keeps every owner at ten listings or fewer. The filter maps keys of the counted type (or `$ownerId`) to values read from the document being written, and may be left out for a whole-type total; the type needs `documentsCountable` or `documentsSummable` for a whole-type total, and an index whose properties are exactly the filter's keys (countable, or summing the property) otherwise. A property the document leaves out counts as 0, or as the value of an `ifAbsent` operand naming it; `{ "present": path }` and `{ "absent": path }` tell a property left out from one set to 0, and may name a property of any type. The arithmetic is exact over 128-bit integers, and `divide` and `modulo` are Euclidean, so a remainder is never negative. The rules are fixed when the document type is created.
 
 Consensus checks every rule on each create and replace, and rejects a document that breaks one, or whose rule overflows, divides by zero or raises to a negative power. The code reaches JS as `error.code`, and the message names the rule:
 
@@ -467,21 +833,73 @@ try {
 }
 ```
 
-To find a broken rule before paying for a refused transition, a contract lists a document type's rules and checks a document against them with the code consensus runs. The check covers the rules alone, not the JSON schema. It reads the document's owner for `$ownerId`, and the device clock for the times the write will record (`readsSystem` lists the ones a rule reads); a rule reading a block height is not checked, since the height is unknown until the block, and neither is a rule reading a `countOf` or `sumOf` total, which only the platform reads from state (`readsTotals` lists the ones a rule reads, each with its `kind`, `documentType`, the summed `property` of a `sumOf` and the `filter` keys):
+To find a broken rule before paying for a refused transition, a contract lists a document type's rules and checks a document against them with the code consensus runs. The check covers the rules alone, not the JSON schema. It reads the device clock for the times the write will record (`readsSystem` lists the ones a rule reads); a rule reading a block height the write records (every height on a create, the update's on a replace) is not checked, since the height is unknown until the block, and neither is a rule reading a `countOf` or `sumOf` total, which only the platform reads from state (`readsTotals` lists the ones a rule reads, each with its `kind`, `documentType`, the summed `property` of a `sumOf` and the `filter` keys), nor one reading a value of the document a reference points at, `{ referenced: [reference, field] }`, which the platform reads when it checks the reference (`readsReferenced` lists them, each with its `reference`, `path` and `kind`), nor one reading a property `generatedFrom` a `sys.tokens` function, which the transition builders leave out and the platform writes when the document arrives. The second argument says which write is checked. Given the stored document, a replace, `$ownerId`, `$revision` and the creation and transfer are what consensus judges, whatever the document holds: the stored document's owner, creation and transfer times and heights, and the revision after the stored one; a rule reading the stored version through `$old.` (`readsStored`) reads that document, its heights included. Given `null`, a create, `$ownerId` is the document's owner, `$revision` 1 and every time the device clock, and every `$old.` read is absent (a stored time, height or revision reads 0). Given `undefined`, the document's own owner, creation and transfer are read (the device clock for a time it lacks), and neither a rule reading `$old.` nor one reading `$revision`, which depends on the write, is judged:
 
 ```ts
 contract.documentTypePropertyConstraints('offer');
 // [{ name: 'discountBelowPrice', rule: { lessThan: ['discount', 'price'] },
 //    reads: [{ path: 'discount', kind: 'value' }, { path: 'price', kind: 'value' }],
-//    readsOwner: false, readsSystem: [], readsTotals: [] }, ...]
+//    readsOwner: false, readsSystem: [], readsStored: false, readsTotals: [],
+//    readsReferenced: [] }, ...]
 
-const broken = contract.checkDocumentPropertyConstraints(document);
+// `null`: a create; pass the stored document to check a replace
+const broken = contract.checkDocumentPropertyConstraints(document, null);
 if (broken) {
   // { rule: 'discountBelowPrice', violation: 'NotMet', message: 'it does not hold' }
 }
 ```
 
 Rules come back in name order, the order consensus checks them in; `contract.documentPropertyConstraints` maps every document type that declares rules to its list. The `PropertyConstraintCondition`, `PropertyConstraintExpression` and `PropertyConstraintEqualityOperand` types spell out the rule grammar, and `violation` is one of `NotMet`, `Overflow`, `DivisionByZero`, `NegativeExponent` or `NotAnInteger`, the reason consensus would report.
+
+From protocol version 16 a rule may read `$actorId`, the identity signing the write. The check judges it as the identity the SDK will sign as, given the signer named as its third argument: with `null` (a create), the document's owner, whatever is named; with the stored document (a replace), the named identity, or the owner of the document passed. With `undefined` it judges such a rule only when no other identity is named, since a create and a replace would be signed by different identities, so `undefined` as a result does not mean that every rule passed:
+
+```ts
+// An editor's replace of someone else's document
+const broken = contract.checkDocumentPropertyConstraints(edited, stored, editorIdentityId);
+```
+
+## Document permissions
+
+From protocol version 16 a document type may declare `permissions`: named rules granting document actions (`create`, `replace`, `delete`, `erase`, `transfer`, `update_price`, `purchase`) to subjects (`$contractOwner`, `$owner`, `$creator`, `$authenticated`, or `@<role>`, a shared role the contract declares in `config.roles`). A contract lists them, and its roles as declared:
+
+```ts
+contract.documentTypePermissions('page');
+// { rules: [{ name: 'editorsFixText', roles: ['@editor'], actions: ['replace'],
+//             fields: ['text'], when: { equal: ['$old.status', { const: 'published' }] } }, ...],
+//   roles: ['editor'] }
+// undefined for a type without permissions, whose owner-only defaults and shortcut keywords decide
+
+contract.config.roles;
+// { editor: { $formatVersion: '0', documentType: 'editor', findBy: { identityId: '$actorId' } } }
+```
+
+Whether an identity holds a role, or a `when` reading a total holds, is read from state, so only the platform decides an action and refuses one with code 40156 (`DocumentPermissionErrorCode.DocumentActionNotPermitted`). The error's `documentActionNotPermitted` says what was refused: `action`, `documentId`, `documentTypeName`, `actorId` (the identity that signed) and `reason`, which is `'FieldsNotGranted'` when rules grant the action but none covers every property written, whoever signs, and `'NotPermitted'` when no rule grants the action at all or none that covers what is written permits the signer. It is `undefined` while the result is unconfirmed, whatever a node reported. An identity the rules grant a replace of a document it does not own signs it with its own key, naming itself as `signerIdentityId`; the document keeps its owner, and the revision records the writer as `$editorId` (`document.editorId`). Delete, transfer and set price take the same option, and a transfer makes the recipient the owner; an erase names its signer as `identityId`. A successful write on such a type proves the state it leaves, not that this submission executed:
+
+```ts
+await sdk.documents.replace({ document: edited, identityKey: editorKey, signer: editorSigner, signerIdentityId: editorIdentityId });
+```
+
+### Who may do what on any document type
+
+`contract.documentTypeAccess(name, platformVersion?)` gives one read-only view for a type with or without `permissions`. On a type with them, `source` is `'permissions'` and the rules are the declared ones. On a type without them, `source` is `'shortcuts'` and the rules are what its keywords and the owner's implicit rights mean. An `ownerRefersTo` or `creatorRefersTo` in membership form becomes a role named for the keyword:
+
+```ts
+contract.documentTypeAccess('post');
+// { source: 'shortcuts',
+//   rules: [
+//     { name: 'memberOwnerEdits', roles: ['@ownerRefersTo'], actions: ['replace'], fields: ['*'],
+//       when: { equal: ['$actorId', '$old.$ownerId'] } },
+//     { name: 'membersCreate', roles: ['@ownerRefersTo'], actions: ['create'], fields: ['*'] },
+//     { name: 'ownerDeletes', roles: ['$owner'], actions: ['delete'] }],
+//   roles: [{ name: 'ownerRefersTo', standsFor: 'ownerRefersTo',
+//             declaration: { $formatVersion: '0', documentType: 'profile', findBy: { $ownerId: '$actorId' } } }],
+//   withoutRuleEquivalent: [],
+//   writerReads: [],
+//   moderatorAbilities: { delete: false, deleteKeepsRecord: false, deleteRefundsOwner: false,
+//                         deleteKeepsFields: [], changeFields: [] } }
+```
+
+`withoutRuleEquivalent` lists a keyword no rule says, with why: a role that would read a property of the document that can change, an expression mixing membership and commitment leaves, or a role registration would refuse. Such a keyword keeps deciding beside the rules shown. `writerReads` lists the data keywords that read the writer (`refersTo`, `consume`, `identityProperty`, `distinctFrom`, `encryptedFor.recipient`, `propertyConstraints`, and `ownerRefersTo` or `creatorRefersTo` in commitment form), which narrow creation but never widen it. `platformVersion` selects the role grammar; a version without document permissions derives no role. Like `documentTypePermissions`, this is discovery only.
 
 ## How a document type is stored (`documentTypeLayout`)
 
@@ -504,7 +922,9 @@ const { root } = documentTypeLayout(contract, 'review', new PlatformVersion(14))
 
 - `storage`: the bytes the insert writes and their fee, exact, under two scenarios: `newValues` (the first document with these index values creates their trees) and `knownValues` (a later document with the same values adds only its own entries);
 - `indexes`: per index, the bytes of the layers it shares with other indexes and of its own, so its cost on its own is `sharedBytes + ownBytes`;
-- `processing`: the signature and identity fetch (exact) and the work of the writes (estimated for `existingDocuments` stored documents);
+- `processing`: the signature and identity fetch (exact), from protocol version 16 the hash of the batch's signable bytes (`signedBytesHash`, exact), and the work of the writes (estimated for `existingDocuments` stored documents);
+- `archiveCredits`: the estimated archive fee for one signed legacy batch with one create, using the first contract nonce and key ID. Required token payments are modeled as payments from the identity's token balance. It is zero before protocol version 16 and undefined for unsupported signing key types when the fee is enabled;
+- `totalCredits`: storage, processing, any estimated archive fee, and action fees per storage scenario. Token costs and contest funds are listed separately;
 - `contractCharges`: the create's action fee, token cost and contest fund, when the type has them (a contested create is stored in the vote poll until the contest ends; that storage is not priced);
 - `refund`: what a delete refunds, in the same epoch and a year later;
 - `fields`: how the priced document was filled.
@@ -603,7 +1023,91 @@ const next = await sdk.documents.composite({
 });
 ```
 
-`limit` on the page is required (1–100) and bounds every derived clause (at most 100 values reach a sub-query). A sub-query may bind the page (`bind.source: 'page'`, the default) or an earlier `documents` sub-query by index (`bind.source: 1`), so quoted posts can in turn pull their authors' profiles. Every sub-query walks in the page's direction: leave a lookup's ordering out and it inherits that direction, while an ordering that disagrees with the page is refused. Sub-results come back in request order as `{ kind: 'documents', documents }` (a join in first-appearance order of the page's ids, a lookup or sibling in query order) or `{ kind: 'counts', counts }` (a `Map` keyed by the bound value's base58 identifier; a value with no entry counts zero). There is no cursor on this surface; paginate with a range clause on the page's ordering property. `sdk.documents.compositeWithProof(...)` returns the same result with the metadata and proof envelope attached.
+`limit` on the page is required (1–100) and bounds every derived clause (at most 100 values reach a sub-query). A sub-query may bind the page (`bind.source: 'page'`, the default) or an earlier `documents` sub-query by index (`bind.source: 1`), so quoted posts can in turn pull their authors' profiles. Sub-results come back in request order as `{ kind: 'documents', documents }` (a join in first-appearance order of the page's ids, a lookup or sibling in query order) or `{ kind: 'counts', counts }` (a `Map` keyed by the bound value's base58 identifier; a value with no entry counts zero). There is no cursor on this surface; paginate with a range clause on the page's ordering property. `sdk.documents.compositeWithProof(...)` returns the same result with the metadata and proof envelope attached.
+
+Every documents sub-query walks in the page's direction. Leave a lookup's `orderBy` out and it inherits that direction; an ordering that disagrees is refused. The direction is the one the page's outermost index level is walked in, which is not always the page's `orderBy`:
+
+| The page's `where` | Direction |
+|---|---|
+| equality clauses only | ascending, whatever the page's `orderBy` |
+| equality clauses only, on an `indexOnly` type ordered by the index's terminal property | as the terminal is ordered |
+| an `in` or range clause | as that clause's field is ordered (with several, the first in the index) |
+| nothing | as the first `orderBy` field is ordered |
+
+So the first page above counts as ascending and its next page, which adds `['$createdAt', '<', cursor]`, as descending. For sub-queries that must work the same on every page, give the first page a range clause too, for example `['$createdAt', '>', 0]`. That matters for:
+
+- a lookup with an `orderBy`: `['postId', 'asc']` is accepted on the first page above and refused on the next;
+- a lookup with a `limit` and no `orderBy`: when more documents match than the limit allows, it keeps those with the lowest bound values on the first page and those with the highest on the next;
+- a sibling: its own outermost index level follows the same table, so one with equality clauses only is refused on the next page unless it gets a range clause on the property it is ordered by.
+
+## Giving up a DPNS name
+
+From protocol version 15 the identity holding a DPNS name can throw it away, one of two ways:
+
+```ts
+// Delete: the name is free again, anybody may register it.
+// Resolves to the id of the deleted domain document.
+const deletedId = await sdk.dpns.deleteName({ name: 'a-name-i-no-longer-want.dash', identityKey, signer });
+
+// Tombstone: the name is deleted and nobody can register it again.
+// Resolves to the tombstone document the network stored.
+const tombstone = await sdk.dpns.tombstoneName({ name: 'alice.dash', identity, identityKey, signer });
+
+await sdk.dpns.isNameTombstoned('alice.dash'); // true
+await sdk.dpns.isNameAvailable('alice');       // false: a tombstoned name is not available
+```
+
+`name` is the label (`alice`) or the full name (`alice.dash`). In both calls the owner is refunded what is left of the name's storage fee; a tombstone also pays for its own storage.
+
+- **A contested name can only be tombstoned.** A name whose normalized label is 3 to 19 characters of `a-z`, `0`, `1` and `-` is contested (`sdk.dpns.isContestedUsername(label)`): a masternode vote awards it, and the network refuses a delete of it. `deleteName` rejects such a name before anything is broadcast.
+- **A tombstone can not be undone by anyone.** Neither its owner nor anybody else can delete a tombstone. The DPNS contract says only that a tombstoned name may later be brought back and redistributed through a direct or indirect will of the DAO. Ask the user to confirm before calling `tombstoneName`.
+
+Before protocol version 15 both calls are refused, and no name is tombstoned: `isNameTombstoned` answers false when its read succeeds. At any protocol version a read that fails rejects; it is never answered as false.
+
+## Subscribing to state transitions
+
+`sdk.events.subscribe(filters, options?)` streams the committed state transitions that match any of 1 to 16 filters, block by block, from protocol version 16. It returns an `EventSubscription`, an async iterable of `SubscriptionEvent`s told apart by `type`:
+
+```ts
+const saved = loadResumeHeight(); // a bigint, or undefined for a live start
+const subscription = sdk.events.subscribe([
+  {
+    type: 'documents',
+    dataContractId: dashpayContractId,
+    documentTypeName: 'contactRequest',
+    actions: [{ action: 'create', newDocumentWhere: [['toUserId', '==', myIdentityId]] }],
+  },
+  { type: 'addresses', addresses: [myPlatformAddress], role: 'recipient' },
+], { fromBlockHeight: saved });
+
+try {
+  for await (const event of subscription) {
+    switch (event.type) {
+      case 'stateTransition':
+        // Key what you do by (blockHeight, stateTransitionHash): delivery is at least once.
+        handle(event.blockHeight, event.stateTransitionHash, event.stateTransition);
+        break;
+      case 'checkpoint':
+        saveResumeHeight(subscription.resumeHeight); // blockHeight + 1
+        break;
+      case 'interrupted':
+        startPolling(); // read what you watch with proved queries until 'resumed'
+        break;
+      case 'resumed':
+        stopPolling();
+        break;
+    }
+  }
+} finally {
+  // Set once the subscription opened, even after an error ended it.
+  if (subscription.resumeHeight !== undefined) saveResumeHeight(subscription.resumeHeight);
+}
+```
+
+- A filter is told apart by `type`: `{ type: 'documents', dataContractId, documentTypeName?, batchOwnerId?, actions? }` or `{ type: 'addresses', addresses, role? }`. An action is `create`, `replace`, `delete`, `transfer`, `updatePrice` or `purchase`, optionally narrowed by `newDocumentWhere` and `originalDocumentWhere` (where clauses in the format `sdk.documents.query` takes), `ownerIds` (the transfer recipient or buyer) and `price` (`[operator, value]`). `role` is `any` (default), `sender` or `recipient`. Unknown keys and values are refused.
+- `options` are `fromBlockHeight`, `sources` (streams read at once, 1 to 4), `idleTimeoutMs`, `maxBackoffMs` and `interruptedAfterFailures`. Each one left out keeps the Rust SDK's default; without `fromBlockHeight` the subscription starts after the newest block a proved read shows.
+- Only transitions that executed successfully are delivered. With proofs on (the default) each one executed in the block the quorum signed at `blockHeight`. `matchedFilters` and `matchedBatchPositions` are the node's word and not proved. `stateTransitionBytes` are the bytes `stateTransitionHash` is the hash of.
+- Leaving the loop, or `subscription.close()`, releases the streams; a `close()` while a read waits ends the loop without an error. An error that ends the subscription (a refused request, such as a network not yet proven at protocol version 16) is thrown by the loop.
 
 ## Contributing
 

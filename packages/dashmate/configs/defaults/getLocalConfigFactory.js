@@ -1,7 +1,7 @@
 import lodash from 'lodash';
 
 import {
-  NETWORK_LOCAL, SSL_PROVIDERS,
+  DEFAULT_INITIAL_PROTOCOL_VERSION, NETWORK_LOCAL, SSL_PROVIDERS,
 } from '../../src/constants.js';
 import Config from '../../src/config/Config.js';
 
@@ -57,6 +57,11 @@ export default function getLocalConfigFactory(getBaseConfig) {
           api: {
             port: 22444,
           },
+          // Platform signs with a new quorum seconds after Core mines it. With the
+          // base 60 s reload, SDKs that take keys from this service (the test suite
+          // among them) fail to verify every proof signed in between. Releases of
+          // the service before 0.7.0 read Core on every request.
+          cacheTtlSeconds: 1,
         },
         gateway: {
           ssl: {
@@ -89,6 +94,7 @@ export default function getLocalConfigFactory(getBaseConfig) {
         },
         drive: {
           tenderdash: {
+            initialProtocolVersion: DEFAULT_INITIAL_PROTOCOL_VERSION,
             p2p: {
               port: 46656,
               flushThrottleTimeout: '10ms',

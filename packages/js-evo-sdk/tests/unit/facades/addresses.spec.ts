@@ -11,6 +11,8 @@ describe('AddressesFacade', () => {
   let getAddressInfoWithProofInfoStub: SinonStub;
   let getAddressesInfosStub: SinonStub;
   let getAddressesInfosWithProofInfoStub: SinonStub;
+  let getAddressesPublicKeysStub: SinonStub;
+  let getAddressesPublicKeysWithProofInfoStub: SinonStub;
   let addressFundsTransferStub: SinonStub;
 
   beforeEach(async function setup() {
@@ -23,6 +25,8 @@ describe('AddressesFacade', () => {
     getAddressInfoWithProofInfoStub = this.sinon.stub(wasmSdk, 'getAddressInfoWithProofInfo').resolves('ok');
     getAddressesInfosStub = this.sinon.stub(wasmSdk, 'getAddressesInfos').resolves('ok');
     getAddressesInfosWithProofInfoStub = this.sinon.stub(wasmSdk, 'getAddressesInfosWithProofInfo').resolves('ok');
+    getAddressesPublicKeysStub = this.sinon.stub(wasmSdk, 'getAddressesPublicKeys').resolves('ok');
+    getAddressesPublicKeysWithProofInfoStub = this.sinon.stub(wasmSdk, 'getAddressesPublicKeysWithProofInfo').resolves('ok');
     // Create a mock PlatformAddress for test results
     const mockAddress = wasmSDKPackage.PlatformAddress.fromBytes(
       new Uint8Array([0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
@@ -81,6 +85,29 @@ describe('AddressesFacade', () => {
       ];
       await client.addresses.getManyWithProof(addresses);
       expect(getAddressesInfosWithProofInfoStub).to.be.calledOnceWithExactly(addresses);
+    });
+  });
+
+  describe('getPublicKeys()', () => {
+    it('should forward array of addresses to getAddressesPublicKeys', async () => {
+      // A P2PQKH address (33 bytes), a P2PKH address (21 bytes) and a bech32m string
+      const mixedAddresses = [
+        new Uint8Array(33).fill(2),
+        new Uint8Array(21),
+        'tdash1qr4nl2m5z7v7g7d2c4z6k8x9w3y2f5p6qhvmrq',
+      ];
+      const result = await client.addresses.getPublicKeys(mixedAddresses);
+      expect(getAddressesPublicKeysStub).to.be.calledOnceWithExactly(mixedAddresses);
+      expect(result).to.equal('ok');
+    });
+  });
+
+  describe('getPublicKeysWithProof()', () => {
+    it('should forward array of addresses to getAddressesPublicKeysWithProofInfo', async () => {
+      const addresses = [new Uint8Array(33).fill(2)];
+      const result = await client.addresses.getPublicKeysWithProof(addresses);
+      expect(getAddressesPublicKeysWithProofInfoStub).to.be.calledOnceWithExactly(addresses);
+      expect(result).to.equal('ok');
     });
   });
 

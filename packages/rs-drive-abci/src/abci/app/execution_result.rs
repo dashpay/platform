@@ -30,10 +30,13 @@ impl TryIntoPlatformVersioned<Option<ExecTxResult>> for StateTransitionExecution
                 ..Default::default()
             }),
             StateTransitionExecutionResult::PaidConsensusError {
-                error, actual_fees, ..
+                error,
+                item_index,
+                actual_fees,
+                ..
             } => Some(ExecTxResult {
                 code: HandlerError::from(&error).code(),
-                info: error.response_info_for_version(platform_version)?,
+                info: error.response_info_with_item_index(item_index, platform_version)?,
                 gas_used: actual_fees.total_base_fee() as SignedCredits,
                 ..Default::default()
             }),
@@ -116,6 +119,7 @@ mod tests {
         };
 
         let execution_result = StateTransitionExecutionResult::PaidConsensusError {
+            item_index: None,
             error: consensus_error,
             actual_fees: fee_result.clone(),
             address_balance_changes: BTreeMap::new(),

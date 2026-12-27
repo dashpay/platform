@@ -8,6 +8,10 @@ use std::os::raw::c_char;
 
 /// Fetch a data contract by ID and return as JSON
 ///
+/// Returns no data and no error (a null string) when Platform proves the
+/// contract absent, as `dash_sdk_identity_fetch` answers for an absent
+/// identity.
+///
 /// # Safety
 /// - `sdk_handle` and `contract_id` must be valid, non-null pointers.
 /// - `contract_id` must point to a NUL-terminated C string that remains valid for the duration of the call.
@@ -65,10 +69,52 @@ pub unsafe extern "C" fn dash_sdk_data_contract_fetch_json(
                 )),
             }
         }
-        Ok(None) => DashSDKResult::error(DashSDKError::new(
-            DashSDKErrorCode::NotFound,
-            "Data contract not found".to_string(),
-        )),
+        // A proved absence is an answer, not an error.
+        Ok(None) => DashSDKResult::success_string(std::ptr::null_mut()),
         Err(e) => DashSDKResult::error(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::test_utils::destroy_mock_sdk_handle;
+    use crate::{dash_sdk_error_free, DashSDKResultDataType};
+
+    /// A mock SDK handle that answers a fetch of the contract `id` with `contract`.
+    fn mock_handle_answering(id: Identifier, contract: Option<DataContract>) -> *mut SDKHandle {
+        let mut wrapper = Box::new(SDKWrapper::new_mock());
+        // The FFI entry point blocks on its own runtime, so this one must be gone first.
+        let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
+        setup_runtime.block_on(async {
+            wrapper
+                .sdk
+                .mock()
+                .expect_fetch::<DataContract, _>(id, contract)
+                .await
+                .expect("register the contract answer");
+        });
+        drop(setup_runtime);
+        Box::into_raw(wrapper) as *mut SDKHandle
+    }
+
+    #[test]
+    fn should_return_no_data_and_no_error_for_an_absent_contract() {
+        let id = Identifier::new([5u8; 32]);
+        let handle = mock_handle_answering(id, None);
+        let id_str = CString::new(id.to_string(Encoding::Base58)).expect("no NUL");
+
+        let result = unsafe { dash_sdk_data_contract_fetch_json(handle, id_str.as_ptr()) };
+
+        if !result.error.is_null() {
+            let message = unsafe { CStr::from_ptr((*result.error).message) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { dash_sdk_error_free(result.error) };
+            panic!("an absent contract must not be an error, got: {message}");
+        }
+        assert_eq!(result.data_type, DashSDKResultDataType::String);
+        assert!(result.data.is_null(), "an absent contract has no data");
+        destroy_mock_sdk_handle(handle);
     }
 }

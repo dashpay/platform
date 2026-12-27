@@ -1,5 +1,7 @@
 #[cfg(feature = "state-transitions")]
 use crate::contract_group::ContractGroupMember;
+#[cfg(feature = "state-transitions")]
+use crate::data_contract::TokenContractPosition;
 use crate::identifier::Identifier;
 use crate::identity::identity_public_key::contract_bounds::ContractBounds::{
     ContractGroup, SingleContract, SingleContractDocumentType,
@@ -79,6 +81,21 @@ pub enum BatchedTransitionBoundsCheck {
         contract_group_id: Identifier,
         contract_id: Identifier,
         member: ContractGroupMember,
+    },
+}
+
+/// Whether a key carrying contract bounds may be used with the documents of one document type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentTypeBoundsCheck {
+    /// The document type lies inside the bounds.
+    Allowed,
+    /// The document type lies outside the bounds.
+    Denied,
+    /// The bounds name a contract group. The type lies inside them when its contract holds it,
+    /// or is a whole-contract member, of the group: only state can answer that.
+    RequiresContractGroupMembership {
+        /// The group the bounds name.
+        contract_group_id: Identifier,
     },
 }
 
@@ -175,6 +192,57 @@ impl ContractBounds {
         }
     }
 
+    /// Whether a key carrying these bounds may be used with the documents of the type
+    /// `document_type_name` of the contract `contract_id`. Clients scope their ENCRYPTION and
+    /// DECRYPTION keys with this, as the bounds ask. A contract group bound is answered by the
+    /// group's members, which only state holds: a client that does not read them treats the
+    /// type as outside the bounds.
+    pub fn check_document_type(
+        &self,
+        contract_id: &Identifier,
+        document_type_name: &str,
+    ) -> DocumentTypeBoundsCheck {
+        match self {
+            SingleContract { id } if id == contract_id => DocumentTypeBoundsCheck::Allowed,
+            SingleContractDocumentType {
+                id,
+                document_type_name: bound_document_type_name,
+            } if id == contract_id && bound_document_type_name == document_type_name => {
+                DocumentTypeBoundsCheck::Allowed
+            }
+            SingleContract { .. } | SingleContractDocumentType { .. } => {
+                DocumentTypeBoundsCheck::Denied
+            }
+            ContractGroup { id } => DocumentTypeBoundsCheck::RequiresContractGroupMembership {
+                contract_group_id: *id,
+            },
+        }
+    }
+
+    /// What authorizing an operation on the token at `token_contract_position` of the contract
+    /// `contract_id` with a key carrying these bounds needs: the rule
+    /// [`Self::check_batched_transition`] applies to a token transition, for a client that
+    /// picks a key before it builds one. Token operations are contract-wide, so a document-type
+    /// bound never covers them; a contract group bound is answered by state.
+    #[cfg(feature = "state-transitions")]
+    pub fn check_token_operation(
+        &self,
+        contract_id: Identifier,
+        token_contract_position: TokenContractPosition,
+    ) -> BatchedTransitionBoundsCheck {
+        match self {
+            SingleContract { id } if *id == contract_id => BatchedTransitionBoundsCheck::Allowed,
+            SingleContract { .. } | SingleContractDocumentType { .. } => {
+                BatchedTransitionBoundsCheck::Denied
+            }
+            ContractGroup { id } => BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                contract_group_id: *id,
+                contract_id,
+                member: ContractGroupMember::Token(token_contract_position),
+            },
+        }
+    }
+
     /// What authorizing `transition` with a key carrying these bounds needs. Consensus uses this
     /// to authorize a batch signed by a contract-bound AUTHENTICATION key. Token operations are
     /// contract-wide, so a document-type bound never covers them. A contract group bound is
@@ -191,9 +259,6 @@ impl ContractBounds {
             (SingleContract { id }, BatchedTransitionRef::Document(document)) => {
                 allowed_if(document.data_contract_id() == *id)
             }
-            (SingleContract { id }, BatchedTransitionRef::Token(token)) => {
-                allowed_if(token.data_contract_id() == *id)
-            }
             (
                 SingleContractDocumentType {
                     id,
@@ -204,7 +269,6 @@ impl ContractBounds {
                 document.data_contract_id() == *id
                     && document.document_type_name() == document_type_name.as_str(),
             ),
-            (SingleContractDocumentType { .. }, BatchedTransitionRef::Token(_)) => Denied,
             (ContractGroup { id }, BatchedTransitionRef::Document(document)) => {
                 RequiresContractGroupMembership {
                     contract_group_id: *id,
@@ -214,13 +278,11 @@ impl ContractBounds {
                     ),
                 }
             }
-            (ContractGroup { id }, BatchedTransitionRef::Token(token)) => {
-                RequiresContractGroupMembership {
-                    contract_group_id: *id,
-                    contract_id: token.data_contract_id(),
-                    member: ContractGroupMember::Token(token.base().token_contract_position()),
-                }
-            }
+            // A token operation is judged by the one rule clients also ask before building one.
+            (_, BatchedTransitionRef::Token(token)) => self.check_token_operation(
+                token.data_contract_id(),
+                token.base().token_contract_position(),
+            ),
         }
     }
 }
@@ -376,6 +438,85 @@ mod core_tests {
     }
 }
 
+#[cfg(test)]
+mod document_type_tests {
+    use super::{ContractBounds, DocumentTypeBoundsCheck};
+    use crate::identifier::Identifier;
+
+    #[test]
+    fn should_allow_only_the_bound_contract_or_document_type() {
+        let contract_id = Identifier::from([1; 32]);
+        let other_id = Identifier::from([2; 32]);
+        let contract = ContractBounds::SingleContract { id: contract_id };
+        let document_type = ContractBounds::SingleContractDocumentType {
+            id: contract_id,
+            document_type_name: "note".to_string(),
+        };
+        for (case, bounds, checked_contract, checked_type, expected) in [
+            (
+                "a contract bound, a type of it",
+                &contract,
+                contract_id,
+                "note",
+                DocumentTypeBoundsCheck::Allowed,
+            ),
+            (
+                "a contract bound, another type of it",
+                &contract,
+                contract_id,
+                "other",
+                DocumentTypeBoundsCheck::Allowed,
+            ),
+            (
+                "a contract bound, another contract",
+                &contract,
+                other_id,
+                "note",
+                DocumentTypeBoundsCheck::Denied,
+            ),
+            (
+                "a type bound, that type",
+                &document_type,
+                contract_id,
+                "note",
+                DocumentTypeBoundsCheck::Allowed,
+            ),
+            (
+                "a type bound, another type",
+                &document_type,
+                contract_id,
+                "other",
+                DocumentTypeBoundsCheck::Denied,
+            ),
+            (
+                "a type bound, that type's name in another contract",
+                &document_type,
+                other_id,
+                "note",
+                DocumentTypeBoundsCheck::Denied,
+            ),
+        ] {
+            assert_eq!(
+                bounds.check_document_type(&checked_contract, checked_type),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_leave_a_contract_group_bound_to_its_members() {
+        let contract_group_id = Identifier::from([3; 32]);
+        let bounds = ContractBounds::ContractGroup {
+            id: contract_group_id,
+        };
+        assert_eq!(
+            bounds.check_document_type(&Identifier::from([1; 32]), "note"),
+            DocumentTypeBoundsCheck::RequiresContractGroupMembership { contract_group_id }
+        );
+    }
+}
+
 #[cfg(all(test, feature = "json-conversion"))]
 mod tests {
     use super::*;
@@ -454,13 +595,14 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "state-transitions"))]
-mod batched_transition_tests {
+pub(crate) mod batched_transition_tests {
     use super::{BatchedTransitionBoundsCheck, ContractBounds};
     use crate::contract_group::ContractGroupMember;
     use crate::identifier::Identifier;
     use crate::state_transition::batch_transition::batched_transition::{
         document_create_transition::DocumentCreateTransitionV0,
         document_delete_transition::DocumentDeleteTransitionV0,
+        document_erase_transition::DocumentEraseTransitionV0,
         document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionV0,
         document_purchase_transition::DocumentPurchaseTransitionV0,
         document_replace_transition::DocumentReplaceTransitionV0,
@@ -469,9 +611,11 @@ mod batched_transition_tests {
         token_transfer_transition::TokenTransferTransitionV0, BatchedTransitionRef,
         DocumentTransition, TokenTransition,
     };
+    use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionTypeGetter;
+    use std::collections::BTreeSet;
 
     // Default transitions target contract [0; 32] and the empty document type name.
-    fn documents() -> Vec<DocumentTransition> {
+    pub(crate) fn documents() -> Vec<DocumentTransition> {
         vec![
             DocumentTransition::Create(DocumentCreateTransitionV0::default().into()),
             DocumentTransition::Replace(DocumentReplaceTransitionV0::default().into()),
@@ -482,10 +626,12 @@ mod batched_transition_tests {
             DocumentTransition::Transfer(DocumentTransferTransitionV0::default().into()),
             DocumentTransition::UpdatePrice(DocumentUpdatePriceTransitionV0::default().into()),
             DocumentTransition::Purchase(DocumentPurchaseTransitionV0::default().into()),
+            DocumentTransition::Erase(DocumentEraseTransitionV0::default().into()),
         ]
     }
 
-    fn tokens() -> Vec<TokenTransition> {
+    /// One transition per token action; `should_list_every_token_action` keeps it complete.
+    pub(crate) fn tokens() -> Vec<TokenTransition> {
         vec![
             TokenTransition::Burn(Default::default()),
             TokenTransition::Mint(Default::default()),
@@ -498,6 +644,13 @@ mod batched_transition_tests {
             TokenTransition::ConfigUpdate(Default::default()),
             TokenTransition::DirectPurchase(Default::default()),
             TokenTransition::SetPriceForDirectPurchase(Default::default()),
+            TokenTransition::Shield(Default::default()),
+            TokenTransition::Unshield(Default::default()),
+            TokenTransition::ShieldedTransfer(Default::default()),
+            TokenTransition::MintToPool(Default::default()),
+            TokenTransition::BurnFromPool(Default::default()),
+            TokenTransition::ClaimToPool(Default::default()),
+            TokenTransition::DirectPurchaseToPool(Default::default()),
         ]
     }
 
@@ -598,5 +751,14 @@ mod batched_transition_tests {
                 "{token:?}"
             );
         }
+    }
+
+    #[test]
+    fn should_list_every_token_action() {
+        let actions: BTreeSet<String> = tokens()
+            .iter()
+            .map(|token| token.action_type().to_string())
+            .collect();
+        assert_eq!(actions.len(), 18, "{actions:?}");
     }
 }

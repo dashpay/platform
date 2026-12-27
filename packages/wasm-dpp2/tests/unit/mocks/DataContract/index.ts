@@ -1,8 +1,9 @@
 import json from './json.js';
 import object from './object.js';
+import withGroupAndToken from './withGroupAndToken.js';
 
 // Keep 'value' as alias to json for backward compatibility with existing tests
-export { json as value, json, object };
+export { json as value, json, object, withGroupAndToken };
 export const id = '4fJLR2GYTPFdomuTVvNy3VRrvWgvkKPzqehEBpNf2nk6';
 export const ownerId = '11111111111111111111111111111111';
 export const dataContractsBytes = [

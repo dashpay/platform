@@ -1,8 +1,12 @@
+use crate::state_transitions::wait_result::BatchErrorWasm;
 use dash_sdk::dpp::ProtocolError;
+use dash_sdk::error::SDK_AHEAD_OF_NETWORK_ADVICE;
 use dash_sdk::platform::encrypted_for::EncryptedForError;
+use dash_sdk::platform::identity_keys::IdentityCreateKeysError;
 use dash_sdk::{error::StateTransitionBroadcastError, Error as SdkError};
 use rs_dapi_client::CanRetry;
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_dpp2::consensus_error::DocumentActionNotPermittedWasm;
 use wasm_dpp2::error::{consensus_error_code, WasmDppError};
 
 /// Structured error surfaced to JS consumers
@@ -38,6 +42,7 @@ pub enum WasmSdkErrorKind {
     DriveInternalError,
 
     // Local helper kinds
+    /// An argument is invalid, including a query no node can answer as the requested result.
     InvalidArgument,
     SerializationError,
     NotFound,
@@ -53,6 +58,19 @@ pub enum WasmSdkErrorKind {
     /// property: none meets the schema's `keyRequirements`, or the private key given is not
     /// one of the identity's keys.
     EncryptionKeyNotFound,
+    /// The query uses a feature that not every node of the network serves yet, so the SDK
+    /// did not send it. It works once the network has activated the protocol version that
+    /// added the feature; retrying sooner does not help, unless the error is retriable: the
+    /// SDK could not learn the network's version, which may serve the query already.
+    ProtocolVersionNotActive,
+    /// A data contract is not whole at the protocol version it is written or registered at: a
+    /// reader of its bytes there would hold another contract. The message names the part.
+    /// Use a protocol version that carries it whole, or call the contract's `rebuildAt` first.
+    DataContractNotWhole,
+    /// The data contract the SDK read a document with is out of date: the document holds
+    /// properties the SDK's copy of the contract does not know. Fetch the
+    /// contract again (`contracts.fetch`), then repeat the request. No node is at fault.
+    StaleDataContract,
 }
 
 /// Structured error surfaced to JS consumers
@@ -68,11 +86,56 @@ pub struct WasmSdkError {
     code: i32,
     /// Indicates if the operation can be retried safely.
     is_retriable: bool,
+    witnesses_forbidden: bool,
+    batch_error: Option<BatchErrorWasm>,
+    /// What a permissions refusal (code 40156) says, when its consensus error came with it.
+    document_action_not_permitted: Option<Box<DocumentActionNotPermittedWasm>>,
 }
 
 // wasm-bindgen getters defined below in the second impl block
 
 impl WasmSdkError {
+    /// Preserve the typed cause while identifying the phase of a combined call.
+    pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
+        let witnesses_forbidden = error.is_witnesses_forbidden();
+        // Read before the cause is unwrapped: an unconfirmed result carries no verdict
+        // (`SdkError::consensus_error`), whatever its last node reported
+        let document_action_not_permitted = error
+            .consensus_error()
+            .and_then(DocumentActionNotPermittedWasm::of)
+            .map(Box::new);
+        let cause = match error {
+            SdkError::StateTransitionResultUnconfirmed(cause) => *cause,
+            error @ SdkError::StateTransitionBroadcastError(_) => error,
+            error => return Self::with_context("Failed to broadcast", error),
+        };
+        let mut error = Self::with_context(
+            "Failed to wait for state transition result: broadcast accepted or possibly delivered",
+            cause,
+        );
+        error.is_retriable = false;
+        error.witnesses_forbidden = witnesses_forbidden;
+        error.document_action_not_permitted = document_action_not_permitted;
+        error
+    }
+
+    pub(crate) fn batch(error: BatchErrorWasm) -> Self {
+        let consensus_error = error.refusal().and_then(|r| r.consensus_error());
+        let code = consensus_error.as_ref().map(|e| e.code() as i32);
+        Self {
+            batch_error: Some(error.clone()),
+            document_action_not_permitted: consensus_error
+                .and_then(|e| e.document_action_not_permitted())
+                .map(Box::new),
+            ..Self::new(
+                WasmSdkErrorKind::StateTransitionBroadcastError,
+                error.message(),
+                code,
+                false,
+            )
+        }
+    }
+
     fn new<M: Into<String>>(
         kind: WasmSdkErrorKind,
         message: M,
@@ -84,16 +147,20 @@ impl WasmSdkError {
             message: message.into(),
             code: code.unwrap_or(-1),
             is_retriable,
+            witnesses_forbidden: false,
+            batch_error: None,
+            document_action_not_permitted: None,
         }
     }
 
     /// Converts `err` as `?` would, keeping its kind, consensus code and whether it can be
-    /// retried, under the message `"{context}: {err}"`.
+    /// retried, under the message `"{context}: {err}"`, with the SDK's advice for a protocol
+    /// version set ahead of the network replaced as `?` replaces it.
     pub(crate) fn with_context<E>(context: &str, err: E) -> Self
     where
         E: std::fmt::Display + Into<Self>,
     {
-        let message = format!("{context}: {err}");
+        let message = with_javascript_version_advice(format!("{context}: {err}"));
         Self {
             message,
             ..err.into()
@@ -102,6 +169,10 @@ impl WasmSdkError {
 
     pub(crate) fn generic(message: impl Into<String>) -> Self {
         Self::new(WasmSdkErrorKind::Generic, message, None, false)
+    }
+
+    pub(crate) fn fallback_persistence(message: String) -> Self {
+        Self::new(WasmSdkErrorKind::Generic, message, None, true)
     }
 
     pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
@@ -156,10 +227,29 @@ impl From<dash_sdk::dash_platform_queries::Error> for WasmSdkError {
 impl From<SdkError> for WasmSdkError {
     fn from(err: SdkError) -> Self {
         use SdkError::*;
-        let retriable = err.can_retry();
-        match err {
+        // A trusted source outage is transient for the app, independently
+        // of the SDK's node-health retryability, even after retry exhaustion.
+        let retriable = err.can_retry() || err.is_quorum_source_unavailable();
+        let witnesses_forbidden = err.is_witnesses_forbidden();
+        let mut error = match err {
             AlreadyExists(msg) => Self::new(WasmSdkErrorKind::AlreadyExists, msg, None, retriable),
-            Config(msg) => Self::new(WasmSdkErrorKind::Config, msg, None, retriable),
+            Config(msg) => Self::new(
+                WasmSdkErrorKind::Config,
+                with_javascript_version_advice(msg),
+                None,
+                retriable,
+            ),
+            // The request has to change: no node answers it as the requested result type.
+            InvalidRequest(msg) => {
+                Self::new(WasmSdkErrorKind::InvalidArgument, msg, None, retriable)
+            }
+            // The app fetches the contract again; the same request alone fails the same way.
+            error @ StaleDataContract { .. } => Self::new(
+                WasmSdkErrorKind::StaleDataContract,
+                error.to_string(),
+                None,
+                retriable,
+            ),
             Drive(e) => Self::new(WasmSdkErrorKind::Drive, e.to_string(), None, retriable),
             DriveProofError(e, _proof, _block_info) => Self::new(
                 WasmSdkErrorKind::DriveProofError,
@@ -167,18 +257,24 @@ impl From<SdkError> for WasmSdkError {
                 None,
                 retriable,
             ),
-            Protocol(e) => Self::new(
-                WasmSdkErrorKind::Protocol,
-                e.to_string(),
-                consensus_error_code(&e),
-                retriable,
-            ),
+            Protocol(e) => Self {
+                is_retriable: retriable,
+                ..e.into()
+            },
             Proof(e) => Self::new(WasmSdkErrorKind::Proof, e.to_string(), None, retriable),
-            // Deterministic for a given transition family: retrying another
-            // node cannot upgrade a snapshot into execution evidence.
+            // The transition may have executed. Never retry a combined
+            // broadcast automatically when the wait lacks evidence.
             ExecutionNotProved(msg) => {
                 Self::new(WasmSdkErrorKind::ExecutionNotProved, msg, None, false)
             }
+            // The SDK's own text: it says that a node may have received the transition
+            // and that the cause is only the last error.
+            StateTransitionResultUnconfirmed(source) => Self::new(
+                WasmSdkErrorKind::Generic,
+                StateTransitionResultUnconfirmed(source).to_string(),
+                None,
+                false,
+            ),
             InvalidProvedResponse(msg) => Self::new(
                 WasmSdkErrorKind::InvalidProvedResponse,
                 msg,
@@ -191,7 +287,6 @@ impl From<SdkError> for WasmSdkError {
                 None,
                 retriable,
             ),
-            #[cfg(feature = "mocks")]
             DapiMocksError(e) => Self::new(
                 WasmSdkErrorKind::DapiMocksError,
                 e.to_string(),
@@ -277,7 +372,43 @@ impl From<SdkError> for WasmSdkError {
                 retriable,
             ),
             EncryptedFor(e) => e.into(),
-        }
+            error @ ProtocolVersionNotActive { .. } => {
+                // The SDK's message names what is missing; a failed query for the network's
+                // version is its source, and JS sees only the message. The refusal holds
+                // until the network activates the version, unless that query failed for a
+                // reason that can pass: then the network may serve the request already, and
+                // the app may retry.
+                let retriable = error.is_transient_protocol_version_refusal();
+                let message = match std::error::Error::source(&error) {
+                    Some(cause) => format!("{error}: {cause}"),
+                    None => error.to_string(),
+                };
+                Self::new(
+                    WasmSdkErrorKind::ProtocolVersionNotActive,
+                    message,
+                    None,
+                    retriable,
+                )
+            }
+        };
+        error.witnesses_forbidden = witnesses_forbidden;
+        error
+    }
+}
+
+/// What a JavaScript app does about an SDK set ahead of its network: it sets the protocol
+/// version with the `version` option, not with the Rust builder method the SDK's own advice
+/// names.
+const SDK_AHEAD_OF_NETWORK_JAVASCRIPT_ADVICE: &str = "if the `version` option (`withVersion` \
+     on the builder) set the SDK ahead of its network, omit it so the SDK follows the \
+     network's protocol version, or set it to the network's protocol version";
+
+/// A configuration error's message, with the SDK's advice for a protocol version set ahead
+/// of the network replaced by the advice that names the JavaScript option.
+fn with_javascript_version_advice(message: String) -> String {
+    match message.strip_suffix(SDK_AHEAD_OF_NETWORK_ADVICE) {
+        Some(diagnosis) => format!("{diagnosis}{SDK_AHEAD_OF_NETWORK_JAVASCRIPT_ADVICE}"),
+        None => message,
     }
 }
 
@@ -291,21 +422,72 @@ impl From<EncryptedForError> for WasmSdkError {
         Self::new(kind, err.to_string(), None, false)
     }
 }
+impl From<IdentityCreateKeysError> for WasmSdkError {
+    fn from(err: IdentityCreateKeysError) -> Self {
+        match err {
+            // The network could not be asked: the SDK error keeps its kind, so a caller can tell
+            // a retriable failure from keys Platform refuses.
+            IdentityCreateKeysError::NetworkVersion(error) => Self::with_context(
+                "could not prove the network's protocol version to check the identity keys",
+                *error,
+            ),
+            // Platform's refusal, with the code of the consensus error it would give.
+            IdentityCreateKeysError::Refused { network, error } => Self::with_context(
+                &format!("Platform at protocol version {network} would refuse these identity keys"),
+                ProtocolError::ConsensusError(error),
+            ),
+            IdentityCreateKeysError::Check(error) => {
+                Self::with_context("could not check the identity keys", *error)
+            }
+            // Not the keys: this SDK is older than the network.
+            unknown @ IdentityCreateKeysError::UnknownProtocolVersion { .. } => {
+                Self::new(WasmSdkErrorKind::Config, unknown.to_string(), None, false)
+            }
+            not_active @ IdentityCreateKeysError::NotActive { .. } => {
+                Self::invalid_argument(not_active.to_string())
+            }
+        }
+    }
+}
+
+/// The kind of a protocol error, whichever way it reaches JS: on its own, or carried by an
+/// SDK error.
+fn protocol_error_kind(error: &ProtocolError) -> WasmSdkErrorKind {
+    match error {
+        ProtocolError::DataContractNotWholeError(_) => WasmSdkErrorKind::DataContractNotWhole,
+        _ => WasmSdkErrorKind::Protocol,
+    }
+}
+
 impl From<ProtocolError> for WasmSdkError {
     fn from(err: ProtocolError) -> Self {
         let code = consensus_error_code(&err);
-        Self::new(WasmSdkErrorKind::Protocol, err.to_string(), code, false)
+        let document_action_not_permitted = match &err {
+            ProtocolError::ConsensusError(error) => DocumentActionNotPermittedWasm::of(error),
+            _ => None,
+        };
+        Self {
+            document_action_not_permitted: document_action_not_permitted.map(Box::new),
+            ..Self::new(protocol_error_kind(&err), err.to_string(), code, false)
+        }
     }
 }
 
 impl From<StateTransitionBroadcastError> for WasmSdkError {
     fn from(err: StateTransitionBroadcastError) -> Self {
-        Self::new(
-            WasmSdkErrorKind::StateTransitionBroadcastError,
-            err.to_string(),
-            Some(err.code as i32),
-            false,
-        )
+        Self {
+            document_action_not_permitted: err
+                .cause
+                .as_ref()
+                .and_then(DocumentActionNotPermittedWasm::of)
+                .map(Box::new),
+            ..Self::new(
+                WasmSdkErrorKind::StateTransitionBroadcastError,
+                err.to_string(),
+                Some(err.code as i32),
+                false,
+            )
+        }
     }
 }
 
@@ -319,18 +501,28 @@ impl From<WasmDppError> for WasmSdkError {
             WasmDppErrorKind::Serialization => WasmSdkErrorKind::SerializationError,
             WasmDppErrorKind::Conversion => WasmSdkErrorKind::SerializationError,
             WasmDppErrorKind::Generic => WasmSdkErrorKind::Generic,
+            WasmDppErrorKind::DataContractNotWhole => WasmSdkErrorKind::DataContractNotWhole,
         };
         Self {
             kind,
             message: err.to_string(),
             code: err.code(),
             is_retriable: false,
+            witnesses_forbidden: false,
+            batch_error: None,
+            document_action_not_permitted: None,
         }
     }
 }
 
 #[wasm_bindgen]
 impl WasmSdkError {
+    /// Details when a generic affected-state wait returned a batch refusal.
+    #[wasm_bindgen(getter = batchError)]
+    pub fn batch_error(&self) -> Option<BatchErrorWasm> {
+        self.batch_error.clone()
+    }
+
     /// Error kind (enum)
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> WasmSdkErrorKind {
@@ -374,6 +566,9 @@ impl WasmSdkError {
             K::NotImplemented => "NotImplemented",
             K::DecryptionFailed => "DecryptionFailed",
             K::EncryptionKeyNotFound => "EncryptionKeyNotFound",
+            K::ProtocolVersionNotActive => "ProtocolVersionNotActive",
+            K::DataContractNotWhole => "DataContractNotWhole",
+            K::StaleDataContract => "StaleDataContract",
         }
         .to_string()
     }
@@ -391,10 +586,28 @@ impl WasmSdkError {
         self.code
     }
 
+    /// What a permissions refusal says (code 40156,
+    /// `DocumentPermissionErrorCode.DocumentActionNotPermitted`): the action, the document, the
+    /// identity that signed and the reason. `undefined` for any other error, for a refusal the
+    /// node reported by its code alone, and while the result is unconfirmed: the transition may
+    /// still have executed, whatever a node reported.
+    #[wasm_bindgen(getter = "documentActionNotPermitted")]
+    pub fn document_action_not_permitted(&self) -> Option<DocumentActionNotPermittedWasm> {
+        self.document_action_not_permitted.as_deref().cloned()
+    }
+
     /// Whether the error is retryable
     #[wasm_bindgen(getter = "isRetriable")]
     pub fn is_retriable(&self) -> bool {
         self.is_retriable
+    }
+
+    /// The Rust SDK classified the send as definitely refused because it carried a witness.
+    /// Use an identity intent to let Rust handle a legacy retry. Supply a zero witness
+    /// limit to `signIdentityTransition` only when the network limit was verified as zero.
+    #[wasm_bindgen(getter = isWitnessesForbidden)]
+    pub fn is_witnesses_forbidden(&self) -> bool {
+        self.witnesses_forbidden
     }
 }
 
@@ -407,13 +620,58 @@ mod tests {
         DocumentPropertyConstraintViolatedError, PropertyConstraintViolation,
     };
     use dash_sdk::dpp::consensus::state::contract_moderation::ContractUserBannedError;
+    use dash_sdk::dpp::consensus::state::document::document_action_not_permitted_error::{
+        DocumentActionNotPermittedError, DocumentActionRefusal,
+    };
     use dash_sdk::dpp::consensus::ConsensusError;
     use dash_sdk::dpp::data_contract::errors::DataContractError;
     use dash_sdk::dpp::platform_value::Identifier;
     use dash_sdk::dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dash_sdk::dpp::version::PlatformVersion;
+    use dash_sdk::platform::ContextProvider;
     use rs_dapi_client::transport::TransportError;
     use rs_dapi_client::DapiClientError;
+    use wasm_dpp2::consensus_error::DocumentActionRefusalWasm;
+
+    #[test]
+    fn should_preserve_only_definite_witness_refusals() {
+        let refusal = || {
+            let mut status = Status::new(Code::FailedPrecondition, "Witnesses forbidden");
+            status
+                .metadata_mut()
+                .insert("code", MetadataValue::from_static("-32008"));
+            SdkError::from(DapiClientError::Transport(TransportError::Grpc(status)))
+        };
+        assert!(WasmSdkError::from(refusal()).is_witnesses_forbidden());
+        let unconfirmed = SdkError::StateTransitionResultUnconfirmed(Box::new(refusal()));
+        assert!(!WasmSdkError::broadcast_and_wait(unconfirmed).is_witnesses_forbidden());
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_keep_unconfirmed_submission_non_retriable_with_its_diagnostic() {
+        for depth in 0..=2 {
+            let mut source = SdkError::StateTransitionResultUnconfirmed(Box::new(
+                SdkError::InvalidProvedResponse("document result proof was invalid".into()),
+            ));
+            for _ in 0..depth {
+                source = SdkError::NoAvailableAddressesToRetry(Box::new(source));
+            }
+            let error = WasmSdkError::from(source);
+            assert!(!error.is_retriable());
+            assert!(error.message().contains("unconfirmed"));
+            assert!(error
+                .message()
+                .contains("a node accepted it or may have received it"));
+            assert!(error
+                .message()
+                .contains("last error: Invalid Proved Response error"));
+            assert!(error
+                .message()
+                .contains("document result proof was invalid"));
+            assert_eq!(error.code(), -1);
+        }
+    }
 
     fn property_constraint_violated() -> ConsensusError {
         DocumentPropertyConstraintViolatedError::new(
@@ -444,12 +702,284 @@ mod tests {
         SdkError::from(DapiClientError::Transport(TransportError::Grpc(status)))
     }
 
+    /// The quorum service that vouches for quorum keys gave no answer. No node
+    /// is banned for that, but the app should try again: it is transient.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_an_unavailable_quorum_source_as_retriable() {
+        let source = SdkError::ContextProviderError(
+            dash_sdk::error::ContextProviderError::QuorumSourceUnavailable(
+                "current quorums: HTTP 503".to_string(),
+            ),
+        );
+        assert!(!source.can_retry(), "source failures must not ban nodes");
+        let message = format!("Failed to fetch identity: {source}");
+        let error = WasmSdkError::with_context("Failed to fetch identity", source);
+
+        assert_eq!(error.kind(), WasmSdkErrorKind::ContextProviderError);
+        assert!(error.is_retriable());
+        assert_eq!(error.message(), message);
+    }
+
+    /// Retry exhaustion must preserve application retryability without
+    /// attributing the trusted source's failure to a responding node.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_retry_wrapped_unavailable_quorum_source_as_retriable() {
+        for depth in 1..=2 {
+            let mut source = SdkError::ContextProviderError(
+                dash_sdk::error::ContextProviderError::QuorumSourceUnavailable(
+                    "current quorums: HTTP 503".to_string(),
+                ),
+            );
+            for _ in 0..depth {
+                source = SdkError::NoAvailableAddressesToRetry(Box::new(source));
+            }
+            assert!(!source.can_retry(), "source failures must not ban nodes");
+            let message = format!("Failed to fetch identity: {source}");
+            let error = WasmSdkError::with_context("Failed to fetch identity", source);
+
+            assert_eq!(error.kind(), WasmSdkErrorKind::DapiClientError);
+            assert!(error.is_retriable(), "retry envelope depth {depth}");
+            assert_eq!(error.message(), message);
+        }
+    }
+
+    /// Only typed quorum-source failures override retry exhaustion.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_keep_unrelated_retry_exhaustion_non_retriable() {
+        let source =
+            SdkError::NoAvailableAddressesToRetry(Box::new(SdkError::NoAvailableAddressesToRetry(
+                Box::new(SdkError::Generic("quorum source unavailable".to_string())),
+            )));
+        let message = format!("Failed to fetch identity: {source}");
+        let error = WasmSdkError::with_context("Failed to fetch identity", source);
+
+        assert_eq!(error.kind(), WasmSdkErrorKind::DapiClientError);
+        assert!(!error.is_retriable());
+        assert_eq!(error.message(), message);
+    }
+
+    /// An SDK without a context provider cannot verify any proof, and retrying cannot change
+    /// that: JS reads a context provider error that says what is missing, not a proof failure,
+    /// and is not told to retry.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_a_missing_context_provider_as_a_non_retriable_context_provider_error() {
+        let error = WasmSdkError::from(SdkError::from(
+            dash_sdk::ProofVerifierError::ContextProviderNotSet,
+        ));
+
+        assert_eq!(error.kind(), WasmSdkErrorKind::ContextProviderError);
+        assert!(!error.is_retriable());
+        assert!(
+            error.message().contains("context provider is not set"),
+            "{}",
+            error.message()
+        );
+    }
+
+    /// What the SDK's retry loop ends a document request with when its node answered at an
+    /// older protocol version than the SDK's and then no node was left to ask.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn every_node_answered_at_an_older_protocol_version() -> SdkError {
+        every_node_answered_with(|| {
+            SdkError::StaleNode(dash_sdk::error::StaleNodeError::ProtocolVersion {
+                expected_protocol_version: 14,
+                received_protocol_version: 13,
+            })
+        })
+        .await
+    }
+
+    /// What the SDK's retry loop ends a request with when its node answered with `spared`,
+    /// an answer that does not get the node banned, and then no node was left to ask.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn every_node_answered_with(spared: fn() -> SdkError) -> SdkError {
+        use rs_dapi_client::{Address, AddressList, ExecutionError, ExecutionResponse};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let node: Address = "http://127.0.0.1:1".parse().expect("address");
+        let mut address_list = AddressList::new();
+        address_list.add(node.clone());
+        let settings = dash_sdk::RequestSettings {
+            retries: Some(5),
+            ..Default::default()
+        };
+        let asked = AtomicBool::new(false);
+        let error = dash_sdk::sync::retry(&address_list, settings, |_settings| {
+            let first = !asked.swap(true, Ordering::Relaxed);
+            let node = node.clone();
+            async move {
+                Err::<ExecutionResponse<()>, _>(if first {
+                    ExecutionError {
+                        possibly_accepted: false,
+                        inner: spared(),
+                        retries: 0,
+                        address: Some(node),
+                    }
+                } else {
+                    ExecutionError {
+                        possibly_accepted: false,
+                        inner: SdkError::DapiClientError(DapiClientError::NoAvailableAddresses),
+                        retries: 0,
+                        address: None,
+                    }
+                })
+            }
+        })
+        .await
+        .expect_err("no node answers at the SDK's protocol version");
+        error.inner
+    }
+
+    /// Retrying such a request on other nodes does not help: the SDK's protocol version has to
+    /// match its network's. JavaScript gets the configuration error, not a DAPI client error.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn should_report_a_request_every_node_answered_at_an_older_protocol_version_as_config() {
+        let error = WasmSdkError::from(every_node_answered_at_an_older_protocol_version().await);
+
+        assert_eq!(
+            error.kind(),
+            WasmSdkErrorKind::Config,
+            "{}",
+            error.message()
+        );
+        assert!(!error.is_retriable());
+    }
+
+    /// A JavaScript app sets the SDK's protocol version with the `version` option
+    /// (`withVersion` on the builder), and has no Rust builder to call: the error names that
+    /// option, and says to omit it or to set it to the network's version.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn should_name_the_javascript_version_option_when_the_sdk_is_ahead_of_its_network() {
+        let message =
+            WasmSdkError::from(every_node_answered_at_an_older_protocol_version().await).message();
+
+        for named in [
+            "protocol version 13",
+            "protocol version 14",
+            "`version` option",
+            "withVersion",
+            "omit it",
+            "network's protocol version",
+        ] {
+            assert!(message.contains(named), "{named}: {message}");
+        }
+        assert!(!message.contains("with_initial_version"), "{message}");
+    }
+
+    /// The JavaScript advice survives the context of the operation that failed, which
+    /// prefixes the message.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn should_name_the_javascript_version_option_under_the_operation_that_failed() {
+        let error = WasmSdkError::with_context(
+            "Failed to broadcast",
+            every_node_answered_at_an_older_protocol_version().await,
+        );
+        let message = error.message();
+
+        assert_eq!(error.kind(), WasmSdkErrorKind::Config);
+        assert!(message.starts_with("Failed to broadcast: "), "{message}");
+        assert!(message.contains("`version` option"), "{message}");
+        assert!(!message.contains("with_initial_version"), "{message}");
+    }
+
+    /// No node can help an SDK older than its network: the app has to update it. JavaScript
+    /// gets the configuration error, which is not retriable.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn should_report_a_request_no_node_could_answer_readably_on_a_newer_network_as_config() {
+        let error = WasmSdkError::from(
+            every_node_answered_with(|| {
+                SdkError::StaleNode(dash_sdk::error::StaleNodeError::NewerProtocolVersion {
+                    supported_protocol_version: 15,
+                    network_protocol_version: 16,
+                    error: Box::new(drive_proof_verifier::Error::ProtocolError {
+                        error: "unexpected variant".to_string(),
+                    }),
+                })
+            })
+            .await,
+        );
+
+        assert_eq!(
+            error.kind(),
+            WasmSdkErrorKind::Config,
+            "{}",
+            error.message()
+        );
+        assert!(error.message().contains("update the SDK"));
+        assert!(!error.is_retriable());
+    }
+
     #[test]
     fn should_carry_the_code_of_a_consensus_error_platform_refused_the_transition_with() {
         let error = WasmSdkError::from(refused_by_platform(&property_constraint_violated()));
 
         assert_eq!(error.kind(), WasmSdkErrorKind::Protocol);
         assert_eq!(error.code(), 10422);
+    }
+
+    /// A permissions refusal keeps its fields wherever it keeps its code: refused as it is
+    /// broadcast, by the SDK before that, or while the SDK waits for the result.
+    #[test]
+    fn should_carry_what_a_permissions_refusal_says() {
+        let actor_id = Identifier::new([2; 32]);
+        let refusal = || {
+            ConsensusError::from(DocumentActionNotPermittedError::new(
+                Identifier::new([1; 32]),
+                "page".to_string(),
+                "replace".to_string(),
+                actor_id,
+                DocumentActionRefusal::FieldsNotGranted,
+            ))
+        };
+        let reported = |cause| {
+            SdkError::from(StateTransitionBroadcastError {
+                code: 40156,
+                message: "not permitted".to_string(),
+                cause,
+            })
+        };
+
+        for error in [
+            WasmSdkError::from(refused_by_platform(&refusal())),
+            WasmSdkError::with_context("Failed to replace", refused_by_platform(&refusal())),
+            WasmSdkError::from(ProtocolError::from(refusal())),
+            WasmSdkError::from(reported(Some(refusal()))),
+        ] {
+            assert_eq!(error.code(), 40156);
+            let refused = error
+                .document_action_not_permitted()
+                .expect("the refusal's fields");
+            assert_eq!(
+                refused.reason(),
+                DocumentActionRefusalWasm::FieldsNotGranted
+            );
+            assert_eq!(refused.action(), "replace");
+            assert_eq!(Identifier::from(refused.actor_id()), actor_id);
+        }
+
+        let settled = WasmSdkError::broadcast_and_wait(reported(Some(refusal())));
+        assert!(settled.document_action_not_permitted().is_some());
+
+        // The node gave the code without the error, another refusal, and a refusal of a
+        // transition an earlier node may have taken
+        let unconfirmed =
+            || SdkError::StateTransitionResultUnconfirmed(Box::new(reported(Some(refusal()))));
+        for error in [
+            WasmSdkError::from(reported(None)),
+            WasmSdkError::from(refused_by_platform(&contract_user_banned())),
+            WasmSdkError::from(unconfirmed()),
+            WasmSdkError::broadcast_and_wait(unconfirmed()),
+        ] {
+            assert_eq!(error.document_action_not_permitted(), None);
+        }
     }
 
     #[test]
@@ -501,6 +1031,159 @@ mod tests {
         let error = WasmSdkError::from(ProtocolError::Generic("not consensus".to_string()));
 
         assert_eq!(error.code(), -1);
+    }
+
+    /// A contract not whole at a protocol version keeps its own kind through every path it
+    /// reaches JS by (on its own, from the DPP binding, or carried by an SDK error, as a
+    /// publish gives it), so an app tells it from other protocol errors without reading the
+    /// message.
+    #[test]
+    fn should_keep_the_kind_of_a_data_contract_not_whole_error() {
+        use dash_sdk::dpp::data_contract::errors::{
+            DataContractNotWholeError, DataContractPartNotWhole,
+        };
+        let not_whole = || {
+            ProtocolError::from(DataContractNotWholeError::new(
+                8,
+                DataContractPartNotWhole::Tokens,
+            ))
+        };
+
+        for error in [
+            WasmSdkError::from(not_whole()),
+            WasmSdkError::from(WasmDppError::from(not_whole())),
+            WasmSdkError::from(SdkError::Protocol(not_whole())),
+        ] {
+            assert_eq!(error.kind(), WasmSdkErrorKind::DataContractNotWhole);
+            assert_eq!(error.name(), "DataContractNotWhole");
+            assert!(error.message().contains("tokens"));
+            assert_eq!(error.code(), -1);
+        }
+    }
+
+    /// A query the network cannot serve yet is refused before it is sent: JS can tell it
+    /// from other failures by its kind, and retrying it sooner does not help, unless the
+    /// query for the network's version failed: then the network may serve it already.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_a_query_the_network_cannot_serve_yet_by_its_kind() {
+        for pinned in [false, true] {
+            let refused = SdkError::ProtocolVersionNotActive {
+                method: "get_contract_fee_pots",
+                required: 14,
+                feature: None,
+                network: 13,
+                pinned,
+                cause: None,
+            };
+            let message = refused.to_string();
+            let error = WasmSdkError::from(refused);
+            assert_eq!(error.kind(), WasmSdkErrorKind::ProtocolVersionNotActive);
+            assert_eq!(error.name(), "ProtocolVersionNotActive");
+            assert!(!error.is_retriable(), "pinned {pinned}");
+            assert_eq!(error.message(), message);
+        }
+
+        let unconfirmed = WasmSdkError::from(SdkError::ProtocolVersionNotActive {
+            method: "get_contract_fee_pots",
+            required: 14,
+            feature: None,
+            network: 0,
+            pinned: false,
+            cause: Some(Box::new(SdkError::Generic("all nodes refused".to_string()))),
+        });
+        assert_eq!(
+            unconfirmed.kind(),
+            WasmSdkErrorKind::ProtocolVersionNotActive
+        );
+        assert!(unconfirmed.is_retriable());
+        assert!(
+            unconfirmed.message().contains("all nodes refused"),
+            "the reason the version is unknown reaches JS: {}",
+            unconfirmed.message()
+        );
+
+        let refused_for_quorum_key = |error| {
+            WasmSdkError::from(SdkError::ProtocolVersionNotActive {
+                method: "get_contract_fee_pots",
+                required: 14,
+                feature: None,
+                network: 0,
+                pinned: false,
+                cause: Some(Box::new(SdkError::Proof(
+                    dash_sdk::ProofVerifierError::QuorumKeyUnavailable {
+                        quorum_type: 106,
+                        quorum_hash: [2; 32],
+                        core_chain_locked_height: 1,
+                        error,
+                    },
+                ))),
+            })
+        };
+
+        // A non-trusted wasm SDK can never verify the network's version: its context
+        // provider gives no quorum keys. Retrying does not help.
+        let non_trusted = crate::context_provider::WasmContext {}
+            .get_quorum_public_key(106, [2; 32], 1)
+            .expect_err("a non-trusted context gives no quorum keys");
+        let unverifiable = refused_for_quorum_key(non_trusted);
+        assert_eq!(
+            unverifiable.kind(),
+            WasmSdkErrorKind::ProtocolVersionNotActive
+        );
+        assert!(!unverifiable.is_retriable());
+        assert!(unverifiable.message().contains("Non-trusted mode"));
+
+        // A trusted context whose quorum service did not answer may get the key later.
+        let unreachable = refused_for_quorum_key(dash_sdk::error::ContextProviderError::Generic(
+            "Failed to find quorum: HTTP 503".to_string(),
+        ));
+        assert!(unreachable.is_retriable());
+    }
+
+    /// A query no node answers as the requested result type is the app's argument to change:
+    /// JS reads it as an invalid argument, and retrying it does not help.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_a_query_no_node_can_answer_as_its_result_type_as_an_invalid_argument() {
+        let reason = "a documents select cannot be grouped".to_string();
+        let error = WasmSdkError::from(SdkError::InvalidRequest(reason.clone()));
+        assert_eq!(error.kind(), WasmSdkErrorKind::InvalidArgument);
+        assert_eq!(error.name(), "InvalidArgument");
+        assert!(!error.is_retriable());
+        assert_eq!(error.message(), reason);
+    }
+
+    /// A contract that is out of date is the app's to fetch again: JS can tell it from a bad
+    /// proof by its kind, and repeating the request alone does not help.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_an_outdated_contract_with_its_own_kind() {
+        let contract_id = dash_sdk::platform::Identifier::new([5; 32]);
+        let error = WasmSdkError::from(SdkError::StaleDataContract { contract_id });
+        assert_eq!(error.kind(), WasmSdkErrorKind::StaleDataContract);
+        assert_eq!(error.name(), "StaleDataContract");
+        assert!(!error.is_retriable());
+        assert!(
+            error.message().contains(&format!("{contract_id}")),
+            "{}",
+            error.message()
+        );
+    }
+
+    /// A node behind a protocol upgrade the network has proven answered a query that needs
+    /// it: another node serves the query, so JS may retry it.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_a_node_behind_a_protocol_upgrade_as_a_retriable_stale_node() {
+        let error = WasmSdkError::from(SdkError::StaleNode(
+            dash_sdk::error::StaleNodeError::BehindProtocolUpgrade {
+                required: 14,
+                signed: 13,
+            },
+        ));
+        assert_eq!(error.kind(), WasmSdkErrorKind::StaleNode);
+        assert!(error.is_retriable());
     }
 
     #[test]

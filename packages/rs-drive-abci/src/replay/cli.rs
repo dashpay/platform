@@ -16,6 +16,11 @@ pub struct ReplayArgs {
     #[arg(long = "log", value_hint = clap::ValueHint::FilePath)]
     pub log: PathBuf,
 
+    /// Replay sidecar ProcessProposal requests as committed blocks without checking witnesses.
+    /// Only use trusted logs. PrepareProposal still requires the original witnesses.
+    #[arg(long)]
+    pub omit_witnesses: bool,
+
     /// Log progress information at INFO level after each finalize_block.
     #[arg(short, long)]
     pub progress: bool,

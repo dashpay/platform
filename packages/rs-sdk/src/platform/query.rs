@@ -39,7 +39,7 @@ use dapi_grpc::platform::v0::{
     GetTokenPerpetualDistributionLastClaimRequest, GetVotePollsByEndDateRequest, SpecificKeys,
 };
 use dpp::address_funds::PlatformAddress;
-use dpp::dashcore_rpc::dashcore::{hashes::Hash, ProTxHash};
+use dpp::dashcore_rpc::dashcore::ProTxHash;
 use dpp::identity::KeyID;
 use dpp::version::PlatformVersionError;
 use dpp::{block::epoch::EpochIndex, prelude::Identifier};
@@ -109,6 +109,80 @@ pub trait Query<T: Mockable>: Send + Debug + Clone {
     /// On success, this method yields an instance of the `TransportRequest` type (`T`).
     /// On failure, it yields an [`Error`].
     fn query(&self, settings: &crate::platform::QuerySettings<'_>) -> Result<T, Error>;
+
+    /// The protocol version from which every node serves the request this query encodes
+    /// to, or `None` when every node serves it.
+    ///
+    /// The fetch paths refuse a request the network is not proven to serve, without sending
+    /// it ([`Error::ProtocolVersionNotActive`]): nodes below the version would answer a
+    /// different question or refuse it in a way that gets them banned. The default encodes
+    /// the query with `settings` and reads [`TransportRequest::needs_protocol_version`]; a
+    /// query whose features decide it, such as [`DocumentQuery`], overrides it.
+    ///
+    /// A document request declares nothing on the wire, so the default refuses a query that
+    /// encodes one: such a query overrides this, for example from
+    /// [`DocumentQuery::required_protocol_version`].
+    fn protocol_requirement(
+        &self,
+        settings: &crate::platform::QuerySettings<'_>,
+    ) -> Result<Option<ProtocolRequirement>, Error>
+    where
+        T: TransportRequest,
+    {
+        let request = self.query(settings)?;
+        if request.method_name() == proto::GetDocumentsRequest::default().method_name() {
+            return Err(Error::Config(
+                "a query that encodes a get_documents request must say which protocol version \
+                 its features need (Query::protocol_requirement); the wire request does not"
+                    .to_string(),
+            ));
+        }
+        Ok(ProtocolRequirement::of_request(&request))
+    }
+
+    /// Whether this query asks a node to answer without a proof, although its proved fetch
+    /// ([`Fetch`](crate::platform::Fetch), [`FetchMany`](crate::platform::FetchMany)) reads
+    /// the answer from one.
+    ///
+    /// The proved fetch paths refuse such a query without sending it: every node would answer
+    /// as asked, and each answer would fail as one without a proof and be asked of the next
+    /// node. A wire request says so through [`WireQuery::declines_proof`].
+    fn asks_for_no_proof(&self) -> bool {
+        false
+    }
+}
+
+/// A protocol version a request needs: not every node of a network below it serves the
+/// request. See [`Query::protocol_requirement`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtocolRequirement {
+    /// The first protocol version at which every node serves the request.
+    pub protocol_version: u32,
+    /// The gRPC method of the request, for example `get_documents`.
+    pub method: &'static str,
+    /// The feature of the request that needs the version, when the method alone does not,
+    /// for example "time-range selections".
+    pub feature: Option<&'static str>,
+}
+
+impl ProtocolRequirement {
+    /// What `request` declares it needs ([`TransportRequest::needs_protocol_version`]).
+    ///
+    /// A request that lacks its version ([`TransportRequest::lacks_version`]) is refused
+    /// without being sent, so it needs nothing of the network, and a fetch of it does not
+    /// ask the network which version it runs before that refusal.
+    pub fn of_request<R: TransportRequest>(request: &R) -> Option<Self> {
+        if request.lacks_version() {
+            return None;
+        }
+        request
+            .needs_protocol_version()
+            .map(|protocol_version| Self {
+                protocol_version,
+                method: request.method_name(),
+                feature: None,
+            })
+    }
 }
 
 /// Marker for wire proto request types that serve as their own [`Query`]
@@ -125,9 +199,26 @@ pub trait Query<T: Mockable>: Send + Debug + Clone {
 /// sets disjoint.
 ///
 /// When adding a new endpoint whose request proto is used directly as its
-/// own query (`Fetch::Query = Fetch::Request`), add the proto to the
-/// `impl_wire_query!` list below; a missing entry fails to compile at the
-/// fetch call site with a `WireQuery is not satisfied` error.
+/// own query (`Fetch::Query = Fetch::Request`), add the proto to one of the
+/// lists below: `impl_wire_query_with_proof!` when it has a `prove` flag,
+/// `impl_wire_query!` otherwise; a missing entry fails to compile at the fetch
+/// call site with a `WireQuery is not satisfied` error.
+///
+/// `GetDocumentsRequest` is deliberately not in the list. Which networks
+/// serve a document request depends on the features of the query it was
+/// encoded from ([`DocumentQuery::required_protocol_version`]), which the
+/// wire request does not show; fetch documents with a [`DocumentQuery`] or
+/// a [`ChainedDocumentQuery`](crate::platform::ChainedDocumentQuery).
+///
+/// ```
+/// fn wire_query<T: dash_sdk::platform::WireQuery>() {}
+/// wire_query::<dash_sdk::platform::proto::GetEpochsInfoRequest>();
+/// ```
+///
+/// ```compile_fail
+/// fn wire_query<T: dash_sdk::platform::WireQuery>() {}
+/// wire_query::<dash_sdk::platform::proto::GetDocumentsRequest>();
+/// ```
 ///
 /// # Breaking change for downstream crates
 ///
@@ -138,7 +229,13 @@ pub trait Query<T: Mockable>: Send + Debug + Clone {
 /// ```rust,ignore
 /// impl dash_sdk::platform::WireQuery for MyCustomRequest {}
 /// ```
-pub trait WireQuery {}
+pub trait WireQuery {
+    /// Whether the request asks for an answer without a proof: it has a `prove` flag, and
+    /// the flag is off. Read by the proved fetch paths, through [`Query::asks_for_no_proof`].
+    fn declines_proof(&self) -> bool {
+        false
+    }
+}
 
 macro_rules! impl_wire_query {
     ($($request:ty),+ $(,)?) => {
@@ -146,80 +243,103 @@ macro_rules! impl_wire_query {
     };
 }
 
+/// [`WireQuery`] for requests with a `prove` flag in each of the versions listed.
+macro_rules! impl_wire_query_with_proof {
+    ($($module:ident :: $request:ident [$($version:ident),+]),+ $(,)?) => {
+        $(impl WireQuery for proto::$request {
+            fn declines_proof(&self) -> bool {
+                match &self.version {
+                    $(Some(proto::$module::Version::$version(request)) => !request.prove,)+
+                    None => false,
+                }
+            }
+        })+
+    };
+}
+
 impl_wire_query!(
     proto::BroadcastStateTransitionRequest,
-    proto::GetAddressInfoRequest,
     proto::GetAddressesBranchStateRequest,
-    proto::GetAddressesInfosRequest,
     proto::GetAddressesTrunkStateRequest,
-    proto::GetConsensusParamsRequest,
-    proto::GetContestedResourceIdentityVotesRequest,
-    proto::GetContestedResourceVoteStateRequest,
-    proto::GetContestedResourceVotersForIdentityRequest,
-    proto::GetContestedResourcesRequest,
-    proto::GetContractDocumentRemovalsRequest,
-    proto::GetContractFeePotsRequest,
-    proto::GetContractGroupInfoRequest,
-    proto::GetContractGroupMembersRequest,
-    proto::GetContractGroupsForContractRequest,
-    proto::GetContractModerationActionCountsRequest,
-    proto::GetContractModerationEntriesRequest,
-    proto::GetContractModerationStatusRequest,
-    proto::GetContractTeamActionSignersRequest,
-    proto::GetContractTeamActionsRequest,
     proto::GetCurrentQuorumsInfoRequest,
-    proto::GetDataContractHistoryRequest,
-    proto::GetDataContractsLatestVersionsRequest,
-    proto::GetDataContractRequest,
-    proto::GetDataContractsByRangeRequest,
-    proto::GetDataContractsRequest,
-    proto::GetDocumentHistoryRequest,
-    proto::GetDocumentsRequest,
-    proto::GetEpochsInfoRequest,
-    proto::GetEvonodesProposedEpochBlocksByIdsRequest,
-    proto::GetEvonodesProposedEpochBlocksByRangeRequest,
-    proto::GetFinalizedEpochInfosRequest,
-    proto::GetGroupActionSignersRequest,
-    proto::GetGroupActionsRequest,
-    proto::GetGroupInfoRequest,
-    proto::GetGroupInfosRequest,
-    proto::GetIdentitiesBalancesRequest,
-    proto::GetIdentitiesContractKeysRequest,
-    proto::GetIdentitiesTokenBalancesRequest,
-    proto::GetIdentitiesTokenInfosRequest,
-    proto::GetIdentityBalanceAndRevisionRequest,
-    proto::GetIdentityBalanceRequest,
-    proto::GetIdentityByNonUniquePublicKeyHashRequest,
-    proto::GetIdentityByPublicKeyHashRequest,
-    proto::GetIdentityContractNonceRequest,
-    proto::GetIdentityKeysRemainingBudgetsRequest,
-    proto::GetIdentityKeysRequest,
-    proto::GetIdentityNonceRequest,
-    proto::GetIdentityRequest,
-    proto::GetIdentityTokenBalancesRequest,
-    proto::GetIdentityTokenInfosRequest,
-    proto::GetMostRecentShieldedAnchorRequest,
-    proto::GetPathElementsRequest,
-    proto::GetPrefundedSpecializedBalanceRequest,
-    proto::GetProtocolVersionUpgradeStateRequest,
-    proto::GetProtocolVersionUpgradeVoteStatusRequest,
-    proto::GetRecentAddressBalanceChangesRequest,
-    proto::GetRecentCompactedAddressBalanceChangesRequest,
-    proto::GetShieldedAnchorsRequest,
-    proto::GetShieldedEncryptedNotesRequest,
-    proto::GetShieldedNotesCountRequest,
-    proto::GetShieldedNullifiersRequest,
-    proto::GetShieldedPoolStateRequest,
     proto::GetStatusRequest,
-    proto::GetTokenContractInfoRequest,
-    proto::GetTokenDirectPurchasePricesRequest,
-    proto::GetTokenPerpetualDistributionLastClaimRequest,
-    proto::GetTokenPreProgrammedDistributionsRequest,
-    proto::GetTokenStatusesRequest,
-    proto::GetTokenTotalSupplyRequest,
-    proto::GetTotalCreditsInPlatformRequest,
-    proto::GetVotePollsByEndDateRequest,
-    proto::WaitForStateTransitionResultRequest,
+);
+
+impl_wire_query_with_proof!(
+    get_address_info_request::GetAddressInfoRequest [V0],
+    get_addresses_infos_request::GetAddressesInfosRequest [V0],
+    get_addresses_public_keys_request::GetAddressesPublicKeysRequest [V0],
+    get_asset_lock_outpoint_info_request::GetAssetLockOutpointInfoRequest [V0],
+    get_consensus_params_request::GetConsensusParamsRequest [V0],
+    get_contested_resource_identity_votes_request::GetContestedResourceIdentityVotesRequest [V0],
+    get_contested_resource_vote_state_request::GetContestedResourceVoteStateRequest [V0],
+    get_contested_resource_voters_for_identity_request::GetContestedResourceVotersForIdentityRequest [V0],
+    get_contested_resources_request::GetContestedResourcesRequest [V0],
+    get_contract_document_removals_request::GetContractDocumentRemovalsRequest [V0],
+    get_contract_fee_pots_request::GetContractFeePotsRequest [V0],
+    get_contract_group_info_request::GetContractGroupInfoRequest [V0],
+    get_contract_group_members_request::GetContractGroupMembersRequest [V0],
+    get_contract_groups_for_contract_request::GetContractGroupsForContractRequest [V0],
+    get_contract_moderation_action_counts_request::GetContractModerationActionCountsRequest [V0],
+    get_contract_moderation_entries_request::GetContractModerationEntriesRequest [V0],
+    get_contract_moderation_status_request::GetContractModerationStatusRequest [V0],
+    get_contract_team_action_signers_request::GetContractTeamActionSignersRequest [V0],
+    get_contract_team_actions_request::GetContractTeamActionsRequest [V0],
+    get_data_contract_history_request::GetDataContractHistoryRequest [V0],
+    get_data_contract_request::GetDataContractRequest [V0],
+    get_data_contracts_by_range_request::GetDataContractsByRangeRequest [V0],
+    get_data_contracts_latest_versions_request::GetDataContractsLatestVersionsRequest [V0],
+    get_data_contracts_request::GetDataContractsRequest [V0],
+    get_document_history_request::GetDocumentHistoryRequest [V0, V1],
+    get_emergency_switch_flips_request::GetEmergencySwitchFlipsRequest [V0],
+    get_emergency_switches_request::GetEmergencySwitchesRequest [V0],
+    get_epochs_info_request::GetEpochsInfoRequest [V0],
+    get_evonodes_proposed_epoch_blocks_by_ids_request::GetEvonodesProposedEpochBlocksByIdsRequest [V0],
+    get_evonodes_proposed_epoch_blocks_by_range_request::GetEvonodesProposedEpochBlocksByRangeRequest [V0],
+    get_finalized_epoch_infos_request::GetFinalizedEpochInfosRequest [V0],
+    get_group_action_signers_request::GetGroupActionSignersRequest [V0],
+    get_group_actions_request::GetGroupActionsRequest [V0],
+    get_group_info_request::GetGroupInfoRequest [V0],
+    get_group_infos_request::GetGroupInfosRequest [V0],
+    get_identities_balances_request::GetIdentitiesBalancesRequest [V0],
+    get_identities_contract_keys_request::GetIdentitiesContractKeysRequest [V0],
+    get_identities_token_balances_request::GetIdentitiesTokenBalancesRequest [V0],
+    get_identities_token_infos_request::GetIdentitiesTokenInfosRequest [V0],
+    get_identity_balance_and_revision_request::GetIdentityBalanceAndRevisionRequest [V0],
+    get_identity_balance_request::GetIdentityBalanceRequest [V0],
+    get_identity_by_non_unique_public_key_hash_request::GetIdentityByNonUniquePublicKeyHashRequest [V0, V1, V2],
+    get_identity_by_public_key_hash_request::GetIdentityByPublicKeyHashRequest [V0, V1],
+    get_identity_contract_nonce_request::GetIdentityContractNonceRequest [V0],
+    get_identity_keys_remaining_budgets_request::GetIdentityKeysRemainingBudgetsRequest [V0],
+    get_identity_keys_request::GetIdentityKeysRequest [V0, V1],
+    get_identity_nonce_request::GetIdentityNonceRequest [V0],
+    get_identity_request::GetIdentityRequest [V0, V1],
+    get_identity_token_balances_request::GetIdentityTokenBalancesRequest [V0],
+    get_identity_token_infos_request::GetIdentityTokenInfosRequest [V0],
+    get_masternode_yes_no_vote_request::GetMasternodeYesNoVoteRequest [V0],
+    get_most_recent_shielded_anchor_request::GetMostRecentShieldedAnchorRequest [V0],
+    get_path_elements_request::GetPathElementsRequest [V0],
+    get_prefunded_specialized_balance_request::GetPrefundedSpecializedBalanceRequest [V0],
+    get_private_document_entries_request::GetPrivateDocumentEntriesRequest [V0, V1],
+    get_protocol_version_upgrade_state_request::GetProtocolVersionUpgradeStateRequest [V0],
+    get_protocol_version_upgrade_vote_status_request::GetProtocolVersionUpgradeVoteStatusRequest [V0],
+    get_recent_address_balance_changes_request::GetRecentAddressBalanceChangesRequest [V0],
+    get_recent_compacted_address_balance_changes_request::GetRecentCompactedAddressBalanceChangesRequest [V0],
+    get_shielded_anchors_request::GetShieldedAnchorsRequest [V0],
+    get_shielded_encrypted_notes_request::GetShieldedEncryptedNotesRequest [V0],
+    get_shielded_notes_count_request::GetShieldedNotesCountRequest [V0],
+    get_shielded_nullifiers_request::GetShieldedNullifiersRequest [V0],
+    get_shielded_pool_state_request::GetShieldedPoolStateRequest [V0],
+    get_token_contract_info_request::GetTokenContractInfoRequest [V0],
+    get_token_direct_purchase_prices_request::GetTokenDirectPurchasePricesRequest [V0],
+    get_token_perpetual_distribution_last_claim_request::GetTokenPerpetualDistributionLastClaimRequest [V0],
+    get_token_pre_programmed_distributions_request::GetTokenPreProgrammedDistributionsRequest [V0],
+    get_token_statuses_request::GetTokenStatusesRequest [V0],
+    get_token_total_supply_request::GetTokenTotalSupplyRequest [V0],
+    get_total_credits_in_platform_request::GetTotalCreditsInPlatformRequest [V0],
+    get_vote_polls_by_end_date_request::GetVotePollsByEndDateRequest [V0],
+    get_yes_no_vote_poll_state_request::GetYesNoVotePollStateRequest [V0],
+    wait_for_state_transition_result_request::WaitForStateTransitionResultRequest [V0, V1],
 );
 
 impl<T> Query<T> for T
@@ -234,6 +354,17 @@ where
         }
         Ok(self.clone())
     }
+
+    fn protocol_requirement(
+        &self,
+        _settings: &crate::platform::QuerySettings<'_>,
+    ) -> Result<Option<ProtocolRequirement>, Error> {
+        Ok(ProtocolRequirement::of_request(self))
+    }
+
+    fn asks_for_no_proof(&self) -> bool {
+        self.declines_proof()
+    }
 }
 
 impl Query<proto::GetDataContractRequest> for Identifier {
@@ -243,7 +374,9 @@ impl Query<proto::GetDataContractRequest> for Identifier {
     ) -> Result<proto::GetDataContractRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         let id = self.to_vec();
         Ok(proto::GetDataContractRequest {
@@ -261,7 +394,9 @@ impl Query<proto::GetDataContractsRequest> for Vec<Identifier> {
     ) -> Result<proto::GetDataContractsRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         let ids = self.iter().map(|id| id.to_vec()).collect();
         Ok(proto::GetDataContractsRequest {
@@ -279,7 +414,9 @@ impl Query<proto::GetDataContractHistoryRequest> for LimitQuery<(Identifier, u64
     ) -> Result<proto::GetDataContractHistoryRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         let (id, start_at_ms) = self.query;
 
@@ -302,24 +439,55 @@ impl Query<proto::GetDocumentHistoryRequest> for DocumentHistoryQuery {
         &self,
         settings: &crate::platform::QuerySettings<'_>,
     ) -> Result<proto::GetDocumentHistoryRequest, Error> {
-        let prove = settings.prove;
-        if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+        use drive::query::document_history_drive_query::{
+            DocumentHistoryDriveQuery, DocumentHistoryFilter,
+        };
+        use proto::get_document_history_request::{
+            get_document_history_request_v1::{Cursor, Filter},
+            GetDocumentHistoryRequestV1,
+        };
+        // Every history fetch verifies its GroveDB proof; there is no
+        // unproved decoding path, so a proof-disabled request would only fail
+        // after the round trip.
+        if !settings.prove {
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_owned(),
+            ));
         }
-
-        Ok(proto::GetDocumentHistoryRequest {
-            version: Some(proto::get_document_history_request::Version::V0(
-                proto::get_document_history_request::GetDocumentHistoryRequestV0 {
-                    data_contract_id: self.data_contract_id.to_vec(),
-                    document_type_name: self.document_type_name.clone(),
-                    document_id: self.document_id.to_vec(),
-                    limit: self.limit,
-                    offset: self.offset,
-                    start_at_ms: self.start_at_ms,
-                    prove,
-                },
-            )),
-        })
+        let limit = self
+            .limit
+            .map(u16::try_from)
+            .transpose()
+            .map_err(|_| Error::InvalidRequest("history limit out of bounds".to_owned()))?;
+        DocumentHistoryDriveQuery {
+            contract_id: self.data_contract_id.to_buffer(),
+            document_type_name: self.document_type_name.clone(),
+            document_id: self.document_id.to_buffer(),
+            filter: self.filter.clone(),
+            limit,
+        }
+        .validate()
+        .map_err(|error| match error {
+            drive::error::Error::Query(_) => Error::InvalidRequest(error.to_string()),
+            other => Error::Drive(other),
+        })?;
+        let filter = match self.filter {
+            DocumentHistoryFilter::StartAtTime(time) => Filter::StartAtMs(time),
+            DocumentHistoryFilter::StartAfter { time_ms, revision } => {
+                Filter::StartAfter(Cursor { time_ms, revision })
+            }
+            DocumentHistoryFilter::StartAtRevision(revision) => Filter::StartAtRevision(revision),
+            DocumentHistoryFilter::Revision(revision) => Filter::Revision(revision),
+        };
+        Ok(GetDocumentHistoryRequestV1 {
+            data_contract_id: self.data_contract_id.to_vec(),
+            document_type_name: self.document_type_name.clone(),
+            document_id: self.document_id.to_vec(),
+            limit: self.limit,
+            filter: Some(filter),
+            prove: settings.prove,
+        }
+        .into())
     }
 }
 
@@ -331,7 +499,9 @@ impl Query<proto::GetIdentityKeysRequest> for Identifier {
     ) -> Result<proto::GetIdentityKeysRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         let identity_id = self.to_vec();
         Ok(GetIdentityKeysRequest {
@@ -359,7 +529,7 @@ pub struct IdentityKeysQuery {
     pub key_ids: Vec<KeyID>,
     /// Optional limit for the number of keys to return
     pub limit: Option<u32>,
-    /// Optional offset for pagination
+    /// Sent to the node, which ignores it for keys asked for by id
     pub offset: Option<u32>,
 }
 
@@ -395,7 +565,9 @@ impl IdentityKeysQuery {
         self
     }
 
-    /// Set an offset for pagination
+    /// Set the offset that is sent to the node. A node ignores it for keys asked for by id: to
+    /// page through them, use
+    /// [`fetch_filtered_identity_keys`](crate::platform::filtered_identity_keys::fetch_filtered_identity_keys).
     pub fn with_offset(mut self, offset: u32) -> Self {
         self.offset = Some(offset);
         self
@@ -410,7 +582,9 @@ impl Query<proto::GetIdentityKeysRequest> for IdentityKeysQuery {
     ) -> Result<proto::GetIdentityKeysRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         Ok(GetIdentityKeysRequest {
@@ -440,7 +614,9 @@ impl Query<GetAddressInfoRequest> for PlatformAddress {
     ) -> Result<GetAddressInfoRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         Ok(GetAddressInfoRequest {
@@ -461,7 +637,9 @@ impl Query<GetAddressesInfosRequest> for BTreeSet<PlatformAddress> {
     ) -> Result<GetAddressesInfosRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         let addresses = self.iter().map(|address| address.to_bytes()).collect();
@@ -481,7 +659,9 @@ impl Query<GetAddressesTrunkStateRequest> for () {
     ) -> Result<GetAddressesTrunkStateRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         Ok(GetAddressesTrunkStateRequest {
@@ -585,7 +765,9 @@ impl<E: Into<EpochQuery> + Clone + Debug + Send> Query<GetEpochsInfoRequest> for
     ) -> Result<GetEpochsInfoRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         let inner: EpochQuery = self.query.clone().into();
         Ok(GetEpochsInfoRequest {
@@ -622,7 +804,9 @@ impl Query<GetProtocolVersionUpgradeStateRequest> for () {
     ) -> Result<GetProtocolVersionUpgradeStateRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         Ok(proto::get_protocol_version_upgrade_state_request::GetProtocolVersionUpgradeStateRequestV0 {prove}.into())
@@ -636,7 +820,9 @@ impl Query<GetProtocolVersionUpgradeVoteStatusRequest> for LimitQuery<Option<Pro
     ) -> Result<GetProtocolVersionUpgradeVoteStatusRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         Ok(proto::get_protocol_version_upgrade_vote_status_request::GetProtocolVersionUpgradeVoteStatusRequestV0 {
@@ -691,7 +877,9 @@ impl Query<GetContestedResourcesRequest> for VotePollsByDocumentTypeQuery {
     ) -> Result<GetContestedResourcesRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         self.clone().try_to_request().map_err(|e| e.into())
@@ -736,7 +924,9 @@ impl Query<GetContestedResourceVoteStateRequest> for ContestedDocumentVotePollDr
     ) -> Result<GetContestedResourceVoteStateRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         if self.offset.is_some() {
@@ -756,7 +946,9 @@ impl Query<GetContestedResourceVoteStateRequest>
         let prove = settings.prove;
         use proto::get_contested_resource_vote_state_request::get_contested_resource_vote_state_request_v0::StartAtIdentifierInfo;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         let result = match  self.query.query(settings)?.version {
             Some(proto::get_contested_resource_vote_state_request::Version::V0(v0)) =>
@@ -786,7 +978,9 @@ impl Query<GetContestedResourceVotersForIdentityRequest>
     ) -> Result<GetContestedResourceVotersForIdentityRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         if self.offset.is_some() {
             return Err(Error::Generic("ContestedDocumentVotePollVotesDriveQuery.offset field is internal and must be set to None".into()));
@@ -874,7 +1068,9 @@ impl Query<GetContestedResourceIdentityVotesRequest>
     ) -> Result<GetContestedResourceIdentityVotesRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         if self.offset.is_some() {
             return Err(Error::Generic("ContestedResourceVotesGivenByIdentityQuery.offset field is internal and must be set to None".into()));
@@ -891,7 +1087,9 @@ impl Query<GetContestedResourceIdentityVotesRequest> for ProTxHash {
     ) -> Result<GetContestedResourceIdentityVotesRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         Ok(GetContestedResourceIdentityVotesRequestV0 {
             identity_id: self.to_byte_array().to_vec(),
@@ -912,7 +1110,9 @@ impl Query<GetVotePollsByEndDateRequest> for VotePollsByEndDateDriveQuery {
     ) -> Result<GetVotePollsByEndDateRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         self.clone().try_to_request().map_err(|e| e.into())
@@ -926,7 +1126,9 @@ impl Query<GetPrefundedSpecializedBalanceRequest> for Identifier {
     ) -> Result<GetPrefundedSpecializedBalanceRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         self.clone().try_to_request().map_err(|e| e.into())
     }
@@ -954,7 +1156,9 @@ impl Query<GetContestedResourceIdentityVotesRequest> for VoteQuery {
     ) -> Result<GetContestedResourceIdentityVotesRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         use proto::get_contested_resource_identity_votes_request::get_contested_resource_identity_votes_request_v0::StartAtVotePollIdInfo;
 
@@ -980,7 +1184,9 @@ impl Query<GetContestedResourceIdentityVotesRequest> for LimitQuery<VoteQuery> {
     ) -> Result<GetContestedResourceIdentityVotesRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
         use proto::get_contested_resource_identity_votes_request::{
             get_contested_resource_identity_votes_request_v0::StartAtVotePollIdInfo, Version,
@@ -1010,7 +1216,9 @@ impl Query<GetPathElementsRequest> for KeysInPath {
     ) -> Result<GetPathElementsRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         let request: GetPathElementsRequest = GetPathElementsRequest {
@@ -1034,7 +1242,9 @@ impl Query<GetTotalCreditsInPlatformRequest> for NoParamQuery {
     ) -> Result<GetTotalCreditsInPlatformRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         let request: GetTotalCreditsInPlatformRequest = GetTotalCreditsInPlatformRequest {
@@ -1054,9 +1264,9 @@ impl Query<GetCurrentQuorumsInfoRequest> for NoParamQuery {
     ) -> Result<GetCurrentQuorumsInfoRequest, Error> {
         let prove = settings.prove;
         if prove {
-            unimplemented!(
-                "query with proof are not supported yet for GetCurrentQuorumsInfoRequest"
-            );
+            return Err(Error::Config(
+                "GetCurrentQuorumsInfo does not support proofs; use FetchUnproved".to_string(),
+            ));
         }
 
         let request: GetCurrentQuorumsInfoRequest = GetCurrentQuorumsInfoRequest {
@@ -1076,7 +1286,9 @@ impl Query<GetEvonodesProposedEpochBlocksByRangeRequest> for LimitQuery<Option<E
     ) -> Result<GetEvonodesProposedEpochBlocksByRangeRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         Ok(GetEvonodesProposedEpochBlocksByRangeRequest {
@@ -1118,7 +1330,9 @@ impl Query<GetTokenDirectPurchasePricesRequest> for &[Identifier] {
     ) -> Result<GetTokenDirectPurchasePricesRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         let request: GetTokenDirectPurchasePricesRequest = GetTokenDirectPurchasePricesRequest {
@@ -1150,7 +1364,9 @@ impl Query<GetTokenPerpetualDistributionLastClaimRequest> for TokenLastClaimQuer
     ) -> Result<GetTokenPerpetualDistributionLastClaimRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         let request = GetTokenPerpetualDistributionLastClaimRequest {
@@ -1186,7 +1402,9 @@ impl Query<GetEvonodesProposedEpochBlocksByIdsRequest> for ProposerBlockCountByI
     ) -> Result<GetEvonodesProposedEpochBlocksByIdsRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         // Convert ProTxHash to bytes
@@ -1246,7 +1464,9 @@ impl Query<proto::GetRecentAddressBalanceChangesRequest> for RecentAddressBalanc
     ) -> Result<proto::GetRecentAddressBalanceChangesRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         Ok(proto::GetRecentAddressBalanceChangesRequest {
@@ -1286,7 +1506,9 @@ impl Query<proto::GetRecentCompactedAddressBalanceChangesRequest>
     ) -> Result<proto::GetRecentCompactedAddressBalanceChangesRequest, Error> {
         let prove = settings.prove;
         if !prove {
-            unimplemented!("queries without proofs are not supported yet");
+            return Err(Error::Config(
+                "unproved queries are not supported for this query; enable proofs".to_string(),
+            ));
         }
 
         Ok(proto::GetRecentCompactedAddressBalanceChangesRequest {
@@ -1602,5 +1824,253 @@ impl Query<GetShieldedNullifiersRequest> for TokenShieldedNullifiersQuery {
                 },
             )),
         })
+    }
+}
+
+#[cfg(test)]
+mod history_query_tests {
+    use super::*;
+    use crate::platform::QuerySettings;
+    use dapi_grpc::platform::v0::get_document_history_request::get_document_history_request_v1::Filter;
+    use dpp::dashcore::Network;
+    use dpp::version::PlatformVersion;
+    use drive::query::document_history_drive_query::DocumentHistoryFilter;
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_fetch_history_with_lifecycle_and_same_time_revisions() {
+        use crate::platform::Fetch;
+        use drive_proof_verifier::types::{
+            DocumentHistory, DocumentHistoryEntry, DocumentHistoryLifecycle, DocumentHistoryState,
+        };
+        let mut sdk = crate::SdkBuilder::default()
+            .with_network(Network::Devnet)
+            .with_initial_version(PlatformVersion::get(15).unwrap())
+            .build()
+            .unwrap();
+        let query = DocumentHistoryQuery {
+            data_contract_id: [1; 32].into(),
+            document_type_name: "note".into(),
+            document_id: [2; 32].into(),
+            filter: DocumentHistoryFilter::StartAtTime(0),
+            limit: None,
+        };
+        let expected = DocumentHistory {
+            entries: [1, 2]
+                .into_iter()
+                .map(|revision| DocumentHistoryEntry {
+                    time_ms: 2000,
+                    revision,
+                    document: dpp::document::Document::V0(dpp::document::DocumentV0 {
+                        revision: Some(revision),
+                        ..Default::default()
+                    }),
+                })
+                .collect(),
+            lifecycle: Some(DocumentHistoryLifecycle {
+                state: DocumentHistoryState::Active,
+                remaining_revisions: 2,
+                times: Default::default(),
+            }),
+        };
+        sdk.mock()
+            .expect_fetch(query.clone(), Some(expected.clone()))
+            .await
+            .unwrap();
+        let result = DocumentHistory::fetch(&sdk, query).await.unwrap().unwrap();
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn should_classify_invalid_history_selectors_as_invalid_requests() {
+        let request_settings = Default::default();
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::latest(),
+            verified_protocol_version: 0,
+            prove: true,
+        };
+        let invalid = [
+            (DocumentHistoryFilter::StartAtTime(0), Some(0)),
+            (DocumentHistoryFilter::StartAtTime(0), Some(11)),
+            (DocumentHistoryFilter::StartAtTime(0), Some(u32::MAX)),
+            (DocumentHistoryFilter::Revision(1), Some(2)),
+            (DocumentHistoryFilter::StartAtRevision(0), Some(1)),
+        ];
+        for (filter, limit) in invalid {
+            let query = DocumentHistoryQuery {
+                data_contract_id: [1; 32].into(),
+                document_type_name: "note".into(),
+                document_id: [2; 32].into(),
+                filter,
+                limit,
+            };
+            assert!(
+                matches!(query.query(&settings), Err(Error::InvalidRequest(_))),
+                "{query:?}: {:?}",
+                query.query(&settings)
+            );
+        }
+        for limit in [None, Some(1), Some(10)] {
+            let query = DocumentHistoryQuery {
+                data_contract_id: [1; 32].into(),
+                document_type_name: "note".into(),
+                document_id: [2; 32].into(),
+                filter: DocumentHistoryFilter::StartAtTime(0),
+                limit,
+            };
+            assert!(query.query(&settings).is_ok());
+        }
+    }
+
+    #[test]
+    fn should_report_oversized_history_limits_as_request_errors() {
+        let request_settings = Default::default();
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::get(15).unwrap(),
+            verified_protocol_version: 0,
+            prove: true,
+        };
+        for limit in [u16::MAX as u32 + 1, u32::MAX] {
+            let query = DocumentHistoryQuery {
+                data_contract_id: [1; 32].into(),
+                document_type_name: "note".into(),
+                document_id: [2; 32].into(),
+                filter: DocumentHistoryFilter::StartAtTime(0),
+                limit: Some(limit),
+            };
+            assert!(
+                matches!(query.query(&settings), Err(Error::InvalidRequest(message))
+                if message == "history limit out of bounds")
+            );
+        }
+    }
+
+    #[test]
+    fn should_reject_proof_disabled_history_queries_before_sending() {
+        let request_settings = Default::default();
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::get(15).unwrap(),
+            verified_protocol_version: 0,
+            prove: false,
+        };
+        let query = DocumentHistoryQuery {
+            data_contract_id: [1; 32].into(),
+            document_type_name: "note".into(),
+            document_id: [2; 32].into(),
+            filter: DocumentHistoryFilter::StartAtTime(0),
+            limit: Some(1),
+        };
+        assert!(matches!(query.query(&settings), Err(Error::Config(message))
+            if message == "unproved queries are not supported for this query; enable proofs"));
+    }
+
+    #[test]
+    fn should_encode_complete_history_selectors_before_protocol_discovery() {
+        let request_settings = Default::default();
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::get(15).unwrap(),
+            verified_protocol_version: 0,
+            prove: true,
+        };
+        let mut query = DocumentHistoryQuery {
+            data_contract_id: [1; 32].into(),
+            document_type_name: "note".into(),
+            document_id: [2; 32].into(),
+            filter: DocumentHistoryFilter::StartAfter {
+                time_ms: 1000,
+                revision: 22,
+            },
+            limit: Some(10),
+        };
+        let request = query.query(&settings).unwrap();
+        let Some(proto::get_document_history_request::Version::V1(request)) = request.version
+        else {
+            panic!("expected history version one");
+        };
+        let Some(Filter::StartAfter(cursor)) = request.filter else {
+            panic!("expected composite cursor");
+        };
+        assert_eq!((cursor.time_ms, cursor.revision), (1000, 22));
+        for protocol in [12, 13, 14] {
+            let settings = QuerySettings {
+                protocol_version: PlatformVersion::get(protocol).unwrap(),
+                ..settings
+            };
+            for filter in [
+                DocumentHistoryFilter::StartAfter {
+                    time_ms: 1000,
+                    revision: 22,
+                },
+                DocumentHistoryFilter::StartAtRevision(2),
+                DocumentHistoryFilter::Revision(2),
+            ] {
+                query.filter = filter;
+                query.limit = Some(1);
+                assert!(query.query(&settings).is_ok());
+            }
+        }
+        query.filter = DocumentHistoryFilter::Revision(2);
+        query.limit = Some(10);
+        assert!(query.query(&settings).is_err());
+        query.limit = Some(1);
+        assert!(query.query(&settings).is_ok());
+        query.filter = DocumentHistoryFilter::StartAtRevision(65536);
+        assert!(query.query(&settings).is_ok());
+        query.filter = DocumentHistoryFilter::StartAtRevision(65537);
+        assert!(query.query(&settings).is_err());
+    }
+
+    #[test]
+    fn should_reject_malformed_history_filters_before_protocol_discovery() {
+        let request_settings = Default::default();
+        for version in [
+            PlatformVersion::get(13).unwrap(),
+            PlatformVersion::get(14).unwrap(),
+            PlatformVersion::latest(),
+        ] {
+            let settings = QuerySettings {
+                request_settings: &request_settings,
+                protocol_version: version,
+                verified_protocol_version: 0,
+                prove: true,
+            };
+            for (filter, limit) in [
+                (DocumentHistoryFilter::StartAtTime(0), Some(0)),
+                (DocumentHistoryFilter::StartAtTime(0), Some(11)),
+                (DocumentHistoryFilter::StartAtTime(1 << 63), None),
+                (
+                    DocumentHistoryFilter::StartAfter {
+                        time_ms: 1 << 63,
+                        revision: 1,
+                    },
+                    None,
+                ),
+                (
+                    DocumentHistoryFilter::StartAfter {
+                        time_ms: 0,
+                        revision: 0,
+                    },
+                    None,
+                ),
+                (DocumentHistoryFilter::Revision(0), None),
+                (DocumentHistoryFilter::Revision(65537), None),
+                (DocumentHistoryFilter::StartAtRevision(0), None),
+                (DocumentHistoryFilter::StartAtRevision(65537), None),
+                (DocumentHistoryFilter::Revision(1), Some(2)),
+            ] {
+                let query = DocumentHistoryQuery {
+                    data_contract_id: [1; 32].into(),
+                    document_type_name: "note".into(),
+                    document_id: [2; 32].into(),
+                    filter,
+                    limit,
+                };
+                assert!(query.query(&settings).is_err());
+            }
+        }
     }
 }

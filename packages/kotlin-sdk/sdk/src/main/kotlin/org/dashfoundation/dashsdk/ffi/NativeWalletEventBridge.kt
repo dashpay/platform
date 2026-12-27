@@ -39,8 +39,8 @@ abstract class NativeWalletEventBridge {
     }
 
     /**
-     * `on_platform_address_sync_completed_fn`, once per wallet result —
-     * descriptor `([BZJJJJJJLjava/lang/String;)V`.
+     * `on_platform_address_sync_pass_completed_fn` (event extension), once
+     * per wallet result: descriptor `([BZJJJJJJLjava/lang/String;J)V`.
      *
      * @param walletId 32-byte wallet id.
      * @param success whether this wallet synced without error.
@@ -51,6 +51,8 @@ abstract class NativeWalletEventBridge {
      * @param newSyncTimestamp unix seconds of [newSyncHeight]'s block.
      * @param lastKnownRecentBlock compaction marker.
      * @param errorMessage failure message, or null on success.
+     * @param passId the id of the pass the result belongs to (see
+     *   [onPlatformAddressSyncPassCompleted]).
      */
     open fun onPlatformAddressSyncCompleted(
         walletId: ByteArray,
@@ -62,18 +64,23 @@ abstract class NativeWalletEventBridge {
         newSyncTimestamp: Long,
         lastKnownRecentBlock: Long,
         errorMessage: String?,
+        passId: Long,
     ) {
     }
 
     /**
-     * `on_platform_address_sync_completed_fn` pass boundary — descriptor
-     * `(JI)V`. Fires once after all per-wallet [onPlatformAddressSyncCompleted]
-     * calls for the pass (including when [walletCount] is 0).
+     * `on_platform_address_sync_pass_completed_fn` pass boundary:
+     * descriptor `(JIJ)V`. Fires once after all per-wallet
+     * [onPlatformAddressSyncCompleted] calls for the pass (including when
+     * [walletCount] is 0).
      *
      * @param syncUnixSeconds unix seconds the pass completed.
      * @param walletCount number of per-wallet results that preceded this.
+     * @param passId the pass's id: Rust numbers a manager's passes from 1 in
+     *   the order they start (the loop's and `syncPlatformAddressNow`'s
+     *   alike) and never reuses one, a reset of the sync state included.
      */
-    open fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int) {
+    open fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int, passId: Long) {
     }
 
     /**
@@ -138,6 +145,35 @@ abstract class NativeWalletEventBridge {
      * count and the latest observed block height.
      */
     open fun onShieldedSyncProgress(cumulativeScanned: Long, blockHeight: Long) {
+    }
+
+    /**
+     * `on_shielded_balance_changed_fn`, one wallet's shielded balance state
+     * after it changed. Descriptor `([BJIJZ[J)V`.
+     *
+     * @param walletId 32-byte wallet id.
+     * @param revision counts this wallet's updates, starting at 1.
+     * @param status 0 unbound, 1 restore incomplete, 2 ready. The remaining
+     *   arguments carry numbers only when ready.
+     * @param ordinarySpendableCredits spendable credits of the wallet's
+     *   ordinary accounts (identity accounts left out), a `u64` bit pattern.
+     * @param ordinaryBalanceEstablished whether every ordinary account has
+     *   evidence behind its amount; when false the credits are not the
+     *   wallet's balance.
+     * @param accounts every bound account as rows of six values: account
+     *   index, spendable credits, established (0 or 1: whether Rust takes
+     *   the credits for a known amount), has last scanned index (0 or 1),
+     *   last scanned index, source (0 no history, 1 restored, 2 scanned
+     *   this session). Empty unless ready.
+     */
+    open fun onShieldedBalanceChanged(
+        walletId: ByteArray,
+        revision: Long,
+        status: Int,
+        ordinarySpendableCredits: Long,
+        ordinaryBalanceEstablished: Boolean,
+        accounts: LongArray,
+    ) {
     }
 
     /**

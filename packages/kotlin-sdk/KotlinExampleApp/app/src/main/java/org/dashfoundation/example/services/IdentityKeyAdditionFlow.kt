@@ -6,7 +6,6 @@ import org.dashfoundation.dashsdk.identity.KeyPurpose
 import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.security.WalletStorage
-import org.dashfoundation.example.util.Ripemd160
 
 /**
  * Shared "add a key to an existing identity" plumbing — port of
@@ -15,15 +14,11 @@ import org.dashfoundation.example.util.Ripemd160
  * so both `AddIdentityKeyScreen` and the generic transition builder drive
  * one implementation.
  *
- * The wallet-side derivation is injected as a [SlotKeyDeriver] because the
- * Rust derive itself is bridged only scalar-shaped today:
- * `IdentityNative.deriveIdentityPrivateKeyWithResolver` wraps
- * `dash_sdk_derive_identity_key_at_slot_with_resolver` but copies out only
- * `IdentityKeyPreviewFFI.private_key_bytes`, discarding the row's
- * `public_key` — and the on-chain [IdentityPubkey] row needs the public
- * half. [UnbridgedSlotDeriver] names that missing marshalling; when the
- * JNI grows a pubkey-returning variant, swapping the deriver completes the
- * flow with no changes here.
+ * The wallet-side derivation is injected as a [SlotKeyDeriver]: the add-key
+ * screen passes `PlatformWalletManager.deriveIdentityKeyPair`, which derives
+ * the key of the spec's type in Rust and returns the key's data as the
+ * identity will hold it, so this flow hashes and decides nothing.
+ * [UnbridgedSlotDeriver] is the default for callers that cannot derive.
  */
 object IdentityKeyAdditionFlow {
 
@@ -41,15 +36,19 @@ object IdentityKeyAdditionFlow {
 
     /** The derived material for one new key slot. */
     data class DerivedKey(
-        /** 33-byte compressed public key. */
-        val publicKey: ByteArray,
-        /** 32-byte private scalar — persisted then scrubbed by the flow. */
+        /**
+         * The key's data as the identity holds it, as Rust gives it: the
+         * compressed pubkey, its HASH160 for `ECDSA_HASH160`, a post-quantum
+         * public key or its hash.
+         */
+        val publicKeyData: ByteArray,
+        /** The private key (length per key type) — persisted then scrubbed by the flow. */
         val privateKey: ByteArray,
     )
 
-    /** Derives the identity keypair at `(identityIndex, keyId)`. */
+    /** Derives the identity key of [keyType] at `(identityIndex, keyId)`. */
     fun interface SlotKeyDeriver {
-        suspend fun derive(identityIndex: Int, keyId: Int): DerivedKey
+        suspend fun derive(identityIndex: Int, keyId: Int, keyType: KeyType): DerivedKey
     }
 
     /** A [KeySpec] the flow cannot fulfil, with user-facing copy. */
@@ -61,15 +60,11 @@ object IdentityKeyAdditionFlow {
      */
     object UnbridgedSlotDeriver : SlotKeyDeriver {
         const val EXPORT_NOTE: String =
-            "Deriving the new key's public half is not bridged yet: " +
-                "`IdentityNative.deriveIdentityPrivateKeyWithResolver` " +
-                "(over `dash_sdk_derive_identity_key_at_slot_with_resolver`) " +
-                "returns only the 32-byte private scalar and discards " +
-                "`IdentityKeyPreviewFFI.public_key`, but the " +
-                "`IdentityUpdateTransition` row requires the public key. " +
-                "A pubkey-returning slot-derive JNI export completes this flow."
+            "This path does not derive the new key: add keys from the " +
+                "identity's Add Key screen, which derives them through " +
+                "`PlatformWalletManager.deriveIdentityKeyPair`."
 
-        override suspend fun derive(identityIndex: Int, keyId: Int): DerivedKey =
+        override suspend fun derive(identityIndex: Int, keyId: Int, keyType: KeyType): DerivedKey =
             throw KeyAdditionException(EXPORT_NOTE)
     }
 
@@ -111,13 +106,12 @@ object IdentityKeyAdditionFlow {
      * `IdentityKeyAddition.prepareKeys`; slots are assigned via
      * [nextKeyId] so they never collide.
      *
-     * The on-chain `pubkeyBytes` payload and the Keystore key follow the
-     * key type, mirroring the Swift flow: for [KeyType.ECDSA_HASH160] both
-     * are the 20-byte HASH160 = RIPEMD160(SHA256(compressed pubkey)) —
-     * that hash is what Rust hands `KeystoreSigner.signAsync` as the
-     * identity key's public bytes at signing time, so the scalar must be
-     * stored under the hash160 hex — for every other type they are the
-     * 33-byte compressed pubkey.
+     * The on-chain `pubkeyBytes` payload and the Keystore key are both the
+     * key's data as Rust derives it for the key type (the HASH160 for
+     * [KeyType.ECDSA_HASH160], the compressed pubkey for
+     * [KeyType.ECDSA_SECP256K1]): that is what Rust hands
+     * `KeystoreSigner.signAsync` as the identity key's public bytes at
+     * signing time, so the private key is stored under its hex.
      *
      * @throws KeyAdditionException when a spec fails [validationError] or
      *   the deriver cannot produce the keypair (see [UnbridgedSlotDeriver]).
@@ -142,16 +136,9 @@ object IdentityKeyAdditionFlow {
             val keyId = freeKeyId
             freeKeyId += 1
 
-            val derived = deriver.derive(identityIndex, keyId)
-            // For ECDSA_HASH160 the on-chain payload is the 20-byte
-            // HASH160 of the compressed pubkey, not the pubkey itself —
-            // `IdentityKeyAddition.prepareKeys` steps 3-4 in Swift.
-            val pubkeyBytesForChain =
-                if (spec.keyType == KeyType.ECDSA_HASH160) {
-                    Ripemd160.hash160(derived.publicKey)
-                } else {
-                    derived.publicKey
-                }
+            val derived = deriver.derive(identityIndex, keyId, spec.keyType)
+            // Rust's data for the key type is the on-chain payload as is.
+            val pubkeyBytesForChain = derived.publicKeyData
             // Key the Keystore entry by the same bytes: at signing time
             // Rust passes the identity key's on-chain public bytes to the
             // signer, and `KeystoreSigner.storageKeyFor` looks the scalar

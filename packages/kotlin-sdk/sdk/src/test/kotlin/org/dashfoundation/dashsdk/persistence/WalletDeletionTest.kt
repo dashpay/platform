@@ -128,7 +128,7 @@ class WalletDeletionTest {
 
         db.platformAddressDao().upsertSyncState(
             PlatformAddressesSyncStateEntity(
-                walletId = syncStateScopeId(testnet),
+                walletId = walletId,
                 networkRaw = testnet,
                 syncHeight = 10,
                 syncTimestamp = 20,
@@ -146,7 +146,7 @@ class WalletDeletionTest {
         assertTrue(db.tokenDao().observeBalancesByIdentity(identityId).first().isEmpty())
         assertTrue(db.publicKeyDao().getByIdentityId(identityId.toBase58String()).isEmpty())
         assertTrue(db.documentDao().observePendingInputsByWallet(walletId).first().isEmpty())
-        assertNull(db.platformAddressDao().getSyncState(syncStateScopeId(testnet)))
+        assertNull(db.platformAddressDao().getSyncState(walletId))
 
         // Only the live transaction survives (pending + orphan swept).
         val transactions = db.transactionDao().observeAll().first()
@@ -282,29 +282,32 @@ class WalletDeletionTest {
     }
 
     @Test
-    fun deleteWalletDataKeepsNetworkSyncStateWhenSiblingWalletRemains() = runTest {
+    fun deleteWalletDataKeepsASiblingWalletsSyncState() = runTest {
         val walletId = ByteArray(32) { 0x99.toByte() }
         val siblingId = ByteArray(32) { 0xAA.toByte() }
 
         db.walletDao().upsert(WalletEntity(walletId = walletId, networkRaw = testnet))
         db.walletDao().upsert(WalletEntity(walletId = siblingId, networkRaw = testnet))
-        db.platformAddressDao().upsertSyncState(
-            PlatformAddressesSyncStateEntity(
-                walletId = syncStateScopeId(testnet),
-                networkRaw = testnet,
-                syncHeight = 10,
-                syncTimestamp = 20,
-                lastKnownRecentBlock = 30,
-            ),
-        )
+        for (key in listOf(walletId, siblingId, legacySyncStateKey(testnet))) {
+            db.platformAddressDao().upsertSyncState(
+                PlatformAddressesSyncStateEntity(
+                    walletId = key,
+                    networkRaw = testnet,
+                    syncHeight = 10,
+                    syncTimestamp = 20,
+                    lastKnownRecentBlock = 30,
+                ),
+            )
+        }
 
         handler.deleteWalletData(walletId)
 
         val wallets = db.walletDao().getByNetwork(testnet)
         assertEquals(1, wallets.size)
         assertTrue(siblingId.contentEquals(wallets.single().walletId))
-        // The shared sync-state row survives while a sibling remains.
         assertNull(db.walletDao().getByWalletId(walletId))
-        assertTrue(db.platformAddressDao().getSyncState(syncStateScopeId(testnet)) != null)
+        assertNull(db.platformAddressDao().getSyncState(walletId))
+        assertNull(db.platformAddressDao().getSyncState(legacySyncStateKey(testnet)))
+        assertTrue(db.platformAddressDao().getSyncState(siblingId) != null)
     }
 }

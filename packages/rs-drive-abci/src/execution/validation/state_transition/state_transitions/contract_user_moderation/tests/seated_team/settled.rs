@@ -4,11 +4,16 @@
 //! together. One member proposes, which is kept under the contract as a team action, the others
 //! approve it by its id, and the approval that meets the rule deletes the document.
 
+use super::super::refund_without_balance::{
+    apply_block_at, assert_check_tx_refund_reads, preview_delete, UNREGISTERED,
+};
 use super::*;
+use crate::platform_types::platform_state::PlatformState;
 use dpp::data_contract::config::moderation::{ContractTeamAction, ContractTeamActionEvent};
 use dpp::group::group_action_status::GroupActionStatus;
 use drive::drive::contract::moderation::types::ContractTeamActionWrite;
 use drive::util::batch::{ContractModerationOperationType, DriveOperation};
+use std::borrow::Cow;
 
 const DOCUMENT_TYPE_NOT_DELETABLE_ONCE_SETTLED: u32 = 41204;
 const CONTRACT_MODERATION_TEAM_NOT_SEATED: u32 = 41205;
@@ -185,7 +190,6 @@ impl Team {
                 &BlockInfo::default(),
                 Some(&transaction),
                 PlatformVersion::latest(),
-                None,
             )
             .expect("expected to store the approval");
         self.setup.commit(transaction);
@@ -753,6 +757,132 @@ async fn should_refuse_to_restore_a_deletion_the_team_approved() {
         .await;
     assert_success(&setup.process_at(&restore, BLOCK_TIME_MS + 2_000, &transaction));
     assert!(team.is_stored(MEMO, fresh.id(), &transaction));
+}
+
+fn state_at_closing(setup: &Setup, time_ms: TimestampMillis) -> PlatformState {
+    let mut state = (**setup.platform.state.load()).clone();
+    state.set_last_committed_block_info(None);
+    state.set_genesis_block_info(Some(BlockInfo {
+        time_ms,
+        ..Default::default()
+    }));
+    state
+}
+
+#[tokio::test]
+async fn should_forfeit_an_unregistered_holders_refund_when_the_team_deletes_a_memo() {
+    for immediate in [false, true] {
+        let mut team = Team::build(
+            InterimModerators::ContractOwner,
+            &ALL_ABILITIES,
+            false,
+            Some(CHALLENGE_COOL_DOWN),
+            vec![LISTED_REASON],
+            true,
+        )
+        .await;
+        team.setup.platform = team.setup.platform.with_no_core_masternodes();
+        team.seated();
+        let setup = &team.setup;
+        let drive = &setup.platform.drive;
+        let version = PlatformVersion::latest();
+        let id = Identifier::new([43; 32]);
+        let memo = Document::V0(DocumentV0 {
+            id,
+            owner_id: UNREGISTERED,
+            properties: BTreeMap::from([("text".into(), Value::Text("memo".into()))]),
+            created_at: Some(BLOCK_TIME_MS),
+            updated_at: Some(BLOCK_TIME_MS),
+            revision: Some(1),
+            ..Default::default()
+        });
+        let flags = StorageFlags::new_single_epoch(0, Some(UNREGISTERED.to_buffer()));
+        drive
+            .add_document(
+                OwnedDocumentInfo {
+                    document_info: DocumentRefInfo((&memo, Some(Cow::Owned(flags)))),
+                    owner_id: Some(UNREGISTERED.to_buffer()),
+                },
+                setup.contract.id(),
+                MEMO,
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                version,
+            )
+            .unwrap();
+        let raw = preview_delete(setup, MEMO, id, version);
+        assert!(
+            raw.fee_refunds
+                .calculate_refunds_amount_for_identity(UNREGISTERED)
+                .unwrap()
+                > 0
+        );
+
+        let proposer = if immediate {
+            &team.leader
+        } else {
+            &team.member
+        };
+        let proposal = setup.moderate(proposer, propose(MEMO, id, "doxxing")).await;
+        let closing = if immediate {
+            proposal
+        } else {
+            team.process_and_commit_at(&proposal, SETTLED_AT);
+            setup
+                .moderate(&team.leader, approve(action_id_of(&proposal)))
+                .await
+        };
+        let state = state_at_closing(setup, SETTLED_AT + 1);
+        // The memo, plus the action and its first approval when the member proposed it.
+        assert_check_tx_refund_reads(setup, &state, &closing, if immediate { 1 } else { 3 });
+        let fee = apply_block_at(setup, closing, &state, SETTLED_AT + 1);
+        assert_eq!(setup.stored_document(MEMO, id, None), None);
+        assert_eq!(
+            drive
+                .fetch_identity_balance(UNREGISTERED.to_buffer(), None, version)
+                .unwrap(),
+            None
+        );
+        assert!(!fee.fee_refunds.0.contains_key(&UNREGISTERED.to_buffer()));
+        assert_eq!(
+            fee.fee_refunds
+                .0
+                .contains_key(&team.member.id().to_buffer()),
+            !immediate
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_reserve_refund_reads_for_a_closing_team_action() {
+    let team = Team::new(InterimModerators::ContractOwner).await;
+    let setup = &team.setup;
+    let seated_at = team.seated();
+    let [first, second, _] = &team.joiners;
+    team.add_after(first, seated_at).await;
+    team.add_after(second, seated_at).await;
+    let story = team
+        .written_at(&setup.stranger, STORY, seated_at + WRITTEN_AFTER_THE_SEAT)
+        .await;
+    let proposal = setup
+        .moderate(&team.member, propose(STORY, story.id(), "doxxing"))
+        .await;
+    team.process_and_commit_at(&proposal, SETTLED_AT);
+    let action_id = action_id_of(&proposal);
+    for member in [first, second] {
+        let approval = setup.moderate(member, approve(action_id)).await;
+        team.process_and_commit_at(&approval, SETTLED_AT + 1);
+    }
+    team.process_and_commit_at(&team.removal_of(&team.member).await, SETTLED_AT + 2);
+    let closing = setup.moderate(&team.leader, approve(action_id)).await;
+    let state = state_at_closing(setup, SETTLED_AT + 3);
+    // The action record, two earlier approvals and one dropped approval.
+    assert_check_tx_refund_reads(setup, &state, &closing, 4);
+    let transaction = setup.platform.drive.grove.start_transaction();
+    assert_success(&setup.process_at(&closing, SETTLED_AT + 3, &transaction));
+    assert!(!team.is_stored(STORY, story.id(), &transaction));
 }
 
 /// The approval that deletes a document forfeits the refund of whoever paid for the document,

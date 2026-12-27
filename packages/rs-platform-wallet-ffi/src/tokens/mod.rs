@@ -20,6 +20,7 @@ pub mod destroy_frozen_funds;
 pub mod freeze;
 pub mod group_info;
 pub mod group_queries;
+pub mod history;
 pub mod mint;
 pub mod pause;
 pub mod purchase;

@@ -1,0 +1,449 @@
+import XCTest
+import DashSDKFFI
+@testable import SwiftDashSDK
+
+/// A wrapping key store a test scripts: what it answers, and what it was asked.
+private final class ScriptedWrappingKeyStorage: KeyExchangeWrappingKeyStorage, @unchecked Sendable {
+    var readAnswer: KeyExchangeWrappingKeyRead = .notFound
+    var writeAnswer: KeyExchangeWrappingKeyWrite = .stored
+    private(set) var readWalletIds: [Data] = []
+    private(set) var written: [(key: Data, walletId: Data)] = []
+
+    func readWrappingKey(walletId: Data) -> KeyExchangeWrappingKeyRead {
+        readWalletIds.append(walletId)
+        return readAnswer
+    }
+
+    func storeWrappingKey(_ key: Data, walletId: Data) -> KeyExchangeWrappingKeyWrite {
+        written.append((key, walletId))
+        return writeAnswer
+    }
+}
+
+final class KeyExchangeTests: XCTestCase {
+    private let walletId = Data(repeating: 0x41, count: 32)
+    private let key = Data((0..<32).map { UInt8($0) })
+
+    // MARK: - The secret store's callbacks, called as Rust calls them
+
+    private func read(
+        _ store: KeyExchangeSecretStore,
+        into out: inout [UInt8]
+    ) -> UInt8 {
+        let context = Unmanaged.passUnretained(store).toOpaque()
+        return walletId.withUnsafeBytes { wid in
+            out.withUnsafeMutableBufferPointer { outKey in
+                keyExchangeSecretStoreReadTrampoline(
+                    context: context,
+                    walletId: wid.bindMemory(to: UInt8.self).baseAddress,
+                    outKey: outKey.baseAddress
+                )
+            }
+        }
+    }
+
+    private func write(_ store: KeyExchangeSecretStore, _ key: Data) -> UInt8 {
+        let context = Unmanaged.passUnretained(store).toOpaque()
+        return walletId.withUnsafeBytes { wid in
+            key.withUnsafeBytes { keyBytes in
+                keyExchangeSecretStoreWriteTrampoline(
+                    context: context,
+                    walletId: wid.bindMemory(to: UInt8.self).baseAddress,
+                    key: keyBytes.bindMemory(to: UInt8.self).baseAddress
+                )
+            }
+        }
+    }
+
+    func testShouldCreateARustHandleForTheStore() {
+        let store = KeyExchangeSecretStore(storage: ScriptedWrappingKeyStorage())
+        XCTAssertNotNil(store.handle)
+    }
+
+    func testShouldCopyTheStoredKeyOutForTheWalletAsked() {
+        let storage = ScriptedWrappingKeyStorage()
+        storage.readAnswer = .found(key)
+        let store = KeyExchangeSecretStore(storage: storage)
+        var out = [UInt8](repeating: 0xEE, count: 32)
+
+        let code = read(store, into: &out)
+
+        XCTAssertEqual(code, UInt8(KEY_EXCHANGE_SECRET_STORE_FOUND))
+        XCTAssertEqual(Data(out), key)
+        XCTAssertEqual(storage.readWalletIds, [walletId])
+    }
+
+    func testShouldAnswerNotFoundLockedAndFailedWithoutWritingAKey() {
+        let answers: [(KeyExchangeWrappingKeyRead, Int32)] = [
+            (.notFound, KEY_EXCHANGE_SECRET_STORE_NOT_FOUND),
+            (.locked, KEY_EXCHANGE_SECRET_STORE_LOCKED),
+            (.failed, KEY_EXCHANGE_SECRET_STORE_FAILED),
+        ]
+        for (answer, expected) in answers {
+            let storage = ScriptedWrappingKeyStorage()
+            storage.readAnswer = answer
+            let store = KeyExchangeSecretStore(storage: storage)
+            var out = [UInt8](repeating: 0xEE, count: 32)
+
+            XCTAssertEqual(read(store, into: &out), UInt8(expected), "\(answer)")
+            XCTAssertEqual(out, [UInt8](repeating: 0xEE, count: 32), "\(answer)")
+        }
+    }
+
+    /// Rust reads exactly 32 bytes: a store that gives another length gave
+    /// no key, and nothing is copied.
+    func testShouldFailAReadWhoseKeyIsNot32Bytes() {
+        for length in [0, 31, 33] {
+            let storage = ScriptedWrappingKeyStorage()
+            storage.readAnswer = .found(Data(repeating: 7, count: length))
+            let store = KeyExchangeSecretStore(storage: storage)
+            var out = [UInt8](repeating: 0xEE, count: 32)
+
+            XCTAssertEqual(
+                read(store, into: &out), UInt8(KEY_EXCHANGE_SECRET_STORE_FAILED), "\(length)")
+            XCTAssertEqual(out, [UInt8](repeating: 0xEE, count: 32), "\(length)")
+        }
+    }
+
+    func testShouldHandTheStoreACopyOfTheNewKey() {
+        let answers: [(KeyExchangeWrappingKeyWrite, Int32)] = [
+            (.stored, KEY_EXCHANGE_SECRET_STORE_STORED),
+            (.locked, KEY_EXCHANGE_SECRET_STORE_LOCKED),
+            (.failed, KEY_EXCHANGE_SECRET_STORE_FAILED),
+        ]
+        for (answer, expected) in answers {
+            let storage = ScriptedWrappingKeyStorage()
+            storage.writeAnswer = answer
+            let store = KeyExchangeSecretStore(storage: storage)
+
+            XCTAssertEqual(write(store, key), UInt8(expected), "\(answer)")
+            XCTAssertEqual(storage.written.count, 1)
+            XCTAssertEqual(storage.written.first?.key, key)
+            XCTAssertEqual(storage.written.first?.walletId, walletId)
+        }
+    }
+
+    func testShouldFailACallbackWithANullPointer() {
+        let store = KeyExchangeSecretStore(storage: ScriptedWrappingKeyStorage())
+        let context = Unmanaged.passUnretained(store).toOpaque()
+        var out = [UInt8](repeating: 0, count: 32)
+        let failed = UInt8(KEY_EXCHANGE_SECRET_STORE_FAILED)
+
+        XCTAssertEqual(
+            keyExchangeSecretStoreReadTrampoline(context: nil, walletId: nil, outKey: &out), failed)
+        XCTAssertEqual(
+            keyExchangeSecretStoreReadTrampoline(context: context, walletId: nil, outKey: &out),
+            failed)
+        XCTAssertEqual(
+            keyExchangeSecretStoreWriteTrampoline(context: context, walletId: nil, key: nil), failed)
+    }
+
+    // MARK: - The Keychain store
+
+    /// A Keychain store over a service of this test's own, skipped where the
+    /// Keychain cannot be written.
+    private func makeKeychainStorage() throws -> KeychainKeyExchangeWrappingKeyStorage {
+        let storage = KeychainKeyExchangeWrappingKeyStorage(
+            keychainService: "org.dashfoundation.tests.keyexchange.\(UUID().uuidString)")
+        let ids = [walletId, Data(repeating: 0x42, count: 32)]
+        addTeardownBlock {
+            for id in ids { try? storage.deleteWrappingKey(walletId: id) }
+        }
+        guard storage.storeWrappingKey(key, walletId: ids[1]) == .stored else {
+            throw XCTSkip("the Keychain is not available here")
+        }
+        return storage
+    }
+
+    func testShouldKeepAWrappingKeyPerWalletInTheKeychain() throws {
+        let storage = try makeKeychainStorage()
+
+        XCTAssertEqual(storage.readWrappingKey(walletId: walletId), .notFound)
+        XCTAssertEqual(storage.storeWrappingKey(key, walletId: walletId), .stored)
+        XCTAssertEqual(storage.readWrappingKey(walletId: walletId), .found(key))
+
+        try storage.deleteWrappingKey(walletId: walletId)
+        XCTAssertEqual(storage.readWrappingKey(walletId: walletId), .notFound)
+        // Deleting what is not there is not an error.
+        try storage.deleteWrappingKey(walletId: walletId)
+    }
+
+    /// A second key for a wallet is refused and the first stays: replacing it
+    /// would drop the key another caller already wraps with.
+    func testShouldNotReplaceAWrappingKeyTheKeychainHolds() throws {
+        let storage = try makeKeychainStorage()
+        XCTAssertEqual(storage.storeWrappingKey(key, walletId: walletId), .stored)
+
+        let other = Data(repeating: 9, count: 32)
+        XCTAssertEqual(storage.storeWrappingKey(other, walletId: walletId), .failed)
+        XCTAssertEqual(storage.readWrappingKey(walletId: walletId), .found(key))
+    }
+
+    // MARK: - What Rust gives, copied out
+
+    func testShouldCopyASyncReportFieldForField() {
+        let result = KeyExchangeSyncResult(ffi: KeyExchangeSyncReportFFI(
+            entries_read: 40,
+            exchanges_opened: 2,
+            deferred_entries: 5,
+            entries_not_served: 11,
+            buckets_read_count: 3,
+            identities_replaced_count: 1,
+            wrapping_key_unavailable: true
+        ))
+
+        XCTAssertEqual(result.entriesRead, 40)
+        XCTAssertEqual(result.exchangesOpened, 2)
+        XCTAssertEqual(result.deferredEntries, 5)
+        XCTAssertEqual(result.entriesNotServed, 11)
+        XCTAssertEqual(result.bucketsReadCount, 3)
+        XCTAssertEqual(result.identitiesReplacedCount, 1)
+        XCTAssertTrue(result.wrappingKeyUnavailable)
+    }
+
+    private func row(counterparty: UInt8, position: UInt64, byOwner: Bool) -> KeyExchangeFFI {
+        var ffi = KeyExchangeFFI()
+        withUnsafeMutableBytes(of: &ffi.counterparty_id) { bytes in
+            for i in bytes.indices { bytes[i] = counterparty }
+        }
+        ffi.position = position
+        ffi.block_height = 4_321
+        ffi.block_time_ms = 1_800_000_000_123
+        ffi.initiator_key_id = 3
+        ffi.recipient_key_id = 6
+        ffi.bucket = 201
+        ffi.initiated_by_owner = byOwner
+        return ffi
+    }
+
+    func testShouldCopyAKeptExchangeFieldForField() {
+        let exchange = KeyExchange(ffi: row(counterparty: 0xC7, position: 17, byOwner: true))
+
+        XCTAssertEqual(exchange.counterpartyId, Data(repeating: 0xC7, count: 32))
+        XCTAssertTrue(exchange.initiatedByOwner)
+        XCTAssertEqual(exchange.initiatorKeyId, 3)
+        XCTAssertEqual(exchange.recipientKeyId, 6)
+        XCTAssertEqual(exchange.bucket, 201)
+        XCTAssertEqual(exchange.position, 17)
+        XCTAssertEqual(exchange.blockHeight, 4_321)
+        XCTAssertEqual(exchange.blockTimeMs, 1_800_000_000_123)
+    }
+
+    func testShouldCopyTheRowsOfAnArrayInRustsOrder() {
+        var rows = [
+            row(counterparty: 0xC7, position: 17, byOwner: true),
+            row(counterparty: 0xD7, position: 4, byOwner: false),
+        ]
+        let copied = rows.withUnsafeMutableBufferPointer { buffer in
+            KeyExchange.rows(of: KeyExchangeArrayFFI(items: buffer.baseAddress, count: 2))
+        }
+
+        XCTAssertEqual(copied.map(\.position), [17, 4])
+        XCTAssertEqual(copied.map(\.initiatedByOwner), [true, false])
+        XCTAssertEqual(copied[1].counterpartyId, Data(repeating: 0xD7, count: 32))
+        XCTAssertEqual(KeyExchange.rows(of: KeyExchangeArrayFFI(items: nil, count: 0)), [])
+    }
+
+    func testShouldCopyASentExchangeAndWhetherItIsProved() {
+        let proved = KeyExchangeSendResult(ffi: KeyExchangeSentFFI(
+            initiator_key_id: 3, recipient_key_id: 6, bucket: 201, proved: true))
+        let notYet = KeyExchangeSendResult(ffi: KeyExchangeSentFFI(
+            initiator_key_id: 3, recipient_key_id: 6, bucket: 201, proved: false))
+
+        XCTAssertTrue(proved.proved)
+        XCTAssertEqual(proved.bucket, 201)
+        XCTAssertEqual(proved.initiatorKeyId, 3)
+        XCTAssertEqual(proved.recipientKeyId, 6)
+        XCTAssertFalse(notYet.proved)
+    }
+
+    func testShouldTakeEveryCountOfAContactRequestReport() {
+        let result = KeyExchangeContactRequestsResult(
+            ffi: PrivateContactRequestV2SyncReportFFI(
+                entries_read: 1, requests_opened: 2, requests_rejected: 3,
+                entries_not_yet: 4, entries_not_served: 5, buckets_read_count: 6,
+                identities_waiting_count: 7, unpersisted_identity_count: 8,
+                identities_replaced_count: 9, wrapping_key_unavailable: true),
+            requests: [])
+
+        XCTAssertEqual(
+            [result.entriesRead, result.requestsOpened, result.requestsRejected,
+             result.entriesNotYet, result.entriesNotServed],
+            [1, 2, 3, 4, 5])
+        XCTAssertEqual(
+            [result.bucketsReadCount, result.identitiesWaitingCount,
+             result.unpersistedIdentityCount, result.identitiesReplacedCount],
+            [6, 7, 8, 9])
+        XCTAssertTrue(result.wrappingKeyUnavailable)
+    }
+
+    /// Rust makes the requests: one with no encrypted key and no Core height
+    /// is one through a key exchange.
+    func testShouldTellARequestThroughAKeyExchange() throws {
+        for (encryptedKey, coreHeight, expected) in [
+            (Data(), UInt32(0), true),
+            (Data(repeating: 1, count: 96), 0, false),
+            (Data(repeating: 1, count: 96), 900, false),
+        ] {
+            let handle = try makeRequest(encryptedKey: encryptedKey, coreHeight: coreHeight)
+            XCTAssertEqual(try ContactRequest(handle: handle).cameThroughKeyExchange(), expected)
+        }
+    }
+
+    /// Each request owns its handle: Rust drops it with the request, not with
+    /// the array it came in.
+    func testShouldTakeTheRequestsOfAnArrayInOrder() throws {
+        let handles = try [11, 22, 33].map { try makeRequest(accountReference: $0) }
+        var rows = handles
+        var requests: [ContactRequest] = rows.withUnsafeMutableBufferPointer {
+            ContactRequest.owned(
+                from: ContactRequestHandleArray(handles: $0.baseAddress, count: UInt($0.count)))
+        }
+
+        XCTAssertEqual(try requests.map { try $0.getAccountReference() }, [11, 22, 33])
+        requests.removeAll()
+        for handle in handles {
+            var reference: UInt32 = 0
+            let gone = PlatformWalletResult(
+                contact_request_get_account_reference(handle, &reference))
+            XCTAssertEqual(gone.code, .notFound)
+        }
+        XCTAssertTrue(ContactRequest.owned(from: ContactRequestHandleArray()).isEmpty)
+    }
+
+    /// A request to `walletId`'s bytes as an identity, made by Rust.
+    private func makeRequest(
+        encryptedKey: Data = Data(),
+        coreHeight: UInt32 = 0,
+        accountReference: UInt32 = 7
+    ) throws -> Handle {
+        var handle: Handle = NULL_HANDLE
+        // A pointer even for no bytes: Rust refuses a null one
+        var key = [UInt8](encryptedKey) + [0]
+        try Data(repeating: 0xC7, count: 32).withFFIBytes { senderPtr in
+            try walletId.withFFIBytes { recipientPtr in
+                try contact_request_create(
+                    senderPtr, recipientPtr, 0, 0, accountReference, &key,
+                    UInt(encryptedKey.count), coreHeight, 1_800_000_000_000, &handle
+                ).check()
+            }
+        }
+        return handle
+    }
+
+    // MARK: - Calls Rust refuses without a wallet
+
+    func testShouldReportAWalletHandleRustDoesNotKnow() {
+        var array = KeyExchangeArrayFFI()
+        let listed = walletId.withUnsafeBytes { owner in
+            PlatformWalletResult(platform_wallet_get_key_exchanges(
+                NULL_HANDLE, owner.bindMemory(to: UInt8.self).baseAddress, &array))
+        }
+        let forgot = PlatformWalletResult(
+            platform_wallet_forget_key_exchange_wrapping_key(NULL_HANDLE))
+
+        XCTAssertEqual(listed.code, .notFound)
+        XCTAssertEqual(forgot.code, .notFound)
+        XCTAssertNil(array.items)
+        platform_wallet_key_exchange_array_free(&array)
+    }
+
+    // MARK: - The manager's part
+
+    private final class Recorded<T>: @unchecked Sendable {
+        var values: [T] = []
+    }
+
+    @MainActor
+    private func makeManager(handle: Handle) -> PlatformWalletManager {
+        let ok: PlatformWalletNativeTeardownCalls.Call = { _ in
+            PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+        return PlatformWalletManager.makeForTesting(
+            handle: handle,
+            calls: PlatformWalletNativeTeardownCalls(
+                spvStop: ok, platformAddressSyncStop: ok, shieldedSyncStop: ok,
+                dashPaySyncStop: ok, dpnsSyncStop: ok, destroy: ok
+            )
+        )
+    }
+
+    /// Locking a wallet drops the wrapping key Rust holds for it, so a host
+    /// that locks through the manager need not know of the key.
+    @MainActor
+    func testShouldForgetTheWrappingKeyOfALoadedWalletOnLock() async {
+        let manager = makeManager(handle: 0x7FFF_FD41)
+        let forgotten = Recorded<Handle>()
+        manager.nativeForgetKeyExchangeWrappingKeyCall = { handle in
+            forgotten.values.append(handle)
+            return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+
+        manager.lockWallet(walletId: walletId)
+        XCTAssertEqual(forgotten.values, [], "a wallet that is not loaded holds no key here")
+
+        manager.setWalletForTesting(
+            ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId, manager: manager))
+        manager.lockWallet(walletId: walletId)
+        XCTAssertEqual(forgotten.values, [NULL_HANDLE])
+
+        manager.removeAllWalletsForTesting()
+        await manager.shutdown()
+    }
+
+    /// A sync holds its manager's admission while Rust runs and gives it back
+    /// after, and is refused before it reaches Rust once a shutdown began.
+    @MainActor
+    func testShouldHoldTheManagersAdmissionForASync() async {
+        await assertHoldsTheManagersAdmission(handle: 0x7FFF_FD42, "syncKeyExchanges") {
+            _ = try await $0.syncKeyExchanges(secretStore: $1)
+        }
+    }
+
+    @MainActor
+    func testShouldHoldTheManagersAdmissionForAReadOfContactRequests() async {
+        await assertHoldsTheManagersAdmission(
+            handle: 0x7FFF_FD43, "syncKeyExchangeContactRequests"
+        ) {
+            _ = try await $0.syncKeyExchangeContactRequests(secretStore: $1)
+        }
+    }
+
+    @MainActor
+    private func assertHoldsTheManagersAdmission(
+        handle: Handle,
+        _ operation: String,
+        _ call: (ManagedPlatformWallet, KeyExchangeSecretStore) async throws -> Void
+    ) async {
+        let manager = makeManager(handle: handle)
+        let admitted = Recorded<String>()
+        manager.nativeOpAdmissionObserver = { admitted.values.append($0) }
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId, manager: manager)
+        let storage = ScriptedWrappingKeyStorage()
+        let store = KeyExchangeSecretStore(storage: storage)
+
+        do {
+            try await call(wallet, store)
+            XCTFail("Rust knows no such wallet handle")
+        } catch {
+            guard case PlatformWalletError.notFound = error else {
+                return XCTFail("expected Rust's unknown handle, got \(error)")
+            }
+        }
+        XCTAssertEqual(admitted.values, [operation])
+        XCTAssertNoThrow(
+            try manager.ensureSyncNativeOpAllowed("deleteWallet"), "the admission was not given back")
+
+        await manager.shutdown()
+        do {
+            try await call(wallet, store)
+            XCTFail("a sync ran after shutdown")
+        } catch {
+            guard case PlatformWalletError.invalidHandle = error else {
+                return XCTFail("expected the shutdown refusal, got \(error)")
+            }
+        }
+        XCTAssertEqual(admitted.values, [operation], "a sync was admitted after shutdown")
+        XCTAssertEqual(storage.readWalletIds, [], "the store was asked for a key")
+    }
+}

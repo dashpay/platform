@@ -1,0 +1,90 @@
+// Android library of @dashevo/react-native-sdk: a Turbo Module over the
+// Kotlin SDK, org.dashj:dash-sdk-android, at this package's version.
+import groovy.json.JsonSlurper
+
+buildscript {
+  ext.dashSdkExt = { name, fallback ->
+    rootProject.ext.has(name) ? rootProject.ext.get(name) : fallback
+  }
+
+  repositories {
+    google()
+    mavenCentral()
+  }
+
+  dependencies {
+    classpath "com.android.tools.build:gradle:${dashSdkExt('androidGradlePluginVersion', '8.9.2')}"
+    classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:${dashSdkExt('kotlinVersion', '2.1.20')}"
+  }
+}
+
+apply plugin: "com.android.library"
+apply plugin: "org.jetbrains.kotlin.android"
+// Runs codegen on ../src/NativeDashSdk.ts and adds the generated
+// NativeDashSdkSpec base class and its JNI glue to this library.
+apply plugin: "com.facebook.react"
+
+def packageJson = new JsonSlurper().parse(file("../package.json"))
+
+// A Gradle property (-P, or a gradle.properties of the host) or an extra
+// property of the host's root project.
+def dashSdkProperty = { name, fallback ->
+  project.hasProperty(name) ? project.property(name) : dashSdkExt(name, fallback)
+}
+
+// Development only, off by default, so a release resolves
+// org.dashj:dash-sdk-android:<package version>:
+// dashSdkAndroidVersion=<version> takes that version instead of this
+// package's, for a Kotlin SDK the host published to its local Maven repository
+// (`./gradlew :sdk:publishToMavenLocal` in packages/kotlin-sdk). The host adds
+// mavenLocal() to its own repositories: the app's classpath is resolved with
+// the host's repositories, not with this library's.
+// See "Building against a local Kotlin SDK" in the README.
+def dashSdkAndroidVersion = dashSdkProperty("dashSdkAndroidVersion", packageJson.version)
+
+android {
+  namespace "org.dashfoundation.dashsdk.reactnative"
+  compileSdkVersion dashSdkExt("compileSdkVersion", 35)
+
+  defaultConfig {
+    // The Kotlin SDK's minimum.
+    minSdkVersion 29
+    targetSdkVersion dashSdkExt("targetSdkVersion", 35)
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  kotlinOptions {
+    jvmTarget = "17"
+  }
+}
+
+repositories {
+  google()
+  mavenCentral()
+}
+
+react {
+  root = file("..")
+  jsRootDir = file("../src")
+  // Must equal codegenConfig.name and codegenConfig.android.javaPackageName
+  // in package.json: autolinking builds the JNI glue under that name.
+  libraryName = "DashSdkSpec"
+  codegenJavaPackageName = "org.dashfoundation.dashsdk.reactnative"
+}
+
+dependencies {
+  implementation "com.facebook.react:react-android"
+  // The Kotlin SDK is versioned with the platform, like this package.
+  implementation "org.dashj:dash-sdk-android:${dashSdkAndroidVersion}"
+  // The module's own coroutine scopes; the Kotlin SDK's version.
+  implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2"
+
+  // JVM tests of the conversions (src/test): no device, no native library.
+  // Android's org.json is a stub on the JVM, so the tests take the real one.
+  testImplementation "junit:junit:4.13.2"
+  testImplementation "org.json:json:20240303"
+}

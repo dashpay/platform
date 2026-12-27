@@ -1,0 +1,55 @@
+package org.dashfoundation.dashsdk.wallet
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/** Decoding of the JSON `rs-unified-sdk-jni/src/platform_address_p2pqkh.rs` returns. */
+@RunWith(RobolectricTestRunner::class)
+class P2pqkhCodecTest {
+    private val hashHex = "ab".repeat(32)
+    private val storageHex = "02$hashHex"
+    private val addressJson = """{"hash":"$hashHex","storageBytes":"$storageHex","bech32m":"tdash1qexample"}"""
+
+    @Test
+    fun shouldDecodeAnAddressInEveryForm() {
+        val address = P2pqkhCodec.address(org.json.JSONObject(addressJson))
+        assertArrayEquals(ByteArray(32) { 0xab.toByte() }, address.hash)
+        assertArrayEquals(byteArrayOf(2) + ByteArray(32) { 0xab.toByte() }, address.destination.storageBytes)
+        assertEquals("tdash1qexample", address.bech32m)
+        assertEquals(listOf(address), P2pqkhCodec.addresses("[$addressJson]"))
+    }
+
+    @Test
+    fun shouldDecodeRecordsWithAndWithoutAProvenState() {
+        val records = P2pqkhCodec.records(
+            """[{"address":$addressJson,"accountIndex":0,"keyClass":1,"keyType":5,"addressIndex":4294967295,
+                 "funds":{"balance":500,"nonce":3,"asOfHeight":77},"isUsed":true},
+                {"address":$addressJson,"accountIndex":2,"keyClass":0,"keyType":12,"addressIndex":0,
+                 "funds":null,"isUsed":false}]""",
+        )
+        assertEquals(2, records.size)
+        assertEquals(4294967295L, records[0].addressIndex)
+        assertEquals(P2pqkhFunds(500, 3, 77), records[0].funds)
+        assertTrue(records[0].isUsed)
+        assertEquals(12, records[1].keyType)
+        assertNull(records[1].funds)
+        assertFalse(records[1].isUsed)
+    }
+
+    @Test
+    fun shouldDecodeThePreflightAndPackTheHashesEndToEnd() {
+        val blocked = P2pqkhCodec.preflight(
+            """{"canWithdraw":false,"netWithdrawable":0,"estimatedFee":0,"reason":"too many inputs"}""",
+        )
+        assertFalse(blocked.canWithdraw)
+        assertEquals("too many inputs", blocked.reason)
+        val address = P2pqkhCodec.address(org.json.JSONObject(addressJson))
+        assertEquals(64, P2pqkhCodec.hashes(listOf(address, address)).size)
+    }
+}

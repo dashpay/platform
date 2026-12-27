@@ -10,18 +10,21 @@
 //! the surrounding fields on the serde encoder — mirroring `IdentityKeyWire`
 //! in `identity_keys.rs`.
 
-use rusqlite::{params, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
-use dpp::prelude::AssetLockProof;
+use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-use platform_wallet::changeset::AssetLockChangeSet;
+use platform_wallet::changeset::{
+    AssetLockChangeSet, PlatformAddressRecipients, SHIELDED_RECIPIENT_SIZE,
+};
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite};
 use crate::sqlite::schema::blob;
+use crate::sqlite::util::safe_cast::{i64_to_u64, u64_to_i64};
 
 use {
     dashcore::OutPoint, platform_wallet::changeset::AssetLockEntry,
@@ -37,10 +40,11 @@ use crate::sqlite::schema::blob::impl_persistable_blob;
 /// cannot service the `deserialize_any` an internally-tagged serde enum needs,
 /// which made a `proof: Some(..)` row write-once/read-never (issue #4133).
 ///
-/// Fields 1–7 preserve the exact order and serde encodings of `AssetLockEntry`
+/// Fields 1–7 preserve the historical `AssetLockEntry` order and serde encodings
 /// (including the shared `asset_lock_funding_type` adapter) so a pre-fix
 /// `proof: None` row decodes byte-identically under this type — no migration
-/// needed for those rows.
+/// needed for those rows. The later operation UUID lives in a separate nullable
+/// column so adding it never changes this published bincode layout.
 #[derive(Serialize, Deserialize)]
 struct AssetLockEntryWire {
     out_point: OutPoint,
@@ -57,6 +61,40 @@ struct AssetLockEntryWire {
 
 // PUBLIC material only: asset-lock lifecycle reaching `lifecycle_blob`.
 impl_persistable_blob!(AssetLockEntryWire);
+
+/// Nullable recovery columns read independently of the frozen lifecycle blob.
+struct AssetLockRecoveryRow {
+    operation_id: Option<Vec<u8>>,
+    shielded_recipient: Option<Vec<u8>>,
+    identity_recipient: Option<Vec<u8>>,
+    platform_address_recipients: Option<Vec<u8>>,
+    lifecycle_blob: Vec<u8>,
+    status: StoredStatus,
+}
+
+/// The `asset_locks.status` column, read as the two states the snapshot write
+/// tells apart: a terminal `consumed` row, and every live label. The column's
+/// CHECK constraint admits only [`status_str`]'s labels; any other text is a
+/// read error, never a live row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredStatus {
+    Live,
+    Consumed,
+}
+
+impl rusqlite::types::FromSql for StoredStatus {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        match value.as_str()? {
+            "consumed" => Ok(Self::Consumed),
+            "built" | "broadcast" | "is_locked" | "chain_locked" | "recovered_from_chain" => {
+                Ok(Self::Live)
+            }
+            other => Err(rusqlite::types::FromSqlError::Other(
+                format!("unknown asset_locks.status {other:?}").into(),
+            )),
+        }
+    }
+}
 
 /// Encode an [`AssetLockEntry`] to its on-disk `lifecycle_blob` form via the
 /// wire type. Test-only seam so integration tests can forge a lifecycle blob
@@ -113,6 +151,11 @@ impl AssetLockEntryWire {
             amount_duffs: self.amount_duffs,
             status: self.status,
             proof,
+            operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
+            platform_address_recipients: None,
         })
     }
 }
@@ -137,32 +180,182 @@ pub fn apply(
         // the store can enforce without vetoing legitimate writes.
         // `AssetLockChangeSet::merge` applies the same rule when
         // batches fold before reaching the store.
+        // SQLite's scalar MAX returns NULL if either argument is NULL.
+        // Keep the stronger floor, including across snapshots missing it.
         let mut stmt = tx.prepare_cached(
             "INSERT INTO asset_locks \
-                (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, lifecycle_blob) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, lifecycle_blob, operation_id, shielded_recipient, identity_recipient, minimum_recipient_credits, platform_address_recipients) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
              ON CONFLICT(wallet_id, outpoint) DO UPDATE SET \
                 status = excluded.status, \
                 account_index = excluded.account_index, \
                 identity_index = excluded.identity_index, \
                 amount_duffs = excluded.amount_duffs, \
-                lifecycle_blob = excluded.lifecycle_blob \
+                lifecycle_blob = excluded.lifecycle_blob, \
+                operation_id = COALESCE(excluded.operation_id, asset_locks.operation_id), \
+                shielded_recipient = COALESCE(excluded.shielded_recipient, asset_locks.shielded_recipient), \
+                identity_recipient = COALESCE(excluded.identity_recipient, asset_locks.identity_recipient), \
+                minimum_recipient_credits = COALESCE( \
+                    MAX(asset_locks.minimum_recipient_credits, excluded.minimum_recipient_credits), \
+                    asset_locks.minimum_recipient_credits, excluded.minimum_recipient_credits), \
+                platform_address_recipients = COALESCE(excluded.platform_address_recipients, asset_locks.platform_address_recipients) \
              WHERE asset_locks.status != 'consumed' OR excluded.status = 'consumed'",
         )?;
         for (op, entry) in &cs.asset_locks {
             let op_bytes = blob::encode_outpoint(op)?;
             let lifecycle_blob = blob::encode(&AssetLockEntryWire::from_entry(entry)?)?;
+            let existing: Option<AssetLockRecoveryRow> = tx.query_row(
+                "SELECT operation_id, shielded_recipient, identity_recipient, platform_address_recipients, lifecycle_blob, status FROM asset_locks WHERE wallet_id = ?1 AND outpoint = ?2",
+                params![wallet_id.as_slice(), &op_bytes[..]],
+                |row| Ok(AssetLockRecoveryRow {
+                    operation_id: row.get(0)?,
+                    shielded_recipient: row.get(1)?,
+                    identity_recipient: row.get(2)?,
+                    platform_address_recipients: row.get(3)?,
+                    lifecycle_blob: row.get(4)?,
+                    status: row.get(5)?,
+                }),
+            ).optional()?;
+            // The operation UUID and the recorded recipients are immutable once
+            // stored. Reject the whole snapshot before any lifecycle or
+            // sidecar write.
+            if let (Some(incoming), Some(stored)) = (
+                entry.operation_id.as_ref(),
+                existing
+                    .as_ref()
+                    .and_then(|row| row.operation_id.as_deref()),
+            ) {
+                if incoming.as_slice() != stored {
+                    return Err(WalletStorageError::blob_decode(
+                        "asset lock operation ID cannot change",
+                    ));
+                }
+            }
+            let shielded_recipient = entry.shielded_recipient;
+            if let (Some(incoming), Some(stored)) = (
+                shielded_recipient.as_ref(),
+                existing
+                    .as_ref()
+                    .and_then(|row| row.shielded_recipient.as_deref()),
+            ) {
+                if incoming.as_slice() != stored {
+                    return Err(WalletStorageError::blob_decode(
+                        "asset lock shielded recipient cannot change",
+                    ));
+                }
+            }
+            let identity_recipient = entry.identity_recipient.map(|id| id.to_buffer());
+            if let (Some(incoming), Some(stored)) = (
+                identity_recipient.as_ref(),
+                existing
+                    .as_ref()
+                    .and_then(|row| row.identity_recipient.as_deref()),
+            ) {
+                if incoming.as_slice() != stored {
+                    // A consumed row is terminal: nothing can pay from it
+                    // again, so a snapshot naming another identity is stale,
+                    // not a redirect. Drop it for this row, as the in-memory
+                    // apply drops it, rather than failing the whole changeset
+                    // (and, on a fatal error, the wallet's buffered changes).
+                    if existing
+                        .as_ref()
+                        .is_some_and(|row| row.status == StoredStatus::Consumed)
+                    {
+                        continue;
+                    }
+                    return Err(WalletStorageError::blob_decode(
+                        "asset lock identity recipient cannot change",
+                    ));
+                }
+            }
+            let platform_address_recipients = entry
+                .platform_address_recipients
+                .as_ref()
+                .map(PlatformAddressRecipients::to_bytes);
+            if let (Some(incoming), Some(stored)) = (
+                platform_address_recipients.as_deref(),
+                existing
+                    .as_ref()
+                    .and_then(|row| row.platform_address_recipients.as_deref()),
+            ) {
+                if incoming != stored {
+                    // A consumed row is terminal, as for the identity
+                    // recipient above: drop the stale snapshot for this row.
+                    if existing
+                        .as_ref()
+                        .is_some_and(|row| row.status == StoredStatus::Consumed)
+                    {
+                        continue;
+                    }
+                    return Err(WalletStorageError::blob_decode(
+                        "asset lock platform address recipients cannot change",
+                    ));
+                }
+            }
+            // A stored `consumed` row keeps its terminal status, proof and
+            // lifecycle (the upsert's WHERE, and the check below, skip a
+            // stale snapshot), but takes the recovery metadata it lacks, as
+            // `AssetLockChangeSet::merge` fills it: flushing a late snapshot
+            // after the consumed one leaves the row a folded write leaves.
+            if existing
+                .as_ref()
+                .is_some_and(|row| row.status == StoredStatus::Consumed)
+            {
+                tx.prepare_cached(
+                    "UPDATE asset_locks SET \
+                        operation_id = COALESCE(operation_id, ?3), \
+                        shielded_recipient = COALESCE(shielded_recipient, ?4), \
+                        identity_recipient = COALESCE(identity_recipient, ?5), \
+                        platform_address_recipients = COALESCE(platform_address_recipients, ?6), \
+                        minimum_recipient_credits = COALESCE( \
+                            MAX(minimum_recipient_credits, ?7), minimum_recipient_credits, ?7) \
+                     WHERE wallet_id = ?1 AND outpoint = ?2",
+                )?
+                .execute(params![
+                    wallet_id.as_slice(),
+                    &op_bytes[..],
+                    entry.operation_id.as_ref().map(|id| id.as_slice()),
+                    shielded_recipient
+                        .as_ref()
+                        .map(|recipient| recipient.as_slice()),
+                    identity_recipient
+                        .as_ref()
+                        .map(|recipient| recipient.as_slice()),
+                    platform_address_recipients.as_deref(),
+                    entry
+                        .minimum_recipient_credits
+                        .map(|value| u64_to_i64("asset_locks.minimum_recipient_credits", value))
+                        .transpose()?,
+                ])?;
+            }
+            // Every terminal variant projects to SQL `consumed`, but the blob
+            // retains the stronger completion receipts, which must never regress.
+            if let Some(stored) = &existing {
+                let old: AssetLockEntryWire = blob::decode(&stored.lifecycle_blob)?;
+                if old.status.is_completion_receipt() && entry.status != old.status {
+                    continue;
+                }
+            }
             stmt.execute(params![
                 wallet_id.as_slice(),
                 &op_bytes[..],
                 status_str(&entry.status),
                 i64::from(entry.account_index),
                 i64::from(entry.identity_index),
-                crate::sqlite::util::safe_cast::u64_to_i64(
-                    "asset_locks.amount_duffs",
-                    entry.amount_duffs,
-                )?,
+                u64_to_i64("asset_locks.amount_duffs", entry.amount_duffs,)?,
                 lifecycle_blob,
+                entry.operation_id.as_ref().map(|id| id.as_slice()),
+                shielded_recipient
+                    .as_ref()
+                    .map(|recipient| recipient.as_slice()),
+                identity_recipient
+                    .as_ref()
+                    .map(|recipient| recipient.as_slice()),
+                entry
+                    .minimum_recipient_credits
+                    .map(|value| u64_to_i64("asset_locks.minimum_recipient_credits", value))
+                    .transpose()?,
+                platform_address_recipients,
             ])?;
         }
     }
@@ -236,7 +429,9 @@ fn status_str(s: &AssetLockStatus) -> &'static str {
         AssetLockStatus::Broadcast => "broadcast",
         AssetLockStatus::InstantSendLocked => "is_locked",
         AssetLockStatus::ChainLocked => "chain_locked",
-        AssetLockStatus::Consumed => "consumed",
+        AssetLockStatus::Consumed | AssetLockStatus::DrainCompleted | AssetLockStatus::Refunded => {
+            "consumed"
+        }
         AssetLockStatus::RecoveredFromChain => "recovered_from_chain",
     }
 }
@@ -244,6 +439,28 @@ fn status_str(s: &AssetLockStatus) -> &'static str {
 /// Per-wallet asset-lock slice as returned by the readers — outer-keyed
 /// by `account_index`, inner-keyed by outpoint.
 pub type AssetLocksByAccount = BTreeMap<u32, BTreeMap<OutPoint, TrackedAssetLock>>;
+
+/// The nullable recovery columns read beside the frozen lifecycle blob.
+struct RecoveryColumns {
+    operation_id: Option<Vec<u8>>,
+    shielded_recipient: Option<Vec<u8>>,
+    identity_recipient: Option<Vec<u8>>,
+    minimum_recipient_credits: Option<i64>,
+    platform_address_recipients: Option<Vec<u8>>,
+}
+
+impl RecoveryColumns {
+    /// Read the recovery fields following the six lifecycle columns.
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            operation_id: row.get(6)?,
+            shielded_recipient: row.get(7)?,
+            identity_recipient: row.get(8)?,
+            minimum_recipient_credits: row.get(9)?,
+            platform_address_recipients: row.get(10)?,
+        })
+    }
+}
 
 /// Decode one raw `(outpoint_bytes, account_index, lifecycle_blob, status)`
 /// tuple into the typed `(account_index, OutPoint, TrackedAssetLock)`
@@ -256,11 +473,49 @@ fn decode_row(
     account_index: i64,
     blob_bytes: &[u8],
     typed_status: &str,
+    recovery: RecoveryColumns,
     ctx: &LoadCtx,
 ) -> Result<(u32, OutPoint, TrackedAssetLock), WalletStorageError> {
+    let RecoveryColumns {
+        operation_id,
+        shielded_recipient,
+        identity_recipient,
+        minimum_recipient_credits,
+        platform_address_recipients,
+    } = recovery;
     let outpoint = blob::decode_outpoint(op_bytes)?;
     let wire: AssetLockEntryWire = blob::decode(blob_bytes)?;
     let mut entry = wire.into_entry()?;
+    entry.operation_id = operation_id
+        .map(|bytes| {
+            bytes.try_into().map_err(|_| {
+                WalletStorageError::blob_decode("asset_locks.operation_id must contain 16 bytes")
+            })
+        })
+        .transpose()?;
+    entry.shielded_recipient = shielded_recipient
+        .map(|bytes| {
+            <[u8; SHIELDED_RECIPIENT_SIZE]>::try_from(bytes).map_err(|_| {
+                WalletStorageError::blob_decode(
+                    "asset_locks.shielded_recipient must contain 43 bytes",
+                )
+            })
+        })
+        .transpose()?;
+    entry.minimum_recipient_credits = minimum_recipient_credits
+        .map(|value| i64_to_u64("asset_locks.minimum_recipient_credits", value))
+        .transpose()?;
+    entry.identity_recipient = identity_recipient
+        .map(|bytes| super::id32("asset_locks.identity_recipient", &bytes).map(Identifier::from))
+        .transpose()?;
+    // A stored record that cannot be read fails the load: read as none, the
+    // row would be an owned lock a resume consumes into the wallet.
+    entry.platform_address_recipients = platform_address_recipients
+        .map(|bytes| {
+            PlatformAddressRecipients::from_bytes(&bytes)
+                .map_err(|source| WalletStorageError::PlatformAddressRecipientsDecode { source })
+        })
+        .transpose()?;
     let account_index =
         crate::sqlite::util::safe_cast::i64_to_u32("asset_locks.account_index", account_index)?;
     // Typed-column vs blob cross-check: corruption that passes PRAGMA
@@ -277,7 +532,7 @@ fn decode_row(
     }
     let blob_status = status_str(&entry.status);
     if blob_status != typed_status {
-        let consumed = typed_status == "consumed" || entry.status == AssetLockStatus::Consumed;
+        let consumed = typed_status == "consumed" || entry.status.is_consumed();
         ctx.tolerate(
             LoadSite::AssetLockStatusDrift,
             WalletStorageError::AssetLockStatusMismatch {
@@ -289,7 +544,7 @@ fn decode_row(
         // `load_unconsumed` pre-filters typed `consumed` rows, so the blob can
         // only withdraw a lock there. Sticky consumption also keeps the
         // unfiltered test/inspection reader conservative.
-        if consumed {
+        if consumed && !entry.status.is_completion_receipt() {
             entry.status = AssetLockStatus::Consumed;
         }
     }
@@ -302,6 +557,11 @@ fn decode_row(
         amount: entry.amount_duffs,
         status: entry.status,
         proof: entry.proof,
+        operation_id: entry.operation_id,
+        shielded_recipient: entry.shielded_recipient,
+        identity_recipient: entry.identity_recipient,
+        minimum_recipient_credits: entry.minimum_recipient_credits,
+        platform_address_recipients: entry.platform_address_recipients,
     };
     Ok((account_index, outpoint, tracked))
 }
@@ -317,7 +577,7 @@ pub fn load_state(
     ctx: &LoadCtx,
 ) -> Result<AssetLocksByAccount, WalletStorageError> {
     let mut stmt = conn.prepare(
-        "SELECT length(outpoint), outpoint, account_index, length(lifecycle_blob), lifecycle_blob, status \
+        "SELECT length(outpoint), outpoint, account_index, length(lifecycle_blob), lifecycle_blob, status, operation_id, shielded_recipient, identity_recipient, minimum_recipient_credits, platform_address_recipients \
          FROM asset_locks WHERE wallet_id = ?1",
     )?;
     let mut rows = stmt.query(params![wallet_id.as_slice()])?;
@@ -329,28 +589,142 @@ pub fn load_state(
         blob::check_size(row.get::<_, i64>(3)?)?;
         let blob_bytes: Vec<u8> = row.get(4)?;
         let status: String = row.get(5)?;
-        let (acct, outpoint, tracked) =
-            decode_row(&op_bytes, account_index, &blob_bytes, &status, ctx)?;
+        let recovery = RecoveryColumns::from_row(row)?;
+        let (acct, outpoint, tracked) = decode_row(
+            &op_bytes,
+            account_index,
+            &blob_bytes,
+            &status,
+            recovery,
+            ctx,
+        )?;
         out.entry(acct).or_default().insert(outpoint, tracked);
     }
     Ok(out)
 }
 
+/// What [`assign_identity_recipient`] found at the outpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityRecipientAssignment {
+    /// The row recorded no recipient and now records this one.
+    Assigned,
+    /// The row already records this very recipient; nothing changed.
+    AlreadyRecorded,
+    /// The wallet has no row at the outpoint: the lock was never stored, or
+    /// was removed (a sweep, an abandoned build).
+    NoRow,
+    /// The row records another recipient, which never changes.
+    RecordsAnother,
+    /// The row is consumed and records none: nothing pays from it again.
+    Consumed,
+}
+
+/// Record `identity` as the recipient of `wallet_id`'s asset lock at
+/// `outpoint`, in a transaction of its own, setting the recipient column and
+/// nothing else: the row's status, proof and lifecycle stay as stored, so a
+/// lock that sync advanced meanwhile keeps what it learned. It never inserts
+/// a row and never changes a recorded recipient; what it found instead is
+/// the answer.
+pub fn assign_identity_recipient(
+    conn: &mut Connection,
+    wallet_id: &WalletId,
+    outpoint: &OutPoint,
+    identity: &Identifier,
+) -> Result<IdentityRecipientAssignment, WalletStorageError> {
+    let op_bytes = blob::encode_outpoint(outpoint)?;
+    let identity = identity.to_buffer();
+    let tx = conn.transaction()?;
+    let changed = tx.execute(
+        "UPDATE asset_locks SET identity_recipient = ?3 \
+         WHERE wallet_id = ?1 AND outpoint = ?2 AND identity_recipient IS NULL \
+           AND status != 'consumed'",
+        params![wallet_id.as_slice(), &op_bytes[..], &identity[..]],
+    )?;
+    let outcome = if changed == 1 {
+        IdentityRecipientAssignment::Assigned
+    } else {
+        let stored: Option<Option<Vec<u8>>> = tx
+            .query_row(
+                "SELECT identity_recipient FROM asset_locks WHERE wallet_id = ?1 AND outpoint = ?2",
+                params![wallet_id.as_slice(), &op_bytes[..]],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match stored {
+            None => IdentityRecipientAssignment::NoRow,
+            Some(Some(recorded)) if recorded.as_slice() == identity.as_slice() => {
+                IdentityRecipientAssignment::AlreadyRecorded
+            }
+            Some(Some(_)) => IdentityRecipientAssignment::RecordsAnother,
+            Some(None) => IdentityRecipientAssignment::Consumed,
+        }
+    };
+    tx.commit()?;
+    Ok(outcome)
+}
+
+/// One asset lock's status by outpoint, **including** a terminal `Consumed`
+/// row, or `None` when `wallet_id` has no row for it. The point lookup a
+/// host uses to tell a lock this wallet spent from one it never stored:
+/// [`load_unconsumed`] drops a consumed lock without an operation ID, so
+/// absence there proves nothing.
+/// Decoding and status drift follow [`load_state`].
+pub fn status_of(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    outpoint: &OutPoint,
+    ctx: &LoadCtx,
+) -> Result<Option<AssetLockStatus>, WalletStorageError> {
+    let op_bytes = blob::encode_outpoint(outpoint)?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT length(outpoint), outpoint, account_index, length(lifecycle_blob), lifecycle_blob, status, operation_id, shielded_recipient, identity_recipient, minimum_recipient_credits, platform_address_recipients \
+         FROM asset_locks WHERE wallet_id = ?1 AND outpoint = ?2",
+    )?;
+    let mut rows = stmt.query(params![wallet_id.as_slice(), &op_bytes[..]])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    blob::check_size(row.get::<_, i64>(0)?)?;
+    let op_bytes: Vec<u8> = row.get(1)?;
+    let account_index: i64 = row.get(2)?;
+    blob::check_size(row.get::<_, i64>(3)?)?;
+    let blob_bytes: Vec<u8> = row.get(4)?;
+    let status: String = row.get(5)?;
+    let recovery = RecoveryColumns::from_row(row)?;
+    let (_, _, tracked) = decode_row(
+        &op_bytes,
+        account_index,
+        &blob_bytes,
+        &status,
+        recovery,
+        ctx,
+    )?;
+    Ok(Some(tracked.status))
+}
+
 /// Status-filtered rehydration feed: every asset lock **except** terminal
-/// `Consumed` rows, bucketed by account index. Feeding `Consumed` locks back
-/// into the live set would resurrect a spent one-shot lock as actionable
-/// (A04/A08), so the exclusion is at the SQL level (`status NOT IN
-/// ('consumed')`, `status` indexed); history stays visible via [`load_state`].
-/// Malformed rows remain fatal; Recovery tolerates status drift and excludes
-/// the row if either representation says it is consumed.
+/// `Consumed` rows that carry neither an operation ID nor an identity
+/// recipient, bucketed by account index.
+/// Consumed wallet-drain locks are non-actionable recovery tombstones: retaining
+/// their ID prevents a restart from mistaking a completed operation for a new one.
+/// Consumed unbound identity top-ups that record their recipient are kept for
+/// the same reason: without the tombstone, a later sighting of the funding
+/// transaction (a top-up completed on its InstantSend proof before it was
+/// mined) would be rebuilt from the chain with no recipient and offered as an
+/// unassigned, recoverable lock. Consumed external Platform-address fundings
+/// that record their recipients are kept too: rebuilt from the chain without
+/// them, the lock would be offered as the wallet's own.
+/// Legacy consumed locks remain excluded; full history is available via
+/// [`load_state`]. Malformed rows remain fatal. Recovery keeps consumption
+/// sticky when the typed column and blob disagree.
 pub fn load_unconsumed(
     conn: &Connection,
     wallet_id: &WalletId,
     ctx: &LoadCtx,
 ) -> Result<AssetLocksByAccount, WalletStorageError> {
     let mut stmt = conn.prepare(
-        "SELECT length(outpoint), outpoint, account_index, length(lifecycle_blob), lifecycle_blob, status \
-         FROM asset_locks WHERE wallet_id = ?1 AND status NOT IN ('consumed')",
+        "SELECT length(outpoint), outpoint, account_index, length(lifecycle_blob), lifecycle_blob, status, operation_id, shielded_recipient, identity_recipient, minimum_recipient_credits, platform_address_recipients \
+         FROM asset_locks WHERE wallet_id = ?1 AND (status != 'consumed' OR operation_id IS NOT NULL OR identity_recipient IS NOT NULL OR platform_address_recipients IS NOT NULL)",
     )?;
     let mut rows = stmt.query(params![wallet_id.as_slice()])?;
     let mut out: AssetLocksByAccount = BTreeMap::new();
@@ -361,9 +735,20 @@ pub fn load_unconsumed(
         blob::check_size(row.get::<_, i64>(3)?)?;
         let blob_bytes: Vec<u8> = row.get(4)?;
         let status: String = row.get(5)?;
-        let (acct, outpoint, tracked) =
-            decode_row(&op_bytes, account_index, &blob_bytes, &status, ctx)?;
-        if tracked.status == AssetLockStatus::Consumed {
+        let recovery = RecoveryColumns::from_row(row)?;
+        let (acct, outpoint, tracked) = decode_row(
+            &op_bytes,
+            account_index,
+            &blob_bytes,
+            &status,
+            recovery,
+            ctx,
+        )?;
+        if tracked.status.is_consumed()
+            && tracked.operation_id.is_none()
+            && tracked.identity_recipient.is_none()
+            && tracked.platform_address_recipients.is_none()
+        {
             continue;
         }
         out.entry(acct).or_default().insert(outpoint, tracked);
@@ -395,8 +780,6 @@ mod tests {
         conn
     }
 
-    use dashcore::hashes::Hash;
-
     fn sample_outpoint(b: u8) -> OutPoint {
         OutPoint {
             txid: dashcore::Txid::from_byte_array([b; 32]),
@@ -426,6 +809,11 @@ mod tests {
             account_index: 0,
             funding_type: AssetLockFundingType::IdentityRegistration,
             identity_index: 0,
+            operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
+            platform_address_recipients: None,
             amount_duffs: 1000,
             status,
             proof,
@@ -463,8 +851,47 @@ mod tests {
                 amount_duffs: tracked.amount,
                 status: tracked.status,
                 proof: tracked.proof,
+                operation_id: tracked.operation_id,
+                shielded_recipient: tracked.shielded_recipient,
+                identity_recipient: tracked.identity_recipient,
+                minimum_recipient_credits: tracked.minimum_recipient_credits,
+                platform_address_recipients: tracked.platform_address_recipients.clone(),
             })
             .expect("stored asset lock must load back")
+    }
+
+    #[test]
+    fn should_preserve_a_completion_receipt_over_a_stale_consumed_snapshot() {
+        for receipt in [AssetLockStatus::DrainCompleted, AssetLockStatus::Refunded] {
+            let mut conn = migrated_conn();
+            let wallet = [0xAA; 32];
+            conn.execute(
+                "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+                params![&wallet[..]],
+            )
+            .unwrap();
+            let mut entry = entry_with_proof(sample_outpoint(90), receipt.clone(), None);
+            entry.operation_id = Some([9; 16]);
+            assert_eq!(roundtrip_through_db(&entry).status, receipt.clone());
+            for status in [
+                receipt.clone(),
+                AssetLockStatus::Consumed,
+                AssetLockStatus::Built,
+            ] {
+                entry.status = status;
+                let mut cs = AssetLockChangeSet::default();
+                cs.asset_locks.insert(entry.out_point, entry.clone());
+                let tx = conn.transaction().unwrap();
+                apply(&tx, &wallet, &cs).unwrap();
+                tx.commit().unwrap();
+            }
+            let restored = load_state(&conn, &wallet, &LoadCtx::strict()).unwrap();
+            assert_eq!(restored[&0][&entry.out_point].status, receipt.clone());
+            let projection: String = conn
+                .query_row("SELECT status FROM asset_locks", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(projection, "consumed");
+        }
     }
 
     /// Repro for #4133: a `proof: Some(AssetLockProof::Chain(..))` row must
@@ -543,9 +970,31 @@ mod tests {
     fn none_proof_row_is_byte_identical_across_shapes() {
         let entry = entry_with_proof(sample_outpoint(0x34), AssetLockStatus::Built, None);
 
-        // Old on-disk bytes: exactly what the pre-fix `blob::encode` produced
-        // (`bincode::serde::encode_to_vec` over the `AssetLockEntry` itself).
-        let old_bytes = bincode::serde::encode_to_vec(&entry, blob::bounded_config()).unwrap();
+        // Freeze the historical shape rather than following new fields on the
+        // live entry. UUIDs were added later and deliberately live outside this blob.
+        #[derive(Serialize)]
+        struct LegacyEntry<'a> {
+            out_point: OutPoint,
+            transaction: &'a dashcore::Transaction,
+            account_index: u32,
+            #[serde(with = "platform_wallet::changeset::serde_adapters::asset_lock_funding_type")]
+            funding_type: AssetLockFundingType,
+            identity_index: u32,
+            amount_duffs: u64,
+            status: &'a AssetLockStatus,
+            proof: &'a Option<AssetLockProof>,
+        }
+        let legacy = LegacyEntry {
+            out_point: entry.out_point,
+            transaction: &entry.transaction,
+            account_index: entry.account_index,
+            funding_type: entry.funding_type,
+            identity_index: entry.identity_index,
+            amount_duffs: entry.amount_duffs,
+            status: &entry.status,
+            proof: &entry.proof,
+        };
+        let old_bytes = bincode::serde::encode_to_vec(&legacy, blob::bounded_config()).unwrap();
         let new_bytes = blob::encode(&AssetLockEntryWire::from_entry(&entry).unwrap()).unwrap();
         assert_eq!(
             old_bytes, new_bytes,
@@ -591,6 +1040,11 @@ mod tests {
             account_index: 0,
             funding_type: AssetLockFundingType::IdentityTopUp,
             identity_index: 0,
+            operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
+            platform_address_recipients: None,
             amount_duffs: 1000,
             status: AssetLockStatus::Built,
             proof: None,
@@ -643,6 +1097,8 @@ mod tests {
             AssetLockStatus::ChainLocked,
             AssetLockStatus::Consumed,
             AssetLockStatus::RecoveredFromChain,
+            AssetLockStatus::DrainCompleted,
+            AssetLockStatus::Refunded,
         ];
         for v in &variants {
             match v {
@@ -651,7 +1107,9 @@ mod tests {
                 | AssetLockStatus::InstantSendLocked
                 | AssetLockStatus::ChainLocked
                 | AssetLockStatus::Consumed
-                | AssetLockStatus::RecoveredFromChain => {}
+                | AssetLockStatus::RecoveredFromChain
+                | AssetLockStatus::DrainCompleted
+                | AssetLockStatus::Refunded => {}
             }
         }
         variants
@@ -669,6 +1127,24 @@ mod tests {
             "ASSET_LOCK_STATUS_LABELS ({:?}) drifted from status_str codomain ({:?})",
             from_const, from_writer
         );
+    }
+
+    /// Every label the writer stores reads back as a [`StoredStatus`], and
+    /// only `consumed` reads as terminal.
+    #[test]
+    fn should_read_every_stored_status_label() {
+        use rusqlite::types::{FromSql, ValueRef};
+        for status in all_asset_lock_status_variants() {
+            let label = status_str(&status);
+            let read = StoredStatus::column_result(ValueRef::Text(label.as_bytes()))
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_eq!(
+                read == StoredStatus::Consumed,
+                label == "consumed",
+                "{label}"
+            );
+        }
+        assert!(StoredStatus::column_result(ValueRef::Text(b"spent")).is_err());
     }
 
     /// Pins the live label set to the domain frozen in the LATEST

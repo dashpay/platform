@@ -75,9 +75,7 @@ impl PlatformSerializable for DocumentAlreadyPresentError {
     type Error = ProtocolError;
 
     fn serialize_to_bytes(&self) -> Result<Vec<u8>, Self::Error> {
-        let config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let config = platform_serialization::PLATFORM_BINCODE_CONFIG;
         bincode::encode_to_vec(self, config)
             .map_err(|e| {
                 ProtocolError::PlatformSerializationError(
@@ -103,8 +101,7 @@ impl PlatformSerializableWithPlatformVersion for ConsensusError {
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<u8>, ProtocolError> {
-        let config = bincode::config::standard()
-            .with_big_endian()
+        let config = platform_serialization::PLATFORM_BINCODE_CONFIG
             .with_limit::<{ 2000 }>();
         platform_serialization::platform_encode_to_vec(self, config, platform_version)
             .map_err(|e| match e {
@@ -229,7 +226,7 @@ The `PlatformSignable` derive solves a specific problem: when you sign a state t
 Here is how it is used on `DataContractCreateTransitionV0` in `packages/rs-dpp/src/state_transition/state_transitions/contract/data_contract_create_transition/v0/mod.rs`:
 
 ```rust
-#[derive(Debug, Clone, Encode, Decode, PartialEq, PlatformSignable)]
+#[derive(Debug, Clone, Encode, PartialEq, PlatformSignable)]
 pub struct DataContractCreateTransitionV0 {
     pub data_contract: DataContractInSerializationFormat,
     pub identity_nonce: IdentityNonce,
@@ -240,6 +237,8 @@ pub struct DataContractCreateTransitionV0 {
     pub signature: BinaryData,
 }
 ```
+
+(It derives `Encode` but not `Decode`: it decodes through a private copy of itself that refuses a contract in the stored format, which only state holds. The copy's fields must follow the struct's.)
 
 The `#[platform_signable(exclude_from_sig_hash)]` attribute marks fields that should be excluded from the signature hash. The derive generates:
 
@@ -275,7 +274,7 @@ impl<'a> From<&'a DataContractCreateTransitionV0>
 
 impl crate::serialization::Signable for DataContractCreateTransitionV0 {
     fn signable_bytes(&self) -> Result<Vec<u8>, ProtocolError> {
-        let config = bincode::config::standard().with_big_endian();
+        let config = platform_serialization::PLATFORM_BINCODE_CONFIG;
         let intermediate: DataContractCreateTransitionV0Signable = self.into();
         bincode::encode_to_vec(intermediate, config).map_err(|e| {
             ProtocolError::PlatformSerializationError(
@@ -316,7 +315,7 @@ The `signable_bytes` implementation on the enum encodes a variant index (as `u16
 ```rust
 impl Signable for StateTransition {
     fn signable_bytes(&self) -> Result<Vec<u8>, ProtocolError> {
-        let config = bincode::config::standard().with_big_endian();
+        let config = platform_serialization::PLATFORM_BINCODE_CONFIG;
         let signable_bytes = match self {
             StateTransition::DataContractCreate(ref inner) => {
                 let mut buf = bincode::encode_to_vec(&(0u16), config).unwrap();
@@ -337,12 +336,48 @@ impl Signable for StateTransition {
 }
 ```
 
+### Decoding signable bytes
+
+The derive also reads a signable struct or enum back. Each generated `...Signable` type
+implements `bincode::DecodeUntrusted` (struct fields in the order they are encoded, each
+decoded into an owned `Cow`) and the marker trait `SignableContent`. For an enum, the
+decoder reads the variant index as the varint written by the derived `Encode`. For indices
+below 2^16 this matches the bytes `signable_bytes` writes for the `u16` index.
+`SignableContent` uses the untrusted decoder and rejects trailing bytes. It also requires
+the decoded value to encode back to the same bytes, since the platform bincode configuration
+can read an integer, length or variant index from a longer varint than the one it writes.
+
+```rust
+let content: StateTransitionSignable<'static> =
+    decode_state_transition_content_untrusted_in_version(&bytes, platform_version)?;
+assert_eq!(content.signable_content_bytes()?, bytes);
+```
+
+`decode_state_transition_content_untrusted_in_version` adds the bounds of the protocol
+version. The first byte selects the same limit as for the tagged transition. Contract
+creates and updates (tags 0 and 1) use `max_contract_state_transition_size` and other
+kinds use `max_state_transition_size`. The decoder checks the size before reading the
+content. It bounds nested values by `max_document_value_depth` or the default value
+nesting limit when the protocol specifies none. The decoder accepts any `SignableContent`
+with the same transition tags, including types that omit a different set of fields.
+
+Content embedded in longer bytes with no length in front of it decodes with the `_prefix_`
+variants (`decode_signable_content_prefix_untrusted`,
+`decode_state_transition_content_prefix_untrusted_in_version`), which return the content and
+the number of bytes it took, and hold those bytes to the one encoding. The exact decoders are
+the prefix ones that also refuse bytes left over.
+
 ### `PlatformSignable` attributes
 
 - `exclude_from_sig_hash` -- marks a field to be excluded from the signable struct
 - `into = "TypePath"` -- converts a field to a different type in the signable struct (used for fields that need a different representation for hashing)
 - `derive_into` -- on enums, generates `From` conversions from the original enum to the signable enum
+- `decode_as = "TypePath"` -- decodes a field of the signable struct as another type and converts it with `From`, without changing its encoding (contract transitions read their contract as `TransitionContractFormat`, which refuses the stored format, as their own decoders do)
 - `derive_bincode_with_borrowed_vec` -- manually implements `bincode::Encode` for the signable struct instead of deriving it (needed when fields contain borrowed `Vec` types)
+
+On a field, any other key fails to compile, so a misspelt `exclude_from_sig_hash` or
+`decode_as` is not ignored. `decode_as` cannot be combined with `into = "Vec<..>"`, which
+decodes the field as the vector of its signable items.
 
 ## The relationship between Encode/Decode and PlatformSerialize/PlatformDeserialize
 

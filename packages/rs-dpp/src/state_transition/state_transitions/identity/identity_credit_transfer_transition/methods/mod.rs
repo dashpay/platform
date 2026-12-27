@@ -56,3 +56,40 @@ impl IdentityCreditTransferTransitionMethodsV0 for IdentityCreditTransferTransit
         }
     }
 }
+
+#[cfg(feature = "state-transition-signing")]
+impl IdentityCreditTransferTransition {
+    /// Select the unsigned transfer and its signing key at the network version.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_transfer<'a, S: Signer<IdentityPublicKey>>(
+        identity: &'a Identity,
+        recipient: Identifier,
+        amount: u64,
+        user_fee_increase: UserFeeIncrease,
+        signer: &S,
+        signing_key: Option<&'a IdentityPublicKey>,
+        nonce: IdentityNonce,
+        platform_version: &PlatformVersion,
+    ) -> Result<(StateTransition, &'a IdentityPublicKey), ProtocolError> {
+        match platform_version
+            .dpp
+            .state_transition_conversion_versions
+            .identity_to_identity_transfer_transition
+        {
+            0 => IdentityCreditTransferTransitionV0::prepare_transfer(
+                identity,
+                recipient,
+                amount,
+                user_fee_increase,
+                signer,
+                signing_key,
+                nonce,
+            ),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "IdentityCreditTransferTransition::prepare_transfer".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+}

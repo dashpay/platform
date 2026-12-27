@@ -1,5 +1,5 @@
 use crate::drive::identity::key::fetch::KeyRequestType::{
-    AllKeys, ContractBoundKey, ContractDocumentTypeBoundKey, ContractGroupBoundKey,
+    AllKeys, ContractBoundKey, ContractDocumentTypeBoundKey, ContractGroupBoundKey, KeysOfKinds,
     LatestAuthenticationMasterKey, RecentWithdrawalKeys, SearchKey, SpecificKeys,
 };
 use crate::drive::identity::key::fetch::{
@@ -48,14 +48,7 @@ impl Drive {
             &mut drive_operations,
             platform_version,
         )?;
-        let fees = Drive::calculate_fee(
-            None,
-            Some(drive_operations),
-            epoch,
-            self.config.epochs_per_era,
-            platform_version,
-            None,
-        )?;
+        let fees = self.calculate_fee(None, Some(drive_operations), epoch, platform_version)?;
         Ok((value, fees))
     }
 
@@ -112,6 +105,9 @@ impl Drive {
             ContractBoundKey(_, _, KeyKindRequestType::AllKeysOfKindRequest)
             | ContractDocumentTypeBoundKey(_, _, _, KeyKindRequestType::AllKeysOfKindRequest)
             | ContractGroupBoundKey(_, _, KeyKindRequestType::AllKeysOfKindRequest)
+            // Only the query for request V1 of `getIdentityKeys` builds this request, which
+            // protocol version 16 is the first to serve: no block reads keys through it.
+            | KeysOfKinds(_)
             | RecentWithdrawalKeys
             | LatestAuthenticationMasterKey => {
                 let path_query = key_request.into_path_query();

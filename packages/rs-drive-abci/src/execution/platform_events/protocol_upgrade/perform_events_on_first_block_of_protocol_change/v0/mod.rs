@@ -3,13 +3,15 @@ use crate::error::Error;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
+use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::dashcore::hashes::Hash;
 use dpp::data_contracts::SystemDataContract;
 use dpp::fee::Credits;
 use dpp::platform_value::Identifier;
 use dpp::serialization::PlatformDeserializableTrusted;
+use dpp::system_data_contracts::dpns_contract::v1::document_types::preorder;
 use dpp::system_data_contracts::load_system_data_contract;
+use dpp::version::v14::PROTOCOL_VERSION_14;
 use dpp::version::PlatformVersion;
 use dpp::version::ProtocolVersion;
 use dpp::voting::vote_polls::VotePoll;
@@ -19,8 +21,7 @@ use drive::drive::identity::key::fetch::{
     IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap, KeyRequestType,
 };
 use drive::drive::identity::withdrawals::paths::{
-    get_withdrawal_root_path, WITHDRAWAL_CREDIT_INFLOWS_SUM_TREE_KEY,
-    WITHDRAWAL_TOTAL_CREDITS_HISTORY_KEY, WITHDRAWAL_TRANSACTIONS_BROADCASTED_KEY,
+    get_withdrawal_root_path, WITHDRAWAL_TRANSACTIONS_BROADCASTED_KEY,
     WITHDRAWAL_TRANSACTIONS_SUM_AMOUNT_TREE_KEY,
 };
 use drive::drive::prefunded_specialized_balances::prefunded_specialized_balances_for_voting_path_vec;
@@ -41,10 +42,15 @@ use drive::drive::{Drive, RootTree};
 use drive::grovedb::{Element, PathQuery, Query, QueryItem, SizedQuery, Transaction, TreeType};
 use drive::grovedb_path::SubtreePath;
 use drive::query::QueryResultType;
+use drive::util::storage_flags::StorageFlags;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::RangeFull;
 
-impl<C> Platform<C> {
+impl<C> Platform<C>
+where
+    C: CoreRPCLike,
+{
     /// Executes protocol-specific events on the first block after a protocol version change.
     ///
     /// This function is triggered when there is a protocol version upgrade detected in the network.
@@ -67,6 +73,7 @@ impl<C> Platform<C> {
     pub(super) fn perform_events_on_first_block_of_protocol_change_v0(
         &self,
         platform_state: &PlatformState,
+        block_platform_state: &mut PlatformState,
         block_info: &BlockInfo,
         transaction: &Transaction,
         previous_protocol_version: ProtocolVersion,
@@ -117,6 +124,25 @@ impl<C> Platform<C> {
 
         if previous_protocol_version < 14 && platform_version.protocol_version >= 14 {
             self.transition_to_version_14(block_info, transaction, platform_version)?;
+        }
+
+        if previous_protocol_version < 15 && platform_version.protocol_version >= 15 {
+            self.transition_to_version_15(
+                block_platform_state,
+                block_info,
+                transaction,
+                platform_version,
+            )?;
+        }
+
+        if previous_protocol_version < 16 && platform_version.protocol_version >= 16 {
+            // Earlier protocols never enter this branch, so they make no additional Core read.
+            self.transition_to_version_16(
+                block_platform_state,
+                block_info,
+                transaction,
+                platform_version,
+            )?;
         }
 
         Ok(())
@@ -191,8 +217,15 @@ impl<C> Platform<C> {
                 .max()
                 .expect("there must be keys, we already checked");
 
+            let owner_address = masternode.state.owner_address.ok_or_else(|| {
+                Error::Execution(ExecutionError::DashCoreBadResponseError(format!(
+                    "masternode {} has no owner address",
+                    masternode.pro_tx_hash
+                )))
+            })?;
+
             let new_owner_key = Self::get_owner_identity_owner_key(
-                masternode.state.owner_address,
+                owner_address,
                 last_key_id + 1,
                 platform_version,
             )?;
@@ -313,6 +346,11 @@ impl<C> Platform<C> {
                     VotePoll::ContestedDocumentResourceVotePoll(contested) => {
                         contested.specialized_balance_id().map_err(Error::Protocol)
                     }
+                    // Unreachable: this runs once, on the block entering protocol version 8,
+                    // and yes/no polls exist from 15. The arm only keeps the match exhaustive.
+                    VotePoll::YesNoVotePoll(yes_no) => yes_no
+                        .specialized_balance_id(platform_version)
+                        .map_err(Error::Protocol),
                 }
             })
             .collect::<Result<HashSet<Identifier>, Error>>()?;
@@ -679,7 +717,19 @@ impl<C> Platform<C> {
             platform_version,
         )?;
 
-        let dpns_contract = load_system_data_contract(SystemDataContract::DPNS, platform_version)?;
+        // A ladder reaching past protocol version 14 in one block (12 straight to 15) gives
+        // this rung a table holding DPNS v3, which only `transition_to_version_15` installs,
+        // through its rebuild of the preorders: a plain update here would leave them under
+        // v3, and the rebuild would then skip a type already stored as declared. This rung
+        // installs v2 then, loaded as protocol version 14, the newest holding it, would. A
+        // target of 13 or 14 loads v2 by its own table, as before.
+        let dpns_platform_version = if platform_version.system_data_contracts.dpns > 2 {
+            PlatformVersion::get(PROTOCOL_VERSION_14)?
+        } else {
+            platform_version
+        };
+        let dpns_contract =
+            load_system_data_contract(SystemDataContract::DPNS, dpns_platform_version)?;
 
         self.drive.apply_contract(
             &dpns_contract,
@@ -706,6 +756,14 @@ impl<C> Platform<C> {
         transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
+        // Unsigned index value keys: from this version a property of an unsigned integer
+        // type is keyed by its big-endian bytes (`serialize_value_for_key` 1), which sort as
+        // the values do. Every key written before is rewritten first, under the contracts
+        // that wrote it. The rewrite flips keys, so it must run once, as this transition does:
+        // in the one block where a chain's protocol version reaches 14.
+        self.drive
+            .rekey_unsigned_integer_index_values(transaction, platform_version)?;
+
         let dashpay_contract =
             load_system_data_contract(SystemDataContract::Dashpay, platform_version)?;
 
@@ -769,29 +827,6 @@ impl<C> Platform<C> {
             platform_version,
         )?;
 
-        // Total credits history under the withdrawals tree: the daily withdrawal limit becomes
-        // a share of the total credits Platform held a day ago, recorded here every block.
-        self.drive.grove_insert_if_not_exists(
-            get_withdrawal_root_path().as_slice().into(),
-            &WITHDRAWAL_TOTAL_CREDITS_HISTORY_KEY,
-            Element::empty_tree(),
-            Some(transaction),
-            None,
-            &platform_version.drive,
-        )?;
-
-        // Credit inflows sum tree: every credit mint is recorded here so the daily withdrawal
-        // limit counts net outflow instead of gross — credits that entered Platform within the
-        // window may leave again without consuming the withdrawal budget of other users.
-        self.drive.grove_insert_if_not_exists(
-            get_withdrawal_root_path().as_slice().into(),
-            &WITHDRAWAL_CREDIT_INFLOWS_SUM_TREE_KEY,
-            Element::empty_sum_tree(),
-            Some(transaction),
-            None,
-            &platform_version.drive,
-        )?;
-
         // Contract version items: from this version the storage writer stores every
         // contract's version as a four-byte item beside it, and
         // `getDataContractsLatestVersions` reads and proves that item instead of the
@@ -810,11 +845,33 @@ impl<C> Platform<C> {
         let token_history_contract =
             load_system_data_contract(SystemDataContract::TokenHistory, platform_version)?;
 
+        // This update is reached only when crossing into protocol version 14.
+        // Preserve existing storage ownership and let the flags merger account
+        // growth at the current epoch; contracts without flags stay unflagged.
+        let token_history_storage_flags = self
+            .drive
+            .fetch_contract(
+                SystemDataContract::TokenHistory.id().to_buffer(),
+                None,
+                None,
+                Some(transaction),
+                platform_version,
+            )
+            .value?
+            .and_then(|stored| {
+                stored.storage_flags.as_ref().map(|flags| {
+                    StorageFlags::new_single_epoch(
+                        block_info.epoch.index,
+                        flags.owner_id().copied(),
+                    )
+                })
+            });
+
         self.drive.apply_contract(
             &token_history_contract,
             *block_info,
             true,
-            None,
+            token_history_storage_flags.map(Cow::Owned),
             Some(transaction),
             platform_version,
         )?;
@@ -852,9 +909,241 @@ impl<C> Platform<C> {
         // indexes every document of a type declaring a `ttl` (a keyword protocol version 14
         // introduces) by when it expires, and the lifetime storage fee pools sum tree under
         // `Pools`, which holds their storage fees until an epoch change spreads them. Fresh
-        // chains call the same helper last in `create_initial_state_structure` v4.
+        // chains call the same helper in `create_initial_state_structure` v4, in the same
+        // position: just before the withdrawal limit trees.
         self.drive
             .insert_document_ttl_trees(Some(transaction), platform_version)?;
+
+        // Withdrawal limit trees under the withdrawals tree: the total credits history (the
+        // daily withdrawal limit becomes a share of the total credits Platform held a day ago,
+        // recorded every block), the credit inflows sum tree (every credit mint, so the daily
+        // limit counts net outflow instead of gross) and Core's credit pool balance per Core
+        // block read (the Core-anchored withdrawal limit). Through the same helper as genesis,
+        // which also calls it last, so both build the withdrawals Merk by the same sequence of
+        // inserts.
+        self.drive
+            .insert_withdrawal_limit_trees(Some(transaction), platform_version)?;
+
+        // This helper is reachable only when the upgrade ladder crosses into protocol 14;
+        // earlier versions selecting this generation cannot execute the backfill.
+        self.drive
+            .backfill_historical_credit_pool_nullifiers(transaction, platform_version)?;
+
+        Ok(())
+    }
+
+    /// When transitioning to version 15 we re-store the DPNS contract whose v3
+    /// schema checks a domain create with keywords instead of most of its data
+    /// trigger, re-store the DashPay contract whose v3 schema states the checks of
+    /// both its data triggers, create the vote decisions trees that yes/no polls
+    /// live in, insert the decision proposals contract whose proposals open those
+    /// polls, and reconcile the operator payouts of Platform's masternode list
+    /// with Dash Core's.
+    fn transition_to_version_15(
+        &self,
+        block_platform_state: &mut PlatformState,
+        block_info: &BlockInfo,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        // Operator payouts (v15 note 32): from this version they follow Core's diffs, and this
+        // fixes once what earlier versions left stale. Reconciled against Core's list at the
+        // last committed chain locked core height, the height the masternode list is at here;
+        // this block's own diff to its chain locked height is applied afterwards, under this
+        // version's rules. That height is chain locked and already processed, so every node's
+        // Core holds it and reports the same list. This puts Core on the upgrade block's path
+        // whatever the block's own height: a node whose Core cannot answer cannot execute the
+        // upgrade block. It goes first, so a round whose Core cannot answer stops before the
+        // rest of this transition's work.
+        let core_height = block_platform_state.last_committed_core_height();
+        self.reconcile_operator_payouts_with_core(
+            block_platform_state,
+            core_height,
+            block_info,
+            transaction,
+            platform_version,
+        )?;
+
+        // DPNS contract v3 (v15 note 1): its preorders are unsalted, one per owner and name,
+        // which no contract update can turn a unique index into, so the `preorder` type is
+        // rebuilt and every preorder made before this block is deleted, unrefunded. The
+        // `tombstone` type v3 adds is created as a contract update creates a type it adds.
+        let dpns_contract = load_system_data_contract(SystemDataContract::DPNS, platform_version)?;
+
+        self.drive.apply_contract_rebuilding_document_types(
+            &dpns_contract,
+            &[preorder::NAME],
+            block_info,
+            transaction,
+            platform_version,
+        )?;
+
+        // DashPay contract v3 (v15 note 24): the checks of its two data triggers become schema
+        // keywords. It only adds declarations and keeps every property stored as v2 stores it,
+        // so the documents written under v1 and v2 read back unchanged; the upgrade replaces the
+        // contract without the contract update checks, as the one to v2 did.
+        let dashpay_contract =
+            load_system_data_contract(SystemDataContract::Dashpay, platform_version)?;
+
+        self.drive.apply_contract(
+            &dashpay_contract,
+            *block_info,
+            true,
+            None,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        // Vote decisions trees: the active yes/no polls and the identity votes index of the
+        // decisions branch. Fresh chains call the same helper from
+        // `create_initial_state_structure` v4, behind a `>= 15` check on the chain's initial
+        // protocol version, so both node populations build the decisions Merk from the same
+        // sequence of inserts.
+        self.drive
+            .insert_vote_decisions_trees(Some(transaction), platform_version)?;
+
+        // Decision proposals contract (v15 note 12): creating a proposal opens a yes/no poll on
+        // it. Fresh chains register it at genesis (`create_genesis_state` v1, behind a `>= 15`
+        // branch). Stored without storage flags, as genesis stores system contracts.
+        let decision_proposals_contract =
+            load_system_data_contract(SystemDataContract::DecisionProposals, platform_version)?;
+
+        self.drive.apply_contract(
+            &decision_proposals_contract,
+            *block_info,
+            true,
+            None,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        Ok(())
+    }
+
+    /// When transitioning to version 16 we replace the DashPay contract with its v4 (v16 note
+    /// 22), insert the key exchange contract (v16 note 25), replace the keyword search contract
+    /// with its v2 (v16 note 51) and add the emergency switches
+    /// branch of the votes tree (v16 note 2) and the tree of the public keys stored for
+    /// platform addresses (v16 note 12). The token marketplace
+    /// is not part of version 16 (v16 note 1): its escrow trees and the token market contract
+    /// come with the upgrade to its version.
+    fn transition_to_version_16(
+        &self,
+        block_platform_state: &PlatformState,
+        block_info: &BlockInfo,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        // Reconcile against the chain-locked height of the stored list. The block's own
+        // diff follows under the new rules. Read Core first so an unavailable list stops
+        // the round before the other version 16 changes.
+        self.reconcile_masternode_payout_keys_with_core(
+            block_platform_state,
+            block_platform_state.last_committed_core_height(),
+            block_info,
+            transaction,
+            platform_version,
+        )?;
+
+        // DashPay contract v4 (v16 note 22): a profile publishes a post-quantum Platform
+        // address, and the private type `privateContactRequestV2` is added. The new property is
+        // last in position and every property v3 has keeps its name, its position and its
+        // size, so the profiles written under v1, v2 and v3 read back unchanged and none is
+        // rewritten; the new private type gets its 256 stores, as a contract update adding a
+        // private type creates them. The upgrade replaces the contract without the contract
+        // update checks and without storage flags, as the one to v3 did. At this
+        // version a contract is written as its definitions, so the rewrite below finds this
+        // one in the form a chain born at this version stores it in and leaves it.
+        let dashpay_contract =
+            load_system_data_contract(SystemDataContract::Dashpay, platform_version)?;
+
+        self.drive.apply_contract(
+            &dashpay_contract,
+            *block_info,
+            true,
+            None,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        // Key exchange contract (v16 note 25): two identities establish one secret in it. Fresh
+        // chains register it at genesis (`create_genesis_state` v1, behind a `>= 16` branch).
+        // Stored without storage flags, as genesis stores system contracts, and as its
+        // definitions, the form the rewrite below leaves a contract in.
+        let key_exchange_contract =
+            load_system_data_contract(SystemDataContract::KeyExchange, platform_version)?;
+
+        self.drive.apply_contract(
+            &key_exchange_contract,
+            *block_info,
+            true,
+            None,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        // Keyword search contract v2 (v16 note 51): its documents may leave state, though their
+        // owners can not delete them. Nothing a document or an index stores changes, so the
+        // documents written under v1 stay as they are. The upgrade to 9 stored the contract
+        // with storage flags and genesis stores it without: whoever holds its storage keeps it,
+        // as for the token history contract in the upgrade to 14. A chain that goes from below
+        // 9 to 16 in one block has stored v2 above already, and this changes nothing.
+        let keyword_search_contract =
+            load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)?;
+        let keyword_search_storage_flags = self
+            .drive
+            .fetch_contract(
+                SystemDataContract::KeywordSearch.id().to_buffer(),
+                None,
+                None,
+                Some(transaction),
+                platform_version,
+            )
+            .value?
+            .and_then(|stored| {
+                stored.storage_flags.as_ref().map(|flags| {
+                    StorageFlags::new_single_epoch(
+                        block_info.epoch.index,
+                        flags.owner_id().copied(),
+                    )
+                })
+            });
+
+        self.drive.apply_contract(
+            &keyword_search_contract,
+            *block_info,
+            true,
+            keyword_search_storage_flags.map(Cow::Owned),
+            Some(transaction),
+            platform_version,
+        )?;
+
+        // The emergency switches branch of the votes tree (v16 note 2): the statuses and the
+        // flips trees, empty. The same helper builds them at genesis
+        // (`create_initial_state_structure_v5`), so both node populations build the same
+        // `[Votes]` subtree.
+        self.drive
+            .insert_emergency_switch_trees(Some(transaction), platform_version)?;
+
+        // The tree of the public keys stored for platform addresses (v16 note 12), empty,
+        // beside the tree of the balances. The same helper builds it at genesis
+        // (`create_initial_state_structure_v5`), so both node populations build the same
+        // `[AddressBalances]` subtree.
+        self.drive
+            .insert_address_public_keys_tree(Some(transaction), platform_version)?;
+
+        self.drive
+            .insert_archive_fee_pool(Some(transaction), platform_version)?;
+
+        // Contracts stored as typed definitions (v16 note 6): from this version a contract
+        // registered or updated is stored as its definitions alone, and this rewrites every
+        // contract already in state, each revision of a contract keeping its history
+        // included, to the same form. A stored contract whose definitions would not give the
+        // contract its stored bytes give is left as it is and read from its schemas as before,
+        // so nothing a stored contract holds fails the block: an error here is one of reading
+        // or writing state.
+        self.drive
+            .rewrite_contracts_as_definitions(transaction, platform_version)?;
 
         Ok(())
     }
@@ -862,21 +1151,58 @@ impl<C> Platform<C> {
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::MasternodePayout;
+
     use super::*;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TestPlatformBuilder;
     use dpp::block::block_info::BlockInfo;
     use dpp::block::epoch::Epoch;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
     use dpp::version::PlatformVersion;
     use drive::drive::credit_pools::epochs::epochs_root_tree_key_constants::KEY_LIFETIME_STORAGE_FEE_POOLS;
+    use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
     use drive::drive::credit_pools::pools_path;
     use drive::drive::document::expiration::paths::DOCUMENTS_EXPIRATIONS_KEY;
+    use drive::drive::identity::withdrawals::paths::{
+        WITHDRAWAL_CORE_CREDIT_POOL_BALANCES_KEY, WITHDRAWAL_CREDIT_INFLOWS_SUM_TREE_KEY,
+        WITHDRAWAL_TOTAL_CREDITS_HISTORY_KEY,
+    };
     use drive::drive::shielded::paths::{
         shielded_credit_pool_path, MAIN_SHIELDED_CREDIT_POOL_KEY_U8, SHIELDED_ANCHORS_IN_POOL_KEY,
         SHIELDED_NOTES_KEY, SHIELDED_NULLIFIERS_KEY,
     };
     use drive::drive::tokens::paths::TOKEN_SHIELDED_POOLS_KEY;
+    use drive::grovedb::operations::proof::{GroveDBProof, ProofBytes};
+    use drive::grovedb::{PathQuery, Query};
+    use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
+    use drive::util::batch::GroveDbOpBatch;
     use drive::util::grove_operations::DirectQueryType;
+
+    /// The hash the root tree `root` authenticates to in committed state: the value hash of
+    /// its element, which commits to the Merk beneath it and so to everything the subtree
+    /// holds and how it is arranged. Read from a raw proof of the element; GroveDB proves
+    /// only committed state.
+    fn committed_subtree_hash(
+        platform: &crate::platform_types::platform::Platform<crate::rpc::core::MockCoreRPCLike>,
+        root: u8,
+        platform_version: &PlatformVersion,
+    ) -> [u8; 32] {
+        let grove_version = &platform_version.drive.grove_version;
+        let query = drive::grovedb::PathQuery::new_single_key(vec![], vec![root]);
+        let proof = platform
+            .drive
+            .grove
+            .get_proved_path_query(&query, None, None, grove_version)
+            .unwrap()
+            .expect("expected to prove the root element");
+        let (_, proved) = drive::grovedb::GroveDb::verify_query_raw(&proof, &query, grove_version)
+            .expect("expected the proof of the root element to verify");
+        assert_eq!(proved.len(), 1, "expected the root element alone");
+        proved[0].proof
+    }
 
     /// Recursively compares the GroveDB subtree rooted at `root_path` between
     /// two platforms and returns a list of human-readable differences (empty ⇒
@@ -1041,6 +1367,7 @@ mod tests {
         // When previous == current, no transition_to_version_* should be triggered
         let result = platform.perform_events_on_first_block_of_protocol_change_v0(
             &platform_state,
+            &mut PlatformState::clone(&platform_state),
             &block_info,
             &transaction,
             platform_version.protocol_version,
@@ -1048,6 +1375,138 @@ mod tests {
         );
 
         assert!(result.is_ok());
+    }
+
+    /// Version 4 gives every owner identity the OWNER key of its masternode's owner address,
+    /// after the keys it has. A masternode without an owner identity is skipped before its
+    /// owner address is read. One with an owner identity but no owner address (a shared
+    /// masternode) has no key to give, so the transition fails with `DashCoreBadResponseError`
+    /// instead of leaving the identity without an OWNER key.
+    #[test]
+    fn should_fail_transition_to_version_4_for_an_owner_identity_whose_masternode_has_no_owner_address(
+    ) {
+        use dpp::dashcore::{ProTxHash, Txid};
+        use dpp::dashcore_rpc::dashcore_rpc_json::{DMNState, MasternodeListItem, MasternodeType};
+        use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+        use dpp::identity::{Identity, KeyID, Purpose};
+        use std::collections::BTreeMap;
+
+        let platform_version = PlatformVersion::get(4).expect("expected protocol version 4");
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(platform_version.protocol_version)
+            .build_with_mock_rpc()
+            .set_genesis_state();
+
+        // A masternode as Core lists it; a shared one has no owner, payout or collateral
+        // address.
+        let masternode =
+            |pro_tx_hash: [u8; 32], owner_address: Option<[u8; 20]>| MasternodeListItem {
+                node_type: MasternodeType::Regular,
+                pro_tx_hash: ProTxHash::from_byte_array(pro_tx_hash),
+                collateral_hash: Txid::from_byte_array([0x41; 32]),
+                collateral_index: 0,
+                collateral_address: owner_address.map(|_| [0x42; 20]),
+                operator_reward: 0.0,
+                state: DMNState {
+                    service: "1.2.3.4:9999".parse().expect("socket address"),
+                    registered_height: 0,
+                    pose_revived_height: None,
+                    pose_ban_height: None,
+                    revocation_reason: 0,
+                    owner_address,
+                    voting_address: [0x43; 20],
+                    payout_address: owner_address.map(|_| stored_payout_address([0x44; 20])),
+                    payouts: None,
+                    pub_key_operator: vec![0x45; 48],
+                    operator_payout_address: None,
+                    platform_node_id: None,
+                    #[allow(deprecated)]
+                    legacy_platform_p2p_port: None,
+                    #[allow(deprecated)]
+                    legacy_platform_http_port: None,
+                    addresses: None,
+                },
+            };
+        let owner_address = [0x46; 20];
+        let with_owner_address = [0x47; 32];
+        let shared_without_owner_identity = [0x48; 32];
+        let shared_with_owner_identity = [0x49; 32];
+
+        // Owner identities as created before version 4: only the TRANSFER key id 0.
+        for pro_tx_hash in [with_owner_address, shared_with_owner_identity] {
+            let mut identity =
+                Identity::create_basic_identity(pro_tx_hash.into(), platform_version)
+                    .expect("expected an identity");
+            identity.add_public_keys([
+                Platform::<MockCoreRPCLike>::get_owner_identity_withdrawal_key(
+                    MasternodePayout::P2pkh([0x44; 20]),
+                    0,
+                    platform_version,
+                )
+                .expect("expected a withdrawal key"),
+            ]);
+            platform
+                .drive
+                .add_new_identity(
+                    identity,
+                    true,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to add the owner identity");
+        }
+
+        let transaction = platform.drive.grove.start_transaction();
+        let platform_state_with = |masternodes: Vec<MasternodeListItem>| {
+            let mut platform_state = platform.state.load().as_ref().clone();
+            for masternode in masternodes {
+                platform_state.insert_masternode(masternode);
+            }
+            platform_state
+        };
+
+        platform
+            .transition_to_version_4(
+                &platform_state_with(vec![
+                    masternode(with_owner_address, Some(owner_address)),
+                    masternode(shared_without_owner_identity, None),
+                ]),
+                &BlockInfo::default(),
+                &transaction,
+                platform_version,
+            )
+            .expect("expected a masternode without an owner identity to be skipped");
+        assert_eq!(
+            platform
+                .drive
+                .fetch_full_identity(with_owner_address, Some(&transaction), platform_version)
+                .expect("expected to fetch the owner identity")
+                .expect("expected the owner identity to exist")
+                .public_keys()
+                .iter()
+                .map(|(key_id, key)| (*key_id, (key.purpose(), key.data().to_vec())))
+                .collect::<BTreeMap<KeyID, (Purpose, Vec<u8>)>>(),
+            BTreeMap::from([
+                (0, (Purpose::TRANSFER, vec![0x44; 20])),
+                (1, (Purpose::OWNER, owner_address.to_vec())),
+            ])
+        );
+
+        match platform.transition_to_version_4(
+            &platform_state_with(vec![masternode(shared_with_owner_identity, None)]),
+            &BlockInfo::default(),
+            &transaction,
+            platform_version,
+        ) {
+            Err(Error::Execution(ExecutionError::DashCoreBadResponseError(message))) => assert!(
+                message.ends_with("has no owner address"),
+                "unexpected message: {message}"
+            ),
+            other => panic!("expected DashCoreBadResponseError, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1285,6 +1744,147 @@ mod tests {
     }
 
     #[test]
+    fn should_rekey_unsigned_index_values_on_transition_to_version_14() {
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::data_contract::DataContractFactory;
+        use dpp::document::{Document, DocumentV0};
+        use dpp::platform_value::{platform_value, Value};
+        use drive::config::DriveConfig;
+        use drive::query::{
+            CountMode, DocumentCountRequest, DocumentCountResponse, WhereClause, WhereOperator,
+        };
+        use drive::util::object_size_info::DocumentInfo::DocumentRefInfo;
+        use drive::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
+        use drive::util::storage_flags::StorageFlags;
+        use std::borrow::Cow;
+        use std::collections::BTreeMap;
+
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(13)
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_version_13 = PlatformVersion::get(13).expect("expected platform version 13");
+        let platform_version = PlatformVersion::latest();
+        let transaction = platform.drive.grove.start_transaction();
+
+        // A u8 grade (its bounds pick u8) under a range-countable index, written at 13
+        let contract = DataContractFactory::new(13)
+            .expect("expected a contract factory")
+            .create_with_value_config(
+                Identifier::new([7; 32]),
+                0,
+                platform_value!({ "grade": {
+                    "type": "object",
+                    "properties": {
+                        "grade": {"type": "integer", "minimum": 0, "maximum": 255, "position": 0},
+                    },
+                    "required": ["grade"],
+                    "indices": [{
+                        "name": "byGrade",
+                        "properties": [{"grade": "asc"}],
+                        "countable": "countable",
+                        "rangeCountable": true,
+                    }],
+                    "additionalProperties": false,
+                }}),
+                None,
+                None,
+            )
+            .expect("expected the grade contract")
+            .data_contract_owned();
+        platform
+            .drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                Some(&transaction),
+                platform_version_13,
+            )
+            .expect("expected to apply the grade contract");
+        let document_type = contract
+            .document_type_for_name("grade")
+            .expect("expected the grade type");
+        for (id, grade) in [5u8, 100, 127, 128, 150, 200, 255].into_iter().enumerate() {
+            let document: Document = DocumentV0 {
+                id: Identifier::new([id as u8 + 1; 32]),
+                owner_id: Identifier::new([1; 32]),
+                properties: BTreeMap::from([("grade".to_string(), Value::U8(grade))]),
+                ..Default::default()
+            }
+            .into();
+            platform
+                .drive
+                .add_document_for_contract(
+                    DocumentAndContractInfo {
+                        owned_document_info: OwnedDocumentInfo {
+                            document_info: DocumentRefInfo((
+                                &document,
+                                Some(Cow::Owned(StorageFlags::SingleEpoch(0))),
+                            )),
+                            owner_id: None,
+                        },
+                        contract: &contract,
+                        document_type,
+                    },
+                    false,
+                    BlockInfo::default(),
+                    true,
+                    Some(&transaction),
+                    platform_version_13,
+                )
+                .expect("expected to insert the grade document");
+        }
+
+        let block_info = BlockInfo {
+            time_ms: 1_000_000,
+            height: 100,
+            core_height: 100,
+            epoch: Epoch::new(1).expect("expected epoch"),
+        };
+        platform
+            .transition_to_version_14(&block_info, &transaction, platform_version)
+            .expect("expected the transition to succeed");
+
+        let drive_config = DriveConfig::default();
+        let count = |operator, value| match platform
+            .drive
+            .execute_document_count_request(
+                DocumentCountRequest {
+                    contract: &contract,
+                    document_type,
+                    where_clauses: vec![WhereClause {
+                        field: "grade".to_string(),
+                        operator,
+                        value,
+                    }],
+                    order_clauses: Vec::new(),
+                    mode: CountMode::Aggregate,
+                    limit: None,
+                    prove: false,
+                    drive_config: &drive_config,
+                    resolved_time_ranges: vec![],
+                },
+                Some(&transaction),
+                platform_version,
+            )
+            .expect("expected the count")
+        {
+            DocumentCountResponse::Aggregate(count) => count,
+            other => panic!("expected an aggregate count, got {other:?}"),
+        };
+        assert_eq!(count(WhereOperator::GreaterThan, Value::U8(100)), 5);
+        assert_eq!(
+            count(
+                WhereOperator::Between,
+                Value::Array(vec![Value::U8(100), Value::U8(200)])
+            ),
+            5
+        );
+    }
+
+    #[test]
     fn should_insert_moderation_charters_on_transition_to_version_14() {
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
 
@@ -1457,6 +2057,104 @@ mod tests {
             .cache
             .system_data_contracts
             .find_by_id(app_connect_id, platform_version)
+            .expect("expected the post-activation lookup to succeed")
+            .is_some());
+    }
+
+    #[test]
+    fn should_insert_decision_proposals_on_transition_to_version_15() {
+        // A chain born at protocol version 14 has no decision proposals contract: it is
+        // neither in that genesis state nor active for the system contract cache.
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_version_14 = PlatformVersion::get(14).expect("expected platform version 14");
+        let platform_version = PlatformVersion::latest();
+        let decision_proposals_id = SystemDataContract::DecisionProposals.id();
+
+        let transaction = platform.drive.grove.start_transaction();
+
+        assert!(
+            platform
+                .drive
+                .fetch_contract(
+                    decision_proposals_id.to_buffer(),
+                    None,
+                    None,
+                    Some(&transaction),
+                    platform_version_14,
+                )
+                .value
+                .expect("expected to query the decision proposals contract")
+                .is_none(),
+            "the decision proposals contract must not exist before transition_to_version_15"
+        );
+        assert!(platform
+            .drive
+            .cache
+            .system_data_contracts
+            .find_by_id(decision_proposals_id, platform_version_14)
+            .expect("expected the pre-activation lookup to succeed")
+            .is_none());
+
+        let block_info = BlockInfo {
+            time_ms: 1_000_000,
+            height: 100,
+            core_height: 100,
+            epoch: Epoch::new(1).expect("expected epoch"),
+        };
+
+        platform
+            .transition_to_version_15(
+                &mut PlatformState::clone(&platform.state.load()),
+                &block_info,
+                &transaction,
+                platform_version,
+            )
+            .expect("expected the transition to succeed");
+
+        let stored = platform
+            .drive
+            .fetch_contract(
+                decision_proposals_id.to_buffer(),
+                None,
+                None,
+                Some(&transaction),
+                platform_version,
+            )
+            .value
+            .expect("expected to fetch the decision proposals contract")
+            .expect("the decision proposals contract must exist after transition_to_version_15");
+
+        assert_eq!(stored.contract.id(), decision_proposals_id);
+        assert_eq!(stored.contract.owner_id(), Identifier::from([0u8; 32]));
+        for document_type in ["proposal", "multipleChoiceProposal", "choice"] {
+            assert!(stored
+                .contract
+                .document_type_for_name(document_type)
+                .is_ok());
+        }
+        assert_eq!(stored.contract.document_types().len(), 3);
+        assert_eq!(
+            platform
+                .drive
+                .fetch_contract_version(
+                    decision_proposals_id.to_buffer(),
+                    Some(&transaction),
+                    platform_version
+                )
+                .expect("expected to read the version item"),
+            Some(stored.contract.version()),
+            "the decision proposals contract has its version item after the transition"
+        );
+        assert!(platform
+            .drive
+            .cache
+            .system_data_contracts
+            .find_by_id(decision_proposals_id, platform_version)
             .expect("expected the post-activation lookup to succeed")
             .is_some());
     }
@@ -1829,6 +2527,7 @@ mod tests {
         platform
             .perform_events_on_first_block_of_protocol_change(
                 &platform_state,
+                &mut PlatformState::clone(&platform_state),
                 &block_info,
                 &transaction,
                 13,
@@ -1899,6 +2598,732 @@ mod tests {
             stored_profile_id,
             "the surviving profile must be the pre-upgrade document"
         );
+    }
+
+    /// The v14→v15 boundary through the production dispatcher: DashPay v3 replaces v2
+    /// without the contract update checks, so the profile, contact request and contact
+    /// info written under v2 must read back unchanged under v3. DashPay stores every
+    /// integer as an i64; the contact request's `accountReference` takes all eight bytes.
+    #[tokio::test]
+    async fn test_protocol_change_v14_to_v15_upgrades_dashpay_and_keeps_v2_documents_readable() {
+        use crate::execution::validation::state_transition::tests::setup_identity;
+        use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+        use assert_matches::assert_matches;
+        use dpp::dash_to_credits;
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::data_contract::document_type::accessors::{
+            DocumentTypeV0Getters, DocumentTypeV2Getters,
+        };
+        use dpp::data_contract::document_type::random_document::{
+            CreateRandomDocument, DocumentFieldFillSize, DocumentFieldFillType,
+        };
+        use dpp::data_contract::document_type::{
+            DistinctFrom, DocumentPropertyReferenceTarget, DocumentPropertyType,
+        };
+        use dpp::data_contract::DataContract;
+        use dpp::document::{Document, DocumentV0Setters};
+        use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::platform_value::{Bytes32, Value};
+        use dpp::serialization::PlatformSerializable;
+        use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+        use dpp::state_transition::batch_transition::BatchTransition;
+        use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
+        use drive::query::DriveDocumentQuery;
+        use rand::rngs::StdRng;
+        use rand::SeedableRng;
+        use std::collections::BTreeMap;
+
+        const DOCUMENT_TYPES: [&str; 3] = ["profile", "contactRequest", "contactInfo"];
+
+        let platform_version_14 = PlatformVersion::get(14).expect("expected platform version 14");
+        let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
+
+        let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_state = platform.state.load();
+        let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.1));
+        let (recipient, ..) = setup_identity(&mut platform, 495, dash_to_credits!(0.1));
+
+        let dashpay_v2 = platform
+            .drive
+            .cache
+            .system_data_contracts
+            .load_dashpay(platform_version_14)
+            .expect("expected the dashpay system contract");
+
+        // One document of each type through the normal pipeline at protocol version 14
+        let mut rng = StdRng::seed_from_u64(439);
+        let mut transitions = vec![];
+        for (nonce, document_type_name) in (2..).zip(DOCUMENT_TYPES) {
+            let document_type = dashpay_v2
+                .document_type_for_name(document_type_name)
+                .expect("expected the document type");
+            let entropy = Bytes32::random_with_rng(&mut rng);
+            let mut document = document_type
+                .random_document_with_identifier_and_entropy(
+                    &mut rng,
+                    identity.id(),
+                    entropy,
+                    DocumentFieldFillType::FillIfNotRequired,
+                    DocumentFieldFillSize::AnyDocumentFillSize,
+                    platform_version_14,
+                )
+                .expect("expected a random v2 document");
+            document
+                .set_id_for_creation(document_type, &entropy.0, nonce, platform_version_14)
+                .expect("expected to set the document id");
+            // Random i64 integers ignore the schema's `minimum`, so the integers are set
+            match document_type_name {
+                "profile" => {
+                    // the v2 profile trigger requires a known address type byte
+                    let mut core_address = vec![0u8];
+                    core_address.extend([3u8; 20]);
+                    let mut platform_address = vec![1u8];
+                    platform_address.extend([4u8; 20]);
+                    document.set("corePaymentAddress", Value::Bytes(core_address));
+                    document.set("platformPaymentAddress", Value::Bytes(platform_address));
+                    document.set("avatarUrl", "http://test.com/bob.jpg".into());
+                }
+                "contactRequest" => {
+                    // the v2 contact request trigger requires an existing recipient
+                    document.set("toUserId", Value::Identifier(recipient.id().to_buffer()));
+                    document.set("senderKeyIndex", Value::I64(1));
+                    document.set("recipientKeyIndex", Value::I64(0));
+                    document.set("accountReference", Value::I64(1 << 40));
+                }
+                _ => {
+                    document.set("rootEncryptionKeyIndex", Value::I64(3));
+                    document.set("derivationEncryptionKeyIndex", Value::I64(5));
+                }
+            }
+            transitions.push(
+                BatchTransition::new_document_creation_transition_from_document(
+                    document,
+                    document_type,
+                    entropy.0,
+                    &key,
+                    nonce,
+                    0,
+                    None,
+                    &signer,
+                    platform_version_14,
+                    None,
+                )
+                .await
+                .expect("expect to create documents batch transition")
+                .serialize_to_bytes()
+                .expect("expected serialized transition"),
+            );
+        }
+        let transaction = platform.drive.grove.start_transaction();
+        let processing_result = platform
+            .platform
+            .process_raw_state_transitions(
+                &transitions,
+                &platform_state,
+                &BlockInfo::default(),
+                &transaction,
+                platform_version_14,
+                false,
+                None,
+            )
+            .expect("expected to process state transitions");
+        assert_matches!(
+            processing_result.execution_results().as_slice(),
+            [
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            ]
+        );
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit");
+
+        let stored_documents = |contract: &DataContract,
+                                document_type_name: &str,
+                                platform_version: &PlatformVersion|
+         -> Vec<Document> {
+            let query = DriveDocumentQuery::from_sql_expr(
+                &format!("select * from {document_type_name}"),
+                contract,
+                Some(&platform.config.drive),
+                platform_version,
+            )
+            .expect("expected a document query");
+            platform
+                .drive
+                .query_documents(query, None, false, None, None)
+                .expect("expected to query documents")
+                .documents()
+                .to_vec()
+        };
+        let documents_v2 = DOCUMENT_TYPES.map(|document_type_name| {
+            let documents = stored_documents(&dashpay_v2, document_type_name, platform_version_14);
+            assert_eq!(
+                documents.len(),
+                1,
+                "expected one stored {document_type_name}"
+            );
+            documents
+        });
+
+        let block_info = BlockInfo {
+            time_ms: 2_000_000,
+            height: 200,
+            core_height: 200,
+            epoch: Epoch::new(1).expect("expected epoch"),
+        };
+        let transaction = platform.drive.grove.start_transaction();
+        platform
+            .perform_events_on_first_block_of_protocol_change(
+                &platform_state,
+                &mut PlatformState::clone(&platform_state),
+                &block_info,
+                &transaction,
+                14,
+                platform_version_15,
+            )
+            .expect("expected the protocol change events to succeed");
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+
+        let (_fee, fetch_info) = platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                *SystemDataContract::Dashpay.id().as_bytes(),
+                None,
+                true,
+                None,
+                platform_version_15,
+            )
+            .expect("expected to fetch DashPay contract post-upgrade");
+        let dashpay_v3 = fetch_info
+            .expect("expected the DashPay contract")
+            .contract
+            .clone();
+        assert_eq!(dashpay_v3.version(), 3, "the upgrade stores DashPay v3");
+        assert_eq!(
+            dashpay_v3
+                .document_type_for_name("contactRequest")
+                .expect("expected the contactRequest document type")
+                .flattened_properties()
+                .get("toUserId")
+                .expect("expected toUserId")
+                .property_type,
+            DocumentPropertyType::IdentifierWithReference(
+                DocumentPropertyReferenceTarget::Identity
+            ),
+            "the stored DashPay v3 declares the contact request's identity reference"
+        );
+
+        // The other declarations that replace the triggers survive the store too: the
+        // stored contract holds what DashPay v3 loads with, whose values the dpp
+        // `dashpay_tests` pin for the DashPay that follows it.
+        let dashpay_v3_loaded =
+            load_system_data_contract(SystemDataContract::Dashpay, platform_version_15)
+                .expect("expected to load DashPay v3");
+        let contact_request = dashpay_v3
+            .document_type_for_name("contactRequest")
+            .expect("expected the contactRequest document type");
+        assert_eq!(
+            contact_request
+                .flattened_properties()
+                .get("toUserId")
+                .expect("expected toUserId")
+                .distinct_from,
+            Some(DistinctFrom::OwnerId),
+            "the stored DashPay v3 keeps the contact request's distinctFrom"
+        );
+        let encrypted = contact_request
+            .encrypted_properties()
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            encrypted
+                .keys()
+                .map(|path| path.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "encryptedAccountLabel",
+                "encryptedPublicKey",
+                "encryptedShieldedAddress"
+            ],
+            "the stored DashPay v3 keeps its three encryptedFor declarations"
+        );
+        assert_eq!(
+            encrypted,
+            dashpay_v3_loaded
+                .document_type_for_name("contactRequest")
+                .expect("expected the loaded contactRequest document type")
+                .encrypted_properties()
+                .into_iter()
+                .collect::<BTreeMap<_, _>>(),
+            "the stored encryptedFor declarations are the ones DashPay v3 loads with"
+        );
+        let profile = dashpay_v3
+            .document_type_for_name("profile")
+            .expect("expected the profile document type");
+        let profile_rules = profile.property_constraints();
+        assert_eq!(
+            profile_rules
+                .keys()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["corePaymentAddressType", "platformPaymentAddressType"],
+            "the stored DashPay v3 keeps both byteAt rules"
+        );
+        assert_eq!(
+            profile_rules,
+            dashpay_v3_loaded
+                .document_type_for_name("profile")
+                .expect("expected the loaded profile document type")
+                .property_constraints(),
+            "the stored byteAt rules are the ones DashPay v3 loads with"
+        );
+
+        for (document_type_name, documents) in DOCUMENT_TYPES.into_iter().zip(documents_v2) {
+            assert_eq!(
+                stored_documents(&dashpay_v3, document_type_name, platform_version_15),
+                documents,
+                "v3 must read the v2 {document_type_name} back unchanged"
+            );
+        }
+
+        // v3's new private type gets its store with the upgrade, as a contract update adding a
+        // private type creates one: 589-byte entries, 1024 to a chunk under the 1 MiB target.
+        assert_eq!(
+            platform
+                .drive
+                .private_document_store_chunk_power_taking_entries(
+                    SystemDataContract::Dashpay.id().as_bytes(),
+                    "privateContactRequest",
+                    589,
+                    0,
+                    None,
+                    platform_version_15,
+                )
+                .expect("expected to read the store"),
+            Some(10),
+            "the upgrade creates the privateContactRequest store"
+        );
+    }
+
+    /// The v15→v16 boundary through the production dispatcher: DashPay v4 replaces v3
+    /// without the contract update checks. A profile written under v3 with every payment
+    /// address is not rewritten and reads back under v4 as it was written, its Platform
+    /// address, one of the two types nothing credits from protocol version 16, included.
+    /// From then on its owner can replace the profile keeping that address as it is, cannot
+    /// change it, can remove it and publish a post-quantum one, and cannot put it back.
+    #[tokio::test]
+    async fn should_upgrade_dashpay_on_transition_to_version_16_and_keep_a_v3_profile_readable_and_replaceable(
+    ) {
+        const KEPT_RULE: &str = "platformPaymentAddressKept";
+        use crate::execution::validation::state_transition::tests::setup_identity;
+        use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+        use assert_matches::assert_matches;
+        use dpp::address_funds::PlatformAddress;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::ConsensusError;
+        use dpp::dash_to_credits;
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::data_contract::document_type::accessors::{
+            DocumentTypeV0Getters, DocumentTypeV2Getters,
+        };
+        use dpp::data_contract::document_type::random_document::{
+            CreateRandomDocument, DocumentFieldFillSize, DocumentFieldFillType,
+        };
+        use dpp::data_contract::DataContract;
+        use dpp::document::document_methods::DocumentMethodsV0;
+        use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters};
+        use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::platform_value::{Bytes32, Value};
+        use dpp::serialization::PlatformSerializable;
+        use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+        use dpp::state_transition::batch_transition::BatchTransition;
+        use dpp::state_transition::StateTransition;
+        use drive::drive::document::private_document_store::{
+            private_document_store_chunk_power, PRIVATE_DOCUMENT_ENTRY_HEADER_SIZE,
+        };
+        use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
+        use drive::query::DriveDocumentQuery;
+        use rand::rngs::StdRng;
+        use rand::SeedableRng;
+
+        let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
+        let platform_version_16 = PlatformVersion::get(16).expect("expected platform version 16");
+
+        let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_state = platform.state.load();
+        let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.1));
+
+        let dashpay_v3 = platform
+            .drive
+            .cache
+            .system_data_contracts
+            .load_dashpay(platform_version_15)
+            .expect("expected the dashpay system contract");
+        assert_eq!(dashpay_v3.version(), 3);
+
+        let process = |transition: StateTransition,
+                       state: &PlatformState,
+                       platform_version: &PlatformVersion| {
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition
+                        .serialize_to_bytes()
+                        .expect("expected serialized transition")],
+                    state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process the state transition");
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+            processing_result.into_execution_results().remove(0)
+        };
+        let stored_profiles =
+            |contract: &DataContract, platform_version: &PlatformVersion| -> Vec<Document> {
+                let query = DriveDocumentQuery::from_sql_expr(
+                    "select * from profile",
+                    contract,
+                    Some(&platform.config.drive),
+                    platform_version,
+                )
+                .expect("expected a document query");
+                platform
+                    .drive
+                    .query_documents(query, None, false, None, None)
+                    .expect("expected to query documents")
+                    .documents()
+                    .to_vec()
+            };
+
+        // A profile with every payment address, through the normal pipeline at 15
+        let profile_v3 = dashpay_v3
+            .document_type_for_name("profile")
+            .expect("expected the profile document type");
+        let mut rng = StdRng::seed_from_u64(441);
+        let entropy = Bytes32::random_with_rng(&mut rng);
+        let mut document = profile_v3
+            .random_document_with_identifier_and_entropy(
+                &mut rng,
+                identity.id(),
+                entropy,
+                DocumentFieldFillType::FillIfNotRequired,
+                DocumentFieldFillSize::AnyDocumentFillSize,
+                platform_version_15,
+            )
+            .expect("expected a random v3 profile");
+        document
+            .set_id_for_creation(profile_v3, &entropy.0, 2, platform_version_15)
+            .expect("expected to set the document id");
+        let mut core_address = vec![0u8];
+        core_address.extend([3u8; 20]);
+        let mut earlier_platform_address = vec![1u8];
+        earlier_platform_address.extend([4u8; 20]);
+        document.set("corePaymentAddress", Value::Bytes(core_address));
+        document.set(
+            "platformPaymentAddress",
+            Value::Bytes(earlier_platform_address.clone()),
+        );
+        document.set("avatarUrl", "http://test.com/bob.jpg".into());
+        assert!(document.get("shieldedAddress").is_some());
+        let create = BatchTransition::new_document_creation_transition_from_document(
+            document,
+            profile_v3,
+            entropy.0,
+            &key,
+            2,
+            0,
+            None,
+            &signer,
+            platform_version_15,
+            None,
+        )
+        .await
+        .expect("expect to create documents batch transition");
+        assert_matches!(
+            process(create, &platform_state, platform_version_15),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let stored_under_v3 = stored_profiles(&dashpay_v3, platform_version_15);
+        assert_eq!(stored_under_v3.len(), 1, "expected one stored profile");
+        let stored_under_v3 = stored_under_v3
+            .into_iter()
+            .next()
+            .expect("expected the profile");
+
+        let transaction = platform.drive.grove.start_transaction();
+        platform
+            .perform_events_on_first_block_of_protocol_change(
+                &platform_state,
+                &mut PlatformState::clone(&platform_state),
+                &BlockInfo {
+                    time_ms: 2_000_000,
+                    height: 200,
+                    core_height: 200,
+                    epoch: Epoch::new(1).expect("expected epoch"),
+                },
+                &transaction,
+                15,
+                platform_version_16,
+            )
+            .expect("expected the protocol change events to succeed");
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+        // What a node does once the block is committed
+        platform
+            .drive
+            .cache
+            .data_contracts
+            .merge_and_clear_block_cache();
+
+        // The stored contract is DashPay v4, as it loads
+        let (_fee, fetch_info) = platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                *SystemDataContract::Dashpay.id().as_bytes(),
+                None,
+                true,
+                None,
+                platform_version_16,
+            )
+            .expect("expected to fetch DashPay contract post-upgrade");
+        let dashpay_v4 = fetch_info
+            .expect("expected the DashPay contract")
+            .contract
+            .clone();
+        assert_eq!(dashpay_v4.version(), 4, "the upgrade stores DashPay v4");
+
+        // v4's new private type gets its stores with the upgrade, one per bucket, as a contract
+        // update adding a private type creates them, each at the chunk power Drive's rule gives
+        // its entry size
+        let v2_entry_size = dashpay_v4
+            .document_type_for_name("privateContactRequestV2")
+            .expect("expected the privateContactRequestV2 document type")
+            .private_document()
+            .expect("expected a private type")
+            .entry_size();
+        let v2_chunk_power = private_document_store_chunk_power(
+            v2_entry_size + PRIVATE_DOCUMENT_ENTRY_HEADER_SIZE,
+            platform_version_16,
+        )
+        .expect("expected a chunk power");
+        for bucket in 0..256u16 {
+            assert_eq!(
+                platform
+                    .drive
+                    .private_document_store_chunk_power_taking_entries(
+                        SystemDataContract::Dashpay.id().as_bytes(),
+                        "privateContactRequestV2",
+                        v2_entry_size,
+                        bucket,
+                        None,
+                        platform_version_16,
+                    )
+                    .expect("expected to read the store"),
+                Some(v2_chunk_power),
+                "the upgrade creates the privateContactRequestV2 store of bucket {bucket}"
+            );
+        }
+        let dashpay_v4_loaded =
+            load_system_data_contract(SystemDataContract::Dashpay, platform_version_16)
+                .expect("expected to load DashPay v4");
+        let profile_v4 = dashpay_v4
+            .document_type_for_name("profile")
+            .expect("expected the profile document type");
+        let profile_v4_loaded = dashpay_v4_loaded
+            .document_type_for_name("profile")
+            .expect("expected the loaded profile document type");
+        assert_eq!(
+            profile_v4
+                .property_constraints()
+                .keys()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "corePaymentAddressType",
+                "platformPaymentAddressKept",
+                "postQuantumPlatformPaymentAddressType"
+            ],
+            "the stored DashPay v4 keeps the profile's three rules"
+        );
+        assert_eq!(
+            profile_v4.property_constraints(),
+            profile_v4_loaded.property_constraints(),
+            "the stored rules are the ones DashPay v4 loads with"
+        );
+        assert_eq!(
+            profile_v4.properties(),
+            profile_v4_loaded.properties(),
+            "the stored profile properties are the ones DashPay v4 loads with"
+        );
+
+        // The profile is the document it was
+        let stored_under_v4 = stored_profiles(&dashpay_v4, platform_version_16);
+        assert_eq!(
+            stored_under_v4,
+            vec![stored_under_v3.clone()],
+            "v4 must read the v3 profile back unchanged"
+        );
+        assert_eq!(
+            stored_under_v3.get("platformPaymentAddress"),
+            Some(&Value::Bytes(earlier_platform_address.clone()))
+        );
+
+        // From here the chain is at 16
+        let mut platform_state_16 = PlatformState::clone(&platform_state);
+        platform_state_16.set_current_protocol_version_in_consensus(16);
+        let replace = |document: Document, nonce| {
+            BatchTransition::new_document_replacement_transition_from_document(
+                document,
+                profile_v4,
+                &key,
+                nonce,
+                0,
+                None,
+                &signer,
+                platform_version_16,
+                None,
+            )
+        };
+        let only_profile = || {
+            let mut profiles = stored_profiles(&dashpay_v4, platform_version_16);
+            assert_eq!(profiles.len(), 1, "expected one stored profile");
+            profiles.remove(0)
+        };
+        let refused_by_the_kept_rule = |result: StateTransitionExecutionResult| {
+            assert_matches!(
+                result,
+                StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(
+                        BasicError::DocumentPropertyConstraintViolatedError(e)
+                    ),
+                    ..
+                } if e.constraint() == KEPT_RULE
+            );
+        };
+
+        // A replace that sends the profile back as it was read, with another name, is
+        // applied: the address it carries is the one stored
+        let mut renamed = only_profile();
+        renamed.increment_revision().expect("expected a revision");
+        renamed.set("displayName", "Bob".into());
+        assert_matches!(
+            process(
+                replace(renamed, 3)
+                    .await
+                    .expect("expect to create documents batch transition"),
+                &platform_state_16,
+                platform_version_16,
+            ),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let after_rename = only_profile();
+        assert_eq!(after_rename.revision(), Some(2));
+        assert_eq!(
+            after_rename.get("platformPaymentAddress"),
+            Some(&Value::Bytes(earlier_platform_address.clone()))
+        );
+        assert_eq!(after_rename.get("displayName"), Some(&"Bob".into()));
+
+        // One that changes the address, to another of the same type, is refused and paid for
+        let mut another_address = vec![1u8];
+        another_address.extend([5u8; 20]);
+        let mut changed = after_rename.clone();
+        changed.increment_revision().expect("expected a revision");
+        changed.set("platformPaymentAddress", Value::Bytes(another_address));
+        refused_by_the_kept_rule(process(
+            replace(changed, 4)
+                .await
+                .expect("expect to create documents batch transition"),
+            &platform_state_16,
+            platform_version_16,
+        ));
+        assert_eq!(
+            only_profile(),
+            after_rename,
+            "a refused replace leaves the profile as it was"
+        );
+
+        // One that leaves the address out, with a post-quantum one beside the others, is
+        // applied
+        let post_quantum_address = Value::Bytes(PlatformAddress::P2pqkh([8; 32]).to_bytes());
+        let mut moved = after_rename.clone();
+        moved.increment_revision().expect("expected a revision");
+        moved
+            .remove("platformPaymentAddress")
+            .expect("expected the profile to hold the address");
+        moved.set(
+            "postQuantumPlatformPaymentAddress",
+            post_quantum_address.clone(),
+        );
+        assert_matches!(
+            process(
+                replace(moved, 5)
+                    .await
+                    .expect("expect to create documents batch transition"),
+                &platform_state_16,
+                platform_version_16,
+            ),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let after_move = only_profile();
+        let mut expected_properties = after_rename.properties().clone();
+        expected_properties.remove("platformPaymentAddress");
+        expected_properties.insert(
+            "postQuantumPlatformPaymentAddress".to_string(),
+            post_quantum_address,
+        );
+        assert_eq!(after_move.properties(), &expected_properties);
+        assert_eq!(after_move.id(), stored_under_v3.id());
+        assert_eq!(after_move.revision(), Some(3));
+
+        // And the address it removed cannot be put back
+        let mut put_back = after_move.clone();
+        put_back.increment_revision().expect("expected a revision");
+        put_back.set(
+            "platformPaymentAddress",
+            Value::Bytes(earlier_platform_address),
+        );
+        refused_by_the_kept_rule(process(
+            replace(put_back, 6)
+                .await
+                .expect("expect to create documents batch transition"),
+            &platform_state_16,
+            platform_version_16,
+        ));
+        assert_eq!(only_profile(), after_move);
     }
 
     // test_transition_to_version_9 removed: requires prior state from versions 4-8
@@ -2156,6 +3581,81 @@ mod tests {
         );
     }
 
+    /// The only way a running network gets the vote decisions trees is this upgrade hook.
+    /// They are absent at 14 and present after the transition, and the votes subtree is then
+    /// byte-identical to the one of a chain born at 15, so both node populations build the
+    /// same Merk when the first yes/no poll opens.
+    #[test]
+    fn should_create_the_vote_decisions_trees_on_transition_to_version_15() {
+        use drive::drive::votes::paths::{
+            vote_decisions_tree_path, ACTIVE_POLLS_TREE_KEY, IDENTITY_VOTES_TREE_KEY,
+        };
+        use drive::util::grove_operations::DirectQueryType;
+
+        let platform_version = PlatformVersion::latest();
+        let born_at_15 = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let upgraded = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let transaction = upgraded.drive.grove.start_transaction();
+
+        let decisions_tree_exists = |key: char, transaction: &Transaction| {
+            upgraded
+                .drive
+                .grove_has_raw(
+                    (&vote_decisions_tree_path()).into(),
+                    &[key as u8],
+                    DirectQueryType::StatefulDirectQuery,
+                    Some(transaction),
+                    &mut vec![],
+                    &platform_version.drive,
+                )
+                .expect("expected to query the decisions tree")
+        };
+        for key in [ACTIVE_POLLS_TREE_KEY, IDENTITY_VOTES_TREE_KEY] {
+            assert!(
+                !decisions_tree_exists(key, &transaction),
+                "protocol version 14 has no decisions {key} tree"
+            );
+        }
+
+        upgraded
+            .transition_to_version_15(
+                &mut PlatformState::clone(&upgraded.state.load()),
+                &BlockInfo::default(),
+                &transaction,
+                platform_version,
+            )
+            .expect("expected version 15 transition to succeed");
+
+        for key in [ACTIVE_POLLS_TREE_KEY, IDENTITY_VOTES_TREE_KEY] {
+            assert!(
+                decisions_tree_exists(key, &transaction),
+                "the decisions {key} tree must exist after the transition"
+            );
+        }
+
+        let diffs = collect_subtree_diffs(
+            &born_at_15,
+            &upgraded,
+            &transaction,
+            vec![vec![RootTree::Votes as u8]],
+        );
+        assert!(
+            diffs.is_empty(),
+            "the votes subtree differs between a chain born at version 15 and one upgraded to \
+             it:\n{}",
+            diffs.join("\n")
+        );
+    }
+
     #[test]
     fn should_create_the_document_ttl_trees_on_transition_to_version_14() {
         let platform_version = PlatformVersion::latest();
@@ -2235,7 +3735,9 @@ mod tests {
         use drive::drive::votes::paths::vote_contested_resource_active_polls_tree_path_vec;
         use drive::util::grove_operations::DirectQueryType;
 
-        let platform_version = PlatformVersion::latest();
+        // The version the transition activates: from protocol version 15 contracts are stored
+        // compiled, which a chain born at 14 does not do
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let born_at_14 = TestPlatformBuilder::new()
             .with_initial_protocol_version(14)
             .build_with_mock_rpc()
@@ -2307,6 +3809,459 @@ mod tests {
         }
     }
 
+    /// The decision proposals contract the upgrade to 15 registers is stored without storage
+    /// flags, as a chain born at 15 stores it at genesis. Both chains store it at protocol
+    /// version 15, so compiled, and its contract element and every tree created with it are
+    /// byte-identical on the two. It has no contested index, so nothing under the active polls.
+    #[test]
+    fn should_store_the_decision_proposals_contract_as_a_chain_born_at_15_does() {
+        // The version the transition activates, the one a chain born at 15 stores its genesis
+        // contracts with
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+        let born_at_15 = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let upgraded = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let transaction = upgraded.drive.grove.start_transaction();
+        let block_info = BlockInfo {
+            time_ms: 1_000_000,
+            height: 100,
+            core_height: 100,
+            epoch: Epoch::new(1).expect("expected epoch"),
+        };
+        upgraded
+            .transition_to_version_15(
+                &mut PlatformState::clone(&upgraded.state.load()),
+                &block_info,
+                &transaction,
+                platform_version,
+            )
+            .expect("expected version 15 transition to succeed");
+
+        let element = |platform: &Platform<MockCoreRPCLike>,
+                       transaction: Option<&Transaction>,
+                       path: &[Vec<u8>],
+                       key: &[u8]| {
+            platform
+                .drive
+                .grove_get_raw(
+                    path.into(),
+                    key,
+                    DirectQueryType::StatefulDirectQuery,
+                    transaction,
+                    &mut vec![],
+                    &platform_version.drive,
+                )
+                .expect("expected to read the element")
+                .expect("expected the element to exist")
+        };
+
+        let contracts = vec![vec![RootTree::DataContractDocuments as u8]];
+        let id = SystemDataContract::DecisionProposals.id().to_buffer();
+        let upgraded_element = element(&upgraded, Some(&transaction), &contracts, &id);
+        assert_eq!(
+            upgraded_element.get_flags(),
+            &None,
+            "the decision proposals contract is stored without storage flags"
+        );
+        assert_eq!(
+            element(&born_at_15, None, &contracts, &id),
+            upgraded_element,
+            "the decision proposals contract differs between a chain born at version 15 and one \
+             upgraded to it"
+        );
+
+        let mut root_path = contracts.clone();
+        root_path.push(id.to_vec());
+        let diffs = collect_subtree_diffs(&born_at_15, &upgraded, &transaction, root_path);
+        assert!(
+            diffs.is_empty(),
+            "the trees of the decision proposals contract differ between a chain born at \
+             version 15 and one upgraded to it:\n{}",
+            diffs.join("\n"),
+        );
+    }
+
+    #[test]
+    fn should_build_the_same_pools_at_genesis_and_on_transition_to_version_16() {
+        let version = PlatformVersion::latest();
+        let genesis = |protocol_version| {
+            TestPlatformBuilder::new()
+                .with_initial_protocol_version(protocol_version)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes()
+                .set_genesis_state()
+        };
+        let fresh = genesis(version.protocol_version);
+        let upgraded = genesis(15);
+        let root = RootTree::Pools as u8;
+        assert_eq!(
+            fresh
+                .drive
+                .get_archive_fees_from_distribution_pool(None, version)
+                .unwrap(),
+            0
+        );
+        assert!(upgraded
+            .drive
+            .get_archive_fees_from_distribution_pool(None, version)
+            .is_err());
+        // Genesis records its own protocol version under [Pools, epoch 0, v].
+        // Give the fresh fixture the same history without touching the upgrade result.
+        let epoch = Epoch::new(0).unwrap();
+        assert_eq!(
+            fresh
+                .drive
+                .get_epoch_protocol_version(&epoch, None, version)
+                .unwrap(),
+            version.protocol_version
+        );
+        fresh
+            .drive
+            .grove_apply_batch(
+                GroveDbOpBatch::from_operations(vec![epoch.update_protocol_version_operation(15)]),
+                false,
+                None,
+                &version.drive,
+            )
+            .unwrap();
+        assert_ne!(
+            committed_subtree_hash(&fresh, root, version),
+            committed_subtree_hash(&upgraded, root, version),
+        );
+
+        let transaction = upgraded.drive.grove.start_transaction();
+        upgraded
+            .transition_to_version_16(
+                &upgraded.state.load(),
+                &BlockInfo::default(),
+                &transaction,
+                version,
+            )
+            .expect("expected the protocol upgrade to succeed");
+        upgraded
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .value
+            .expect("expected to commit the upgrade");
+        assert_eq!(
+            upgraded
+                .drive
+                .get_archive_fees_from_distribution_pool(None, version)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            upgraded
+                .drive
+                .get_epoch_protocol_version(&epoch, None, version)
+                .unwrap(),
+            15
+        );
+        assert_eq!(
+            committed_subtree_hash(&fresh, root, version),
+            committed_subtree_hash(&upgraded, root, version),
+        );
+    }
+
+    /// A chain born at protocol version 15 has no key exchange contract; the upgrade to 16
+    /// inserts it, and from then on the system contract cache serves it.
+    #[test]
+    fn should_insert_key_exchange_on_transition_to_version_16() {
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_version_15 = PlatformVersion::get(15).expect("expected platform version 15");
+        let platform_version = PlatformVersion::latest();
+        let key_exchange_id = SystemDataContract::KeyExchange.id();
+
+        let transaction = platform.drive.grove.start_transaction();
+
+        assert!(
+            platform
+                .drive
+                .fetch_contract(
+                    key_exchange_id.to_buffer(),
+                    None,
+                    None,
+                    Some(&transaction),
+                    platform_version_15,
+                )
+                .value
+                .expect("expected to query the key exchange contract")
+                .is_none(),
+            "the key exchange contract must not exist before transition_to_version_16"
+        );
+        assert!(platform
+            .drive
+            .cache
+            .system_data_contracts
+            .find_by_id(key_exchange_id, platform_version_15)
+            .expect("expected the pre-activation lookup to succeed")
+            .is_none());
+
+        let block_info = BlockInfo {
+            time_ms: 1_000_000,
+            height: 100,
+            core_height: 100,
+            epoch: Epoch::new(1).expect("expected epoch"),
+        };
+
+        platform
+            .transition_to_version_16(
+                &platform.state.load(),
+                &block_info,
+                &transaction,
+                platform_version,
+            )
+            .expect("expected the transition to succeed");
+
+        let stored = platform
+            .drive
+            .fetch_contract(
+                key_exchange_id.to_buffer(),
+                None,
+                None,
+                Some(&transaction),
+                platform_version,
+            )
+            .value
+            .expect("expected to fetch the key exchange contract")
+            .expect("the key exchange contract must exist after transition_to_version_16");
+
+        assert_eq!(stored.contract.id(), key_exchange_id);
+        assert_eq!(stored.contract.owner_id(), Identifier::from([0u8; 32]));
+        assert!(stored
+            .contract
+            .document_type_for_name("keyExchange")
+            .is_ok());
+        assert_eq!(stored.contract.document_types().len(), 1);
+        assert!(stored.contract.is_held_as_definitions());
+        assert_eq!(
+            platform
+                .drive
+                .fetch_contract_version(
+                    key_exchange_id.to_buffer(),
+                    Some(&transaction),
+                    platform_version
+                )
+                .expect("expected to read the version item"),
+            Some(stored.contract.version()),
+            "the key exchange contract has its version item after the transition"
+        );
+        assert!(platform
+            .drive
+            .cache
+            .system_data_contracts
+            .find_by_id(key_exchange_id, platform_version)
+            .expect("expected the post-activation lookup to succeed")
+            .is_some());
+    }
+
+    /// The key exchange contract the upgrade to 16 registers is stored without storage flags,
+    /// as a chain born at 16 stores it at genesis: its contract element and every tree created
+    /// with it are byte-identical on the two.
+    #[test]
+    fn should_store_the_key_exchange_contract_as_a_chain_born_at_16_does() {
+        let platform_version = PlatformVersion::get(16).expect("expected protocol version 16");
+        let born_at_16 = TestPlatformBuilder::new()
+            .with_initial_protocol_version(16)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let upgraded = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let transaction = upgraded.drive.grove.start_transaction();
+        let block_info = BlockInfo {
+            time_ms: 1_000_000,
+            height: 100,
+            core_height: 100,
+            epoch: Epoch::new(1).expect("expected epoch"),
+        };
+        upgraded
+            .transition_to_version_16(
+                &upgraded.state.load(),
+                &block_info,
+                &transaction,
+                platform_version,
+            )
+            .expect("expected version 16 transition to succeed");
+
+        let element = |platform: &Platform<MockCoreRPCLike>,
+                       transaction: Option<&Transaction>,
+                       path: &[Vec<u8>],
+                       key: &[u8]| {
+            platform
+                .drive
+                .grove_get_raw(
+                    path.into(),
+                    key,
+                    DirectQueryType::StatefulDirectQuery,
+                    transaction,
+                    &mut vec![],
+                    &platform_version.drive,
+                )
+                .expect("expected to read the element")
+                .expect("expected the element to exist")
+        };
+
+        let contracts = vec![vec![RootTree::DataContractDocuments as u8]];
+        let id = SystemDataContract::KeyExchange.id().to_buffer();
+        let upgraded_element = element(&upgraded, Some(&transaction), &contracts, &id);
+        assert_eq!(
+            upgraded_element.get_flags(),
+            &None,
+            "the key exchange contract is stored without storage flags"
+        );
+        assert_eq!(
+            element(&born_at_16, None, &contracts, &id),
+            upgraded_element,
+            "the key exchange contract differs between a chain born at version 16 and one \
+             upgraded to it"
+        );
+
+        let mut root_path = contracts.clone();
+        root_path.push(id.to_vec());
+        let diffs = collect_subtree_diffs(&born_at_16, &upgraded, &transaction, root_path);
+        assert!(
+            diffs.is_empty(),
+            "the trees of the key exchange contract differ between a chain born at version 16 \
+             and one upgraded to it:\n{}",
+            diffs.join("\n"),
+        );
+    }
+
+    /// Merk's shape depends on insertion order, and genesis builds the withdrawals tree's first
+    /// keys in its batch while the upgrade adds the trees of version 14 to an existing one:
+    /// both insert those trees one at a time through `insert_withdrawal_limit_trees`, so the
+    /// withdrawals tree element (its root key), every element below it and the shape of its
+    /// Merk are the same on a chain born at 14 and one upgraded to it. Batching them into
+    /// genesis again would root the Merk at another key.
+    #[test]
+    fn should_build_the_withdrawal_trees_as_a_chain_born_at_14_does() {
+        let platform_version = PlatformVersion::latest();
+        let born_at_14 = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let upgraded = TestPlatformBuilder::new()
+            .with_initial_protocol_version(13)
+            .build_with_mock_rpc()
+            .set_genesis_state();
+
+        let transaction = upgraded.drive.grove.start_transaction();
+        let block_info = BlockInfo {
+            time_ms: 1_000_000,
+            height: 100,
+            core_height: 100,
+            epoch: Epoch::new(1).expect("expected epoch"),
+        };
+        upgraded
+            .transition_to_version_14(&block_info, &transaction, platform_version)
+            .expect("expected version 14 transition to succeed");
+
+        let withdrawals_element =
+            |platform: &Platform<MockCoreRPCLike>, transaction: Option<&Transaction>| {
+                platform
+                    .drive
+                    .grove_get_raw(
+                        (&[] as &[&[u8]; 0]).into(),
+                        &[RootTree::WithdrawalTransactions as u8],
+                        DirectQueryType::StatefulDirectQuery,
+                        transaction,
+                        &mut vec![],
+                        &platform_version.drive,
+                    )
+                    .expect("expected to read the withdrawals tree")
+                    .expect("expected the withdrawals tree to exist")
+            };
+        assert_eq!(
+            withdrawals_element(&born_at_14, None),
+            withdrawals_element(&upgraded, Some(&transaction)),
+            "the withdrawals tree differs between a chain born at version 14 and one upgraded to it"
+        );
+
+        let diffs = collect_subtree_diffs(
+            &born_at_14,
+            &upgraded,
+            &transaction,
+            vec![vec![RootTree::WithdrawalTransactions as u8]],
+        );
+        assert!(
+            diffs.is_empty(),
+            "the withdrawal trees differ between a chain born at version 14 and one upgraded \
+             to it:\n{}",
+            diffs.join("\n"),
+        );
+
+        // Equal elements and an equal root key can still sit in differently shaped Merks (the
+        // same keys inserted in another order). A proof of the whole withdrawals tree encodes
+        // its Merk node by node, so it differs whenever the shape does.
+        upgraded
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+        let withdrawals_merk_proof = |platform: &Platform<MockCoreRPCLike>| {
+            let withdrawals_key = vec![RootTree::WithdrawalTransactions as u8];
+            let mut query = Query::new();
+            query.insert_all();
+            let proof = platform
+                .drive
+                .grove
+                .prove_query_non_serialized(
+                    &PathQuery::new_unsized(vec![withdrawals_key.clone()], query),
+                    None,
+                    &platform_version.drive.grove_version,
+                )
+                .unwrap()
+                .expect("expected to prove the withdrawals tree");
+            match proof {
+                GroveDBProof::V0(proof) => proof
+                    .root_layer
+                    .lower_layers
+                    .get(&withdrawals_key)
+                    .expect("expected the withdrawals layer")
+                    .merk_proof
+                    .clone(),
+                GroveDBProof::V1(proof) => {
+                    match &proof
+                        .root_layer
+                        .lower_layers
+                        .get(&withdrawals_key)
+                        .expect("expected the withdrawals layer")
+                        .merk_proof
+                    {
+                        ProofBytes::Merk(merk_proof) => merk_proof.clone(),
+                        _ => panic!("expected a Merk proof of the withdrawals tree"),
+                    }
+                }
+            }
+        };
+        assert_eq!(
+            withdrawals_merk_proof(&born_at_14),
+            withdrawals_merk_proof(&upgraded),
+            "the withdrawals Merk is shaped differently on a chain born at version 14 and one \
+             upgraded to it"
+        );
+    }
+
     #[test]
     fn test_transition_to_version_14_creates_total_credits_history_tree() {
         let platform_version = PlatformVersion::latest();
@@ -2323,6 +4278,7 @@ mod tests {
         for key in [
             &WITHDRAWAL_TOTAL_CREDITS_HISTORY_KEY,
             &WITHDRAWAL_CREDIT_INFLOWS_SUM_TREE_KEY,
+            &WITHDRAWAL_CORE_CREDIT_POOL_BALANCES_KEY,
         ] {
             assert!(platform
                 .drive
@@ -2372,6 +4328,20 @@ mod tests {
             .value
             .expect("credit inflows sum tree should exist after the v14 transition");
         assert!(element.is_sum_tree());
+
+        let element = platform
+            .drive
+            .grove
+            .get(
+                SubtreePath::from(&get_withdrawal_root_path()),
+                &WITHDRAWAL_CORE_CREDIT_POOL_BALANCES_KEY,
+                Some(&transaction),
+                &platform_version.drive.grove_version,
+            )
+            .value
+            .expect("the Core credit pool balances tree should exist after the v14 transition");
+        assert!(element.is_any_tree());
+        assert!(!element.is_sum_tree());
 
         // Running it again is harmless and the tree stays usable
         platform
@@ -2470,6 +4440,7 @@ mod tests {
         let platform = TestPlatformBuilder::new()
             .with_initial_protocol_version(10)
             .build_with_mock_rpc()
+            .with_no_core_masternodes()
             .set_genesis_state();
 
         let transaction = platform.drive.grove.start_transaction();
@@ -2486,6 +4457,7 @@ mod tests {
         platform
             .perform_events_on_first_block_of_protocol_change_v0(
                 &platform_state,
+                &mut PlatformState::clone(&platform_state),
                 &block_info,
                 &transaction,
                 10,
@@ -2609,7 +4581,10 @@ mod tests {
         // (`documentsCountable` / `rangeCountable`) — the latter must also be
         // stripped from pre-v12 contracts so the v2 parser cannot revive them
         // and reinterpret a NormalTree contract as a count tree post-upgrade.
-        for (_doc_type_name, schema_value) in serialization_format.document_schemas_mut().iter_mut()
+        for (_doc_type_name, schema_value) in serialization_format
+            .document_schemas_mut()
+            .expect("expected a transport format's schemas")
+            .iter_mut()
         {
             if let Some(map) = schema_value.as_map_mut() {
                 map.push((
@@ -2628,9 +4603,7 @@ mod tests {
         }
 
         // Serialize the modified contract and insert directly into Drive
-        let bincode_config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let bincode_config = PLATFORM_BINCODE_CONFIG;
         let contract_bytes = bincode::encode_to_vec(&serialization_format, bincode_config)
             .expect("expected to serialize");
 
@@ -2684,14 +4657,10 @@ mod tests {
             _ => panic!("expected Item"),
         };
 
-        let format_before: DataContractInSerializationFormat = bincode::borrow_decode_from_slice(
-            &bytes_before,
-            bincode::config::standard()
-                .with_big_endian()
-                .with_no_limit(),
-        )
-        .expect("deserialize")
-        .0;
+        let format_before: DataContractInSerializationFormat =
+            bincode::borrow_decode_from_slice(&bytes_before, PLATFORM_BINCODE_CONFIG)
+                .expect("deserialize")
+                .0;
 
         let has_unknown_before = format_before.document_schemas().values().any(|schema| {
             schema
@@ -2747,14 +4716,10 @@ mod tests {
             _ => panic!("expected Item"),
         };
 
-        let format_after: DataContractInSerializationFormat = bincode::borrow_decode_from_slice(
-            &bytes_after,
-            bincode::config::standard()
-                .with_big_endian()
-                .with_no_limit(),
-        )
-        .expect("deserialize")
-        .0;
+        let format_after: DataContractInSerializationFormat =
+            bincode::borrow_decode_from_slice(&bytes_after, PLATFORM_BINCODE_CONFIG)
+                .expect("deserialize")
+                .0;
 
         let schema_has_key = |format: &DataContractInSerializationFormat, key: &str| -> bool {
             format.document_schemas().values().any(|schema| {
@@ -2904,7 +4869,11 @@ mod tests {
             )
             .expect("convert to serialization format");
 
-        for (_name, schema_value) in serialization_format.document_schemas_mut().iter_mut() {
+        for (_name, schema_value) in serialization_format
+            .document_schemas_mut()
+            .expect("expected a transport format's schemas")
+            .iter_mut()
+        {
             if let Some(map) = schema_value.as_map_mut() {
                 map.push((
                     PlatformValue::Text("historicalSmuggled".to_string()),
@@ -2913,9 +4882,7 @@ mod tests {
             }
         }
 
-        let bincode_config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let bincode_config = PLATFORM_BINCODE_CONFIG;
         let contract_bytes =
             bincode::encode_to_vec(&serialization_format, bincode_config).expect("serialize");
 
@@ -3121,9 +5088,7 @@ mod tests {
         data_contract.set_owner_id(identity.id());
 
         let contract_id = data_contract.id();
-        let bincode_config = bincode::config::standard()
-            .with_big_endian()
-            .with_no_limit();
+        let bincode_config = PLATFORM_BINCODE_CONFIG;
 
         // Build 3 revisions, each with a different unknown property
         let timestamps: Vec<u64> = vec![1_000_000, 2_000_000, 3_000_000];
@@ -3138,7 +5103,11 @@ mod tests {
                 )
                 .expect("convert to serialization format");
 
-            for (_name, schema_value) in serialization_format.document_schemas_mut().iter_mut() {
+            for (_name, schema_value) in serialization_format
+                .document_schemas_mut()
+                .expect("expected a transport format's schemas")
+                .iter_mut()
+            {
                 if let Some(map) = schema_value.as_map_mut() {
                     map.push((
                         PlatformValue::Text(smuggled_key.to_string()),
@@ -3419,6 +5388,735 @@ mod tests {
              node and an in-place-upgraded one, so their root hashes differ even though every \
              child matches"
         );
+    }
+
+    /// The token marketplace starts with protocol version 18: protocol versions 15, 16 and 17
+    /// create neither of its escrow trees nor the token market contract, at genesis or on the
+    /// upgrade to them.
+    #[test]
+    fn should_not_create_the_token_marketplace_at_genesis_or_on_the_upgrade_before_protocol_18() {
+        use drive::drive::prefunded_specialized_balances::PREFUNDED_BALANCES_FOR_TOKEN_ORDERS;
+        use drive::drive::tokens::paths::TOKEN_ORDER_ESCROW_KEY;
+
+        let token_market_id = SystemDataContract::TokenMarket.id();
+
+        for (from, to) in [(14, 15), (15, 16), (16, 17)] {
+            let platform_version = PlatformVersion::get(to).expect("expected the version");
+
+            let born_at = TestPlatformBuilder::new()
+                .with_initial_protocol_version(to)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes()
+                .set_genesis_state();
+
+            let upgraded = TestPlatformBuilder::new()
+                .with_initial_protocol_version(from)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes()
+                .set_genesis_state();
+
+            let transaction = upgraded.drive.grove.start_transaction();
+            upgraded
+                .perform_events_on_first_block_of_protocol_change(
+                    &upgraded.state.load(),
+                    &mut PlatformState::clone(&upgraded.state.load()),
+                    &BlockInfo::default(),
+                    &transaction,
+                    from,
+                    platform_version,
+                )
+                .expect("expected the protocol change to succeed");
+
+            for (platform, transaction) in [(&born_at, None), (&upgraded, Some(&transaction))] {
+                for (root, key) in [
+                    (RootTree::Tokens as u8, TOKEN_ORDER_ESCROW_KEY),
+                    (
+                        RootTree::PreFundedSpecializedBalances as u8,
+                        PREFUNDED_BALANCES_FOR_TOKEN_ORDERS,
+                    ),
+                ] {
+                    let root_path: [&[u8]; 1] = [&[root]];
+                    let escrow_root = platform.drive.grove.get(
+                        SubtreePath::from(&root_path[..]),
+                        &[key],
+                        transaction,
+                        &platform_version.drive.grove_version,
+                    );
+                    assert!(
+                        escrow_root.value.is_err(),
+                        "protocol version {to} must not hold the escrow tree {key} under root \
+                         {root}; got {:?}",
+                        escrow_root.value
+                    );
+                }
+
+                assert!(
+                    platform
+                        .drive
+                        .fetch_contract(
+                            token_market_id.to_buffer(),
+                            None,
+                            None,
+                            transaction,
+                            platform_version,
+                        )
+                        .value
+                        .expect("expected to query the token market contract")
+                        .is_none(),
+                    "protocol version {to} must not hold the token market contract"
+                );
+                assert!(platform
+                    .drive
+                    .cache
+                    .system_data_contracts
+                    .find_by_id(token_market_id, platform_version)
+                    .expect("expected the lookup to succeed")
+                    .is_none());
+            }
+        }
+    }
+
+    /// The tree of the public keys stored for platform addresses exists from protocol version
+    /// 16 (v16 note 12). A chain born at 16 builds it at genesis and a chain upgraded to 16
+    /// builds it on the first block of that version, both through
+    /// `Drive::insert_address_public_keys_tree`, and the two must hold the same
+    /// `[AddressBalances]` subtree, down to the hash it authenticates to.
+    #[test]
+    fn test_genesis_v16_and_upgrade_to_v16_build_identical_address_public_keys_tree() {
+        use drive::drive::address_funds::queries::ADDRESS_PUBLIC_KEYS_U8;
+
+        let platform_version_16 = PlatformVersion::get(16).expect("expected v16");
+        let grove_version = &platform_version_16.drive.grove_version;
+        let root = RootTree::AddressBalances as u8;
+
+        let platform_a = TestPlatformBuilder::new()
+            .with_initial_protocol_version(16)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_b = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let stored_keys_tree =
+            |platform: &crate::platform_types::platform::Platform<
+                crate::rpc::core::MockCoreRPCLike,
+            >,
+             txn: drive::grovedb::TransactionArg| {
+                let root_path: [&[u8]; 1] = [&[root]];
+                platform
+                    .drive
+                    .grove
+                    .get(
+                        SubtreePath::from(&root_path[..]),
+                        &[ADDRESS_PUBLIC_KEYS_U8],
+                        txn,
+                        grove_version,
+                    )
+                    .value
+            };
+        // A genuine v15 genesis has no such tree, and a v16 genesis has it, empty.
+        assert!(stored_keys_tree(&platform_b, None).is_err());
+        assert!(stored_keys_tree(&platform_a, None)
+            .expect("expected the tree at a v16 genesis")
+            .is_any_tree());
+
+        // Through the dispatcher a block runs on the first block of a version, so the test
+        // fails if the ladder stops reaching the rung for 16.
+        let txn_b = platform_b.drive.grove.start_transaction();
+        platform_b
+            .perform_events_on_first_block_of_protocol_change(
+                &platform_b.state.load(),
+                &mut PlatformState::clone(&platform_b.state.load()),
+                &BlockInfo::default(),
+                &txn_b,
+                15,
+                platform_version_16,
+            )
+            .expect("upgrade: the protocol change from 15 to 16 should succeed");
+        assert!(stored_keys_tree(&platform_b, Some(&txn_b))
+            .expect("expected the tree after the upgrade")
+            .is_any_tree());
+
+        let diffs = collect_subtree_diffs(&platform_a, &platform_b, &txn_b, vec![vec![root]]);
+        assert!(
+            diffs.is_empty(),
+            "CONSENSUS FORK: the [AddressBalances] subtree differs between a fresh genesis-v16 \
+             node and an in-place-upgraded v16 node.\n{}",
+            diffs.join("\n"),
+        );
+
+        // The walk compares decoded keys and elements, which carry no Merk hash. The value
+        // hash of the root element commits to the Merk below it, and a raw proof of the
+        // element yields it. GroveDB proves only committed state, so the upgrade is committed
+        // first.
+        platform_b
+            .drive
+            .grove
+            .commit_transaction(txn_b)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+        assert_eq!(
+            committed_subtree_hash(&platform_a, root, platform_version_16),
+            committed_subtree_hash(&platform_b, root, platform_version_16),
+            "CONSENSUS FORK: [AddressBalances] authenticates to a different hash on a fresh \
+             genesis-v16 node and an in-place-upgraded one"
+        );
+    }
+
+    /// A node that read its contracts while protocol version 15 was active holds them in its
+    /// contract cache, built from their schemas. Through the first block of protocol version
+    /// 16, which rewrites them in state, a read through the cache gives the contract as
+    /// state holds it for the reader:
+    ///
+    /// * inside the block, a read through the block's transaction gives the rewritten
+    ///   contract, held as definitions, also where queries of committed state put the
+    ///   contract of before the block back into the cache first, parsed at either version;
+    /// * while the block is not committed, and after a candidate block is dropped, a read
+    ///   of committed state gives the contract of before the block;
+    /// * once the block is committed, every read gives the rewritten contract.
+    ///
+    /// For a contract a user registered, which nothing seeds into the cache, and for a system
+    /// contract, which the protocol change events seed.
+    #[test]
+    fn should_read_rewritten_contracts_through_the_cache_across_the_transition_to_version_16() {
+        use dpp::tests::fixtures::get_data_contract_fixture;
+        use drive::drive::contract::DataContractFetchInfo;
+        use std::sync::Arc;
+
+        let version_15 = PlatformVersion::get(15).expect("expected platform version 15");
+        let version_16 = PlatformVersion::get(16).expect("expected platform version 16");
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let contracts = &platform.drive.cache.data_contracts;
+
+        let registered = get_data_contract_fixture(None, 0, 15).data_contract_owned();
+        platform
+            .drive
+            .apply_contract(
+                &registered,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                version_15,
+            )
+            .expect("expected to apply the contract");
+        let ids = [
+            registered.id().to_buffer(),
+            SystemDataContract::DPNS.id().to_buffer(),
+        ];
+
+        // A read through the cache: of committed state without a transaction, at the version
+        // given, as a query or `check_tx` reads, and of the block through its transaction
+        let read = |transaction: Option<&Transaction>, platform_version: &PlatformVersion| {
+            ids.map(|id| {
+                platform
+                    .drive
+                    .get_contract_with_fetch_info(id, true, transaction, platform_version)
+                    .expect("expected to read the contract")
+                    .expect("expected the contract")
+            })
+        };
+        let held_as_definitions = |read: &[Arc<DataContractFetchInfo>; 2]| {
+            read.each_ref()
+                .map(|fetch_info| fetch_info.contract.is_held_as_definitions())
+        };
+
+        // The node read both contracts while 15 was active: they are cached, from schemas
+        contracts.clear();
+        let before = read(None, version_15);
+        assert_eq!(held_as_definitions(&before), [false, false]);
+        for id in ids {
+            assert!(contracts.get(id, false).is_some());
+        }
+
+        let mut candidate_roots = vec![];
+        for commit in [false, true] {
+            // The block proposal path clears this cache before running a candidate
+            contracts.clear_block_cache();
+            let transaction = platform.drive.grove.start_transaction();
+            platform
+                .perform_events_on_first_block_of_protocol_change(
+                    &platform.state.load(),
+                    &mut PlatformState::clone(&platform.state.load()),
+                    &BlockInfo::default(),
+                    &transaction,
+                    15,
+                    version_16,
+                )
+                .expect("expected the protocol change from 15 to 16 to succeed");
+
+            // Queries of committed state come first, while the block is not committed and
+            // before the block reads anything through the cache: one still at 15, and one
+            // by a reader already at 16. Each reads the contracts of before the block and
+            // puts them into the cache, the second parsed at the block's own version
+            for query_version in [version_15, version_16] {
+                assert_eq!(
+                    held_as_definitions(&read(None, query_version)),
+                    [false, false]
+                );
+                for id in ids {
+                    assert!(contracts
+                        .get(id, false)
+                        .is_some_and(|cached| !cached.contract.is_held_as_definitions()));
+                }
+            }
+
+            // Inside the block, the rewritten contracts, each the contract it was: the block
+            // does not fall back to what the queries cached, on its first read or after
+            for _ in 0..2 {
+                let in_block = read(Some(&transaction), version_16);
+                assert_eq!(held_as_definitions(&in_block), [true, true]);
+                for (rewritten, cached_before) in in_block.iter().zip(&before) {
+                    assert!(rewritten
+                        .contract
+                        .declares_the_same_as(&cached_before.contract, version_16));
+                }
+            }
+            // And a query goes on reading committed state
+            assert_eq!(held_as_definitions(&read(None, version_15)), [false, false]);
+
+            candidate_roots.push(
+                platform
+                    .drive
+                    .grove
+                    .root_hash(Some(&transaction), &version_16.drive.grove_version)
+                    .unwrap()
+                    .expect("expected the root hash"),
+            );
+            if commit {
+                platform
+                    .drive
+                    .grove
+                    .commit_transaction(transaction)
+                    .unwrap()
+                    .expect("expected to commit");
+                // What a node does once the block is committed
+                contracts.merge_and_clear_block_cache();
+            } else {
+                // The candidate is dropped: committed state, and a read of it, are as before
+                drop(transaction);
+                contracts.clear_block_cache();
+                assert_eq!(held_as_definitions(&read(None, version_15)), [false, false]);
+            }
+        }
+        assert_eq!(candidate_roots[0], candidate_roots[1]);
+
+        // Committed: every read gives the rewritten contracts, the first from state or from
+        // what the block left in the cache, the second from the cache
+        for _ in 0..2 {
+            let after = read(None, version_16);
+            assert_eq!(held_as_definitions(&after), [true, true]);
+            for (rewritten, cached_before) in after.iter().zip(&before) {
+                assert!(rewritten
+                    .contract
+                    .declares_the_same_as(&cached_before.contract, version_16));
+            }
+        }
+        for id in ids {
+            assert!(contracts
+                .get(id, false)
+                .is_some_and(|cached| cached.contract.is_held_as_definitions()));
+        }
+    }
+
+    /// The first block of protocol version 16 leaves every contract of a chain upgraded from
+    /// 15 stored as a chain born at 16 stores it: as its typed definitions alone, the same
+    /// bytes and flags. A candidate block that is dropped leaves the committed state as it
+    /// was, and running the block again gives the same state.
+    #[test]
+    fn should_store_every_contract_on_transition_to_version_16_as_a_chain_born_at_16_does() {
+        let platform_version = PlatformVersion::get(16).expect("expected platform version 16");
+        let born_at_16 = TestPlatformBuilder::new()
+            .with_initial_protocol_version(16)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let upgraded = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let contracts = vec![vec![RootTree::DataContractDocuments as u8]];
+        let stored = |platform: &Platform<MockCoreRPCLike>, transaction: Option<&Transaction>| {
+            platform
+                .drive
+                .fetch_contract_ids(None, u16::MAX, transaction, platform_version)
+                .expect("expected the contract ids")
+                .into_iter()
+                .map(|id| {
+                    let mut path = contracts.clone();
+                    path.push(id.to_vec());
+                    let element = platform
+                        .drive
+                        .grove_get_raw(
+                            path.as_slice().into(),
+                            &[0],
+                            DirectQueryType::StatefulDirectQuery,
+                            transaction,
+                            &mut vec![],
+                            &platform_version.drive,
+                        )
+                        .expect("expected to read the contract element")
+                        .expect("expected the contract element to exist");
+                    (id, element)
+                })
+                .collect::<Vec<_>>()
+        };
+        let root = |platform: &Platform<MockCoreRPCLike>, transaction: Option<&Transaction>| {
+            platform
+                .drive
+                .grove
+                .root_hash(transaction, &platform_version.drive.grove_version)
+                .unwrap()
+                .expect("expected the root hash")
+        };
+
+        // Before the block every contract of the chain born at 15 is stored compiled
+        let before = stored(&upgraded, None);
+        assert!(before.len() >= 10);
+        for (id, element) in &before {
+            let Element::Item(bytes, _) = element else {
+                panic!("expected contract {} to be an item", hex::encode(id));
+            };
+            assert_eq!(bytes.first(), Some(&2), "{}", hex::encode(id));
+        }
+        let committed_root = root(&upgraded, None);
+
+        let expected = stored(&born_at_16, None);
+        let mut candidate_roots = vec![];
+        for commit in [false, true] {
+            // The block proposal path clears this cache before retrying a candidate
+            upgraded.drive.cache.data_contracts.clear_block_cache();
+            let transaction = upgraded.drive.grove.start_transaction();
+            upgraded
+                .perform_events_on_first_block_of_protocol_change(
+                    &upgraded.state.load(),
+                    &mut PlatformState::clone(&upgraded.state.load()),
+                    &BlockInfo::default(),
+                    &transaction,
+                    15,
+                    platform_version,
+                )
+                .expect("expected the protocol change from 15 to 16 to succeed");
+
+            let after = stored(&upgraded, Some(&transaction));
+            assert_eq!(after.len(), expected.len());
+            for ((id, element), (expected_id, expected_element)) in after.iter().zip(&expected) {
+                assert_eq!(id, expected_id);
+                let Element::Item(bytes, _) = element else {
+                    panic!("expected contract {} to be an item", hex::encode(id));
+                };
+                assert_eq!(bytes.first(), Some(&3), "{}", hex::encode(id));
+                assert_eq!(
+                    element,
+                    expected_element,
+                    "contract {} differs between a chain born at version 16 and one upgraded \
+                     to it",
+                    hex::encode(id)
+                );
+                let fetched = upgraded
+                    .drive
+                    .fetch_contract(*id, None, None, Some(&transaction), platform_version)
+                    .value
+                    .expect("expected to fetch the contract")
+                    .expect("expected the contract");
+                assert!(fetched.contract.is_held_as_definitions());
+            }
+
+            // Nothing of the candidate is committed
+            assert_eq!(stored(&upgraded, None), before);
+            assert_eq!(root(&upgraded, None), committed_root);
+            candidate_roots.push(root(&upgraded, Some(&transaction)));
+            if commit {
+                upgraded
+                    .drive
+                    .grove
+                    .commit_transaction(transaction)
+                    .unwrap()
+                    .expect("expected to commit");
+            }
+        }
+        assert_eq!(candidate_roots[0], candidate_roots[1]);
+        assert_eq!(root(&upgraded, None), candidate_roots[1]);
+        assert_eq!(stored(&upgraded, None), expected);
+    }
+
+    /// The emergency switches branch of the votes tree exists from protocol version 16 (v16
+    /// note 2). A chain born at 16 builds it at genesis and a chain upgraded to 16 builds it
+    /// on the first block of that version, both through
+    /// `Drive::insert_emergency_switch_trees`, and the two must hold the same `[Votes]`
+    /// subtree, down to the hash it authenticates to.
+    #[test]
+    fn should_build_the_emergency_switch_trees_on_transition_to_version_16_as_a_chain_born_at_16_does(
+    ) {
+        use drive::drive::votes::emergency_switch::paths::EMERGENCY_SWITCHES_TREE_KEY;
+
+        let platform_version_16 = PlatformVersion::get(16).expect("expected v16");
+        let grove_version = &platform_version_16.drive.grove_version;
+        let root = RootTree::Votes as u8;
+
+        let born_at_16 = TestPlatformBuilder::new()
+            .with_initial_protocol_version(16)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+        let upgraded = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let switches_tree =
+            |platform: &Platform<MockCoreRPCLike>, transaction: drive::grovedb::TransactionArg| {
+                let root_path: [&[u8]; 1] = [&[root]];
+                platform
+                    .drive
+                    .grove
+                    .get(
+                        SubtreePath::from(&root_path[..]),
+                        &[EMERGENCY_SWITCHES_TREE_KEY as u8],
+                        transaction,
+                        grove_version,
+                    )
+                    .value
+            };
+        // A chain born at 15 has no such branch, and a chain born at 16 has it
+        assert!(switches_tree(&upgraded, None).is_err());
+        assert!(switches_tree(&born_at_16, None)
+            .expect("expected the branch at a v16 genesis")
+            .is_any_tree());
+
+        let transaction = upgraded.drive.grove.start_transaction();
+        upgraded
+            .perform_events_on_first_block_of_protocol_change(
+                &upgraded.state.load(),
+                &mut PlatformState::clone(&upgraded.state.load()),
+                &BlockInfo::default(),
+                &transaction,
+                15,
+                platform_version_16,
+            )
+            .expect("expected the protocol change from 15 to 16 to succeed");
+        assert!(switches_tree(&upgraded, Some(&transaction))
+            .expect("expected the branch after the upgrade")
+            .is_any_tree());
+
+        let diffs = collect_subtree_diffs(&born_at_16, &upgraded, &transaction, vec![vec![root]]);
+        assert!(
+            diffs.is_empty(),
+            "the [Votes] subtree differs between a chain born at version 16 and one upgraded \
+             to it:\n{}",
+            diffs.join("\n"),
+        );
+
+        // The walk compares decoded keys and elements, which carry no Merk hash: the hash the
+        // root element authenticates to commits to the Merk below it. GroveDB proves only
+        // committed state, so the upgrade is committed first
+        upgraded
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+        assert_eq!(
+            committed_subtree_hash(&born_at_16, root, platform_version_16),
+            committed_subtree_hash(&upgraded, root, platform_version_16),
+            "[Votes] authenticates to a different hash on a chain born at version 16 and one \
+             upgraded to it"
+        );
+    }
+
+    /// A chain that goes from protocol version 14 to 16 in one block, a network whose
+    /// validators never ran 15, runs the events of both versions in that block. It ends in
+    /// the state a chain ends in that ran them in two blocks, one for each version: the same
+    /// root hash, every contract stored as its definitions, the retained document history
+    /// moved to the layout of 15.
+    #[test]
+    fn should_reach_the_same_state_from_14_to_16_in_one_block_as_in_two() {
+        use dpp::data_contract::document_type::random_document::CreateRandomDocument;
+        use dpp::document::{DocumentV0Getters, DocumentV0Setters};
+        use dpp::tests::json_document::json_document_to_contract;
+        use drive::util::object_size_info::{
+            DocumentAndContractInfo, DocumentInfo, OwnedDocumentInfo,
+        };
+
+        let version_14 = PlatformVersion::get(14).expect("expected v14");
+        let version_15 = PlatformVersion::get(15).expect("expected v15");
+        let version_16 = PlatformVersion::get(16).expect("expected v16");
+
+        // A chain at 14 holding DPNS preorders and names, and documents that keep their
+        // history with several revisions
+        let chain_at_14 = || {
+            let platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(14)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes()
+                .set_genesis_state();
+            let dpns =
+                load_system_data_contract(SystemDataContract::DPNS, version_14).expect("dpns");
+            let history = json_document_to_contract(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../rs-drive/tests/supporting_files/contract/dashpay/dashpay-contract-with-profile-history.json"
+                ),
+                false,
+                version_14,
+            )
+            .expect("expected the contract keeping document history");
+            platform
+                .drive
+                .apply_contract(&history, BlockInfo::default(), true, None, None, version_14)
+                .expect("expected to apply the contract");
+            for (contract, name, documents, revisions) in [
+                (&dpns, "preorder", 5u64, 1u64),
+                (&dpns, "domain", 3, 1),
+                (&history, "profile", 4, 3),
+            ] {
+                let document_type = contract
+                    .document_type_for_name(name)
+                    .expect("expected the document type");
+                for seed in 0..documents {
+                    let mut document = document_type
+                        .random_document(Some(1_000 + seed), version_14)
+                        .expect("expected a document");
+                    // The times a random document takes from the clock, fixed: the two
+                    // chains hold the same documents
+                    document.set_created_at(document.created_at().map(|_| 2_000));
+                    document.set_updated_at(document.updated_at().map(|_| 2_000));
+                    document.set_transferred_at(document.transferred_at().map(|_| 2_000));
+                    for revision in 1..=revisions {
+                        document.set_revision(Some(revision));
+                        platform
+                            .drive
+                            .add_document_for_contract(
+                                DocumentAndContractInfo {
+                                    owned_document_info: OwnedDocumentInfo {
+                                        document_info: DocumentInfo::DocumentRefInfo((
+                                            &document, None,
+                                        )),
+                                        owner_id: None,
+                                    },
+                                    contract,
+                                    document_type,
+                                },
+                                true,
+                                BlockInfo::default_with_time(2_000 + seed * 10 + revision),
+                                true,
+                                None,
+                                version_14,
+                            )
+                            .expect("expected to store the document");
+                    }
+                }
+            }
+            platform.drive.cache.data_contracts.clear();
+            platform
+        };
+        let root = |platform: &Platform<MockCoreRPCLike>| {
+            platform
+                .drive
+                .grove
+                .root_hash(None, &version_16.drive.grove_version)
+                .unwrap()
+                .expect("expected the root hash")
+        };
+        // The events of the first block of `to`, on a chain at `from`, committed
+        let upgrade = |platform: &Platform<MockCoreRPCLike>, from: u32, to: &PlatformVersion| {
+            platform.drive.cache.data_contracts.clear_block_cache();
+            let transaction = platform.drive.grove.start_transaction();
+            platform
+                .perform_events_on_first_block_of_protocol_change(
+                    &platform.state.load(),
+                    &mut PlatformState::clone(&platform.state.load()),
+                    &BlockInfo::default_with_time(3_000),
+                    &transaction,
+                    from,
+                    to,
+                )
+                .expect("expected the protocol change to succeed");
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+            platform.drive.cache.data_contracts.clear();
+        };
+
+        let in_one_block = chain_at_14();
+        let in_two_blocks = chain_at_14();
+        assert_eq!(
+            root(&in_one_block),
+            root(&in_two_blocks),
+            "the two chains start from the same state"
+        );
+
+        upgrade(&in_one_block, 14, version_16);
+        upgrade(&in_two_blocks, 14, version_15);
+        assert_ne!(root(&in_one_block), root(&in_two_blocks));
+        upgrade(&in_two_blocks, 15, version_16);
+        assert_eq!(
+            root(&in_one_block),
+            root(&in_two_blocks),
+            "a chain upgraded from 14 to 16 in one block must end in the state of one \
+             upgraded through 15"
+        );
+
+        // And that state is the one of 16: every system contract that version registers is
+        // in state, the decision proposals contract of 15 among them, held as its definitions.
+        // The token market contract comes with the token marketplace, in 18
+        let mut registered = Vec::new();
+        for system_contract in SystemDataContract::ALL {
+            // The one slot no contract was ever registered under, and the token market
+            // contract, which 16 does not register. Every other is required, whether or not
+            // its source loads here
+            if system_contract == SystemDataContract::FeatureFlags {
+                continue;
+            }
+            if system_contract == SystemDataContract::TokenMarket {
+                assert!(in_one_block
+                    .drive
+                    .fetch_contract(
+                        system_contract.id().to_buffer(),
+                        None,
+                        None,
+                        None,
+                        version_16,
+                    )
+                    .value
+                    .expect("expected to fetch the contract")
+                    .is_none());
+                continue;
+            }
+            let fetched = in_one_block
+                .drive
+                .fetch_contract(
+                    system_contract.id().to_buffer(),
+                    None,
+                    None,
+                    None,
+                    version_16,
+                )
+                .value
+                .expect("expected to fetch the contract")
+                .unwrap_or_else(|| panic!("{system_contract:?} is not in state"));
+            assert!(
+                fetched.contract.is_held_as_definitions(),
+                "{system_contract:?}"
+            );
+            registered.push(system_contract);
+        }
+        assert!(registered.contains(&SystemDataContract::DecisionProposals));
+        assert!(!registered.contains(&SystemDataContract::TokenMarket));
     }
 
     /// CONSENSUS-CRITICAL equivalence guard for the v11→v12 boundary.

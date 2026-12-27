@@ -51,6 +51,7 @@ private extension IdentityRegistrationController {
 struct PendingRegistrationRow: View {
     @ObservedObject var controller: IdentityRegistrationController
     @EnvironmentObject var walletManager: PlatformWalletManager
+    @State private var confirmingRelease = false
 
     /// Persisted identity rows for this slot, queried live so the
     /// `.unconfirmed` dismiss gate becomes enabled the moment the
@@ -95,13 +96,13 @@ struct PendingRegistrationRow: View {
             .padding(.vertical, 2)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            // `.failed` is always dismissable. `.unconfirmed` only becomes
+            // `.failed` is dismissable only when its failure releases the
+            // slot (see `isDismissable`). `.unconfirmed` only becomes
             // dismissable once the matching `PersistentIdentity` row appears
-            // via sync (see `isDismissable`): the persisted `isUsed`
-            // reservation is best-effort, so until the identity row lands the
-            // live controller is a load-bearing guard keeping the slot
-            // un-selectable — dismissing it early could let the same index be
-            // re-selected and burn funds against the registered-key-hash check.
+            // via sync (see `isDismissable`): until the identity row lands the
+            // live controller is a load-bearing guard on the slot, and
+            // dismissing it early could let a re-submission at the same index
+            // burn funds against the registered-key-hash check.
             // Dismissing only drops the Pending row; it never undoes the
             // on-chain registration.
             if isDismissable {
@@ -115,26 +116,50 @@ struct PendingRegistrationRow: View {
                 }
                 .tint(.gray)
             }
+            // A hold without a lock to resume
+            // (`PaymentFailure.releasableAfterReconciliation`) is released
+            // only once the user confirmed the original payment in the history.
+            if case .failed(let failure) = controller.phase, failure.releasableAfterReconciliation {
+                Button {
+                    confirmingRelease = true
+                } label: {
+                    Label("Payment checked in history — release", systemImage: "checkmark.circle")
+                }
+                .tint(.orange)
+            }
+        }
+        .confirmationDialog(
+            "Release only after the transaction history shows this payment as completed or failed. A new payment for this slot may otherwise pay twice.",
+            isPresented: $confirmingRelease,
+            titleVisibility: .visible
+        ) {
+            Button("Release", role: .destructive) {
+                walletManager.registrationCoordinator.release(
+                    walletId: controller.walletId,
+                    identityIndex: controller.identityIndex
+                )
+            }
         }
     }
 
     private var isDismissable: Bool {
         switch controller.phase {
-        case .failed:
-            // The user is expected to read the error and retry; always
-            // dismissable.
-            return true
+        case .failed(let failure):
+            // Only a failure that releases the slot (any `.notSent`): the
+            // live controller is what gates a fresh registration on this
+            // slot (`startRegistration`), so a failure that may have left,
+            // holds a lock, or has no class stays until its lock is resumed.
+            // The coordinator refuses the same dismissal.
+            return !failure.holdsSlot
         case .unconfirmed:
             // The slot is held to block a re-submission that would burn funds
-            // (the identity is probably live on chain). The picker's
-            // `usedIdentityIndices` unions the persisted `isUsed` reservation
-            // with the `PersistentIdentity` rows, but the reservation write is
-            // best-effort (silent no-op when the slot row is beyond the
-            // derived lookahead), so the live controller remains a
-            // load-bearing guard. Allow dismiss only once the identity-sync
-            // has written the `PersistentIdentity` row — after that the slot
-            // is protected by the persisted row and dropping the controller
-            // is safe.
+            // (the identity is probably live on chain). The wallet holds the
+            // slot it provisioned in memory, and after a restart skips it only
+            // once Platform has an identity there (a create still pending
+            // is not seen), so the live controller remains a load-bearing
+            // guard. Allow dismiss only once the identity-sync has written
+            // the `PersistentIdentity` row; after that the slot is protected
+            // by the stored identity and dropping the controller is safe.
             return !slotIdentities.isEmpty
         default:
             return false
@@ -165,7 +190,7 @@ struct PendingRegistrationRow: View {
         case .preparingKeys: return "Preparing keys"
         case .inFlight: return "In flight"
         case .completed: return "Registered"
-        case .failed: return "Failed"
+        case .failed(let failure): return failure.title
         case .unconfirmed: return "Confirmation pending"
         }
     }

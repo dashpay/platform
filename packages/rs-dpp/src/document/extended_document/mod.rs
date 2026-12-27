@@ -84,6 +84,7 @@ mod json_convertible_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         ExtendedDocument::V0(ExtendedDocumentV0 {
