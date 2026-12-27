@@ -20,7 +20,7 @@ mod tests {
     use dpp::consensus::ConsensusError;
     use dpp::dash_to_credits;
     use dpp::fee::Credits;
-    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::signer::Signer;
     use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
@@ -42,6 +42,7 @@ mod tests {
 
     use crate::execution::check_tx::CheckTxLevel;
     use crate::platform_types::platform::PlatformRef;
+    use crate::platform_types::platform_state::PlatformStateV0Methods;
 
     use crate::execution::check_tx::CheckTxResult;
     use dpp::validation::ValidationResult;
@@ -2441,6 +2442,75 @@ mod tests {
             // Check TX should accept this valid transition
             let is_valid = check_tx_is_valid(&platform, &result, platform_version);
             assert!(is_valid, "check_tx should accept valid transition");
+        }
+
+        /// A block charges the input addresses for a create with an expired key. check_tx
+        /// refuses it unpaid when the last block's time already shows that it has expired.
+        #[tokio::test]
+        async fn should_refuse_at_check_tx_a_create_with_an_already_expired_key() {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .with_latest_protocol_version()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let last_block_time_ms = platform.state.load().last_block_info().time_ms;
+
+            let mut address_signer = TestAddressSigner::new();
+            let address = address_signer.add_p2pkh([42u8; 32]);
+            let input_amount = dash_to_credits!(1.0);
+            setup_address_with_balance(
+                &mut platform,
+                address,
+                0,
+                input_amount + dash_to_credits!(0.1),
+            );
+
+            for (expires_at, expired) in
+                [(last_block_time_ms, true), (last_block_time_ms + 1, false)]
+            {
+                let mut rng = StdRng::seed_from_u64(582);
+                let (mut identity, mut identity_signer) =
+                    create_identity_with_keys([42u8; 32], &mut rng, platform_version);
+                let (key, private_key) =
+                    IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
+                        1,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create critical key");
+                let key = key.with_limits(None, Some(expires_at));
+                identity_signer.add_identity_public_key(key.clone(), private_key);
+                identity.public_keys_mut().insert(1, key);
+
+                let transition = create_signed_identity_create_from_addresses_transition(
+                    &identity,
+                    &address_signer,
+                    &identity_signer,
+                    BTreeMap::from([(address, (1 as AddressNonce, input_amount))]),
+                    None,
+                    None,
+                    platform_version,
+                )
+                .await;
+                let errors = run_check_tx(
+                    &platform,
+                    &transition.serialize_to_bytes().expect("should serialize"),
+                    platform_version,
+                )
+                .errors;
+
+                if expired {
+                    assert_matches!(
+                        errors.as_slice(),
+                        [ConsensusError::StateError(
+                            StateError::IdentityPublicKeyAlreadyExpiredError(error)
+                        )] if error.public_key_id() == 1,
+                        "{errors:?}"
+                    );
+                } else {
+                    assert_eq!(errors, vec![]);
+                }
+            }
         }
     }
 
