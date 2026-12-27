@@ -224,6 +224,11 @@ impl Drive {
             // when the contract itself was created
             let mut index_path: Vec<Vec<u8>> = contract_document_type_path.clone();
             index_path.push(Vec::from(name.as_bytes()));
+            // The loop below takes `index_path`; a level with a `ttl` needs it afterwards.
+            let ttl_grid = sub_level
+                .time_range()
+                .filter(|transform| transform.ttl_seconds.is_some())
+                .map(|transform| (transform, index_path.clone()));
 
             // The level key is the path segment; the document value is read
             // from the *source property*. They coincide except on a
@@ -440,6 +445,26 @@ impl Drive {
             }
 
             if sub_level_is_ephemeral {
+                // From protocol version 16 the windows this write creates join the queue the
+                // block end removes expired windows from, and the write prepays the removal
+                // of every tree it creates under the level. Added in place in this
+                // generation, which protocol version 15 selects too:
+                // `add_time_range_ttl_write_operations` is `None` in the method tables of
+                // every protocol version before 16, where the call returns without reading
+                // or changing anything.
+                if let Some((transform, grid_level_path)) = &ttl_grid {
+                    self.add_time_range_ttl_write_operations(
+                        contract.id_ref().as_bytes(),
+                        document_type.name(),
+                        grid_level_path,
+                        sub_level,
+                        transform,
+                        &mut ephemeral_local_operations,
+                        estimated_costs_only_with_layer_info,
+                        batch_operations,
+                        platform_version,
+                    )?;
+                }
                 batch_operations.extend(
                     ephemeral_local_operations
                         .into_iter()
