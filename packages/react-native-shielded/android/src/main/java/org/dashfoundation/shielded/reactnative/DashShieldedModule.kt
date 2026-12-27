@@ -11,8 +11,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import uniffi.dash.DashException
 import uniffi.dash.Poll
+import uniffi.dash.WalletHost
 import java.io.File
-import java.util.UUID
 
 /**
  * The module `DashShielded`: the codegen spec of `src/NativeDashShielded.ts`
@@ -36,10 +36,13 @@ class DashShieldedModule(
     private var directoryReady = false
 
     /**
-     * Names this instance as the owner of the wallets it opens. The library keeps them for the
-     * process, longer than React Native keeps the instance.
+     * The wallets this instance opens, which no other instance reaches. The library keeps them open
+     * for the process, longer than React Native keeps the instance.
+     *
+     * Made by the first call: it loads the library, and a device the library is not built for should
+     * fail that call, not the creation of this module.
      */
-    private val owner = UUID.randomUUID().toString()
+    private val host by lazy { WalletHost() }
 
     /**
      * React Native drops this instance, as on a reload. Lets the calls under way finish on their own,
@@ -49,7 +52,7 @@ class DashShieldedModule(
     override fun invalidate() {
         scope.cancel()
         try {
-            uniffi.dash.abandon(owner)
+            host.abandon()
         } catch (_: LinkageError) {
             // The library is not built for this device, so it opened nothing.
         }
@@ -128,8 +131,7 @@ class DashShieldedModule(
         defaultPort: Double,
         promise: Promise,
     ) = run(promise) {
-        uniffi.dash.initialize(
-            owner,
+        host.initialize(
             mnemonicSeed,
             index(account, "account"),
             alias,
@@ -141,31 +143,31 @@ class DashShieldedModule(
     }
 
     override fun stop(alias: String, promise: Promise) = run(promise) {
-        uniffi.dash.stop(owner, alias)
+        host.stop(alias)
     }
 
     override fun startSync(alias: String, promise: Promise) = run(promise) {
-        uniffi.dash.startSync(owner, alias)
+        host.startSync(alias)
         null
     }
 
     override fun stopSync(alias: String, promise: Promise) = run(promise) {
-        uniffi.dash.stopSync(owner, alias)
+        host.stopSync(alias)
         null
     }
 
     override fun deriveShieldedAddress(alias: String, promise: Promise) = run(promise) {
         Arguments.createMap().apply {
-            putString("shieldedAddress", uniffi.dash.deriveShieldedAddress(owner, alias).shieldedAddress)
+            putString("shieldedAddress", host.deriveShieldedAddress(alias).shieldedAddress)
         }
     }
 
     override fun platformReceiveAddress(alias: String, account: Double, promise: Promise) = run(promise) {
-        uniffi.dash.platformReceiveAddress(owner, alias, index(account, "account"))
+        host.platformReceiveAddress(alias, index(account, "account"))
     }
 
     override fun poll(alias: String, promise: Promise) = run(promise) {
-        pollMap(uniffi.dash.poll(owner, alias))
+        pollMap(host.poll(alias))
     }
 
     override fun proposeTransfer(
@@ -175,7 +177,7 @@ class DashShieldedModule(
         memo: String?,
         promise: Promise,
     ) = run(promise) {
-        val proposal = uniffi.dash.proposeTransfer(owner, alias, amountCredits, toAddress, memo)
+        val proposal = host.proposeTransfer(alias, amountCredits, toAddress, memo)
         Arguments.createMap().apply {
             putString("proposalId", proposal.proposalId)
             putString("feeCredits", proposal.feeCredits)
@@ -193,7 +195,7 @@ class DashShieldedModule(
         promise,
         unplaced = MAYBE_SENT,
         prepare = {},
-        call = { uniffi.dash.createTransfer(owner, alias, proposalId, mnemonicSeed) },
+        call = { host.createTransfer(alias, proposalId, mnemonicSeed) },
         result = { spend ->
             Arguments.createMap().apply {
                 putString("txid", spend.txid)
@@ -214,7 +216,7 @@ class DashShieldedModule(
         promise,
         unplaced = NOT_SENT,
         prepare = {},
-        call = { uniffi.dash.unshield(owner, alias, toAddress, amountCredits, mnemonicSeed) },
+        call = { host.unshield(alias, toAddress, amountCredits, mnemonicSeed) },
         result = { it },
     )
 
@@ -229,7 +231,7 @@ class DashShieldedModule(
         promise,
         unplaced = NOT_SENT,
         prepare = { index(coreFeePerByte, "coreFeePerByte") },
-        call = { rate -> uniffi.dash.shieldedWithdraw(owner, alias, toCoreAddress, amountCredits, rate, mnemonicSeed) },
+        call = { rate -> host.shieldedWithdraw(alias, toCoreAddress, amountCredits, rate, mnemonicSeed) },
         result = { it },
     )
 

@@ -13,21 +13,22 @@ public typealias DashShieldedReject = @Sendable (String, String, NSError?) -> Vo
 /// It marshals only. Each method runs one library call on a background
 /// thread, because every library call blocks until it returns.
 ///
-/// The library's functions are free functions of this same Swift module, and
-/// most share their name with a method here. They are called with the module's
-/// name in front (`DashShieldedReactNative.poll`, the podspec's
-/// `module_name`), which always means the library's function.
+/// The library's calls that need no open wallet are free functions of this
+/// same Swift module, and share their name with a method here. They are
+/// called with the module's name in front
+/// (`DashShieldedReactNative.isValidAddress`, the podspec's `module_name`),
+/// which always means the library's function.
 @objc(DashShieldedImpl)
 public final class DashShieldedImpl: NSObject, Sendable {
-    /// Names this instance as the owner of the wallets it opens. The library keeps them for the
-    /// process, longer than React Native keeps the instance.
-    private let owner = UUID().uuidString
+    /// The wallets this instance opens, which no other instance reaches. The library keeps them open
+    /// for the process, longer than React Native keeps the instance.
+    private let host = WalletHost()
 
     /// React Native drops this instance, as on a reload: has the library close the wallets the
     /// instance opened, so the next instance can open them. Returns at once. A payment is finished
     /// before its wallet closes.
     @objc public func invalidate() {
-        abandon(owner: owner)
+        host.abandon()
     }
 
     // MARK: - Opening and syncing a wallet
@@ -45,9 +46,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
              defaultHost: try Self.string(defaultHost, "defaultHost"),
              defaultPort: try Self.index(defaultPort, "defaultPort"))
         }
-        Self.run(arguments, resolve, reject) { [owner] in
-            try DashShieldedReactNative.initialize(
-                owner: owner,
+        Self.run(arguments, resolve, reject) { [host] in
+            try host.initialize(
                 mnemonicSeed: $0.mnemonicSeed,
                 account: $0.account,
                 alias: $0.alias,
@@ -61,31 +61,31 @@ public final class DashShieldedImpl: NSObject, Sendable {
 
     @objc(stop:resolve:reject:)
     public func stop(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
-            try DashShieldedReactNative.stop(owner: owner, alias: $0)
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
+            try host.stop(alias: $0)
         }
     }
 
     @objc(startSync:resolve:reject:)
     public func startSync(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
-            try DashShieldedReactNative.startSync(owner: owner, alias: $0)
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
+            try host.startSync(alias: $0)
             return nil
         }
     }
 
     @objc(stopSync:resolve:reject:)
     public func stopSync(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
-            try DashShieldedReactNative.stopSync(owner: owner, alias: $0)
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
+            try host.stopSync(alias: $0)
             return nil
         }
     }
 
     @objc(poll:resolve:reject:)
     public func poll(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
-            Self.dictionary(try DashShieldedReactNative.poll(owner: owner, alias: $0))
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
+            Self.dictionary(try host.poll(alias: $0))
         }
     }
 
@@ -95,8 +95,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
     public func deriveShieldedAddress(
         _ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject
     ) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
-            let addresses = try DashShieldedReactNative.deriveShieldedAddress(owner: owner, alias: $0)
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
+            let addresses = try host.deriveShieldedAddress(alias: $0)
             return ["shieldedAddress": addresses.shieldedAddress]
         }
     }
@@ -108,8 +108,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
         let arguments = Result {
             (alias: try Self.string(alias, "alias"), account: try Self.index(account, "account"))
         }
-        Self.run(arguments, resolve, reject) { [owner] in
-            try DashShieldedReactNative.platformReceiveAddress(owner: owner, alias: $0.alias, account: $0.account)
+        Self.run(arguments, resolve, reject) { [host] in
+            try host.platformReceiveAddress(alias: $0.alias, account: $0.account)
         }
     }
 
@@ -126,9 +126,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
              toAddress: try Self.string(toAddress, "toAddress"),
              memo: try Self.optionalString(memo, "memo"))
         }
-        Self.run(arguments, resolve, reject) { [owner] in
-            let proposal = try DashShieldedReactNative.proposeTransfer(
-                owner: owner,
+        Self.run(arguments, resolve, reject) { [host] in
+            let proposal = try host.proposeTransfer(
                 alias: $0.alias, amountCredits: $0.amountCredits, toAddress: $0.toAddress, memo: $0.memo
             )
             return ["proposalId": proposal.proposalId, "feeCredits": proposal.feeCredits]
@@ -147,9 +146,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
         }
         // Unplaced, a transfer is not known to be unsent: an earlier call with this proposal may
         // have sent it, before the app was last started.
-        Self.run(arguments, resolve, reject, unplaced: "MAYBE_SENT", unclassed: "MAYBE_SENT") { [owner] in
-            let spend = try DashShieldedReactNative.createTransfer(
-                owner: owner,
+        Self.run(arguments, resolve, reject, unplaced: "MAYBE_SENT", unclassed: "MAYBE_SENT") { [host] in
+            let spend = try host.createTransfer(
                 alias: $0.alias, proposalId: $0.proposalId, mnemonicSeed: $0.mnemonicSeed
             )
             return [
@@ -172,9 +170,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
              amountCredits: try Self.string(amountCredits, "amountCredits"),
              mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"))
         }
-        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") { [owner] in
-            try DashShieldedReactNative.unshield(
-                owner: owner,
+        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") { [host] in
+            try host.unshield(
                 alias: $0.alias,
                 toAddress: $0.toAddress,
                 amountCredits: $0.amountCredits,
@@ -195,9 +192,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
              coreFeePerByte: try Self.index(coreFeePerByte, "coreFeePerByte"),
              mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"))
         }
-        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") { [owner] in
-            try DashShieldedReactNative.shieldedWithdraw(
-                owner: owner,
+        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") { [host] in
+            try host.shieldedWithdraw(
                 alias: $0.alias,
                 toCoreAddress: $0.toCoreAddress,
                 amountCredits: $0.amountCredits,
