@@ -553,12 +553,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // an older one for the same contact is neither rewritten nor read for its format.
         let mut newest: Option<(&RawContactInfoDoc, Vec<u8>)> = None;
         for raw in &raw_docs {
-            let raw_root_path = super::identity_auth_derivation_path_for_type(
+            // A document whose key path cannot be built cannot be opened, so it is no contact's
+            // document this save could match: skip it rather than end the save (its slot still
+            // counts in `high_water`).
+            let raw_root_path = match super::identity_auth_derivation_path_for_type(
                 self.core.sdk.network,
                 key_wallet::bip32::KeyDerivationType::ECDSA,
                 identity_index,
                 raw.root_index,
-            )?;
+            ) {
+                Ok(path) => path,
+                Err(error) => {
+                    tracing::warn!(
+                        identity = %identity_id,
+                        doc = %raw.doc_id,
+                        %error,
+                        "contactInfo document with an unusable key index skipped"
+                    );
+                    continue;
+                }
+            };
             match crypto
                 .contact_info_open(
                     &raw_root_path,
