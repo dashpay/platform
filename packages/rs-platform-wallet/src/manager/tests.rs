@@ -1,23 +1,20 @@
 use super::*;
 use crate::test_support::{
-    prelude::*, test_platform_wallet_manager, test_platform_wallet_manager_with, RecordingPersister,
+    prelude::*, test_platform_wallet_manager, test_platform_wallet_manager_with, GatedPersister,
+    RecordingPersister,
 };
 use key_wallet::wallet::balance::WalletCoreBalance;
 
 use crate::test_support::NoopTestPersister;
-use std::sync::OnceLock;
 
 use dash_async::WorkerStatus;
 
+use crate::events::EventHandler;
 #[cfg(feature = "shielded")]
 use crate::{
     broadcast_outcome::test_sdks::cold_sdk_without_answers,
     changeset::ShieldedSubwalletStartState,
     wallet::shielded::{store::ShieldedStore, SubwalletId},
-};
-use crate::{
-    changeset::{flush_ledger::FlushLedgers, FlushLedger},
-    events::EventHandler,
 };
 
 /// Records the highest `synced_height` any `store()` carried, into state held OUTSIDE the persister
@@ -38,9 +35,6 @@ impl PlatformWalletPersistence for WatermarkPersister {
         }
         Ok(())
     }
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(ClientStartState::default())
     }
@@ -50,145 +44,21 @@ struct NoopEventHandler;
 impl EventHandler for NoopEventHandler {}
 impl PlatformEventHandler for NoopEventHandler {}
 
-/// A buffering backend whose flush fails for good, dropping its buffer.
-struct FatalFlushPersister;
-
-impl PlatformWalletPersistence for FatalFlushPersister {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Err(PersistenceError::backend("the database is corrupt"))
-    }
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
-#[cfg(feature = "shielded")]
 #[tokio::test]
-async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
-    use crate::wallet::persister::{NotDurable, WalletPersister};
-
-    let persister = Arc::new(FatalFlushPersister);
-    let mgr = PlatformWalletManager::new(
-        fixtures::mock_sdk(),
-        Arc::clone(&persister),
-        Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
-    );
-    let wallet_id: WalletId = [7; 32];
-    let earlier = WalletPersister::new(
-        wallet_id,
-        Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
-    );
-    assert!(!earlier.buffered_writes_lost());
-
-    let mut cursors = mgr.durable_cursors.lock().await;
-    let settled = mgr.settle_published_backfill(
-        &mut cursors,
-        wallet_id,
-        DashPayBackfillRecord::default(),
-        true,
-        5,
-        5,
-    );
-    assert!(settled.is_err());
-
-    assert!(earlier.buffered_writes_lost());
-    assert_matches!(earlier.flush_durably(), Err(NotDurable::Lost));
-    let later = WalletPersister::new(
-        wallet_id,
-        Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
-    );
-    assert!(!later.buffered_writes_lost());
-}
-
-/// A buffering backend whose every store is taken at once by a flush of another handle of the
-/// wallet id, as one from another thread would take it before the storer's own flush. That flush
-/// fails, for good or keeping what it took, and the storer's own then succeeds over a buffer that
-/// does not hold the record.
-struct OvertakenPersister {
-    ledger: OnceLock<Arc<FlushLedger>>,
-    for_good: bool,
-}
-
-/// A buffering backend whose flush fails keeping what it took.
-struct TransientFlushPersister;
-
-impl PlatformWalletPersistence for TransientFlushPersister {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Err(PersistenceError::backend_with_kind(
-            PersistenceErrorKind::Transient,
-            "the database is locked",
-        ))
-    }
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
-impl PlatformWalletPersistence for OvertakenPersister {
-    fn store(
-        &self,
-        wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        if let Some(ledger) = self.ledger.get() {
-            let overtaking = if self.for_good {
-                ledger.flush(&FatalFlushPersister, wallet_id)
-            } else {
-                ledger.flush(&TransientFlushPersister, wallet_id)
-            };
-            assert!(overtaking.is_err());
-        }
-        Ok(())
-    }
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
-#[tokio::test]
-async fn should_not_publish_over_a_backfill_record_another_flush_took() {
-    for for_good in [true, false] {
-        let persister = Arc::new(OvertakenPersister {
-            ledger: OnceLock::new(),
-            for_good,
-        });
+async fn should_not_publish_over_a_backfill_record_the_store_refused() {
+    for kind in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
+        let persister = Arc::new(RecordingPersister::new());
         let mgr = PlatformWalletManager::new(
             fixtures::mock_sdk(),
             Arc::clone(&persister),
             Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
         );
-        let wallet_id: WalletId = [7; 32];
-        persister
-            .ledger
-            .set(
-                FlushLedgers::of_backend(
-                    &(Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>),
-                )
-                .of(wallet_id),
-            )
-            .unwrap();
+        persister.fail_next_store(kind);
 
         let mut cursors = mgr.durable_cursors.lock().await;
         let settled = mgr.settle_published_backfill(
             &mut cursors,
-            wallet_id,
+            [7; 32],
             DashPayBackfillRecord::default(),
             true,
             5,
@@ -196,8 +66,8 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
         );
 
         match settled {
-            Err(PlatformWalletError::PersisterFlush(error)) => {
-                assert_eq!(error.is_transient(), !for_good)
+            Err(PlatformWalletError::PersisterStore(error)) => {
+                assert_eq!(error.kind(), Some(kind))
             }
             other => panic!("the wallet is not published, got {other:?}"),
         }
@@ -229,7 +99,9 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
         wallet_manager,
         Arc::clone(&generation),
         Arc::new(Notify::new()),
-        Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
+        Arc::new(crate::changeset::CommitQueue::new(Arc::new(
+            NoopTestPersister,
+        ))),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -599,10 +471,6 @@ async fn should_rewind_and_store_the_core_and_address_positions_on_resync() {
 
     assert_eq!(synced_height(&manager, &wallet_id).await, before_birth);
     assert_eq!(stored_core_rewinds(&persister), vec![Some(before_birth)]);
-    assert!(
-        persister.buffered(&wallet_id).is_empty(),
-        "every rewind is committed when the resync returns"
-    );
     let positions: Vec<_> = persister
         .stored_changesets()
         .into_iter()
@@ -644,7 +512,7 @@ async fn should_restart_the_other_scans_when_one_cannot_be_stored_on_resync() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_rewind_a_shielded_account_that_is_not_bound_on_resync() {
-    let resynced: Arc<OnceLock<WalletId>> = Arc::default();
+    let resynced: Arc<std::sync::OnceLock<WalletId>> = Arc::default();
     let other_wallet: WalletId = [0x5A; 32];
     let host_wallet = Arc::clone(&resynced);
     let dir = tempfile::tempdir().unwrap();
@@ -898,4 +766,73 @@ async fn should_end_a_version_read_no_node_answers_at_shutdown() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_report_a_clean_shutdown_while_a_store_has_not_returned() {
+    let persister = Arc::new(GatedPersister::new(RecordingPersister::new()));
+    let gate = persister.gate();
+    let manager = PlatformWalletManager::new(
+        fixtures::mock_sdk(),
+        Arc::clone(&persister),
+        Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+    );
+    gate.close();
+    let stuck = {
+        let commits = manager.commits.register([7; 32]);
+        std::thread::spawn(move || commits.commit(PlatformWalletChangeSet::default()))
+    };
+    gate.wait_for_held(1);
+
+    let report = manager.shutdown().await;
+    assert_eq!(
+        report.per_worker.get(&WalletWorker::StoreSettlement),
+        Some(&WorkerStatus::Timeout)
+    );
+    assert!(!report.all_clean());
+
+    gate.open();
+    stuck.join().unwrap().unwrap();
+    assert!(manager.shutdown().await.all_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_report_a_clean_shutdown_while_the_store_refuses_a_change() {
+    let (manager, persister, wallet_id, _) = manager_with_a_scanned_wallet().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let outpoint = dashcore::OutPoint::new(dashcore::Txid::from_slice(&[0x5E; 32]).unwrap(), 0);
+    persister.refuse_stores(Some(PersistenceErrorKind::Transient));
+    wallet.lock_outpoint(outpoint).await.unwrap_err();
+
+    let report = manager.shutdown().await;
+    assert_matches!(
+        report.per_worker.get(&WalletWorker::StoreSettlement),
+        Some(WorkerStatus::Error(_))
+    );
+    assert!(!report.all_clean());
+
+    persister.refuse_stores(None);
+    assert!(manager.shutdown().await.all_clean());
+    assert!(persister
+        .committed(&wallet_id)
+        .iter()
+        .filter_map(|changeset| changeset.core.as_ref())
+        .any(|core| core.outpoint_locks.get(&outpoint) == Some(&true)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_store_what_a_wallet_owes_before_it_is_removed() {
+    let (manager, persister, wallet_id, _) = manager_with_a_scanned_wallet().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let outpoint = dashcore::OutPoint::new(dashcore::Txid::from_slice(&[0x5E; 32]).unwrap(), 0);
+    persister.fail_next_store(PersistenceErrorKind::Transient);
+    wallet.lock_outpoint(outpoint).await.unwrap_err();
+
+    manager.remove_wallet(&wallet_id).await.unwrap();
+
+    assert!(persister
+        .committed(&wallet_id)
+        .iter()
+        .filter_map(|changeset| changeset.core.as_ref())
+        .any(|core| core.outpoint_locks.get(&outpoint) == Some(&true)));
 }

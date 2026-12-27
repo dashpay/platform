@@ -440,16 +440,31 @@ class WalletStorage(
      *    [retrieveMnemonicUtf8]). If the unbound encrypt itself fails, the
      *    original typed denial propagates with the heal failure attached
      *    as suppressed, and nothing is recorded.
+     *
+     * [passphrase] is the wallet's BIP-39 passphrase (the "25th word"), for a
+     * wallet created with one: the wallet id `Mnemonic.walletId` gives for
+     * the phrase and the passphrase. It is stored as typed (BIP-39's
+     * normalization is applied in Rust while deriving), encrypted under the
+     * same alias as the phrase, and written in the same DataStore edit, so the
+     * two are always a pair: no stop between two writes can leave a phrase
+     * beside another wallet's passphrase. `null` or empty is no passphrase,
+     * and a passphrase stored earlier under [walletId] is removed in that
+     * edit. Which passphrases a wallet may have is Rust's rule, applied where
+     * the wallet is created; nothing is judged here. Text that is not
+     * well-formed UTF-16 (an unpaired surrogate) is refused with
+     * [IllegalArgumentException] before anything is written, as the JNI read
+     * of the same text refuses it. Port of Swift
+     * `WalletStorage.storeMnemonic(_:passphrase:for:)`.
      */
-    suspend fun storeMnemonic(walletId: ByteArray, mnemonic: String) {
-        // The plaintext copy lives across the whole backoff schedule, so scrub
-        // it on EVERY exit — success, the final denial propagating, and
-        // cancellation during a backoff delay — matching this class's
+    suspend fun storeMnemonic(walletId: ByteArray, mnemonic: String, passphrase: String? = null) {
+        // The plaintext copies live across the whole backoff schedule, so
+        // scrub them on EVERY exit — success, the final denial propagating,
+        // and cancellation during a backoff delay — matching this class's
         // handling of its other raw secret arrays.
-        val plaintext = mnemonic.encodeToByteArray()
+        val (plaintext, passphraseUtf8) = strictSeedSecretsUtf8(mnemonic, passphrase)
         try {
             if (isMasterKeyLockBindingDefectObserved()) {
-                storeMnemonicUnbound(walletId, plaintext)
+                storeMnemonicUnbound(walletId, plaintext, passphraseUtf8)
                 return
             }
             retryingFalseLockedDenial(
@@ -457,18 +472,47 @@ class WalletStorage(
                 denied = "encrypt",
                 attempt = {
                     val blob = keystore.encrypt(plaintext)
+                    val passphraseBlob = passphraseUtf8?.let { keystore.encrypt(it) }
                     store.edit {
-                        it[mnemonicKey(walletId)] = encode(blob)
                         // A MASTER_ALIAS blob is the untagged default.
-                        it.remove(mnemonicAliasKey(walletId))
+                        it.putSeedSecrets(walletId, blob, passphraseBlob, alias = null)
                     }
                 },
                 onExhausted = { denial ->
-                    healFalseLockedMnemonicStore(walletId, plaintext, denial)
+                    healFalseLockedMnemonicStore(walletId, plaintext, passphraseUtf8, denial)
                 },
             )
         } finally {
             plaintext.fill(0)
+            passphraseUtf8?.fill(0)
+        }
+    }
+
+    /**
+     * Write a wallet's seed secrets in one edit: the mnemonic blob and, when
+     * there is one, the passphrase blob, both tagged with [alias] (`null`, the
+     * untagged default, for [KeystoreManager.MASTER_ALIAS]). Without a
+     * passphrase blob the passphrase entries are removed, so a passphrase
+     * stored earlier under [walletId] is never paired with this mnemonic.
+     */
+    private fun MutablePreferences.putSeedSecrets(
+        walletId: ByteArray,
+        mnemonicBlob: KeystoreManager.EncryptedBlob,
+        passphraseBlob: KeystoreManager.EncryptedBlob?,
+        alias: String?,
+    ) {
+        this[mnemonicKey(walletId)] = encode(mnemonicBlob)
+        if (alias == null) remove(mnemonicAliasKey(walletId)) else this[mnemonicAliasKey(walletId)] = alias
+        if (passphraseBlob == null) {
+            remove(passphraseKey(walletId))
+            remove(passphraseAliasKey(walletId))
+        } else {
+            this[passphraseKey(walletId)] = encode(passphraseBlob)
+            if (alias == null) {
+                remove(passphraseAliasKey(walletId))
+            } else {
+                this[passphraseAliasKey(walletId)] = alias
+            }
         }
     }
 
@@ -517,14 +561,19 @@ class WalletStorage(
      * Write [plaintext]'s blob under the never-lock-bound
      * [MASTER_ALIAS_UNBOUND][KeystoreManager.MASTER_ALIAS_UNBOUND], tagging
      * the blob with its producing alias in the same atomic edit. The write
-     * path once the defect is on record. Does not scrub [plaintext] — the
-     * caller owns the buffer.
+     * path once the defect is on record. Does not scrub [plaintext] or
+     * [passphraseUtf8] — the caller owns the buffers.
      */
-    private suspend fun storeMnemonicUnbound(walletId: ByteArray, plaintext: ByteArray) {
+    private suspend fun storeMnemonicUnbound(
+        walletId: ByteArray,
+        plaintext: ByteArray,
+        passphraseUtf8: ByteArray?,
+    ) {
         val blob = keystore.encrypt(plaintext, KeystoreManager.MASTER_ALIAS_UNBOUND)
+        val passphraseBlob =
+            passphraseUtf8?.let { keystore.encrypt(it, KeystoreManager.MASTER_ALIAS_UNBOUND) }
         store.edit {
-            it[mnemonicKey(walletId)] = encode(blob)
-            it[mnemonicAliasKey(walletId)] = KeystoreManager.MASTER_ALIAS_UNBOUND
+            it.putSeedSecrets(walletId, blob, passphraseBlob, KeystoreManager.MASTER_ALIAS_UNBOUND)
         }
     }
 
@@ -542,6 +591,7 @@ class WalletStorage(
     private suspend fun healFalseLockedMnemonicStore(
         walletId: ByteArray,
         plaintext: ByteArray,
+        passphraseUtf8: ByteArray?,
         denial: KeystoreDeviceLockedException,
     ) {
         Log.w(
@@ -556,15 +606,15 @@ class WalletStorage(
                 "506989112)",
             denial,
         )
-        val blob = try {
-            keystore.encrypt(plaintext, KeystoreManager.MASTER_ALIAS_UNBOUND)
+        val (blob, passphraseBlob) = try {
+            keystore.encrypt(plaintext, KeystoreManager.MASTER_ALIAS_UNBOUND) to
+                passphraseUtf8?.let { keystore.encrypt(it, KeystoreManager.MASTER_ALIAS_UNBOUND) }
         } catch (healError: Exception) {
             denial.addSuppressed(healError)
             throw denial
         }
         store.edit {
-            it[mnemonicKey(walletId)] = encode(blob)
-            it[mnemonicAliasKey(walletId)] = KeystoreManager.MASTER_ALIAS_UNBOUND
+            it.putSeedSecrets(walletId, blob, passphraseBlob, KeystoreManager.MASTER_ALIAS_UNBOUND)
             it[MASTER_LOCK_DEFECT_KEY] = true
         }
     }
@@ -627,7 +677,7 @@ class WalletStorage(
      * appeared (the field case — the blob predates the degradation, so no
      * mnemonic is ever written again and the write ladder never runs):
      *
-     *  - [retrieveMnemonicUtf8]'s opportunistic [rewrapMnemonicUnbound] is
+     *  - [retrieveMnemonicUtf8]'s opportunistic [rewrapSecretUnbound] is
      *    gated on the record, so the first read that DOES get through (the
      *    Keystore denies lock-bound operations only for stretches of a
      *    session) finally moves the blob off the defective gate. Without a
@@ -708,7 +758,7 @@ class WalletStorage(
      * blob written after this device's false-locked degradation (see
      * [storeMnemonic]). On a device with the defect on record, a
      * successful read of a still-lock-bound blob also re-wraps it under
-     * the unbound alias (best-effort, see [rewrapMnemonicUnbound]) so it
+     * the unbound alias (best-effort, see [rewrapSecretUnbound]) so it
      * stops being hostage to the defective `UNLOCKED_DEVICE_REQUIRED`
      * gate.
      *
@@ -726,17 +776,143 @@ class WalletStorage(
         // A mnemonic the host holds is read from memory: no DataStore read, no
         // Keystore, so no device-lock state can deny it. It comes first, so a
         // wallet that has both reads the held one.
-        heldMnemonicUtf8(walletId)?.let { return it }
+        heldSecrets(walletId)?.let { held ->
+            held.passphraseUtf8?.fill(0)
+            return held.mnemonicUtf8
+        }
         val prefs = store.data.first()
         val encoded = prefs[mnemonicKey(walletId)] ?: return null
-        val alias = prefs[mnemonicAliasKey(walletId)] ?: KeystoreManager.MASTER_ALIAS
+        return decryptStoredSecret(
+            prefs,
+            encoded,
+            prefs[mnemonicAliasKey(walletId)],
+            mnemonicKey(walletId),
+            mnemonicAliasKey(walletId),
+            operation = "retrieveMnemonicUtf8",
+        )
+    }
+
+    /**
+     * The mnemonic of [walletId] and its BIP-39 passphrase, read together from
+     * one snapshot, or `null` when no mnemonic is here (the [retrieveMnemonicUtf8]
+     * answer). The caller OWNS the result and MUST [wipe][SeedSecretsUtf8.wipe]
+     * it.
+     *
+     * A caller that needs both reads them here, not with [retrieveMnemonicUtf8]
+     * then [retrievePassphraseUtf8]: between two reads a held wallet can be
+     * locked ([forgetHeldMnemonic]), and the second read would then fail a call
+     * that had already read the phrase. A held mnemonic answers with the
+     * passphrase held with it; a stored one decrypts both blobs read from the
+     * same DataStore snapshot, with the failures of [retrievePassphraseUtf8]:
+     * a passphrase that cannot be read throws, it is never reported absent.
+     */
+    suspend fun retrieveSeedSecretsUtf8(walletId: ByteArray): SeedSecretsUtf8? {
+        heldSecrets(walletId)?.let { return it }
+        val prefs = store.data.first()
+        val encoded = prefs[mnemonicKey(walletId)] ?: return null
+        val mnemonicUtf8 = decryptStoredSecret(
+            prefs,
+            encoded,
+            prefs[mnemonicAliasKey(walletId)],
+            mnemonicKey(walletId),
+            mnemonicAliasKey(walletId),
+            operation = "retrieveSeedSecretsUtf8",
+        )
+        val passphraseUtf8 = try {
+            prefs[passphraseKey(walletId)]?.let { encodedPassphrase ->
+                decryptStoredSecret(
+                    prefs,
+                    encodedPassphrase,
+                    prefs[passphraseAliasKey(walletId)],
+                    passphraseKey(walletId),
+                    passphraseAliasKey(walletId),
+                    operation = "retrieveSeedSecretsUtf8",
+                ).also {
+                    if (it.isEmpty()) {
+                        throw IllegalStateException("the stored passphrase is empty, which no store writes")
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            mnemonicUtf8.fill(0)
+            throw t
+        }
+        return SeedSecretsUtf8(mnemonicUtf8, passphraseUtf8)
+    }
+
+    /**
+     * The UTF-8 bytes of the BIP-39 passphrase of [walletId], or `null` when
+     * the wallet has none. The caller OWNS the returned array and MUST
+     * `fill(0)` it, as for [retrieveMnemonicUtf8].
+     *
+     * `null` is an answer, not a failure: the wallet's mnemonic is here and
+     * no passphrase was stored with it, which is also the state of every
+     * wallet stored before passphrases existed. Everything else that is not
+     * "here are the bytes" throws, because deriving without a passphrase the
+     * wallet has yields the keys of another wallet:
+     * - no mnemonic for [walletId] (a passphrase belongs to the mnemonic it
+     *   was stored with): [IllegalStateException];
+     * - a decrypt failure (a locked device, an invalidated key), with the
+     *   same false-locked ladder and opportunistic re-wrap as
+     *   [retrieveMnemonicUtf8];
+     * - an empty stored passphrase, which this class never writes:
+     *   [IllegalStateException].
+     *
+     * For a held mnemonic the answer is the held entry's alone: its
+     * passphrase when one was held with it, otherwise `null`. A stored
+     * passphrase is never read then, so a held phrase is never paired with a
+     * stored passphrase. Port of Swift
+     * `WalletStorage.retrievePassphraseUTF8Bytes(for:)`.
+     */
+    suspend fun retrievePassphraseUtf8(walletId: ByteArray): ByteArray? {
+        heldSecrets(walletId)?.let { held ->
+            held.mnemonicUtf8.fill(0)
+            return held.passphraseUtf8
+        }
+        // One snapshot for both questions: whether the mnemonic is here, and
+        // whether a passphrase was stored with it.
+        val prefs = store.data.first()
+        check(prefs.contains(mnemonicKey(walletId))) {
+            "no mnemonic is stored for the wallet, so it has no passphrase to read"
+        }
+        val encoded = prefs[passphraseKey(walletId)] ?: return null
+        val plain = decryptStoredSecret(
+            prefs,
+            encoded,
+            prefs[passphraseAliasKey(walletId)],
+            passphraseKey(walletId),
+            passphraseAliasKey(walletId),
+            operation = "retrievePassphraseUtf8",
+        )
+        if (plain.isEmpty()) {
+            throw IllegalStateException("the stored passphrase is empty, which no store writes")
+        }
+        return plain
+    }
+
+    /**
+     * Decrypt one stored seed secret, the blob [encoded] read from [prefs]
+     * under [blobKey], tagged [recordedAlias] ([aliasKey]'s value; `null` is
+     * the lock-bound [KeystoreManager.MASTER_ALIAS]). The body of
+     * [retrieveMnemonicUtf8] and [retrievePassphraseUtf8]; the caller owns the
+     * returned array.
+     */
+    private suspend fun decryptStoredSecret(
+        prefs: Preferences,
+        encoded: String,
+        recordedAlias: String?,
+        blobKey: Preferences.Key<String>,
+        aliasKey: Preferences.Key<String>,
+        operation: String,
+    ): ByteArray {
+        val alias = recordedAlias ?: KeystoreManager.MASTER_ALIAS
         val blob = decode(encoded)
         val plain = retryingFalseLockedDenial(
-            operation = "retrieveMnemonicUtf8",
+            operation = operation,
             denied = "decrypt",
             attempt = { keystore.decrypt(blob, alias) },
             onExhausted = { denial ->
-                recordLockBindingDefectFromDeniedRead("retrieveMnemonicUtf8", denial)
+                recordLockBindingDefectFromDeniedRead(operation, denial)
             },
         )
         // Deliberately the PRE-decrypt snapshot for the flag: this is the hot
@@ -764,7 +940,7 @@ class WalletStorage(
         //    provider that can throw; treating that as a read failure would
         //    turn "could not decide whether to re-wrap" into "no mnemonic".
         //    Skip the re-wrap and hand the caller its key — the next read
-        //    decides again. rewrapMnemonicUnbound already applies the same
+        //    decides again. rewrapSecretUnbound already applies the same
         //    best-effort rule to its own body.
         val shouldRewrap = try {
             alias == KeystoreManager.MASTER_ALIAS &&
@@ -776,16 +952,16 @@ class WalletStorage(
         } catch (e: Exception) {
             Log.w(
                 TAG,
-                "retrieveMnemonicUtf8: could not evaluate the re-wrap decision " +
+                "$operation: could not evaluate the re-wrap decision " +
                     "(defect-record witness probe failed); returning the decrypted " +
-                    "mnemonic without re-wrapping — the next read will retry",
+                    "secret without re-wrapping — the next read will retry",
                 e,
             )
             false
         }
         if (shouldRewrap) {
             try {
-                rewrapMnemonicUnbound(walletId, plain, encoded)
+                rewrapSecretUnbound(blobKey, aliasKey, plain, encoded)
             } catch (t: Throwable) {
                 plain.fill(0)
                 throw t
@@ -804,18 +980,21 @@ class WalletStorage(
      * it is always readable. Best-effort by design: any failure leaves the
      * original blob and its key fully intact (decryptable exactly as often
      * as before) and the next successful read simply tries again. Never
-     * scrubs [plain] — the caller owns that buffer.
+     * scrubs [plain] — the caller owns that buffer. The mnemonic and the
+     * passphrase blob ([blobKey], tagged under [aliasKey]) are each re-wrapped
+     * by their own read.
      */
-    private suspend fun rewrapMnemonicUnbound(
-        walletId: ByteArray,
+    private suspend fun rewrapSecretUnbound(
+        blobKey: Preferences.Key<String>,
+        aliasKey: Preferences.Key<String>,
         plain: ByteArray,
         sourceEncoded: String,
     ) {
         try {
-            rewrapMnemonicUnboundIfUnchanged(walletId, plain, sourceEncoded)
+            rewrapSecretUnboundIfUnchanged(blobKey, aliasKey, plain, sourceEncoded)
             Log.i(
                 TAG,
-                "re-wrapped a lock-bound master-alias mnemonic blob under the " +
+                "re-wrapped a lock-bound master-alias ${blobKey.name.substringBefore('.')} blob under the " +
                     "never-lock-bound '${KeystoreManager.MASTER_ALIAS_UNBOUND}' (this " +
                     "device's false-locked defect is on record) — future reads no longer " +
                     "depend on the defective UNLOCKED_DEVICE_REQUIRED gate",
@@ -834,7 +1013,7 @@ class WalletStorage(
     }
 
     /**
-     * Compare-and-set half of [rewrapMnemonicUnbound]: replace the blob ONLY
+     * Compare-and-set half of [rewrapSecretUnbound]: replace the blob ONLY
      * while the entry still holds exactly what the read observed.
      *
      * [retrieveMnemonicUtf8] runs without any mnemonic lock, so between its
@@ -851,18 +1030,18 @@ class WalletStorage(
      *
      * The migrateToPolicyAlias discipline, applied to mnemonics.
      */
-    private suspend fun rewrapMnemonicUnboundIfUnchanged(
-        walletId: ByteArray,
+    private suspend fun rewrapSecretUnboundIfUnchanged(
+        blobKey: Preferences.Key<String>,
+        aliasKey: Preferences.Key<String>,
         plain: ByteArray,
         sourceEncoded: String,
     ) {
         val blob = keystore.encrypt(plain, KeystoreManager.MASTER_ALIAS_UNBOUND)
         store.edit { prefs ->
-            val stillOriginal = prefs[mnemonicKey(walletId)] == sourceEncoded &&
-                prefs[mnemonicAliasKey(walletId)] == null
+            val stillOriginal = prefs[blobKey] == sourceEncoded && prefs[aliasKey] == null
             if (stillOriginal) {
-                prefs[mnemonicKey(walletId)] = encode(blob)
-                prefs[mnemonicAliasKey(walletId)] = KeystoreManager.MASTER_ALIAS_UNBOUND
+                prefs[blobKey] = encode(blob)
+                prefs[aliasKey] = KeystoreManager.MASTER_ALIAS_UNBOUND
             }
         }
     }
@@ -884,37 +1063,48 @@ class WalletStorage(
     // section touches the DataStore or the Keystore. Port of the held
     // mnemonics of `WalletStorage.swift`.
 
-    /** UTF-8 bytes of the held mnemonics, by wallet id hex. Guarded by [heldMnemonicsLock]. */
-    private val heldMnemonics = HashMap<String, ByteArray>()
+    /** The held mnemonics, by wallet id hex. Guarded by [heldMnemonicsLock]. */
+    private val heldMnemonics = HashMap<String, SeedSecretsUtf8>()
     private val heldMnemonicsLock = Any()
 
     /**
-     * Hold [mnemonic] in memory as the mnemonic of [walletId], replacing one
-     * already held. Not public: a mnemonic is held only once Rust has shown it
-     * is this wallet's, which `PlatformWalletManager.createWallet` (the id was
-     * derived from it) and `unlockWalletWithMnemonic` (the binding check) do.
+     * Hold [mnemonic] in memory as the mnemonic of [walletId], with its BIP-39
+     * [passphrase] (`null` or empty for none), replacing one already held.
+     * Not public: a mnemonic is held only once Rust has shown it is this
+     * wallet's, which `PlatformWalletManager.createWallet` (the id was derived
+     * from it) and `unlockWalletWithMnemonic` (the binding check) do.
      */
-    internal fun holdMnemonic(walletId: ByteArray, mnemonic: String) {
-        holdMnemonicUtf8(walletId, mnemonic.encodeToByteArray())
+    internal fun holdMnemonic(walletId: ByteArray, mnemonic: String, passphrase: String? = null) {
+        val (mnemonicUtf8, passphraseUtf8) = strictSeedSecretsUtf8(mnemonic, passphrase)
+        holdMnemonicUtf8(walletId, mnemonicUtf8, passphraseUtf8)
     }
 
-    /** [holdMnemonic] for UTF-8 bytes. Takes ownership of [mnemonicUtf8]: it is wiped when replaced or forgotten. */
-    internal fun holdMnemonicUtf8(walletId: ByteArray, mnemonicUtf8: ByteArray) {
+    /**
+     * [holdMnemonic] for UTF-8 bytes. Takes ownership of [mnemonicUtf8] and
+     * [passphraseUtf8]: they are wiped when replaced or forgotten. An empty
+     * [passphraseUtf8] is no passphrase.
+     */
+    internal fun holdMnemonicUtf8(
+        walletId: ByteArray,
+        mnemonicUtf8: ByteArray,
+        passphraseUtf8: ByteArray? = null,
+    ) {
         require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
         require(mnemonicUtf8.isNotEmpty()) { "mnemonic is empty" }
+        val held = SeedSecretsUtf8(mnemonicUtf8, passphraseUtf8?.takeIf { it.isNotEmpty() })
         synchronized(heldMnemonicsLock) {
-            heldMnemonics.put(walletId.toHex(), mnemonicUtf8)?.fill(0)
+            heldMnemonics.put(walletId.toHex(), held)?.wipe()
         }
     }
 
     /**
-     * Wipe and drop the mnemonic held for [walletId]. A stored mnemonic is
-     * untouched. Returns whether one was held.
+     * Wipe and drop the mnemonic held for [walletId], and the passphrase held
+     * with it. A stored mnemonic is untouched. Returns whether one was held.
      */
     fun forgetHeldMnemonic(walletId: ByteArray): Boolean =
         synchronized(heldMnemonicsLock) {
             val held = heldMnemonics.remove(walletId.toHex())
-            held?.fill(0)
+            held?.wipe()
             held != null
         }
 
@@ -923,26 +1113,31 @@ class WalletStorage(
         synchronized(heldMnemonicsLock) { heldMnemonics.containsKey(walletId.toHex()) }
 
     /**
-     * A copy of the held mnemonic of [walletId], which the caller owns and
-     * wipes, or `null`. Copied under the lock, so a concurrent
+     * Copies of the held mnemonic of [walletId] and its passphrase, which the
+     * caller owns and wipes, or `null`. Copied under the lock, so a concurrent
      * [forgetHeldMnemonic] never hands out a half-wiped phrase.
      */
-    private fun heldMnemonicUtf8(walletId: ByteArray): ByteArray? =
-        synchronized(heldMnemonicsLock) { heldMnemonics[walletId.toHex()]?.copyOf() }
+    private fun heldSecrets(walletId: ByteArray): SeedSecretsUtf8? =
+        synchronized(heldMnemonicsLock) { heldMnemonics[walletId.toHex()]?.copy() }
 
     private fun forgetAllHeldMnemonics() {
         synchronized(heldMnemonicsLock) {
-            heldMnemonics.values.forEach { it.fill(0) }
+            heldMnemonics.values.forEach { it.wipe() }
             heldMnemonics.clear()
         }
     }
 
-    /** Remove every copy of the mnemonic of [walletId]: the stored one and a held one. */
+    /**
+     * Remove every copy of the mnemonic of [walletId], the stored one and a
+     * held one, with the passphrase stored or held with it.
+     */
     suspend fun deleteMnemonic(walletId: ByteArray) {
         forgetHeldMnemonic(walletId)
         store.edit {
             it.remove(mnemonicKey(walletId))
             it.remove(mnemonicAliasKey(walletId))
+            it.remove(passphraseKey(walletId))
+            it.remove(passphraseAliasKey(walletId))
         }
     }
 
@@ -2371,6 +2566,12 @@ class WalletStorage(
     private fun mnemonicKey(walletId: ByteArray) =
         stringPreferencesKey(MNEMONIC_PREFIX + walletId.toHex())
 
+    private fun passphraseKey(walletId: ByteArray) =
+        stringPreferencesKey(PASSPHRASE_PREFIX + walletId.toHex())
+
+    private fun passphraseAliasKey(walletId: ByteArray) =
+        stringPreferencesKey(PASSPHRASE_ALIAS_PREFIX + walletId.toHex())
+
     private fun metadataKey(walletId: ByteArray) =
         stringPreferencesKey(METADATA_PREFIX + walletId.toHex())
 
@@ -2428,6 +2629,22 @@ class WalletStorage(
          * to mnemonics.
          */
         const val MNEMONIC_ALIAS_PREFIX = "mnemonicalias."
+
+        /**
+         * Per-wallet BIP-39 passphrase blob (`passphrase.<walletIdHex>`), for
+         * a wallet stored with one, written and removed in the same edit as
+         * the mnemonic blob (see [storeMnemonic]). The Swift
+         * `wallet.passphrase.` item.
+         */
+        const val PASSPHRASE_PREFIX = "passphrase."
+
+        /**
+         * The producing alias of the passphrase blob
+         * (`passphrasealias.<walletIdHex>`), as [MNEMONIC_ALIAS_PREFIX] is the
+         * mnemonic blob's: the same alias when they are written, and each
+         * moved to the unbound alias by its own re-wrap.
+         */
+        const val PASSPHRASE_ALIAS_PREFIX = "passphrasealias."
 
         /**
          * Per-wallet key exchange wrapping key (`keyexchangekey.<walletIdHex>`)
@@ -2585,4 +2802,50 @@ class PendingIdentityKeyDelete(aliasHex: String, val walletId: ByteArray?) {
             )
         }
     }
+}
+
+/**
+ * A wallet's mnemonic and BIP-39 passphrase (`null` for none) as UTF-8 bytes,
+ * from [WalletStorage.retrieveSeedSecretsUtf8]. Whoever owns it wipes both
+ * with [wipe].
+ */
+class SeedSecretsUtf8 internal constructor(
+    val mnemonicUtf8: ByteArray,
+    val passphraseUtf8: ByteArray?,
+) {
+    internal fun copy() = SeedSecretsUtf8(mnemonicUtf8.copyOf(), passphraseUtf8?.copyOf())
+
+    /** Zero both arrays. */
+    fun wipe() {
+        mnemonicUtf8.fill(0)
+        passphraseUtf8?.fill(0)
+    }
+}
+
+/**
+ * The UTF-8 bytes of [text], refusing malformed UTF-16 (an unpaired surrogate)
+ * with [IllegalArgumentException] instead of substituting replacement bytes:
+ * the bytes of another secret than the one typed. The JNI read of a `String`
+ * secret refuses the same input, so every API answers it alike.
+ */
+internal fun strictUtf8(text: String, what: String): ByteArray = try {
+    text.encodeToByteArray(throwOnInvalidSequence = true)
+} catch (e: CharacterCodingException) {
+    throw IllegalArgumentException("$what is not well-formed UTF-16 text", e)
+}
+
+/**
+ * [strictUtf8] of a mnemonic and its passphrase (`null` or empty for none).
+ * The caller owns both arrays; when the passphrase is refused, the mnemonic's
+ * bytes are wiped before the error propagates.
+ */
+internal fun strictSeedSecretsUtf8(mnemonic: String, passphrase: String?): Pair<ByteArray, ByteArray?> {
+    val mnemonicUtf8 = strictUtf8(mnemonic, "mnemonic")
+    val passphraseUtf8 = try {
+        passphrase?.takeIf { it.isNotEmpty() }?.let { strictUtf8(it, "passphrase") }
+    } catch (e: IllegalArgumentException) {
+        mnemonicUtf8.fill(0)
+        throw e
+    }
+    return mnemonicUtf8 to passphraseUtf8
 }

@@ -1,5 +1,5 @@
 use super::{asset_lock::AssetLockKind, core_client};
-use crate::wait;
+use crate::{context::E2eContext, wait};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use bip37_bloom_filter::{BloomFilter, BloomFilterData};
@@ -159,11 +159,11 @@ async fn open(
 }
 
 pub(super) async fn subscribe<'a>(
-    sdk: &'a Sdk,
+    ctx: &'a E2eContext,
     txid: &Txid,
     key: &PublicKey,
 ) -> Result<BoxStream<'a, Result<LockEvent>>> {
-    let mut client = core_client(sdk).await?;
+    let mut client = core_client(&ctx.sdk, &ctx.config).await?;
     let height = client
         .get_blockchain_status(GetBlockchainStatusRequest {})
         .await?

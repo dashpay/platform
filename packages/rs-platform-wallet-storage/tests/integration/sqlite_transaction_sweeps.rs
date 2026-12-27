@@ -6,7 +6,7 @@
 //! Exercises the writer directly through `core_state::apply` on a hand-rolled
 //! `rusqlite::Transaction`, same style as `sqlite_structural_hardening.rs`, so
 //! each case can pre-seed exactly the rows a sweep needs to reason about
-//! without going through the full changeset-merge/buffer machinery.
+//! without going through the full changeset machinery.
 
 use crate::common;
 
@@ -2110,7 +2110,7 @@ fn a_record_reinstating_a_swept_txid_in_a_later_round_is_accepted_and_durable() 
 /// A release must land even when the swept txid has no `core_transactions`
 /// row of its own. A chained-sweep claim is a `core_utxos` placeholder that
 /// exists independently of any transaction row, and the loser now freeing
-/// it need not have one — a fatal flush error wipes a buffered round (the
+/// it need not have one — a fatal store error loses a round (the
 /// winner's record with it) while the faulted wallet keeps persisting later
 /// rounds. `apply_sweep` returns before its input loop for a missing row,
 /// so if that loop were the only place releases were applied the set would

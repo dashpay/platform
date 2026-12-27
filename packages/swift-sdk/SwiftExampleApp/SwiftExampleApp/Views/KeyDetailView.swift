@@ -4,6 +4,10 @@ import SwiftDashSDK
 struct KeyDetailView: View {
     let identity: PersistentIdentity
     let publicKey: IdentityPublicKey
+    /// How this device can use the key, read when the screen appears, when the
+    /// identity's keys change and when the app becomes active. Storing or
+    /// forgetting the private key here leaves the screen.
+    @State private var availability: IdentityKeyAvailability?
     @State private var privateKeyInput = ""
     @State private var isValidating = false
     @State private var validationError: String?
@@ -33,6 +37,7 @@ struct KeyDetailView: View {
     @State private var walletRefreshed = false
     @Environment(\.dismiss) var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var walletManager: PlatformWalletManager
 
@@ -42,12 +47,6 @@ struct KeyDetailView: View {
     /// through it: the limits and the disabled state.
     private var currentKey: IdentityPublicKey {
         identity.identityPublicKeys.first { $0.id == publicKey.id } ?? publicKey
-    }
-
-    var hasPrivateKey: Bool {
-        let result = KeychainManager.shared.hasPrivateKey(identityId: identity.identityId, keyIndex: Int32(bitPattern: publicKey.id))
-        print("🔑 KeyDetailView: hasPrivateKey for key \(publicKey.id) = \(result)")
-        return result
     }
 
     /// Pre-flight gate for disabling this key. Evaluated against the
@@ -107,7 +106,7 @@ struct KeyDetailView: View {
             keyStatusSection
 
             // Private Key Section
-            if hasPrivateKey {
+            if availability == .stored {
                 Section("Private Key") {
                     HStack {
                         Image(systemName: "checkmark.circle.fill")
@@ -125,6 +124,22 @@ struct KeyDetailView: View {
                     .foregroundColor(.red)
                 }
             } else {
+                if availability == .derived {
+                    Section {
+                        Label {
+                            Text("Available from the recovery phrase")
+                        } icon: {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(.green)
+                        }
+                        .accessibilityIdentifier("keyDetail.derivedKey")
+                    } header: {
+                        Text("Private Key")
+                    } footer: {
+                        Text("The wallet derives this key each time it signs. No copy is stored on this device, so there is none to view, and you need not enter it below.")
+                    }
+                }
+
                 Section("Add Private Key") {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Enter the private key for this public key")
@@ -157,6 +172,12 @@ struct KeyDetailView: View {
                     .disabled(privateKeyInput.isEmpty || isValidating)
                 }
             }
+        }
+        .onAppear(perform: readAvailability)
+        // The refresh this screen runs can change the key's row.
+        .onChange(of: identity.keyAvailabilityInputs) { readAvailability() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { readAvailability() }
         }
         .navigationTitle("Key #\(publicKey.id)")
         .navigationBarTitleDisplayMode(.inline)
@@ -463,6 +484,10 @@ struct KeyDetailView: View {
                     .foregroundColor(.secondary)
             }
         }
+    }
+
+    private func readAvailability() {
+        availability = identity.keyAvailability()[publicKey.id]
     }
 
     private func viewPrivateKey() {

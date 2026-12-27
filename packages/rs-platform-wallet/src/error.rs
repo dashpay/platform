@@ -54,11 +54,6 @@ pub enum PlatformWalletError {
     #[error("failed to persist wallet changeset: {0}")]
     PersisterStore(#[source] crate::changeset::PersistenceError),
 
-    /// A persister `flush` failed: the commit of rounds a backend whose
-    /// `store` only buffers was still holding.
-    #[error("failed to commit buffered wallet changesets: {0}")]
-    PersisterFlush(#[source] crate::changeset::PersistenceError),
-
     /// Restoring persisted platform-address state into a freshly registered
     /// wallet failed.
     #[error("failed to restore persisted platform-address state: {0}")]
@@ -192,15 +187,14 @@ pub enum PlatformWalletError {
 
     /// An asset lock was built, and its outpoint handed to the caller's build
     /// observer if it passed one, but its row could not be made durable before
-    /// the broadcast. The row's removal then was, and its inputs were released:
+    /// the broadcast. No row of it is left, and its inputs were released:
     /// nothing was sent, nothing can send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
     ///
-    /// `retryable` is whether the store's failure was transient. A new call
-    /// cannot pay twice either way, but only a transient failure lets the
-    /// same call get past it; a permanent refusal (a key conflict, a backend
+    /// `retryable` is whether the store may take the same call later. A new call
+    /// cannot pay twice either way; a permanent refusal (a key conflict, a backend
     /// that cannot store the row) meets the same refusal again.
-    #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
+    #[error("asset lock {out_point} was not sent and no row of it is left: {reason}")]
     AssetLockAbandonedBeforeSend {
         out_point: dashcore::OutPoint,
         reason: String,
@@ -749,12 +743,14 @@ pub enum PlatformWalletError {
     )]
     PublicContactRequestUnconfirmed(Identifier),
 
-    /// DashPay's private contact request store was not read to its end for this identity with the
-    /// keys Platform proves it holds, before a contact request from it, public or private, or an
-    /// acceptance, was decided: a request in the store unread could hold the pair.
+    /// A store of DashPay's private contact requests was not read to its end for this identity
+    /// before a contact request from it, public or private, or an acceptance, was decided: a
+    /// request in it unread could hold the pair. A send reads the store of `privateContactRequest`
+    /// itself, so trying again continues that read. It cannot read the requests that go through
+    /// key exchanges: `IdentityWallet::sync_private_contact_requests_v2` does, before the next try.
     #[error(
-        "DashPay's private contact request store was not read to its end for {0}; nothing was \
-         sent, and trying again continues the read"
+        "DashPay's private contact requests were not read to their end for {0}; nothing was sent: \
+         sync the private contact requests, those through key exchanges too, and try again"
     )]
     PrivateContactStoreNotRead(Identifier),
 
@@ -1990,6 +1986,20 @@ pub enum PlatformWalletError {
     )]
     KeyExchangeSigningTurnedOff { off_since_ms: u64 },
 
+    /// A contact request through a key exchange was not written: `sender` has
+    /// sent `recipient` as many as the version in an account reference can
+    /// number, so none is left for another one. Raised before anything is
+    /// signed or paid. Not retryable: what follows the last version is not
+    /// decided. The requests sent before stay as they are.
+    #[error(
+        "{sender} sent {recipient} every contact request through a key exchange it can: the \
+         versions of its account reference are used up; nothing was signed or sent"
+    )]
+    KeyExchangeRequestsUsedUp {
+        sender: Identifier,
+        recipient: Identifier,
+    },
+
     /// A key exchange was not written: the `KeyTypeEcdsaP384` emergency
     /// switch was proved, not off, only at `proved_at_height`, a block before
     /// `needed_height`, the latest block anything the send read was proved
@@ -2114,34 +2124,8 @@ impl PlatformWalletError {
 
     /// A persister `store` failed. See [`Self::from_load_failure`] for why no
     /// blanket conversion exists.
-    pub fn from_store_failure<P>(persister: &P, source: crate::changeset::PersistenceError) -> Self
-    where
-        P: crate::changeset::PlatformWalletPersistence + ?Sized,
-    {
-        use crate::changeset::PersistenceErrorKind;
-        let source = match source.kind() {
-            Some(PersistenceErrorKind::Transient) if !persister.store_transient_is_reissuable() => {
-                source.with_kind(PersistenceErrorKind::Fatal)
-            }
-            _ => source,
-        };
+    pub fn from_store_failure(source: PersistenceError) -> Self {
         Self::PersisterStore(source)
-    }
-
-    /// A persister's `store_and_commit` refused a changeset before it was staged
-    /// (`StoreAndCommitError::NotStaged`). Unlike [`from_store_failure`](Self::from_store_failure)
-    /// the classification is kept as the backend reported it. A `Transient` store failure tells the
-    /// caller that nothing was committed and nothing was kept, so the changeset may be issued
-    /// again, and that is exactly what this answer states, for the changeset it was given: the
-    /// backend attested it with the step itself. The reissue attestation speaks for a plain
-    /// `store`, which this was not, so it is not asked.
-    pub fn from_unstaged_store_failure(source: PersistenceError) -> Self {
-        Self::PersisterStore(source)
-    }
-
-    /// A persister `flush` failed.
-    pub fn from_flush_failure(source: crate::changeset::PersistenceError) -> Self {
-        Self::PersisterFlush(source)
     }
 
     /// Restoring persisted platform-address state failed. Boxes `source`, so
@@ -2391,6 +2375,29 @@ pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
 /// that continues an earlier payment ([`pending_batch_recovery_failure_payment_class`]).
 pub fn refused_before_submission_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::NotSent, false)
+}
+
+/// Why a boundary could not hand the wallet what a new payment is signed with, such as the mnemonic a
+/// host keeps ([`signing_material_failure_payment_class`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningMaterialFailure {
+    /// It is presumed to be there, and could not be read this time: the device is locked, or the
+    /// user or the host's store denied the read.
+    UnavailableNow,
+    /// What the host keeps gives no key, however often it is read.
+    PermanentlyInvalid,
+}
+
+/// The class of a new payment that a boundary did not ask the wallet to make because it could not
+/// have what signs it: nothing was built, so it is [`PaymentDelivery::NotSent`]. It is retryable
+/// only where the material may be had later. A boundary says which of the two failures it met and
+/// reports this class; it does not choose its own. Never for a call that continues an earlier
+/// payment ([`pending_batch_recovery_failure_payment_class`]).
+pub fn signing_material_failure_payment_class(
+    failure: SigningMaterialFailure,
+) -> (PaymentDelivery, bool) {
+    let (delivery, _) = refused_before_submission_payment_class();
+    (delivery, failure == SigningMaterialFailure::UnavailableNow)
 }
 
 /// Recovery concerns an already signed batch. Even a boundary failure before the

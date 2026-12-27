@@ -121,7 +121,6 @@ impl PlatformWalletError {
             // past by running again.
             Self::DocumentEraseBusy
             | Self::WalletCreation(_)
-            | Self::PersisterFlush(_)
             | Self::PersisterRestore(_)
             | Self::AccountNotFound(_)
             | Self::WalletRemovedBeforeSend(_)
@@ -234,7 +233,9 @@ impl PlatformWalletError {
             | Self::KeyExchangeAlreadyEstablished { .. }
             | Self::KeyExchangeNotSealed(_)
             | Self::KeyExchangeSigningKeyNotHeld { .. }
-            | Self::KeyExchangeSigningTurnedOff { .. } => ErrorClass::not_sent(),
+            | Self::KeyExchangeSigningTurnedOff { .. }
+            // No version is left for another request to the contact.
+            | Self::KeyExchangeRequestsUsedUp { .. } => ErrorClass::not_sent(),
             // A request another payment blocks: nothing was sent, but running it again meets the
             // same refusal, so the host waits for the earlier payment to settle.
             Self::InputMidBroadcast { .. }
@@ -372,9 +373,9 @@ impl PlatformWalletError {
             Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => {
                 ErrorClass::retryable_if(!more_keys)
             }
-            // Retryable only when the store calls its failure transient.
+            // Retryable only when the store allows the same call again.
             Self::PersisterLoad(source) | Self::PersisterStore(source) => {
-                ErrorClass::retryable_if(source.is_transient())
+                ErrorClass::retryable_if(source.is_reissuable())
             }
             Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
                 ErrorClass::of_delivery(sdk_payment_delivery(source))

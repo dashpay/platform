@@ -680,6 +680,32 @@ class DashSdkErrorTest {
         assertFalse("pending, not a failure to retry", mapped.isRetryable)
     }
 
+    /**
+     * Code 71 has two meanings, and Rust's class says which: another request
+     * blocks this one, which sent nothing, or this one is paid for and not read
+     * back yet. Both arrive through the constructor the JNI library calls, with
+     * its last argument, and neither may be sent again as it is.
+     */
+    @Test
+    fun shouldKeepTheClassOfAPendingPrivateRequest() {
+        val detail = "a private contact request to 9fRYTJZW is in flight or not yet read back from the store"
+        for ((delivery, expected) in mapOf(
+            NOT_SENT to PaymentDelivery.NOT_SENT,
+            MAYBE_SENT to PaymentDelivery.MAYBE_SENT,
+        )) {
+            val native = DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 71, detail, 0, 0, delivery, false, null, false, null,
+            )
+            val mapped = DashSdkError.fromNative(native)
+            assertTrue("$expected", mapped is DashSdkError.PlatformWallet.PrivateContactRequestPending)
+            assertEquals(71, mapped.nativeResultCode?.value)
+            assertEquals(expected, mapped.delivery)
+            assertFalse("$expected", mapped.isRetryable)
+            assertFalse("not Platform's refusal", mapped.isPlatformRefusal)
+            assertEquals(detail, mapped.message)
+        }
+    }
+
     /** Unrestored private payments hold the wallet: their own code, apart from 71. */
     @Test
     fun shouldReportUnrestoredPrivatePaymentsByTheirOwnCode() {
@@ -890,9 +916,10 @@ class DashSdkErrorTest {
     }
 
     /**
-     * The refusals of a key exchange each have their own code (120 to 127), so
-     * a host tells an empty account from a pending exchange without reading
-     * the message. Whether to call again is Rust's to say.
+     * The refusals of a key exchange, and of a contact request through one,
+     * each have their own code (120 to 128), so a host tells an empty account
+     * from a pending exchange without reading the message. Whether to call
+     * again is Rust's to say.
      */
     @Test
     fun shouldReportEveryKeyExchangeRefusalByItsOwnCode() {
@@ -905,6 +932,7 @@ class DashSdkErrorTest {
             DashSdkError.PlatformWallet.KeyExchangeAlreadyEstablished::class,
             DashSdkError.PlatformWallet.KeyExchangeReadNotSettled::class,
             DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff::class,
+            DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp::class,
         )
         types.forEachIndexed { index, type ->
             val code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 120 + index
@@ -1352,6 +1380,97 @@ class DashSdkErrorTest {
             assertTrue(detail, unread is DashSdkError.PlatformWallet.Generic)
             assertEquals(100, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
         }
+    }
+
+    /**
+     * A request refused because an earlier operation's outcome is not known
+     * (101), and one the wallet found already executed (102), name the
+     * earlier operation by the id the pending operations list shows. The
+     * class and the retry are Rust's. A detail that does not decode keeps the
+     * code in Generic rather than inventing an id.
+     */
+    @Test
+    fun shouldNameTheEarlierOperationOfARefusedOrAlreadyExecutedRequest() {
+        val id = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        val inProgress = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 101,
+                """{"operationId":"$id"}""",
+                0,
+                0,
+                NOT_SENT,
+                false,
+            ),
+        )
+        inProgress as DashSdkError.PlatformWallet.PendingOperationInProgress
+        assertEquals(id, inProgress.operationId)
+        assertTrue(inProgress.userMessage, inProgress.userMessage.contains("($id) is still in progress"))
+        assertTrue(inProgress.userMessage, inProgress.userMessage.contains("Nothing was sent for this request"))
+        assertEquals(PaymentDelivery.NOT_SENT, inProgress.delivery)
+        assertFalse("not until the earlier operation settles", inProgress.isRetryable)
+
+        val executed = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 102,
+                """{"operationId":"$id"}""",
+                0,
+                0,
+                NOT_SENT,
+                false,
+            ),
+        )
+        executed as DashSdkError.PlatformWallet.EarlierOperationExecuted
+        assertEquals(id, executed.operationId)
+        assertTrue(executed.userMessage, executed.userMessage.contains("($id) was found to have executed"))
+        assertEquals(PaymentDelivery.NOT_SENT, executed.delivery)
+        assertFalse(executed.isRetryable)
+
+        val unreadable = listOf(
+            "not-json",
+            "{}",
+            """{"operationId":7}""",
+            """{"operationId":"0a1b"}""",
+            """{"operationId":"${id.uppercase()}"}""",
+            """{"operationId":"${id.dropLast(1)}g"}""",
+        )
+        for (code in listOf(101, 102)) {
+            for (detail in unreadable) {
+                val unread = DashSdkError.fromNative(
+                    DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, detail),
+                )
+                assertTrue("$code $detail", unread is DashSdkError.PlatformWallet.Generic)
+                assertEquals(code, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+            }
+        }
+    }
+
+    /**
+     * A failing store of pending operations (103) and a give-up Rust refused
+     * (104) have their own types, with Rust's message, class and retry.
+     */
+    @Test
+    fun shouldTypeAFailingPendingOperationStoreAndARefusedGiveUp() {
+        val store = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 103,
+                "The pending operation store failed: android.database.sqlite.SQLiteFullException",
+                0,
+                0,
+                NOT_SENT,
+                true,
+            ),
+        )
+        assertTrue(store is DashSdkError.PlatformWallet.PendingOperationStore)
+        assertTrue(store.userMessage, store.userMessage.contains("SQLiteFullException"))
+        assertEquals(PaymentDelivery.NOT_SENT, store.delivery)
+        assertTrue("a new request can be asked again once the store works", store.isRetryable)
+
+        val refused = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 104, "not open"),
+        )
+        assertTrue(refused is DashSdkError.PlatformWallet.PendingOperationNotAbandoned)
+        assertEquals("not open", refused.userMessage)
+        assertFalse(refused.isRetryable)
     }
 
     /**

@@ -35,6 +35,8 @@ enum DashSdkErrors {
     /// The `DashSdkErrorInfo` fields of `error`.
     static func fields(of error: Error) -> [String: Any] {
         switch error {
+        case let error as DashSdkPaymentFailure:
+            return DashSdkPayments.classed(fields(of: error.error), mayHavePaid: error.mayHavePaid)
         case let error as DashSdkWalletRemovalFailed:
             var info = fields(of: error.storageError)
             let stored = (info["message"] as? String) ?? String(describing: error.storageError)

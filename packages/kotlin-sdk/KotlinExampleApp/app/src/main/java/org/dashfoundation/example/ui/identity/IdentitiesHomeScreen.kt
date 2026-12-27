@@ -48,6 +48,7 @@ import org.dashfoundation.example.navigation.LoadIdentity
 import org.dashfoundation.example.navigation.SearchWalletsForIdentities
 import org.dashfoundation.example.navigation.StateTransitions
 import org.dashfoundation.example.navigation.TrackedMasternodes
+import org.dashfoundation.example.ui.components.BackArrowUnlessTab
 import org.dashfoundation.example.ui.components.EntityRow
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.SectionHeader
@@ -128,6 +129,7 @@ fun IdentitiesHomeScreen(navController: NavHostController) {
         topBar = {
             TopAppBar(
                 title = { Text("Identities") },
+                navigationIcon = { BackArrowUnlessTab(navController) },
                 actions = {
                     IconButton(
                         onClick = { menuExpanded = true },

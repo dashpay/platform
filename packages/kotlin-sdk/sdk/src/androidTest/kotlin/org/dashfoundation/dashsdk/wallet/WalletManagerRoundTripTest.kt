@@ -22,6 +22,7 @@ import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.dashsdk.persistence.makeOutpoint
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
+import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.security.WalletStorage
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -545,6 +546,58 @@ class WalletManagerRoundTripTest {
             // The other stores are unaffected by the profile tombstone.
             assertEquals(1, state.getInt("dashpayPayments"))
             assertEquals(1, state.getInt("ignoredSenders"))
+        }
+    }
+
+    /**
+     * A key stored as disabled is disabled in the wallet after a restart, and an active one is
+     * not (dashpay/platform#7879). The wallet answers from the identity it restored, asking the
+     * network nothing: raising the limits of a disabled key is refused for that reason, and of
+     * the active key, which has none, for another.
+     */
+    @Test
+    fun aDisabledIdentityKeyIsStillDisabledAfterAReload() = runBlocking {
+        val identityId = ByteArray(32) { 42 }
+        val walletId: ByteArray
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            walletId = manager.createWallet(mnemonic = testMnemonic, name = "disabled-key").walletId
+            db.identityDao().upsert(
+                org.dashfoundation.dashsdk.persistence.entities.IdentityEntity(
+                    identityId = identityId,
+                    balance = 1_000,
+                    revision = 1,
+                    networkRaw = Network.TESTNET.ffiValue,
+                    walletId = walletId,
+                    identityIndex = 0,
+                ),
+            )
+            for ((keyId, disabledAt) in listOf(1 to 1_700_000_000_000L, 2 to null)) {
+                db.publicKeyDao().insert(
+                    org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity(
+                        keyId = keyId,
+                        purpose = "0", // AUTHENTICATION
+                        securityLevel = "2", // HIGH
+                        keyType = "0", // ECDSA_SECP256K1
+                        disabledAt = disabledAt,
+                        publicKeyData = byteArrayOf(2) + ByteArray(32) { keyId.toByte() },
+                        identityId = identityId.toBase58String(),
+                        identityIdData = identityId,
+                    ),
+                )
+            }
+        }
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            reloaded.loadPersistedWallets()
+            val handle = reloaded.wallet(forWalletId = walletId)!!.handle
+            suspend fun refusal(keyId: Int): String = try {
+                reloaded.identityUpdates.previewKeyLimitsUpdate(handle, identityId, keyId)
+                "none"
+            } catch (e: DashSdkError) {
+                e.message.orEmpty()
+            }
+            assertTrue(refusal(1), refusal(1).contains("key 1 is disabled"))
+            assertTrue(refusal(2), refusal(2).contains("key 2 has no budget and no expiry"))
         }
     }
 

@@ -79,6 +79,24 @@ export type NativeKeyExchangeContactSyncReport = {
   unpersistedIdentityCount: number;
   identitiesReplacedCount: number;
   wrappingKeyUnavailable: boolean;
+  disposition: string;
+};
+
+/** Plain shape of `LatestContactRequests`. */
+export type NativeLatestContactRequests = {
+  sent: string;
+  received: string;
+  rotation: string;
+};
+
+/** Plain shape of `ContactRequestSyncReport`. */
+export type NativeContactRequestSyncReport = {
+  failedIdentityIds: Array<string>;
+  degradedIdentityIds: Array<string>;
+  unpersistedIdentityIds: Array<string>;
+  identitiesAttempted: number;
+  complete: boolean;
+  reachedNone: boolean;
 };
 
 /** Plain shape of `DashPayPaymentSent`. */
@@ -177,6 +195,37 @@ export interface Spec extends TurboModule {
   ): Promise<void>;
   dashPayIgnoredSenders(managerId: string, ownerIdentityId: string): Promise<Array<NativeStoredIgnoredSender>>;
   syncKeyExchangeContactRequests(managerId: string, walletId: string): Promise<NativeKeyExchangeContactSyncReport>;
+  contactRequestRoute(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    contactId: string | null,
+  ): Promise<string>;
+  sendKeyExchangeContactRequest(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<string>;
+  acceptContactRequestThroughKeyExchange(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+    account: number | null,
+  ): Promise<void>;
+  keyExchangeRequestPending(
+    managerId: string,
+    walletId: string,
+    senderIdentityId: string,
+    recipientIdentityId: string,
+  ): Promise<boolean>;
+  latestContactRequests(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    contactId: string,
+  ): Promise<NativeLatestContactRequests>;
+  syncContactRequestsReporting(managerId: string, walletId: string): Promise<NativeContactRequestSyncReport>;
   acceptPrivateContactRequest(
     managerId: string,
     walletId: string,

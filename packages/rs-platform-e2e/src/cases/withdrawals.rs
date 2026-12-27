@@ -2,7 +2,7 @@ use super::core::fresh_address;
 use crate::{
     case,
     context::{CaseContext, WriteKind},
-    core::utxo::{CoreRpcUtxoSource, UtxoSource},
+    core::utxo::source,
     identity::TestIdentity,
     runner::{Case, Funding, Requirement},
     submit::{submit_expecting_refusal, RefusalStage},
@@ -72,7 +72,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "withdrawals::should_pay_a_withdrawal_out_on_core",
                 Full,
-                ["withdrawals#1"],
                 payout
             )
         }),
@@ -87,7 +86,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "withdrawals::should_list_a_new_withdrawal_and_guard_its_document",
                 Full,
-                ["withdrawals#2", "withdrawals#7"],
                 list_and_guard
             )
         }),
@@ -98,7 +96,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "withdrawals::should_refuse_a_withdrawal_above_the_balance",
                 Full,
-                ["withdrawals#3"],
                 above_balance
             )
         },
@@ -109,7 +106,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "withdrawals::should_refuse_a_withdrawal_signed_with_an_authentication_key",
                 Full,
-                ["withdrawals#4"],
                 authentication_key
             )
         },
@@ -283,15 +279,7 @@ async fn check_payout(
     row: &IdentityWithdrawal,
 ) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
-    let source = CoreRpcUtxoSource {
-        rpc: ctx
-            .e2e()
-            .config
-            .core_rpc
-            .as_ref()
-            .context("Missing Core UTXO source")?,
-        sdk,
-    };
+    let source = source(&ctx.e2e().config, sdk)?;
     let coins = ctx
         .eventually("confirmed withdrawal output", || async {
             let coins = source.confirmed(address).await?;

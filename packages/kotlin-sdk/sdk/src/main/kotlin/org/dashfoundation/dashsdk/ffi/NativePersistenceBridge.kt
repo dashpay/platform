@@ -38,8 +38,9 @@ package org.dashfoundation.dashsdk.ffi
  *   a retryable failure after which nothing was applied, or
  *   [PERSIST_RC_CONSTRAINT] for an integrity violation. The native side
  *   forwards the classification to its caller (surfacing as
- *   `DashSdkError.PlatformWallet.PersisterStoreTransient` and friends) and
- *   never retries on the handler's behalf. Returning the transient
+ *   `DashSdkError.PlatformWallet.PersisterStoreTransient` and friends). A
+ *   round refused as transient whose change the wallet already holds is
+ *   delivered again before that wallet's next one. Returning the transient
  *   sentinel from a ROUND callback additionally asserts that a failed
  *   round is rolled back whole — see `PersistenceCallbacks` in
  *   `rs-platform-wallet-ffi/src/persistence.rs` for the exact contract.
@@ -260,7 +261,7 @@ abstract class NativePersistenceBridge {
     /** `on_store_fn` — descriptor `([B)I`. */
     open fun onStore(walletId: ByteArray): Int = 0
 
-    /** `on_flush_fn` — descriptor `([B)I`. */
+    /** `on_flush_fn` — descriptor `([B)I`. Never called: a round is durable once it ends. */
     open fun onFlush(walletId: ByteArray): Int = 0
 
     // ── Platform address balances ─────────────────────────────────────
@@ -1937,6 +1938,8 @@ class ContactRequestRestoreData(
  * `totalBudget` / `expiresAt` are the key's usage limits (protocol version 14),
  * meaningful only when the matching `*IsSome` flag is set; a limited key must
  * restore as limited, or it would come back unlimited on cold restart.
+ * `disabledAt` follows the same rule: without it a key disabled on Platform
+ * would come back active, and the wallet would sign with it.
  */
 class IdentityKeyRestoreData(
     @JvmField val keyId: Int,
@@ -1952,7 +1955,17 @@ class IdentityKeyRestoreData(
     @JvmField val totalBudget: Long = 0L,
     @JvmField val expiresAtIsSome: Boolean = false,
     @JvmField val expiresAt: Long = 0L,
-)
+) {
+    // Body properties, not constructor parameters, for the same reason as
+    // [WalletRestoreData]'s backfill fields: the class keeps the JVM
+    // constructor it had before them.
+
+    /** Whether the key is disabled; [disabledAt] counts only then, 0 included. */
+    @JvmField var disabledAtIsSome: Boolean = false
+
+    /** The block time in milliseconds at which the key was disabled, as the stored bit pattern. */
+    @JvmField var disabledAt: Long = 0L
+}
 
 /** Mirror of `ShieldedNoteRestoreFFI`. */
 class ShieldedNoteData(

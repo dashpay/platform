@@ -5447,7 +5447,12 @@ class PlatformWalletPersistenceHandler(
                         totalBudget = pk.totalBudget ?: 0L,
                         expiresAtIsSome = pk.expiresAt != null,
                         expiresAt = pk.expiresAt ?: 0L,
-                    )
+                    ).apply {
+                        pk.disabledAt?.let {
+                            disabledAtIsSome = true
+                            disabledAt = it
+                        }
+                    }
                 }.toTypedArray()
             // DashPay contact rows — pending + established requests with
             // their contactInfo metadata (mirror of the Swift

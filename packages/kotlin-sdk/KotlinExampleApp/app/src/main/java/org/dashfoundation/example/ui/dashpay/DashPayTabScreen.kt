@@ -67,6 +67,7 @@ import org.dashfoundation.example.navigation.DashPaySendShieldedTip
 import org.dashfoundation.example.navigation.IdentitiesHome
 import org.dashfoundation.example.navigation.WalletsHome
 import org.dashfoundation.example.ui.components.AccessiblePicker
+import org.dashfoundation.example.ui.components.BackArrowUnlessTab
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.EntityRow
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
@@ -152,6 +153,8 @@ fun DashPayTabScreen(navController: NavHostController) {
         }
     }
 
+    val privateRequests by container.contactRequestCoordinator.state.collectAsStateWithLifecycle()
+
     var isRefreshing by remember(network) { mutableStateOf(false) }
     var unlockError by remember { mutableStateOf<String?>(null) }
 
@@ -190,6 +193,7 @@ fun DashPayTabScreen(navController: NavHostController) {
         topBar = {
             TopAppBar(
                 title = { Text("DashPay") },
+                navigationIcon = { BackArrowUnlessTab(navController) },
                 actions = {
                     IconButton(
                         onClick = {
@@ -309,6 +313,12 @@ fun DashPayTabScreen(navController: NavHostController) {
                                 }
                             }
                         }
+
+                        // The screen a send or an accept is left for.
+                        ContactRequestNotices(
+                            notices = privateRequests.notices(eligible.mapTo(mutableSetOf()) { it.identityId.toHex() }),
+                            onDismiss = { container.contactRequestCoordinator.told(it) },
+                        )
 
                         val activeManager = manager
                         if (activeManager != null && managed != null) {

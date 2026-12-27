@@ -11,12 +11,12 @@
 
 use crate::common;
 
-use common::{ensure_wallet_meta, fresh_persister, fresh_persister_with_mode, wid};
+use common::{ensure_wallet_meta, fresh_persister, wid};
 use platform_wallet::changeset::{
     PlatformAddressChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
-use platform_wallet_storage::{FlushMode, SqlitePersister, SqlitePersisterConfig};
+use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 
 type Cursor = (u64, u64, u64);
 
@@ -120,28 +120,4 @@ fn should_leave_the_parts_of_the_cursor_a_changeset_does_not_carry() {
         )
         .expect("a scan is owed");
     assert_eq!(loaded(&persister, &wallet), (1101, 0, 1100));
-}
-
-/// A store that buffers what it is given merges the changesets in the order they arrived, so
-/// what it writes at the flush is the cursor of the last pass, not the largest of them.
-#[test]
-fn should_write_the_last_cursor_of_a_buffer_at_the_flush() {
-    let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
-    let persister = closing_first(persister);
-    let wallet = wid(0xC2);
-    ensure_wallet_meta(&persister, &wallet);
-    persister.flush(wallet).expect("the wallet row is written");
-
-    for cursor in [
-        (1101, 1_700_000_100, 1100),
-        (1301, 1_700_000_300, 1300),
-        (1250, 0, 0),
-    ] {
-        persister
-            .store(wallet, cursor_of(cursor))
-            .expect("the cursor is buffered");
-    }
-    persister.flush(wallet).expect("the buffer is written");
-
-    assert_eq!(loaded(&persister, &wallet), (1250, 0, 0));
 }

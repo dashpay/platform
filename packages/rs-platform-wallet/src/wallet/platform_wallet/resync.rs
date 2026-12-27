@@ -105,7 +105,7 @@ impl PlatformWallet {
 
     fn store_core_scan_rewind(&self, synced_height: u32) -> WalletResult<()> {
         self.persister()
-            .store_durably(PlatformWalletChangeSet {
+            .store(PlatformWalletChangeSet {
                 core: Some(CoreChangeSet {
                     synced_height: Some(synced_height),
                     synced_height_is_rewind: true,
@@ -113,7 +113,7 @@ impl PlatformWallet {
                 }),
                 ..PlatformWalletChangeSet::default()
             })
-            .map_err(|not_durable| self.persister().classify_not_durable(not_durable))
+            .map_err(PlatformWalletError::from_store_failure)
     }
 
     /// Store the first scan position for every shielded account the host holds a position of, also
@@ -134,10 +134,10 @@ impl PlatformWallet {
             return Ok(());
         }
         self.persister()
-            .store_durably(PlatformWalletChangeSet {
+            .store(PlatformWalletChangeSet {
                 shielded: Some(shielded),
                 ..PlatformWalletChangeSet::default()
             })
-            .map_err(|not_durable| self.persister().classify_not_durable(not_durable))
+            .map_err(PlatformWalletError::from_store_failure)
     }
 }

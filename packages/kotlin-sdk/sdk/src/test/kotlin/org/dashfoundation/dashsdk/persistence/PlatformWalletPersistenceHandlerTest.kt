@@ -7330,6 +7330,46 @@ class PlatformWalletPersistenceHandlerTest {
         seedIdentity(identityId)
     }
 
+    /** Twin of Swift's `IdentityKeyDisabledRestoreTests`. */
+    @Test
+    fun shouldRestoreADisabledKeyWithItsTimestampAndAnActiveKeyWithout() = runTest {
+        val identityId = ByteArray(32) { 12 }
+        seedWalletWithIdentity(identityId)
+
+        // Key 3 is disabled at 0: a time like any other, not "never disabled".
+        val disabledAt = mapOf(1 to 1_700_000_000_000L, 2 to null, 3 to 0L)
+        handler.onChangesetBegin(walletId)
+        for ((keyId, time) in disabledAt) {
+            handler.onPersistIdentityKeyUpsert(
+                walletId = walletId,
+                identityId = identityId,
+                keyId = keyId,
+                purpose = 0,
+                securityLevel = 2,
+                keyType = 0,
+                readOnly = false,
+                disabledAtIsSome = time != null,
+                disabledAt = time ?: 0L,
+                publicKeyData = ByteArray(33) { (keyId + 7).toByte() },
+                publicKeyHash = ByteArray(20),
+                walletIdIsSome = true,
+                keyWalletId = walletId,
+                derivationIndicesIsSome = false,
+                identityIndex = 0,
+                keyIndex = 0,
+                contractBoundsKind = 0,
+                contractBoundsId = ByteArray(32),
+                contractBoundsDocumentType = null,
+            )
+        }
+        handler.onChangesetEnd(walletId, success = true)
+
+        val keys = handler.onLoadWalletList().single().identities.single().keys
+        assertEquals(disabledAt.keys.toList(), keys.map { it.keyId })
+        assertEquals(disabledAt.values.toList(), keys.map { key -> key.disabledAt.takeIf { key.disabledAtIsSome } })
+        assertEquals("not disabled: no time either", 0L, keys[1].disabledAt)
+    }
+
     @Test
     fun shouldRestoreContractGroupBoundKeyAsKindThree() = runTest {
         // Kind 3 (ContractGroup) carries the contract group id and no document
@@ -7720,6 +7760,17 @@ class PlatformWalletPersistenceHandlerTest {
             ctorTypes(org.dashfoundation.dashsdk.ffi.ContactRequestRestoreData::class.java).contains(contactBase),
         )
 
+        val keyBase = listOf(
+            "int", "byte", "byte", "byte", "boolean", "[B", "byte", "[B", "java.lang.String",
+            "boolean", "long", "boolean", "long",
+        )
+        val keyCtors = ctorTypes(org.dashfoundation.dashsdk.ffi.IdentityKeyRestoreData::class.java)
+        assertTrue("key restore constructor unchanged", keyCtors.contains(keyBase))
+        assertTrue(
+            "key restore default-argument constructor unchanged",
+            keyCtors.contains(keyBase + listOf("int", "kotlin.jvm.internal.DefaultConstructorMarker")),
+        )
+
         // The new fields are still plain fields native can read by name.
         for ((cls, names) in listOf(
             org.dashfoundation.dashsdk.ffi.WalletRestoreData::class.java to listOf(
@@ -7727,6 +7778,9 @@ class PlatformWalletPersistenceHandlerTest {
             ),
             org.dashfoundation.dashsdk.ffi.ContactRequestRestoreData::class.java to listOf(
                 "hasExternalAccountReference", "externalAccountReference",
+            ),
+            org.dashfoundation.dashsdk.ffi.IdentityKeyRestoreData::class.java to listOf(
+                "disabledAtIsSome", "disabledAt",
             ),
         )) {
             for (name in names) assertNotNull("$name is a JVM field", cls.getField(name))

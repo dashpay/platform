@@ -58,6 +58,7 @@ pub(super) mod tests {
         ChainLockConfig, ExecutionConfig, InstantLockConfig, PlatformConfig, PlatformTestConfig,
         ValidatorSetConfig,
     };
+    use drive_abci::platform_types::masternode::payout_address::payout_hash;
     use drive_abci::platform_types::platform::Platform;
     use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
     use drive_abci::rpc::core::MockCoreRPCLike;
@@ -150,6 +151,7 @@ pub(super) mod tests {
         prefunded_balances: BTreeMap<Vec<u8>, [u8; 32]>,
         votes: BTreeMap<Vec<u8>, [u8; 32]>,
         address_balances: BTreeMap<Vec<u8>, [u8; 32]>,
+        non_unique_key_hashes: BTreeMap<Vec<u8>, [u8; 32]>,
         /// For each contract, the hash of the contract itself (key 0) and of its documents
         /// (key 1).
         contracts: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, [u8; 32]>>,
@@ -188,6 +190,7 @@ pub(super) mod tests {
             prefunded_balances: under(RootTree::PreFundedSpecializedBalances),
             votes: under(RootTree::Votes),
             address_balances: under(RootTree::AddressBalances),
+            non_unique_key_hashes: under(RootTree::NonUniquePublicKeyKeyHashesToIdentities),
             contracts,
             dashpay_document_types,
         }
@@ -982,6 +985,33 @@ pub(super) mod tests {
                 ),
                 BTreeSet::from([vec![ADDRESS_PUBLIC_KEYS_U8]])
             );
+            // The masternode identities, by the hashes of their owner and payout keys (v16 note
+            // 53). Those created before 16 were not listed under them
+            let masternode_key_hashes: BTreeSet<Vec<u8>> = outcome
+                .abci_app
+                .platform
+                .state
+                .load()
+                .full_masternode_list()
+                .values()
+                .flat_map(|masternode| {
+                    [
+                        masternode.state.owner_address,
+                        payout_hash(masternode.state.payout_address.as_ref()),
+                    ]
+                })
+                .flatten()
+                .map(|hash| hash.to_vec())
+                .collect();
+            assert!(!masternode_key_hashes.is_empty());
+            assert_eq!(
+                keys_added(
+                    "hashes of keys that are not unique",
+                    &before.non_unique_key_hashes,
+                    &after.non_unique_key_hashes
+                ),
+                masternode_key_hashes
+            );
             assert!(drive
                 .fetch_emergency_switch_statuses(None, version_16)
                 .expect("expected to read the emergency switch statuses")
@@ -1120,7 +1150,7 @@ pub(super) mod tests {
                 );
             }
 
-            // The root trees the block wrote to: the three the upgrade to 16 writes to, and
+            // The root trees the block wrote to: the four the upgrade to 16 writes to, and
             // the three the first block of any epoch writes to (the epoch's pools, the
             // balances its fees are paid out to, and the signals for the next version). No
             // identity, key, document of another contract, withdrawal or shielded note
@@ -1141,6 +1171,7 @@ pub(super) mod tests {
                     RootTree::DataContractDocuments as u8,
                     RootTree::Votes as u8,
                     RootTree::AddressBalances as u8,
+                    RootTree::NonUniquePublicKeyKeyHashesToIdentities as u8,
                     RootTree::Pools as u8,
                     RootTree::Balances as u8,
                     RootTree::Versions as u8,

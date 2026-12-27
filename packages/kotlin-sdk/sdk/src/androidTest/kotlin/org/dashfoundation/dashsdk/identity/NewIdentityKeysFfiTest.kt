@@ -90,6 +90,9 @@ class NewIdentityKeysFfiTest {
             val wallet = manager.createWallet(mnemonic = testMnemonic, name = "new-identity-keys")
             val resolver = MnemonicNative.createResolver(
                 object : NativeMnemonicBridge() {
+                    // A wallet without a BIP-39 passphrase.
+                    override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
                     override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int =
                         RESOLVE_NOT_FOUND
                 },
@@ -130,6 +133,9 @@ class NewIdentityKeysFfiTest {
             val wallet = manager.createWallet(mnemonic = testMnemonic, name = "provision-new-identity")
             val resolver = MnemonicNative.createResolver(
                 object : NativeMnemonicBridge() {
+                    // A wallet without a BIP-39 passphrase.
+                    override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
                     override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int =
                         RESOLVE_NOT_FOUND
                 },

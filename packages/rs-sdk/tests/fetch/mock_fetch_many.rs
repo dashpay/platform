@@ -213,3 +213,32 @@ async fn should_match_public_mock_identity_vote_expectations_with_effective_quer
         );
     }
 }
+
+/// Both queries are always proved, and a query with an offset can not be: the SDK refuses to
+/// build the request, so no caller may be offered one.
+#[test]
+fn should_refuse_a_vote_query_with_an_offset() {
+    let sdk = Sdk::new_mock();
+    let polls = VotePollsByEndDateDriveQuery {
+        start_time: None,
+        end_time: None,
+        limit: Some(5),
+        offset: Some(1),
+        order_ascending: true,
+    };
+    let votes = ContestedResourceVotesGivenByIdentityQuery {
+        identity_id: Identifier::from([4; 32]),
+        limit: Some(5),
+        offset: Some(1),
+        start_at: None,
+        order_ascending: true,
+    };
+    let refusals = [
+        polls.query(&sdk.query_settings()).map(|_| ()),
+        votes.query(&sdk.query_settings()).map(|_| ()),
+    ];
+    for refusal in refusals {
+        let error = refusal.expect_err("an offset is refused").to_string();
+        assert!(error.contains("offset"), "{error}");
+    }
+}

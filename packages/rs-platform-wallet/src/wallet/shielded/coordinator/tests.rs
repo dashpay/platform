@@ -2886,10 +2886,6 @@ impl PlatformWalletPersistence for RecordingPersistence {
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(Default::default())
     }
@@ -4935,7 +4931,6 @@ fn host_statuses(
 ) -> Vec<ShieldedActivityStatus> {
     host.committed(&id.wallet_id)
         .into_iter()
-        .chain(host.buffered(&id.wallet_id))
         .flat_map(|changeset| changeset.shielded)
         .flat_map(|shielded| shielded.activity_entries.into_iter())
         .filter(|(owner, _)| *owner == id)
@@ -5402,12 +5397,11 @@ async fn should_keep_an_executed_spend_s_record_until_its_confirmed_row_reaches_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A host that buffers its writes answers a store before the row is on disk. The spend's saved
-/// record is dropped only once the Confirmed row is: when the flush fails, the record stays.
+/// The spend's saved record is dropped only once its Confirmed row is stored.
 #[tokio::test]
 async fn should_drop_an_executed_spend_s_record_only_once_its_confirmed_row_is_on_disk() {
-    for flush_fails in [false, true] {
-        let dir = temp_dir("confirmed_row_buffered");
+    for refused in [false, true] {
+        let dir = temp_dir("confirmed_row_refused");
         let (coordinator, host, id, _, row) =
             coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
         let record = saved_transfer(vec![LEFT_INPUT_NF], row.id);
@@ -5417,8 +5411,8 @@ async fn should_drop_an_executed_spend_s_record_only_once_its_confirmed_row_is_o
             store.arm_redrive(id, record.clone()).unwrap();
             store.get_note(id, &LEFT_INPUT_NF).unwrap().unwrap()
         };
-        if flush_fails {
-            host.fail_next_write(crate::changeset::PersistenceErrorKind::Transient);
+        if refused {
+            host.fail_next_store(crate::changeset::PersistenceErrorKind::Transient);
         }
         settle_affected_state_spend(
             coordinator.store(),
@@ -5446,8 +5440,8 @@ async fn should_drop_an_executed_spend_s_record_only_once_its_confirmed_row_is_o
             .await
             .pending_redrives(id)
             .unwrap();
-        assert_eq!(confirmed_on_disk, !flush_fails);
-        assert_eq!(records, if flush_fails { vec![record] } else { vec![] });
+        assert_eq!(confirmed_on_disk, !refused);
+        assert_eq!(records, if refused { vec![record] } else { vec![] });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -5651,5 +5645,51 @@ async fn should_sweep_every_account_whose_derivation_ran_when_another_account_s_
         row_status(&coordinator, second, &second_row.id).await,
         ShieldedActivityStatus::Failed
     );
+}
+
+#[tokio::test]
+async fn should_store_a_note_the_host_refused_before_the_position_that_covers_it() {
+    let dir = temp_dir("refused_note");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let views = coordinator.accounts.read().await[&id].clone();
+    let host = Arc::new(RecordingPersister::new());
+    coordinator
+        .register_wallet(
+            wallet_id,
+            BTreeMap::from([(0, views)]),
+            fixtures::writer(wallet_id, &host),
+        )
+        .await
+        .unwrap();
+    host.clear_stored();
+    let epoch = coordinator.store_epoch.watch();
+    let note = fixtures::note([0x21; 32], [0x22; 32], 1_000, vec![]);
+    let mut found = ShieldedChangeSet::default();
+    found.record_note(id, note.clone());
+    found.record_synced_index(id, 1);
+    let mut later = ShieldedChangeSet::default();
+    later.record_synced_index(id, 2);
+
+    host.fail_next_store(PersistenceErrorKind::Transient);
+    coordinator.queue_pass_changeset(&epoch, found).await;
+    assert!(host.committed(&wallet_id).is_empty());
+    coordinator.queue_pass_changeset(&epoch, later).await;
+
+    let committed: Vec<ShieldedChangeSet> = host
+        .committed(&wallet_id)
+        .into_iter()
+        .filter_map(|changeset| changeset.shielded)
+        .collect();
+    assert_eq!(committed.len(), 2);
+    assert_eq!(
+        committed[0].notes_saved[&id]
+            .iter()
+            .map(|saved| saved.nullifier)
+            .collect::<Vec<_>>(),
+        [note.nullifier]
+    );
+    assert_eq!(committed[1].synced_indices[&id], 2);
     let _ = std::fs::remove_dir_all(&dir);
 }

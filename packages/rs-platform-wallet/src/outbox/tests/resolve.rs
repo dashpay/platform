@@ -570,13 +570,11 @@ async fn should_mark_applied_only_after_a_durable_store() {
     let id = fixture.dispatched(storing_probe(Attribution::Unknown));
     let source = ScriptedSource::answering(|| Ok(in_block(77, 0)), unreachable_read);
     let stores = fixture.stores();
-    let flushes = fixture.persister.flush_count();
 
     let resolution = fixture.resolve(&source, id).await.expect("resolved");
 
     assert!(matches!(resolution, Resolution::Closed(_)));
     assert_eq!(fixture.stores(), stores + 1);
-    assert_eq!(fixture.persister.flush_count(), flushes + 1);
     let calls = fixture.store.calls();
     assert_eq!(&calls[calls.len() - 2..], ["set_outcome", "mark_applied"]);
 }
@@ -584,10 +582,7 @@ async fn should_mark_applied_only_after_a_durable_store() {
 #[tokio::test]
 async fn should_keep_the_operation_unapplied_when_the_store_fails_and_apply_again_on_the_next_resolve(
 ) {
-    for fail in [
-        RecordingPersister::fail_next_store as fn(&RecordingPersister, PersistenceErrorKind),
-        RecordingPersister::fail_next_write,
-    ] {
+    for kind in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
         let fixture = Fixture::new().await;
         let id = fixture.dispatched(storing_probe(Attribution::Unknown));
         let source = ScriptedSource::answering(|| Ok(in_block(77, 0)), unreachable_read);
@@ -595,7 +590,7 @@ async fn should_keep_the_operation_unapplied_when_the_store_fails_and_apply_agai
             height: 77,
             by: LandedBy::Hash,
         };
-        fail(&fixture.persister, PersistenceErrorKind::Fatal);
+        fixture.persister.fail_next_store(kind);
 
         let resolution = fixture.resolve(&source, id).await.expect("resolved");
 

@@ -78,14 +78,6 @@ pub fn cases() -> Vec<Case> {
         ..case!(
             "documents::keep_history::should_keep_delete_and_erase_the_revisions_of_a_note",
             Full,
-            [
-                "KeepHistoryDocument#1",
-                "KeepHistoryDocument#2",
-                "KeepHistoryDocument#3",
-                "KeepHistoryDocument#4",
-                "KeepHistoryDocument#5",
-                "KeepHistoryDocument#6"
-            ],
             revisions
         )
     }]

@@ -376,9 +376,9 @@ export const cases: ForwardCase[] = [
   ),
   forward(
     'contestedResourceIdentityVotes',
-    [M, { identityId: O, limit: 10, offset: 0, orderAscending: true }],
+    [M, { identityId: O, limit: 10, startAfter: O, orderAscending: true }],
     'contestedResourceIdentityVotes',
-    [M, { identityId: O, limit: 10, offset: 0, orderAscending: true }],
+    [M, { identityId: O, limit: 10, startAfter: O, orderAscending: true }],
     '[]',
   ),
   forward(

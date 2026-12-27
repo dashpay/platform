@@ -314,6 +314,14 @@
     "platform_wallet_forget_key_exchange_wrapping_key": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "platform_wallet_sync_private_contact_requests_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs",
+    "platform_wallet_get_contact_request_route": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_manager_get_latest_contact_requests": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_contact_code_username": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
+    "platform_wallet_manager_send_private_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_manager_accept_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "managed_identity_is_key_exchange_request_pending": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase": "packages/rs-platform-wallet-ffi/src/manager.rs",
+    "dash_sdk_mnemonic_resolver_create_with_passphrase": "packages/rs-sdk-ffi/src/mnemonic_resolver.rs",
     "platform_wallet_manager_track_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_untrack_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_set_tracked_masternode_label": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
@@ -4599,9 +4607,9 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet/src/wallet/shielded/wallet_drain_tests.rs",
-          "id": "should_refuse_drain_on_a_buffered_persistence_backend",
-          "command": "cargo test -p platform-wallet --features shielded --lib should_refuse_drain_on_a_buffered_persistence_backend",
-          "covers_restart": false
+          "id": "should_keep_drain_pending_when_completion_persistence_fails",
+          "command": "cargo test -p platform-wallet --features shielded --lib should_keep_drain_pending_when_completion_persistence_fails",
+          "covers_restart": true
         },
         {
           "host": "kotlin",
@@ -7472,7 +7480,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "IdentityUpdates.previewKeyLimitsUpdate, updateKeyLimitsAsReviewed, refreshIdentity and latestKeyExpiry bridge the preview, update, refresh and latest expiry functions through IdentityKeyLimitsNative, one JNI export each. refreshIdentity passes the manager's mnemonic resolver, so Rust also checks the identity's keys against the recovery phrase and links each one it derives; not run on an emulator with a key added on another device. The expiry picker starts 30 days after the key's expiry (after now for an expired key), or at what latestKeyExpiry gives when that is sooner, but never before the key's own expiry, and it offers no day after that bound; when the bound cannot be read, the form works without it. The preview crosses JNI as six long slots whose round trip is pinned on both sides. KotlinExampleApp shows the budget, remaining budget and expiry on KeyDetailScreen and KeysListScreen, and UpdateKeyLimitsScreen (Limits -> Update Limits, or the Limits action on a key row) is the Swift sheet with Swift's keyLimits.update.* identifiers as testTags. Unlike Swift, it does not copy KeyLimitsRetryGate: every failed submission locks the screen until it is reopened. The form and the lock live in SavedStateHandle, so a process killed while the screen is in the back stack comes back locked when it died during a submission (unit-tested); a pending update is still not remembered once the screen is left or the task is removed (issue #6063), so restart stays required. Partial until TEST_PLAN ID-21 is run on an emulator."
+          "reason": "IdentityUpdates.previewKeyLimitsUpdate, updateKeyLimitsAsReviewed, refreshIdentity and latestKeyExpiry bridge the preview, update, refresh and latest expiry functions through IdentityKeyLimitsNative, one JNI export each. refreshIdentity passes the manager's mnemonic resolver, so Rust also checks the identity's keys against the recovery phrase and links each one it derives; not run on an emulator with a key added on another device. The expiry picker starts 30 days after the key's expiry (after now for an expired key), or at what latestKeyExpiry gives when that is sooner, but never before the key's own expiry, and it offers no day after that bound; when the bound cannot be read, the form works without it. The preview crosses JNI as six long slots whose round trip is pinned on both sides. KotlinExampleApp shows the budget, remaining budget and expiry on KeyDetailScreen and KeysListScreen, and UpdateKeyLimitsScreen (Limits -> Update Limits, or the Limits action on a key row) is the Swift sheet with Swift's keyLimits.update.* identifiers as testTags. A failure the wallet classes as not sent goes back to a fresh review of the same change, in both apps. Unlike Swift, it does not copy the rest of KeyLimitsRetryGate: every other failed submission locks the screen until it is reopened. The form and the lock live in SavedStateHandle, so a process killed while the screen is in the back stack comes back locked when it died during a submission (unit-tested); a pending update is still not remembered once the screen is left or the task is removed (issue #6063), so restart stays required. Partial until TEST_PLAN ID-21 is run on an emulator."
         }
       },
       "verification": [
@@ -10729,10 +10737,10 @@
           "reason": "PlatformWalletManager.configure(sdk:modelContainer:) hands Rust a SwiftData row store (PendingOperationRowStore over PersistentPendingOperation, per network, through PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, and is not guaranteed across power loss; pendingOperations(walletId:), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event, and codes 101 to 104 are typed in PlatformWalletError. SwiftExampleApp configures with its model container and shows PendingOperationsView from WalletDetailView (TEST_PLAN ID-21 to ID-24). Those rows need a new device run since the records moved to SwiftData; the resume itself is tested in Rust from the rows, and the SwiftData store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
+          "sdk": "partial",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "The JNI bridge creates its manager without a pending operation store, so Rust keeps them in memory and a restart forgets them; there is no list, no resolved event, and codes 101 to 104 reach Kotlin untyped. Port platform_wallet_manager_create_with_sdk_and_options, the list, the store status, abandon, the on_pending_operation_resolved_fn slot and a row store of the host's (platform_wallet::OperationRowStore) through rs-unified-sdk-jni (step 3c of dashpay/platform#6308)."
+          "reason": "PlatformWalletManager.pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen (TEST_PLAN ID-22 to ID-24). The JNI bridge still creates its manager without a pending operation store, so Rust keeps them in memory and a restart forgets them: port platform_wallet_manager_create_with_sdk_and_options and a row store of the host's (platform_wallet::OperationRowStore) over Room (step 3c of dashpay/platform#6308)."
         }
       },
       "verification": [
@@ -10767,6 +10775,14 @@
           "id": "testShouldKeepRowsAcrossAReopenedContainer",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/PendingOperationRowStoreTests",
           "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/PendingOperationDecodingTest.kt",
+          "id": "should list a kind this build has no case for as unknown and keep the other rows",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests 'org.dashfoundation.dashsdk.wallet.PendingOperationDecodingTest'",
+          "covers_restart": false
         }
       ]
     },
@@ -11151,6 +11167,88 @@
       ]
     },
     {
+      "id": "wallet.bip39_passphrase",
+      "title": "Create, unlock and sign for a wallet with a BIP-39 passphrase",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase",
+        "dash_sdk_mnemonic_resolver_create_with_passphrase"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "required",
+          "reason": "PlatformWalletManager.createWallet(mnemonic:passphrase:) and unlockWallet(_:mnemonic:passphrase:), WalletStorage's passphrase item and the resolver's passphrase callback are wrapped, and MnemonicPassphraseTests pins the create call, the resolver and the Keychain item. No test loads a passphrase wallet again after a restart and derives its keys. The example app has no passphrase field."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "tested",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testCreateWalletCarriesThePassphraseToTheNativeCall",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testResolverDerivesTheKeyOfTheWalletWithItsPassphrase",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testResolverOverTheKeychainDerivesTheKeyOfTheStoredPassphrase",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/PassphraseWalletTest.kt",
+          "id": "shouldDeriveThePassphraseKeysAgainAfterARestart",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PassphraseWalletTest",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/PassphraseWalletTest.kt",
+          "id": "shouldUnlockAHostHeldPassphraseWalletOnlyWithItsPassphrase",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PassphraseWalletTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/security/MnemonicPassphraseFfiTest.kt",
+          "id": "shouldDeriveNothingWhenThePassphraseCannotBeHandedOver",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.security.MnemonicPassphraseFfiTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/WalletStoragePassphraseTest.kt",
+          "id": "shouldNotAnswerNoPassphraseForAWalletItHasNoMnemonicFor",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "keywallet.address_validate",
       "title": "Check a Core address and its network in Rust before sending to it",
       "area": "correctness",
@@ -11408,11 +11506,17 @@
     },
     {
       "id": "dashpay.key_exchange_contact_requests",
-      "title": "DashPay contact requests through a key exchange (protocol version 16): read them and track them as contacts",
+      "title": "DashPay contact requests through a key exchange (protocol version 16): the route to a contact, send, accept, rotate and the pending read; read them and track them as contacts",
       "area": "correctness",
       "shared_apis": [
         "platform_wallet_sync_private_contact_requests_v2",
-        "contact_request_came_through_key_exchange"
+        "contact_request_came_through_key_exchange",
+        "platform_wallet_get_contact_request_route",
+        "platform_wallet_manager_get_latest_contact_requests",
+        "platform_wallet_contact_code_username",
+        "platform_wallet_manager_send_private_contact_request_v2",
+        "platform_wallet_manager_accept_contact_request_v2",
+        "managed_identity_is_key_exchange_request_pending"
       ],
       "required_persistence_capabilities": [],
       "hosts": {
@@ -11420,13 +11524,13 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "KeyExchangeContactRequests.swift wraps the read (counted as a native manager operation; Rust reads the key exchanges first) and ContactRequest.cameThroughKeyExchange() the accessor; KeyExchangeTests cover the marshalling, the accessor and the admission. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh, and lists what the wallet tracked; KeyExchangeContactRequestsTests cover what it says of a read. Accepting one replies with a privateContactRequest paid from the shielded pool: the wallet cannot send such a request through a key exchange yet."
+          "reason": "KeyExchangeContactRequests.swift wraps the read (Rust reads the key exchanges first), the route (contactRequestRoute), the send with the user's intent and whether this call paid (sendKeyExchangeContactRequest), the accept (acceptContactRequestThroughKeyExchange), all counted as native manager operations, the pending read (ManagedIdentity.isKeyExchangeRequestPending), how the latest requests between two identities went and whether another one can follow (latestContactRequests), and the username a contact code names (contactCodeUsername); ContactRequest.cameThroughKeyExchange() is the accessor. Whether a read is complete is Rust's disposition, never read off the counts. Code 128 is typed and pinned in ErrorHandlingTests. KeyExchangeTests cover the marshalling, the admission and that a refused send or accept says nothing was sent. No test reads, sends or accepts a request: that needs a protocol version 16 network, and a payment needs shielded funds. The contact rows such a request becomes are stored and restored by the existing contact callbacks; the persister keeps no key exchange state, which is gone after a restart. Rust holds a contact again after a restart from the saved spend of a payment that may still land. The example app syncs, asks for the route and follows it in Add Contact, Accept, Add via QR and the contact step of an invitation claim, and rotates only from the contact's page after a warning, where latestContactRequests says that one can follow. While a first request or a reply is held because it may have been sent, Add Contact and Requests let the user ask the wallet again, after a confirmation: the same first send or accept, about which Rust decides, and never a rotation. It reads the pending mark from the wallet (privatePairHeld, and the pending read for which sync ends it), and points to the DashPay tab's cards where keys are missing. A scanned code sends no auto-accept proof this way. ContactRequestRoutesTests cover the order, the wording and the outcomes. A draft build sent, accepted, rotated and restored such requests on a devnet (mezcal, 2026-12-25, test plan rows DP-61 to DP-64), driven by hand; the scanned code, the invitation claim and the refusals of DP-65 were not run."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first); KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. contact_request_came_through_key_exchange has no Kotlin wrapper. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh. Accepting one replies with a privateContactRequest paid from the shielded pool: the wallet cannot send such a request through a key exchange yet. The React Native SDK bridges both hosts' read as syncKeyExchangeContactRequests, and its example app runs it when Contacts and requests is refreshed."
+          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first), Dashpay.contactRequestRoute the route, PlatformWalletManager.sendKeyExchangeContactRequest the send (the caller says first or rotation, and learns whether this call paid), acceptContactRequestThroughKeyExchange the accept and Dashpay.keyExchangeRequestsPending the pending read. KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, KeyExchangeContactRequestResultTest and KeyExchangeContactSyncResultTest the numbers that cross, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. PlatformWalletManager.latestContactRequests asks the wallet which kind of request went each way last and whether another one can follow (platform_wallet_manager_get_latest_contact_requests); LatestContactRequestsTest covers that a number it does not know is an error. KeyExchangeContactSyncResult.disposition is the wallet's word whether a read is complete, and Dashpay.contactCodeUsername reads a scanned code (platform_wallet_contact_code_username). The example app reads, then asks for the route, then sends, in Add Contact, the accept, a contact QR scan and after an invitation claim, and offers a rotation on a contact. The pending mark is the wallet's. While a first request or a reply is held because it may have been sent, Add Contact and Requests let the user ask the wallet again, after a confirmation: the same first send or accept, about which Rust decides, and never a rotation. The app runs each such request outside the screen that started it, one at a time for a contact, and offers nothing for that contact meanwhile (ContactRequestRunsTest, RecreatedContactRequestScreenTest). No test sends or reads a request: that needs a protocol version 16 network and shielded funds. After a restart the wallet holds the contact again for a saved spend that may still land. One seen to execute before its request was read back is not known then (#7030). The contact rows such a request becomes are stored and restored by the existing contact callbacks. The React Native SDK bridges both hosts' read, route, send, accept and pending read, and how the latest requests between two identities went. Its example app follows the route in Add contact, on a request's page and, for a rotation, on a contact's page, and runs each such request outside the screen that started it (ContactRequestFlows.test.tsx)."
         }
       },
       "verification": [
@@ -11449,6 +11553,38 @@
         {
           "host": "shared",
           "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests/tests.rs",
+          "id": "should_tell_a_request_just_paid_for_from_one_already_sent",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib key_exchange_contact_requests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeyExchangeTests.swift",
+          "id": "testShouldTakeHowTheLatestContactRequestsWent",
+          "command": "swift test --package-path packages/swift-sdk --filter KeyExchangeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeyExchangeTests.swift",
+          "id": "testShouldReportThatARefusedSendOrAcceptSentNothing",
+          "command": "swift test --package-path packages/swift-sdk --filter KeyExchangeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ContactRequestRoutesTests.swift",
+          "id": "testShouldReadTheRequestsBeforeEveryRoute",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ContactRequestRoutesTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
           "id": "apply_contact_rows_round_trips_all_fields",
           "command": "cargo test -p platform-wallet-ffi --features shielded --lib apply_contact_rows_round_trips_all_fields",
@@ -11460,6 +11596,22 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/tokens/KeyExchangeContactSyncResultTest.kt",
           "id": "should read every counter from its place",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeContactSyncResultTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/KeyExchangeContactRequestResultTest.kt",
+          "id": "should tell a request paid for now from one sent before",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeContactRequestResultTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/dashpay/ContactRequestRoutesTest.kt",
+          "id": "should read the requests through key exchanges before it asks for the route",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContactRequestRoutesTest'",
           "covers_restart": false
         }
       ]
@@ -11480,13 +11632,13 @@
           "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. The example app calls none of it. Nothing can be written under an exchange yet: sending a privateContactRequestV2 is not built."
+          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. The example app calls none of it: sending a contact request writes the exchange it needs (dashpay.key_exchange_contact_requests)."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "No JNI wrapper calls the sync on its own (the contact request read runs it), the list or the shielded send yet. The Android Keystore store answers the wrapping-key callbacks (KeyExchangeWrappingKeysTest), a removed wallet's key is deleted with it (WalletRemovalTest), and lockWallet makes Rust forget the key it holds. Codes 120 to 127 are typed and pinned in DashSdkErrorTest. The React Native SDK passes them on from both hosts and names them in KEY_EXCHANGE_ERROR_CODES."
+          "reason": "No JNI wrapper calls the sync on its own (the contact request read runs it), the list or the shielded send yet. The Android Keystore store answers the wrapping-key callbacks (KeyExchangeWrappingKeysTest), a removed wallet's key is deleted with it (WalletRemovalTest), and lockWallet makes Rust forget the key it holds. A contact request writes its own exchange. Codes 120 to 127 are typed and pinned in DashSdkErrorTest. The React Native SDK passes them on from both hosts and names them in KEY_EXCHANGE_ERROR_CODES."
         }
       },
       "verification": [
