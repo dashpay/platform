@@ -34,18 +34,16 @@
 //! kind of request.
 
 use crate::WalletResult;
+use dash_sdk::platform::dashpay::{contact_code_key_path, older_contact_code_path};
 use dashcore::crypto::ecdsa::{
     EcdsaError, EcdsaPublicKey, EcdsaSecretKey as SecretKey, EcdsaSignature,
 };
 use dashcore::hashes::{sha256, HashEngine};
 use dpp::prelude::Identifier;
-use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
-use key_wallet::dip9::{
-    DASH_COIN_TYPE, DASH_TESTNET_COIN_TYPE, FEATURE_PURPOSE, FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT,
-};
+use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
-use platform_encryption::{AutoAcceptKey, AUTO_ACCEPT_KEY_CHILD, AUTO_ACCEPT_KEY_TYPE};
+use platform_encryption::{AutoAcceptKey, AUTO_ACCEPT_KEY_TYPE};
 
 use crate::error::PlatformWalletError;
 
@@ -87,38 +85,25 @@ fn build_message_hash(
 }
 
 /// The DIP-15 auto-accept derivation path `m/9'/coin'/16'/expiry'` (all
-/// hardened). The owner derives the key here (for the QR / verify); `expiry`
-/// is the hardened leaf, so it must be ≤ 2^31−1 (rejected otherwise).
+/// hardened, [`older_contact_code_path`]). The owner derives the key here (for
+/// the QR / verify); `expiry` is the hardened leaf, so it must be ≤ 2^31−1
+/// (rejected otherwise).
 pub fn auto_accept_derivation_path(network: Network, expiry: u32) -> WalletResult<DerivationPath> {
-    let coin_type = ChildIndex::new_const(match network {
-        Network::Mainnet => DASH_COIN_TYPE,
-        _ => DASH_TESTNET_COIN_TYPE,
-    });
-    Ok(DerivationPath::from(vec![
-        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
-        ChildNumber::Hardened(coin_type),
-        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT)),
-        ChildIndex::new(expiry)
-            .map(ChildNumber::Hardened)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid expiry index: {}", e))
-            })?,
-    ]))
+    older_contact_code_path(network, expiry).map_err(PlatformWalletError::identity_failure(
+        "Invalid expiry index",
+    ))
 }
 
 /// The path of the private key that the key of a contact code for requests through a key exchange is
-/// made from: `m/9'/coin'/16'/expiry'/0'`, the hardened child [`AUTO_ACCEPT_KEY_CHILD`] of
-/// [`auto_accept_derivation_path`].
-///
-/// An older code of the same wallet and expiry gives away the private key one step above. That does not
-/// lead here: a hardened child needs the chain code of its parent too, which no code holds and the
-/// wallet gives nobody.
+/// made from: `m/9'/coin'/16'/expiry'/0'` ([`contact_code_key_path`]), a step the older code of the
+/// same second does not lead to.
 pub fn contact_code_key_derivation_path(
     network: Network,
     expiry: u32,
 ) -> WalletResult<DerivationPath> {
-    let child = ChildNumber::Hardened(ChildIndex::new_const(AUTO_ACCEPT_KEY_CHILD));
-    Ok(auto_accept_derivation_path(network, expiry)?.into_child(child))
+    contact_code_key_path(network, expiry).map_err(PlatformWalletError::identity_failure(
+        "Invalid expiry index",
+    ))
 }
 
 /// Derive the auto-accept private key at `m/9'/coin'/16'/timestamp'`.

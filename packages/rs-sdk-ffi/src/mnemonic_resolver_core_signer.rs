@@ -67,7 +67,8 @@ use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::dashpay::{
-    seal_private_contact_request, PrivateContactRequest, PrivateContactRequestSender,
+    is_contact_code_key_path, is_older_contact_code_path, seal_private_contact_request,
+    PrivateContactRequest, PrivateContactRequestSender,
 };
 use dash_sdk::platform::identity_keys::{
     decapsulate_with_seed_identity_key, master_key_hash_of_type, sender_recovery_path,
@@ -82,8 +83,7 @@ use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey
 use key_wallet::dashcore::ecdsa::{EcdsaError, EcdsaPublicKey, EcdsaSecretKey, EcdsaSignature};
 use key_wallet::dip9::{
     DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD, DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD,
-    FEATURE_PURPOSE, FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT, FEATURE_PURPOSE_IDENTITIES,
-    FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+    FEATURE_PURPOSE, FEATURE_PURPOSE_IDENTITIES, FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
 };
 use key_wallet::signer::{ExtendedPubKeySigner, Signer, SignerMethod};
 use key_wallet::Network;
@@ -437,21 +437,17 @@ impl MnemonicResolverCoreSigner {
     /// The auto-accept key is a shareable, expiry-bounded bearer credential the
     /// owner embeds in a QR (`dapk`), so it must leave the signer.
     ///
-    /// Scoped by defense-in-depth: `path` MUST be an auto-accept path
-    /// (`m/9'/coin_type'/16'/expiry'`, 4 components with `9'` purpose + `16'`
-    /// feature) — otherwise this errors, so it cannot be repurposed to
-    /// exfiltrate a signing or identity key. Returns the 32-byte scalar
-    /// `Zeroizing`-wrapped (the QR encoder copies it; the wrapper wipes the
-    /// temporary on drop).
+    /// Scoped by defense-in-depth: `path` MUST be an auto-accept path of this
+    /// signer's network (`m/9'/coin_type'/16'/expiry'`, all hardened; the SDK's
+    /// one definition, [`is_older_contact_code_path`]). Any other errors, so this
+    /// cannot be repurposed to exfiltrate a signing or identity key.
+    /// Returns the 32-byte scalar `Zeroizing`-wrapped (the QR encoder copies it;
+    /// the wrapper wipes the temporary on drop).
     pub fn export_auto_accept_private_key(
         &self,
         path: &DerivationPath,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
-        let purpose9 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE));
-        let feature16 =
-            ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT));
-        let comps: &[ChildNumber] = path.as_ref();
-        if comps.len() != 4 || comps[0] != purpose9 || comps[2] != feature16 {
+        if !is_older_contact_code_path(self.network, path) {
             return Err(MnemonicResolverSignerError::DerivationFailed(
                 "export_auto_accept_private_key: path is not an auto-accept path".to_string(),
             ));
@@ -463,24 +459,15 @@ impl MnemonicResolverCoreSigner {
     /// (`platform_encryption::AutoAcceptKey`), derived from the private key at `path`. The private
     /// key never leaves the signer, and the key, a one-way hash of it, does not give it away.
     ///
-    /// `path` MUST be that of such a key, `m/9'/coin_type'/16'/expiry'/0'` with every step
-    /// hardened: one step below the path [`Self::export_auto_accept_private_key`] hands a private
-    /// key out at, and refused there.
+    /// `path` MUST be that of such a key on this signer's network, `m/9'/coin_type'/16'/expiry'/0'`
+    /// (the SDK's one definition, [`is_contact_code_key_path`]): one step below the path
+    /// [`Self::export_auto_accept_private_key`] hands a private key out at, and refused there.
     pub fn auto_accept_key(
         &self,
         path: &DerivationPath,
         owner_id: &[u8; 32],
     ) -> Result<platform_encryption::AutoAcceptKey, MnemonicResolverSignerError> {
-        let hardened = |index| ChildNumber::Hardened(ChildIndex::new_const(index));
-        let comps: &[ChildNumber] = path.as_ref();
-        let is_code_key_path = matches!(
-            comps,
-            [purpose, ChildNumber::Hardened(_), feature, ChildNumber::Hardened(_), child]
-                if *purpose == hardened(FEATURE_PURPOSE)
-                    && *feature == hardened(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT)
-                    && *child == hardened(platform_encryption::AUTO_ACCEPT_KEY_CHILD)
-        );
-        if !is_code_key_path {
+        if !is_contact_code_key_path(self.network, path) {
             return Err(MnemonicResolverSignerError::DerivationFailed(
                 "auto_accept_key: path is not that of a contact code's key".to_string(),
             ));
@@ -1378,6 +1365,9 @@ mod tests {
             "m/9'/1'/16'",            // too short (len != 4)
             "m/9'/1'/16'/123'/0'",    // the key a new contact code is made from
             "m/9'/1'/16'/123'/1'",    // too long (len != 4)
+            "m/9'/1/16'/123'",        // coin type not hardened
+            "m/9'/1'/16'/123",        // expiry not hardened
+            "m/9'/5'/16'/123'",       // mainnet's, asked of a testnet wallet
         ] {
             let path = DerivationPath::from_str(bad).expect("valid path string");
             assert!(
@@ -1389,6 +1379,29 @@ mod tests {
             );
         }
 
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The path every release since v4.1.0 passes for the older code is still taken, on its own network:
+    /// the coin type is 5 on mainnet and 1 on every other.
+    #[test]
+    fn should_export_the_older_codes_key_at_the_path_released_wallets_pass() {
+        let resolver = make_resolver(english_resolve);
+        for (network, coin_type, others) in [
+            (Network::Mainnet, 5, 1),
+            (Network::Testnet, 1, 5),
+            (Network::Devnet, 1, 5),
+            (Network::Regtest, 1, 5),
+        ] {
+            let signer = unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], network) };
+            let at = |coin_type: u32| {
+                let path = format!("m/9'/{coin_type}'/16'/1798243200'");
+                let path = DerivationPath::from_str(&path).expect("valid path string");
+                signer.export_auto_accept_private_key(&path)
+            };
+            assert!(at(coin_type).is_ok(), "{network}");
+            assert!(at(others).is_err(), "{network}");
+        }
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 
@@ -1424,7 +1437,8 @@ mod tests {
         for bad in [
             "m/9'/1'/16'/1798243200'",       // the older code's
             "m/9'/1'/16'/1798243200'/1'",    // another child
-            "m/9'/1'/16'/1798243200'/0",     // not hardened, so computable from the parent's key
+            "m/9'/1'/16'/1798243200'/0",     // the child must be hardened
+            "m/9'/5'/16'/1798243200'/0'",    // mainnet's, asked of a testnet wallet
             "m/9'/1'/16'/1798243200/0'",     // a path no code has
             "m/9'/1/16'/1798243200'/0'",     // a path no code has
             "m/9'/1'/16'/1798243200'/0'/0'", // too long

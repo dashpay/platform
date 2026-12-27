@@ -1,4 +1,5 @@
 use super::*;
+use dash_sdk::platform::dashpay::{is_contact_code_key_path, is_older_contact_code_path};
 use dash_sdk::platform::identity_keys::master_key_hash_of_type;
 use dpp::identity::dashpay_address_roots::derive_dashpay_address_roots;
 use key_wallet::Seed;
@@ -27,6 +28,19 @@ impl SeedCryptoProvider {
             scan_key_derivations: std::sync::atomic::AtomicUsize::new(0),
             public_key_batches: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Refuses a path the production signer refuses for the call.
+    fn refuse_unless(
+        &self,
+        takes_it: bool,
+        path: &key_wallet::bip32::DerivationPath,
+    ) -> Result<(), PlatformWalletError> {
+        takes_it.then_some(()).ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "the signer does not answer at {path}"
+            ))
+        })
     }
 
     /// The addresses a contact request gives, derived as the signer does. Each set is made once per
@@ -114,7 +128,7 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> Result<EcdsaSecretKey, PlatformWalletError> {
-        assert_eq!(path.len(), 4, "the signer exports no key at {path}");
+        self.refuse_unless(is_older_contact_code_path(self.wallet.network, path), path)?;
         let xprv = self.wallet.derive_extended_private_key(path).map_err(
             PlatformWalletError::identity_failure("test export auto-accept"),
         )?;
@@ -127,6 +141,7 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         path: &key_wallet::bip32::DerivationPath,
         owner_id: &Identifier,
     ) -> Result<AutoAcceptKey, PlatformWalletError> {
+        self.refuse_unless(is_contact_code_key_path(self.wallet.network, path), path)?;
         let xprv = self.wallet.derive_extended_private_key(path).map_err(
             PlatformWalletError::identity_failure("test auto-accept key"),
         )?;

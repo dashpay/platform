@@ -19,9 +19,9 @@
 //!   salt  = HMAC(key, exchange id || u8(bucket) || u64le(counter) || H(payload))[..16]
 //! ```
 //!
-//! For a contact code, `P` is the private key at `m/9'/coin_type'/16'/expiry'/0'`
-//! ([`AUTO_ACCEPT_KEY_CHILD`]) of the wallet that shows it, `expiry` the Unix time in seconds it is
-//! valid until, `sender` who scanned it and sends the request, and `recipient` who showed it:
+//! For a contact code, `P` is the private key at `m/9'/coin_type'/16'/expiry'/0'` of the wallet that
+//! shows it (`dash_sdk::platform::dashpay::contact_code_key_path`), `expiry` the Unix time in seconds
+//! it is valid until, `sender` who scanned it and sends the request, and `recipient` who showed it:
 //!
 //! ```text
 //! code key          = HMAC(H("Dash/DashPay/v2/auto-accept-key" || P), recipient id)
@@ -79,9 +79,6 @@ const ADDRESS_ROOTS: usize = 16;
 /// The first byte of a contact code's key and of a proof made with it. Those of DIP-15, a
 /// secp256k1 private key and a signature, start with 0.
 pub const AUTO_ACCEPT_KEY_TYPE: u8 = 0x80;
-/// The hardened child of DIP-15's auto-accept path, `m/9'/coin_type'/16'/expiry'`, whose private key a
-/// contact code's key is made from.
-pub const AUTO_ACCEPT_KEY_CHILD: u32 = 0;
 /// The length of a contact code's key with its type and expiry, and of a proof made with it.
 pub const AUTO_ACCEPT_LEN: usize = 38;
 const AUTO_ACCEPT_BODY_LEN: usize = 32;
