@@ -66,6 +66,7 @@
 
 use async_trait::async_trait;
 use dpp::serialization::PlatformSerializable;
+use dpp::shielded::SerializedAction;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::token_burn_from_pool_transition::v0::v0_methods::TokenBurnFromPoolTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_shielded_transfer_transition::v0::v0_methods::TokenShieldedTransferTransitionV0Methods;
@@ -89,6 +90,8 @@ use crate::wallet::platform_wallet::WalletId;
 
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg(test)]
+pub(super) mod wallet_tests;
 
 /// The host's hook for shielded note spends: transfer (a tip included),
 /// unshield, withdrawal, identity top-up and identity creation from the pool,
@@ -192,51 +195,6 @@ pub enum ShieldedDispatchKind {
     TokenBurn { token_id: [u8; 32] },
 }
 
-impl ShieldedDispatchKind {
-    /// The kind of the note spend `st`, or `None` for a transition that
-    /// spends no notes, and for a batch of more than one item.
-    pub(crate) fn of(st: &StateTransition) -> Option<Self> {
-        Some(match st {
-            StateTransition::ShieldedTransfer(_) => Self::Transfer,
-            StateTransition::Unshield(_) => Self::Unshield,
-            StateTransition::ShieldedWithdrawal(_) => Self::Withdraw,
-            StateTransition::IdentityTopUpFromShieldedPool(t) => Self::IdentityTopUp {
-                identity_id: t.identity_id().to_buffer(),
-            },
-            StateTransition::IdentityCreateFromShieldedPool(t) => Self::IdentityCreate {
-                identity_id: t.identity_id().to_buffer(),
-            },
-            StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
-                Self::PrivateDocumentCreate
-            }
-            StateTransition::TokenPurchaseFromShieldedPool(t) => Self::TokenPurchase {
-                token_id: t.token_id().to_buffer(),
-            },
-            StateTransition::TokenShieldedTransferWithShieldedFee(t) => Self::TokenTransfer {
-                token_id: t.token_id().to_buffer(),
-            },
-            StateTransition::TokenUnshieldWithShieldedFee(t) => Self::TokenUnshield {
-                token_id: t.token_id().to_buffer(),
-                recipient_id: t.recipient_id().to_buffer(),
-            },
-            StateTransition::Batch(_) => {
-                let transition = single_token_transition(st)?;
-                let token_id = transition.token_id().to_buffer();
-                match transition {
-                    TokenTransition::ShieldedTransfer(_) => Self::TokenTransfer { token_id },
-                    TokenTransition::Unshield(t) => Self::TokenUnshield {
-                        token_id,
-                        recipient_id: t.recipient_id().to_buffer(),
-                    },
-                    TokenTransition::BurnFromPool(_) => Self::TokenBurn { token_id },
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        })
-    }
-}
-
 /// The one token transition of the batch `st`, or `None` when `st` is no
 /// batch or holds anything else.
 fn single_token_transition(st: &StateTransition) -> Option<&TokenTransition> {
@@ -296,36 +254,84 @@ pub struct DispatchedTokenSpend {
     pub published_nullifiers: Vec<[u8; 32]>,
 }
 
-impl DispatchedTokenSpend {
-    /// The token pool side of the spend `st` of `notes`, or `None` when `st`
-    /// spends nothing in a token pool.
-    pub(crate) fn of(st: &StateTransition, notes: &[TokenPoolNote]) -> Option<Self> {
-        let (token_id, anchor, actions) = match st {
-            StateTransition::TokenShieldedTransferWithShieldedFee(t) => {
-                (t.token_id(), t.token_anchor(), t.token_actions())
-            }
-            StateTransition::TokenUnshieldWithShieldedFee(t) => {
-                (t.token_id(), t.token_anchor(), t.token_actions())
-            }
-            StateTransition::Batch(_) => {
-                let transition = single_token_transition(st)?;
-                let (anchor, actions) = match transition {
-                    TokenTransition::ShieldedTransfer(t) => (*t.anchor(), t.actions()),
-                    TokenTransition::Unshield(t) => (*t.anchor(), t.actions()),
-                    TokenTransition::BurnFromPool(t) => (*t.anchor(), t.actions()),
-                    _ => return None,
-                };
-                (transition.token_id(), anchor, actions)
-            }
-            _ => return None,
-        };
-        Some(Self {
-            token_id: token_id.to_buffer(),
+/// The kind of the note spend `st`, and what it consumes in a token's own pool, `token_notes` being
+/// the wallet's notes among that. `None` for a transition that spends no notes, and for a batch of
+/// more than one item.
+fn classify(
+    st: &StateTransition,
+    token_notes: &[TokenPoolNote],
+) -> Option<(ShieldedDispatchKind, Option<DispatchedTokenSpend>)> {
+    let token_spend =
+        |token_id: [u8; 32], anchor: [u8; 32], actions: &[SerializedAction]| DispatchedTokenSpend {
+            token_id,
             anchor,
-            selected_notes: notes.iter().map(DispatchedNote::from).collect(),
+            selected_notes: token_notes.iter().map(DispatchedNote::from).collect(),
             published_nullifiers: actions.iter().map(|action| action.nullifier).collect(),
-        })
-    }
+        };
+    let credit_only = match st {
+        StateTransition::ShieldedTransfer(_) => ShieldedDispatchKind::Transfer,
+        StateTransition::Unshield(_) => ShieldedDispatchKind::Unshield,
+        StateTransition::ShieldedWithdrawal(_) => ShieldedDispatchKind::Withdraw,
+        StateTransition::IdentityTopUpFromShieldedPool(t) => ShieldedDispatchKind::IdentityTopUp {
+            identity_id: t.identity_id().to_buffer(),
+        },
+        StateTransition::IdentityCreateFromShieldedPool(t) => {
+            ShieldedDispatchKind::IdentityCreate {
+                identity_id: t.identity_id().to_buffer(),
+            }
+        }
+        StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
+            ShieldedDispatchKind::PrivateDocumentCreate
+        }
+        StateTransition::TokenPurchaseFromShieldedPool(t) => ShieldedDispatchKind::TokenPurchase {
+            token_id: t.token_id().to_buffer(),
+        },
+        StateTransition::TokenShieldedTransferWithShieldedFee(t) => {
+            let token_id = t.token_id().to_buffer();
+            return Some((
+                ShieldedDispatchKind::TokenTransfer { token_id },
+                Some(token_spend(token_id, t.token_anchor(), t.token_actions())),
+            ));
+        }
+        StateTransition::TokenUnshieldWithShieldedFee(t) => {
+            let token_id = t.token_id().to_buffer();
+            return Some((
+                ShieldedDispatchKind::TokenUnshield {
+                    token_id,
+                    recipient_id: t.recipient_id().to_buffer(),
+                },
+                Some(token_spend(token_id, t.token_anchor(), t.token_actions())),
+            ));
+        }
+        StateTransition::Batch(_) => {
+            let transition = single_token_transition(st)?;
+            let token_id = transition.token_id().to_buffer();
+            let (kind, anchor, actions) = match transition {
+                TokenTransition::ShieldedTransfer(t) => (
+                    ShieldedDispatchKind::TokenTransfer { token_id },
+                    t.anchor(),
+                    t.actions(),
+                ),
+                TokenTransition::Unshield(t) => (
+                    ShieldedDispatchKind::TokenUnshield {
+                        token_id,
+                        recipient_id: t.recipient_id().to_buffer(),
+                    },
+                    t.anchor(),
+                    t.actions(),
+                ),
+                TokenTransition::BurnFromPool(t) => (
+                    ShieldedDispatchKind::TokenBurn { token_id },
+                    t.anchor(),
+                    t.actions(),
+                ),
+                _ => return None,
+            };
+            return Some((kind, Some(token_spend(token_id, *anchor, actions))));
+        }
+        _ => return None,
+    };
+    Some((credit_only, None))
 }
 
 /// Everything a [`ShieldedDispatch::dispatch`] call is shown.
@@ -370,8 +376,8 @@ impl ShieldedDispatchPayload {
         token_notes: &[TokenPoolNote],
         st: &StateTransition,
     ) -> Result<Self, String> {
-        let kind =
-            ShieldedDispatchKind::of(st).ok_or_else(|| "it is not a note spend".to_owned())?;
+        let (kind, token_spend) =
+            classify(st, token_notes).ok_or_else(|| "it is not a note spend".to_owned())?;
         let st_bytes = st
             .serialize_to_bytes()
             .map_err(|e| format!("the transition does not serialize: {e}"))?;
@@ -388,7 +394,7 @@ impl ShieldedDispatchPayload {
                 .iter()
                 .map(|action| action.nullifier)
                 .collect(),
-            token_spend: DispatchedTokenSpend::of(st, token_notes),
+            token_spend,
         })
     }
 }

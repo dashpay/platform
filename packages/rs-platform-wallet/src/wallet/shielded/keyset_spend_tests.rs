@@ -54,8 +54,9 @@ use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
 use drive_proof_verifier::types::ShieldedEncryptedNote;
 use futures::FutureExt;
-use grovedb_commitment_tree::{ExtractedNoteCommitment, Note, NoteValue, RandomSeed, Rho, Scope};
+use grovedb_commitment_tree::Scope;
 
+use super::dispatch::wallet_tests::owned_note_at;
 use super::dispatch::{
     DispatchRefused, DispatchedNote, ShieldedDispatch, ShieldedDispatchKind,
     ShieldedDispatchPayload,
@@ -392,43 +393,6 @@ fn keyset(seed: &[u8], account: u32) -> OrchardKeySet {
 /// wallet stores it after a scan.
 fn owned_note(keys: &OrchardKeySet) -> ShieldedNote {
     owned_note_at(keys, NOTE_VALUE, 0)
-}
-
-/// [`owned_note`] worth `value` at tree `position`, which also tells its
-/// rho apart from the other notes'.
-fn owned_note_at(keys: &OrchardKeySet, value: u64, position: u64) -> ShieldedNote {
-    let rho = (1u16..=u16::MAX)
-        .find_map(|n| {
-            let mut b = [0u8; 32];
-            b[0..2].copy_from_slice(&n.to_le_bytes());
-            b[4] = u8::try_from(position).expect("a small position");
-            Rho::from_bytes(&b).into_option()
-        })
-        .expect("a canonical rho exists");
-    let rseed = (1u16..=u16::MAX)
-        .find_map(|m| {
-            let mut b = [0u8; 32];
-            b[2..4].copy_from_slice(&m.to_le_bytes());
-            RandomSeed::from_bytes(b, &rho).into_option()
-        })
-        .expect("a canonical rseed exists");
-    let note = Note::from_parts(keys.default_address, NoteValue::from_raw(value), rho, rseed)
-        .into_option()
-        .expect("valid note parts");
-    let mut note_data = Vec::with_capacity(115);
-    note_data.extend_from_slice(&note.recipient().to_raw_address_bytes());
-    note_data.extend_from_slice(&note.value().inner().to_le_bytes());
-    note_data.extend_from_slice(&note.rho().to_bytes());
-    note_data.extend_from_slice(note.rseed().as_bytes());
-    ShieldedNote {
-        position,
-        cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
-        nullifier: note.nullifier(&keys.full_viewing_key).to_bytes(),
-        block_height: 1,
-        is_spent: false,
-        value,
-        note_data,
-    }
 }
 
 /// A coordinator with `hook` set whose tree holds `note` at a block

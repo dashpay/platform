@@ -1606,9 +1606,8 @@ pub enum PlatformWalletError {
     ShieldedSpendNotExecuted { operation: &'static str },
 
     /// The host's dispatch hook refused a shielded spend before its first
-    /// broadcast (`wallet::shielded::dispatch::ShieldedDispatch`), or the
-    /// spend could not be shown to it. Nothing was sent: the spend's record
-    /// was retired and its notes released.
+    /// broadcast (`wallet::shielded::dispatch::ShieldedDispatch`). Nothing was
+    /// sent: the spend's record was retired and its notes released.
     #[error("Shielded spend was not sent: {reason}")]
     ShieldedDispatchRefused { reason: String },
 

@@ -456,7 +456,7 @@ impl NetworkShieldedCoordinator {
     }
 
     /// Set the host's dispatch hook for this network's shielded note spends
-    /// ([`ShieldedDispatch`]): from then on every note spend made through a
+    /// ([`ShieldedDispatch`]): every note spend started from then on through a
     /// `PlatformWallet` of this network is shown to it, with its record
     /// saved, before its first broadcast, and is sent only once it returns
     /// `Ok`. The free functions of [`operations`](super::operations) never
@@ -467,8 +467,8 @@ impl NetworkShieldedCoordinator {
     /// that runs before it is set re-broadcasts saved spends without asking
     /// [`ShieldedDispatch::admit`]. It can't be replaced or removed; a second
     /// call is refused with [`PlatformWalletError::InvalidParameter`] and
-    /// changes nothing. A spend that started before it was set is not shown
-    /// to it.
+    /// changes nothing. A spend reads it just before it reserves its notes, so
+    /// one already in progress when it is set may or may not be shown to it.
     pub fn set_shielded_dispatch(&self, hook: Arc<dyn ShieldedDispatch>) -> WalletResult<()> {
         self.dispatch.set(hook).map_err(|_| {
             PlatformWalletError::InvalidParameter(
