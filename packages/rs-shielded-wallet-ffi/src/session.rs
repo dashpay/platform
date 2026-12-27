@@ -4,6 +4,7 @@
 //! `platform-wallet`'s; here a host's strings become its types and its results become strings.
 //! The call names follow EdgeApp/dash-shielded-native (MIT), which this crate started from.
 
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -437,7 +438,7 @@ pub async fn initialize(
         .clone()
         .ok_or("set the document directory before opening a wallet")?;
     let dir = wallet_directory(&base, network, devnet.as_deref(), &alias)?;
-    let reservation = SESSIONS.reserve(&alias)?;
+    let reservation = SESSIONS.reserve(&alias).await?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {dir:?}: {e}"))?;
 
     let (sdk, provider) = build_sdk(network, devnet, &default_host, default_port)?;
@@ -472,7 +473,7 @@ pub async fn initialize(
         .unwrap_or_else(|join| Err(format!("opening the wallet did not finish: {join}")));
     match opened {
         Ok((wallet, coordinator, address)) => {
-            reservation.open(Session {
+            let given_up = reservation.open(Session {
                 network,
                 account,
                 workers,
@@ -482,7 +483,13 @@ pub async fn initialize(
                 events,
                 last_read: Mutex::new(StoreRead::default()),
             });
-            Ok(())
+            match given_up {
+                None => Ok(()),
+                Some(closing) => {
+                    closing.finish().await?;
+                    Err("the wallet was given up while it was being opened".into())
+                }
+            }
         }
         Err(error) => match workers.close().await {
             Ok(()) => {
@@ -551,11 +558,23 @@ async fn open_wallet(
 /// Close the wallet of `alias` and release its files, so the alias can be opened again. Waits for
 /// the calls under way, a spend included. After an error the wallet is still held: call it again.
 pub async fn stop(alias: String) -> SessionResult<String> {
-    SESSIONS
-        .close(&alias)
-        .await
-        .map_err(|e| format!("stop: {e}"))?;
+    if let Some(closing) = SESSIONS
+        .start_close(&alias)
+        .map_err(|e| format!("stop: {e}"))?
+    {
+        closing.finish().await.map_err(|e| format!("stop: {e}"))?;
+    }
     Ok("STOPPED".to_string())
+}
+
+/// The work of closing a wallet its owner gave up, if there is any.
+pub fn abandon(alias: &str) -> Option<impl Future<Output = ()> + Send + 'static> {
+    let closing = SESSIONS.give_up(alias)?;
+    Some(async move {
+        // Nobody waits for the answer. A close that failed keeps the alias, and says so to whoever
+        // opens it next.
+        let _ = closing.finish().await;
+    })
 }
 
 /// Start the background note sync, which begins with a pass at once. The outcome of every pass

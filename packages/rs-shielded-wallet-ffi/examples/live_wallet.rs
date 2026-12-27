@@ -17,7 +17,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use dashshielded::{
-    create_transfer, derive_shielded_address, initialize, platform_receive_address, poll,
+    abandon, create_transfer, derive_shielded_address, initialize, platform_receive_address, poll,
     propose_transfer, set_document_directory, shielded_withdraw, start_sync, stop, unshield, Poll,
     Spend,
 };
@@ -177,8 +177,30 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(()) => return Err("another wallet's mnemonic opened this wallet's files".into()),
         Err(error) => println!("another mnemonic: {error}"),
     }
-    initialize(mnemonic, 0, alias(), network.clone(), String::new(), 0)?;
+    initialize(
+        mnemonic.clone(),
+        0,
+        alias(),
+        network.clone(),
+        String::new(),
+        0,
+    )?;
     println!("opened again");
+
+    // What a reload of the host's JavaScript does: the old instance gives the wallet up in the
+    // middle of a sync, and the new one opens it at once.
+    start_sync(alias())?;
+    abandon(alias());
+    let reopening = Instant::now();
+    initialize(
+        mnemonic.clone(),
+        0,
+        alias(),
+        network.clone(),
+        String::new(),
+        0,
+    )?;
+    println!("opened after abandon in {:?}", reopening.elapsed());
     println!("{}", stop(alias())?);
     Ok(())
 }

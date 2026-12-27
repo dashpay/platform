@@ -221,7 +221,7 @@ fn should_refuse_an_alias_that_is_not_one_folder_name() {
 
 #[tokio::test]
 async fn should_not_call_a_transfer_unsent_while_its_wallet_is_opening() {
-    let _opening = SESSIONS.reserve("reopening").expect("a free alias");
+    let _opening = SESSIONS.reserve("reopening").await.expect("a free alias");
     let seed = Zeroizing::new(PHRASE.to_string());
     let result = create_transfer("reopening".into(), "p-1".into(), seed).await;
     assert!(

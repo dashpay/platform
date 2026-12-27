@@ -57,6 +57,7 @@ uniffi = { version = "0.29" }
 zeroize = "1"
 
 [dev-dependencies]
+futures = "0.3"
 # The live example prints the wallet's own log when `RUST_LOG` asks for it.
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 

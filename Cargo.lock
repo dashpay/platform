@@ -7855,6 +7855,7 @@ dependencies = [
  "dash-sdk",
  "dashcore",
  "dpp",
+ "futures",
  "hex",
  "key-wallet",
  "platform-wallet",

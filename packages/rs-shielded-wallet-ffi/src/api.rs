@@ -145,6 +145,14 @@ pub fn stop(alias: String) -> Result<String, DashError> {
     block_on(session::stop(alias))
 }
 
+/// Returns at once. The wallet is already refusing calls by then, so an [`initialize`] that follows
+/// waits for the close instead of finding the wallet open.
+pub fn abandon(alias: String) {
+    if let (Ok(runtime), Some(closing)) = (RUNTIME.as_ref(), session::abandon(&alias)) {
+        runtime.spawn(closing);
+    }
+}
+
 pub fn start_sync(alias: String) -> Result<(), DashError> {
     block_on(session::start_sync(alias))
 }
