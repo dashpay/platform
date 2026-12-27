@@ -307,13 +307,14 @@ suspend fun PlatformWalletManager.masternodeWithdraw(
 }
 
 /**
- * The proTxHash (32 bytes, wire order) of every masternode on the current
- * masternode list whose voting key hash is [votingKeyId] (hash160 of the
+ * The proTxHash (32 bytes, wire order) of every masternode on the accepted
+ * local masternode list whose voting key hash is [votingKeyId] (hash160 of the
  * voting public key, 20 bytes). Port of Swift's `masternodeProTxHashes`.
  *
- * An empty list means either that no masternode votes with this key or
- * that the list is not available yet (SPV not running, masternode sync not
- * finished): Rust reports both the same way. Local; no network.
+ * An empty list means no entry in the local list votes with this key.
+ * Throws [org.dashfoundation.dashsdk.errors.DashSdkError] if the list is
+ * unavailable or fails SPV's freshness checks, including excessive lag
+ * behind the header tip or an out-of-range tip time. No network request.
  */
 suspend fun PlatformWalletManager.masternodeProTxHashes(votingKeyId: ByteArray): List<ByteArray> =
     teardownGate.op {

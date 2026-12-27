@@ -12,11 +12,14 @@ import SwiftData
 /// Cascade-owned by `PersistentAccount`.
 @Model
 public final class PersistentCoreAddress {
-    /// One row per wallet and address, not per address: testnet, devnet and
-    /// regtest share address strings, so one phrase imported on two of them
-    /// gives two wallets with the same ones. Every lookup by address names
-    /// its wallet.
-    #Unique<PersistentCoreAddress>([\.walletId, \.address])
+    /// One row per account and address, not per address. Two wallets can hold
+    /// the same one: testnet, devnet and regtest share address strings, so one
+    /// phrase imported on two of them gives such a pair. So can two accounts
+    /// of one wallet: when two of its identities are each other's contacts,
+    /// the account one receives on and the account the other pays it from
+    /// have the same addresses. A lookup by address names its wallet, and its
+    /// account where it needs the one row.
+    #Unique<PersistentCoreAddress>([\.walletId, \.address, \.account])
 
     /// 32-byte id of the owning wallet, `account.wallet.walletId`. Empty only
     /// on a row migrated from an older schema that has no account; the others
@@ -70,14 +73,15 @@ public final class PersistentCoreAddress {
     public var createdAt: Date
     public var lastUpdated: Date
 
-    /// Parent account.
+    /// Parent account. Set when the row is stored and never changed: another
+    /// account with the same address has its own row.
     public var account: PersistentAccount?
 
     /// TXOs paid to this address. Cascade-delete: dropping the
     /// address row takes its TXOs with it. The address is the
     /// canonical owning record — no meaningful render path for an
     /// address-less TXO. Pool rebuilds therefore need to reuse
-    /// existing rows (the persister upserts by wallet and address)
+    /// existing rows (the persister upserts by account and address)
     /// rather than wholesale-replace, or
     /// the historical TXO chain gets wiped.
     @Relationship(deleteRule: .cascade, inverse: \PersistentTxo.coreAddress)

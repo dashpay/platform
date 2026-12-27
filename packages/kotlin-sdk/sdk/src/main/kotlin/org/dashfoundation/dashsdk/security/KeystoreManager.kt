@@ -80,7 +80,9 @@ import javax.crypto.spec.PSource
  * the [keySecurityPolicy] constructor parameter (default: the historical
  * [KeySecurityPolicy.AUTH_GATED]) and exposed as [keysAlias].
  *
- * StrongBox is used when available, with a software-Keystore fallback.
+ * StrongBox is preferred. When it cannot generate the key, whatever the
+ * reason, the same key is generated without it, in the device's default
+ * Keystore (normally the TEE); see [generatePreferringStrongBox].
  *
  * @param keySecurityPolicy security policy for the identity-keys alias.
  *   Defaults to [KeySecurityPolicy.AUTH_GATED], which preserves the
@@ -725,11 +727,8 @@ open class KeystoreManager(
         // so it never enters the lock-screen ladder: the params are dropped
         // unconditionally, not probed. StrongBox→TEE fallback still applies.
         if (alias == MASTER_ALIAS_UNBOUND) {
-            return try {
-                generator.init(spec(strongBox = true, lockBound = false))
-                generator.generateKey()
-            } catch (_: StrongBoxUnavailableException) {
-                generator.init(spec(strongBox = false, lockBound = false))
+            return generatePreferringStrongBox(alias) { strongBox ->
+                generator.init(spec(strongBox, lockBound = false))
                 generator.generateKey()
             }
         }
@@ -761,7 +760,8 @@ open class KeystoreManager(
      *      saying secure), retry ONCE without them and log the downgrade. The
      *      retry fires only when the failed spec actually carried lock-bound
      *      params.
-     * Each attempt keeps the existing StrongBox→TEE fallback.
+     * Each attempt keeps the StrongBox→TEE fallback, which passes a
+     * lock-screen rejection through ([generatePreferringStrongBox]).
      *
      * Existing keys are never regenerated (callers check presence first), so this
      * only affects FIRST-USE creation on a lockless device; a key already
@@ -772,11 +772,7 @@ open class KeystoreManager(
         generate: (strongBox: Boolean, lockBound: Boolean) -> T,
     ): T {
         fun withStrongBoxFallback(lockBound: Boolean): T =
-            try {
-                generate(true, lockBound)
-            } catch (_: StrongBoxUnavailableException) {
-                generate(false, lockBound)
-            }
+            generatePreferringStrongBox(alias) { strongBox -> generate(strongBox, lockBound) }
 
         val lockBoundSupported = lockBoundKeyParamsSupported(deviceSecureProbe())
         if (!lockBoundSupported) {
@@ -932,11 +928,8 @@ open class KeystoreManager(
             // A KeyMint no-secure-lock-screen rejection propagates to
             // [resolveIdentityKeysWriteAlias], which redirects the write to
             // the DEVICE_BOUND alias instead (dashpay/platform#4060).
-            try {
-                generator.initialize(spec(strongBox = true, lockBound = true))
-                generator.generateKeyPair()
-            } catch (_: StrongBoxUnavailableException) {
-                generator.initialize(spec(strongBox = false, lockBound = true))
+            generatePreferringStrongBox(alias) { strongBox ->
+                generator.initialize(spec(strongBox, lockBound = true))
                 generator.generateKeyPair()
             }
         } else if (alias == KEYS_ALIAS_DEVICE_BOUND_UNBOUND) {
@@ -945,11 +938,8 @@ open class KeystoreManager(
             // enters the lock-screen ladder: the parameter is dropped
             // unconditionally, not probed (the MASTER_ALIAS_UNBOUND rule).
             // StrongBox→TEE fallback still applies.
-            try {
-                generator.initialize(spec(strongBox = true, lockBound = false))
-                generator.generateKeyPair()
-            } catch (_: StrongBoxUnavailableException) {
-                generator.initialize(spec(strongBox = false, lockBound = false))
+            generatePreferringStrongBox(alias) { strongBox ->
+                generator.initialize(spec(strongBox, lockBound = false))
                 generator.generateKeyPair()
             }
         } else {
@@ -1268,6 +1258,60 @@ open class KeystoreManager(
          * rejections regardless of numeric code.
          */
         private val LOCK_SCREEN_KEYGEN_REJECTION_CODES = setOf(10309)
+
+        /**
+         * Generate [alias]'s key in StrongBox, or without it when StrongBox
+         * fails. [generate] must build the same spec for both values except
+         * for `setIsStrongBoxBacked`: losing StrongBox never weakens the lock
+         * binding or the authentication gate.
+         *
+         * StrongBox support is no promise that StrongBox can generate THIS
+         * key. [StrongBoxUnavailableException] is only the documented way to
+         * say no; codename `rothko` on Android 16 throws a plain
+         * [ProviderException] caused by KeyMint `UNIMPLEMENTED` (-100). So
+         * every [ProviderException] falls back: `generateKey` and
+         * `generateKeyPair` report Keystore failures as that type, and it is
+         * the parent of [StrongBoxUnavailableException]. Anything else is not
+         * a Keystore verdict and propagates: cancellation, unrelated runtime
+         * errors, and `InvalidAlgorithmParameterException`, which rejects the
+         * spec before the Keystore is asked. The failure may have been a
+         * passing one, but the key stays where it was generated: existing keys
+         * are never regenerated.
+         *
+         * A no-secure-lock-screen rejection also propagates, without a second
+         * attempt: it is about the lock-bound parameters, not StrongBox, and
+         * the callers' own degradation handles it.
+         *
+         * When the second attempt fails too, its error is the one thrown, with
+         * the StrongBox failure suppressed. Callers classify it by its cause
+         * chain, which a suppressed error does not touch.
+         */
+        private fun <T> generatePreferringStrongBox(
+            alias: String,
+            generate: (strongBox: Boolean) -> T,
+        ): T {
+            val strongBoxFailure = try {
+                return generate(true)
+            } catch (e: ProviderException) {
+                if (e !is StrongBoxUnavailableException && isNoSecureLockScreenKeyGenFailure(e)) {
+                    throw e
+                }
+                e
+            }
+            Log.w(
+                TAG,
+                "StrongBox could not generate '$alias'; generating it without StrongBox, " +
+                    "all other key parameters unchanged",
+                strongBoxFailure,
+            )
+            return try {
+                generate(false)
+            } catch (e: Exception) {
+                // A Throwable cannot suppress itself.
+                if (e !== strongBoxFailure) e.addSuppressed(strongBoxFailure)
+                throw e
+            }
+        }
 
         private const val TAG = "KeystoreManager"
 

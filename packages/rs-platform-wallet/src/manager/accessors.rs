@@ -29,7 +29,7 @@ use crate::wallet::PlatformWallet;
 /// Result of [`PlatformWalletManager::provider_masternode_txs_blocking`]: the wallet's network (for
 /// base58 address encoding on the FFI side), its retained provider special transactions with their
 /// confirmation height and in-block position (for same-block ordering), a DML snapshot (`proTxHash
-/// -> is_valid`, `None` when the deterministic masternode list isn't available yet), and two
+/// -> is_valid`, `None` when SPV cannot supply a current masternode list), and two
 /// derive-and-compare ownership maps for the key kinds that live ONLY in payloads (never as
 /// on-chain addresses):
 ///
