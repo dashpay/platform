@@ -28,7 +28,7 @@ written against that module keeps its calls.
 | `platform_receive_address` | A transparent Platform address of this wallet, for an unshield. |
 | `is_valid_address`, `derive_viewing_key`, `derive_shielded_address_from_seed` | Checks and derivations that need no open wallet. |
 | `warm_up_prover`, `is_prover_ready` | Builds the proving key ahead of the first spend. |
-| `stop` | Closes the wallet and releases its files, after the calls under way are done. After an error the wallet is still held: call it again. |
+| `stop` | Closes the wallet and releases its files, after the calls under way are done. After an error the wallet is still held: call it again. If it never succeeds, the store lost a write for good, and only a restart of the process frees the alias. |
 
 Every call blocks its thread until it returns, so a host calls them off its
 main thread. The work itself runs on the library's own threads, which have an

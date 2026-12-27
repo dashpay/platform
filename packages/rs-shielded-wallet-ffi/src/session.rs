@@ -32,7 +32,6 @@ use platform_wallet::wallet::shielded::{
 use platform_wallet::PlatformWalletManager;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use rs_sdk_trusted_context_provider::{get_quorum_base_url, TrustedHttpContextProvider};
-use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use crate::registry::{Call, Closable, Registry};
@@ -145,8 +144,6 @@ struct Session {
 /// What runs behind an open wallet, and has to stop before its files are free.
 struct Workers {
     manager: Arc<Manager>,
-    /// The first passes [`start_sync`] spawned, which hold the wallet's stores while they run.
-    passes: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl From<Session> for Workers {
@@ -157,15 +154,9 @@ impl From<Session> for Workers {
 
 impl Closable for Workers {
     async fn close(&self) -> Result<(), String> {
-        // Seals the sync and drains its pass, so the spawned passes below end at once.
         let report = self.manager.shutdown().await;
         if !report.all_clean() {
             return Err(format!("the wallet did not shut down cleanly: {report:?}"));
-        }
-        let passes = std::mem::take(&mut *lock(&self.passes));
-        for pass in passes {
-            // A pass that panicked has let go of the wallet as well.
-            let _ = pass.await;
         }
         Ok(())
     }
@@ -466,7 +457,6 @@ pub async fn initialize(
             persister,
             Arc::clone(&events) as Arc<dyn PlatformEventHandler>,
         )),
-        passes: Mutex::new(Vec::new()),
     };
     // From here a failure must shut the manager down, or its tasks keep the store's files.
     // On a task of its own, so that holds for a panic as well as for an error.
@@ -568,17 +558,10 @@ pub async fn stop(alias: String) -> SessionResult<String> {
     Ok("STOPPED".to_string())
 }
 
-/// Start the background note sync, with a first pass at once.
+/// Start the background note sync, which begins with a pass at once. The outcome of every pass
+/// reaches [`poll`] through the wallet's events.
 pub async fn start_sync(alias: String) -> SessionResult<()> {
-    let session = session(&alias)?;
-    let sync = session.workers.manager.shielded_sync_arc();
-    Arc::clone(&sync).start();
-    let mut passes = lock(&session.workers.passes);
-    passes.retain(|pass| !pass.is_finished());
-    passes.push(tokio::spawn(async move {
-        // Its outcome reaches `poll` through the wallet's events, like every later pass.
-        sync.sync_now(true).await;
-    }));
+    session(&alias)?.workers.manager.shielded_sync_arc().start();
     Ok(())
 }
 
