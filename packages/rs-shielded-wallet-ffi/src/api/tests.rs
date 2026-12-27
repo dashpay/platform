@@ -1,7 +1,8 @@
 use tokio::runtime::Runtime;
+use zeroize::Zeroizing;
 
 use super::{block_on, blocking, spend, DashError, WalletHost};
-use crate::session::{confirmation_refused, spend_refused};
+use crate::session::{self, confirmation_refused, spend_refused};
 
 #[test]
 fn should_class_a_spend_that_panicked_as_maybe_sent() {
@@ -80,10 +81,24 @@ fn should_never_call_a_confirmation_unsent_when_its_wallet_is_not_open() {
 }
 
 #[test]
-fn should_give_up_the_wallets_of_a_host_nobody_holds() {
+fn should_open_nothing_for_a_host_nobody_holds() {
     let host = WalletHost::new();
     let owner = host.owner.clone();
-    assert!(!owner.is_gone());
     drop(host);
-    assert!(owner.is_gone());
+
+    // Refused before any folder is made.
+    super::set_document_directory("unused".into()).expect("a folder name");
+    let late = block_on(session::initialize(
+        owner,
+        Zeroizing::new("ab".repeat(64)),
+        0,
+        "late".into(),
+        "testnet".into(),
+        String::new(),
+        0,
+    ));
+    assert!(
+        matches!(&late, Err(DashError::Internal { reason }) if reason.contains("is gone")),
+        "{late:?}"
+    );
 }

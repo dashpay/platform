@@ -33,8 +33,8 @@ pub trait Closable: Send + Sync {
 /// and its clones are the same one.
 #[derive(Clone, Default)]
 pub struct Owner {
-    /// It went away: it opens nothing any more, and what it was opening is closed. Read and written
-    /// under the lock of the slots.
+    /// It went away: it opens nothing any more, and what it was opening is closed. Only the registry
+    /// reads and writes it, under the lock of its slots, which orders the accesses.
     gone: Arc<AtomicBool>,
 }
 
@@ -43,7 +43,7 @@ impl Owner {
         Arc::ptr_eq(&self.gone, &other.gone)
     }
 
-    pub fn is_gone(&self) -> bool {
+    fn is_gone(&self) -> bool {
         self.gone.load(Ordering::Relaxed)
     }
 }
@@ -250,20 +250,21 @@ impl<'a, S: Into<M>, M: Closable> Reservation<'a, S, M> {
             calls: Arc::new(RwLock::new(())),
         });
         // Decided and entered under one lock: an owner that goes away finds the wallet either
-        // still opening or open.
+        // still opening or open. The slot or the close gets the only reference: a close that starts
+        // as soon as the lock is free must not find another one left here.
         let mut slots = self.registry.slots();
-        let given_up = self.owner.is_gone();
-        if given_up {
-            slots.insert(self.alias.clone(), Slot::Closing);
+        let (slot, held) = if self.owner.is_gone() {
+            (Slot::Closing, Some(Held::Session(open)))
         } else {
-            slots.insert(self.alias.clone(), Slot::Open(Arc::clone(&open)));
-        }
+            (Slot::Open(open), None)
+        };
+        slots.insert(self.alias.clone(), slot);
         drop(slots);
         self.entered = true;
-        given_up.then(|| Closing {
+        held.map(|held| Closing {
             registry: self.registry,
             alias: self.alias.clone(),
-            held: Some(Held::Session(open)),
+            held: Some(held),
         })
     }
 

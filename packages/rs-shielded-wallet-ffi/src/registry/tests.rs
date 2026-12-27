@@ -315,3 +315,27 @@ async fn should_keep_the_alias_when_a_close_is_given_up_while_a_call_runs() {
     assert_eq!(closes.load(Ordering::SeqCst), 1);
     assert!(registry.reserve("main", &app).await.is_ok());
 }
+
+#[test]
+fn should_close_a_wallet_cleanly_the_moment_it_opened() {
+    // The close has to fall right behind the open, so it is tried without a pause, many times over.
+    for _ in 0..5_000 {
+        let registry = TestRegistry::default();
+        let app = Owner::default();
+        let reservation = registry
+            .reserve("main", &app)
+            .now_or_never()
+            .expect("nothing to wait for")
+            .expect("a free alias");
+        let closed = std::thread::scope(|scope| {
+            let closing = scope.spawn(|| loop {
+                if let Ok(Some(closing)) = registry.start_close("main", &app) {
+                    return closing.finish().now_or_never();
+                }
+            });
+            reservation.open(session(0).0);
+            closing.join().expect("no panic")
+        });
+        assert_eq!(closed, Some(Ok(())));
+    }
+}
