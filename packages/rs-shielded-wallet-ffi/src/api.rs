@@ -65,12 +65,24 @@ fn block_on<T: Send + 'static>(
     }
 }
 
-fn ready<T>(result: SessionResult<T>) -> Result<T, DashError> {
-    Ok(result?)
+/// Run a call that makes no request on one of the library's threads and wait for it, so that
+/// building the proving key or deriving keys does not depend on the caller's stack either.
+fn blocking<T: Send + 'static>(
+    call: impl FnOnce() -> SessionResult<T> + Send + 'static,
+) -> Result<T, DashError> {
+    let runtime = RUNTIME.as_ref().map_err(|reason| DashError::Internal {
+        reason: reason.clone(),
+    })?;
+    match runtime.block_on(runtime.spawn_blocking(call)) {
+        Ok(result) => Ok(result?),
+        Err(join) => Err(DashError::Internal {
+            reason: format!("the call did not finish: {join}"),
+        }),
+    }
 }
 
 pub fn set_document_directory(path: String) -> Result<(), DashError> {
-    ready(session::set_document_directory(path))
+    blocking(|| session::set_document_directory(path))
 }
 
 pub fn initialize(
@@ -172,7 +184,7 @@ pub fn is_valid_address(address: String, network: String) -> bool {
 }
 
 pub fn derive_viewing_key(mnemonic_seed: String, network: String) -> Result<String, DashError> {
-    ready(session::derive_viewing_key(mnemonic_seed, network))
+    blocking(|| session::derive_viewing_key(mnemonic_seed, network))
 }
 
 pub fn derive_shielded_address_from_seed(
@@ -180,15 +192,11 @@ pub fn derive_shielded_address_from_seed(
     network: String,
     account: u32,
 ) -> Result<String, DashError> {
-    ready(session::derive_shielded_address_from_seed(
-        mnemonic_seed,
-        network,
-        account,
-    ))
+    blocking(move || session::derive_shielded_address_from_seed(mnemonic_seed, network, account))
 }
 
 pub fn warm_up_prover() -> Result<(), DashError> {
-    ready(session::warm_up_prover())
+    blocking(session::warm_up_prover)
 }
 
 pub fn is_prover_ready() -> bool {
