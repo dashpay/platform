@@ -8,14 +8,15 @@ use crate::system_contracts::is_inactive_system_contract;
 use crate::types::{PreviousQuorumsResponse, QuorumData, QuorumsResponse};
 
 use arc_swap::ArcSwap;
-use dash_context_provider::platform_activation_height;
 use dash_context_provider::{
-    ContextProvider, ContextProviderError, QuorumKeyFuture, QuorumKeySource,
+    is_platform_quorum_type, platform_activation_height, ContextProvider, ContextProviderError,
+    QuorumKeyFuture, QuorumKeySource,
 };
 use dpp::bls::PublicKey;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
 // QuorumHash is just [u8; 32]
 type QuorumHash = [u8; 32];
+use dpp::dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dpp::dashcore::Network;
 use dpp::data_contract::TokenConfiguration;
 use dpp::version::PlatformVersion;
@@ -254,6 +255,26 @@ impl TrustedHttpContextProvider {
             refetch_if_not_found: true,
             quorum_refreshes: Arc::default(),
         })
+    }
+
+    /// Refuses a quorum of a type that does not sign Platform blocks on this provider's network.
+    /// The quorum service lists the Platform quorums by their hash alone, so the type a response
+    /// names is checked here. A devnet's nodes can be configured to sign with another type than
+    /// the default one, so on a devnet a different type is only logged.
+    fn refuse_other_quorum_type(&self, quorum_type: u32) -> Result<(), ContextProviderError> {
+        if is_platform_quorum_type(self.network, quorum_type) {
+            return Ok(());
+        }
+        let message = format!(
+            "quorum type {quorum_type} does not sign Platform blocks on {} (expected {:?})",
+            self.network,
+            self.network.platform_type()
+        );
+        if self.network == Network::Devnet {
+            debug!("{message}");
+            return Ok(());
+        }
+        Err(ContextProviderError::InvalidQuorum(message))
     }
 
     /// Set a fallback provider for data contracts and token configurations
@@ -871,6 +892,7 @@ impl ContextProvider for TrustedHttpContextProvider {
             quorum_type,
             hex::encode(quorum_hash)
         );
+        self.refuse_other_quorum_type(quorum_type)?;
 
         // Check current cache first
         if let Ok(mut cache) = self.current_quorums_cache.lock() {
@@ -944,10 +966,13 @@ impl ContextProvider for TrustedHttpContextProvider {
 
     fn fetch_quorum_public_key(
         &self,
-        _quorum_type: u32,
+        quorum_type: u32,
         quorum_hash: QuorumHash,
         _core_chain_locked_height: CoreBlockHeight,
     ) -> Option<QuorumKeyFuture> {
+        if self.refuse_other_quorum_type(quorum_type).is_err() {
+            return None;
+        }
         // With refetching on, `get_quorum_public_key` has already fetched on
         // this miss. It cannot on wasm32, where blocking is impossible.
         if self.refetch_if_not_found && !cfg!(target_arch = "wasm32") {
@@ -1220,6 +1245,9 @@ pub(crate) mod tests {
         stream.flush().expect("flush quorum response");
     }
 
+    /// The type of the quorums that sign Platform blocks on a local network.
+    const REGTEST_QUORUM_TYPE: u32 = 106;
+
     fn provider_for(base_url: String) -> TrustedHttpContextProvider {
         TrustedHttpContextProvider::new_with_url(
             Network::Regtest,
@@ -1228,6 +1256,59 @@ pub(crate) mod tests {
         )
         .expect("construct mock trusted context provider")
         .with_refetch_if_not_found(false)
+    }
+
+    #[tokio::test]
+    async fn should_give_no_key_to_a_quorum_type_that_signs_no_platform_blocks() {
+        let provider = |network: Network, base_url: String| {
+            let mut provider = provider_for(base_url);
+            provider.network = network;
+            provider
+        };
+        let endpoint = || {
+            spawn_http_responses(vec![
+                ("/quorums", 200, current_response(0x11, 0x41)),
+                ("/previous", 200, previous_response(0x12, 0x42)),
+            ])
+        };
+        for (network, platform, other) in [
+            (Network::Mainnet, 4, 1),
+            (Network::Testnet, 6, 4),
+            (Network::Regtest, REGTEST_QUORUM_TYPE, 6),
+        ] {
+            let (base_url, server) = endpoint();
+            let provider = provider(network, base_url);
+            provider.refresh_quorum_caches().await.unwrap();
+            server.join().unwrap();
+
+            assert_eq!(
+                provider
+                    .get_quorum_public_key(platform, [0x11; 32], 1)
+                    .unwrap(),
+                quorum_key(0x41)
+            );
+            assert!(matches!(
+                provider.get_quorum_public_key(other, [0x11; 32], 1),
+                Err(ContextProviderError::InvalidQuorum(message))
+                    if message.contains(&format!("quorum type {other} does not sign"))
+            ));
+            assert!(provider
+                .fetch_quorum_public_key(other, [0x33; 32], 1)
+                .is_none());
+            assert!(provider
+                .fetch_quorum_public_key(platform, [0x33; 32], 1)
+                .is_some());
+        }
+
+        // A devnet can be configured to sign with another type
+        let (base_url, server) = endpoint();
+        let provider = provider(Network::Devnet, base_url);
+        provider.refresh_quorum_caches().await.unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            provider.get_quorum_public_key(1, [0x11; 32], 1).unwrap(),
+            quorum_key(0x41)
+        );
     }
 
     #[tokio::test]
@@ -1240,7 +1321,7 @@ pub(crate) mod tests {
 
         assert!(matches!(
             provider
-                .get_quorum_public_key(1, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect_err("rotated quorum must be absent before refresh"),
             ContextProviderError::InvalidQuorum(_)
         ));
@@ -1250,13 +1331,13 @@ pub(crate) mod tests {
             .expect("both quorum endpoints must refresh");
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("current quorum must be cached"),
             quorum_key(0x41)
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x12; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x12; 32], 1)
                 .expect("previous quorum must be cached"),
             quorum_key(0x42)
         );
@@ -1278,13 +1359,13 @@ pub(crate) mod tests {
 
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x51; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x51; 32], 1)
                 .expect("current quorum must be cached"),
             quorum_key(0x61)
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x52; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x52; 32], 1)
                 .expect("previous quorum must be cached"),
             quorum_key(0x62)
         );
@@ -1319,7 +1400,7 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x22; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x22; 32], 1)
                 .expect("previous quorum must be cached"),
             quorum_key(0x42)
         );
@@ -1334,7 +1415,7 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x33; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x33; 32], 1)
                 .expect("current quorum must be cached"),
             quorum_key(0x43)
         );
@@ -1361,13 +1442,13 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x44; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x44; 32], 1)
                 .expect("known cached quorum must remain usable"),
             quorum_key(0x54)
         );
         assert!(matches!(
             provider
-                .get_quorum_public_key(1, [0x45; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x45; 32], 1)
                 .expect_err("unknown quorum must remain rejected"),
             ContextProviderError::InvalidQuorum(_)
         ));
@@ -1395,7 +1476,7 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert!(matches!(
             provider
-                .get_quorum_public_key(1, [0x55; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x55; 32], 1)
                 .expect_err("unsuccessful response must not populate cache"),
             ContextProviderError::InvalidQuorum(_)
         ));
@@ -1432,7 +1513,7 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x56; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x56; 32], 1)
                 .expect("unsuccessful response must not overwrite cached quorum"),
             quorum_key(0x66)
         );
@@ -1462,7 +1543,7 @@ pub(crate) mod tests {
             .expect("successful empty responses are valid refreshes");
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x57; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x57; 32], 1)
                 .expect("empty refresh must not clear cached quorum"),
             quorum_key(0x67)
         );
@@ -1476,7 +1557,7 @@ pub(crate) mod tests {
         quorum_hash: u8,
     ) -> Result<Option<[u8; 48]>, ContextProviderError> {
         provider
-            .fetch_quorum_public_key(6, [quorum_hash; 32], 1)
+            .fetch_quorum_public_key(REGTEST_QUORUM_TYPE, [quorum_hash; 32], 1)
             .expect("a provider that cannot refetch synchronously must fetch asynchronously")
             .await
     }
@@ -1568,7 +1649,9 @@ pub(crate) mod tests {
                         Some(quorum_key(0x41))
                     );
                     assert_eq!(
-                        provider.get_quorum_public_key(6, [0x11; 32], 1).unwrap(),
+                        provider
+                            .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
+                            .unwrap(),
                         quorum_key(0x41)
                     );
                     server.join().expect("mock quorum server must finish");
@@ -1597,7 +1680,7 @@ pub(crate) mod tests {
             ),
             "an unusable source key must not be reported as fetched: {fetched:?}"
         );
-        let cached = provider.get_quorum_public_key(6, [0x11; 32], 1);
+        let cached = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1);
         assert!(
             matches!(
                 cached,
@@ -1631,7 +1714,7 @@ pub(crate) mod tests {
             ),
             "the identity point must not be reported as a fetched quorum key: {fetched:?}"
         );
-        let cached = provider.get_quorum_public_key(6, [0x11; 32], 1);
+        let cached = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1);
         assert!(
             matches!(
                 cached,
@@ -1672,7 +1755,9 @@ pub(crate) mod tests {
             Some(quorum_key(0x41))
         );
         assert_eq!(
-            provider.get_quorum_public_key(6, [0x11; 32], 1).unwrap(),
+            provider
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
+                .unwrap(),
             quorum_key(0x41)
         );
         server.join().expect("mock quorum server must finish");
@@ -1702,7 +1787,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(6, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("the repaired key must not be shadowed"),
             quorum_key(0x41)
         );
@@ -1728,7 +1813,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(6, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("the malformed current entry must not shadow the usable key"),
             quorum_key(0x41)
         );
@@ -1790,7 +1875,7 @@ pub(crate) mod tests {
         }
         assert_eq!(
             provider
-                .get_quorum_public_key(6, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("opposite-list repairs must not erase both usable entries"),
             quorum_key(0x41)
         );
@@ -1816,7 +1901,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(6, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("the fetched key must serve the second verification"),
             quorum_key(0x41)
         );
@@ -2065,7 +2150,7 @@ pub(crate) mod tests {
             let (base_url, server) = spawn_http_responses(failing);
             let provider = refetching_provider_for(base_url);
 
-            let looked_up = provider.get_quorum_public_key(1, [0x99; 32], 1);
+            let looked_up = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x99; 32], 1);
             assert!(
                 matches!(looked_up, Err(ContextProviderError::QuorumSourceUnavailable(ref reason)) if reason.contains("500")),
                 "got {looked_up:?}"
@@ -2080,7 +2165,7 @@ pub(crate) mod tests {
     fn should_not_blame_the_node_when_the_quorum_service_is_unreachable() {
         let provider = refetching_provider_for("http://127.0.0.1:1".to_string());
 
-        let looked_up = provider.get_quorum_public_key(1, [0x99; 32], 1);
+        let looked_up = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x99; 32], 1);
         assert!(
             matches!(
                 looked_up,
@@ -2100,7 +2185,7 @@ pub(crate) mod tests {
         ]);
         let provider = refetching_provider_for(base_url);
 
-        let looked_up = provider.get_quorum_public_key(1, [0x99; 32], 1);
+        let looked_up = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x99; 32], 1);
         assert!(
             matches!(looked_up, Err(ContextProviderError::InvalidQuorum(_))),
             "got {looked_up:?}"
@@ -2128,7 +2213,7 @@ pub(crate) mod tests {
         ]);
         let provider = refetching_provider_for(base_url);
 
-        let looked_up = provider.get_quorum_public_key(1, [0x99; 32], 1);
+        let looked_up = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x99; 32], 1);
         assert!(
             matches!(
                 looked_up,
@@ -2150,7 +2235,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("the current list holds the key"),
             quorum_key(0x41)
         );
@@ -2169,14 +2254,14 @@ pub(crate) mod tests {
 
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x22; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x22; 32], 1)
                 .expect("the previous list holds the key"),
             quorum_key(0x42)
         );
         server.join().expect("mock quorum server must finish");
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x22; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x22; 32], 1)
                 .expect("now cached"),
             quorum_key(0x42)
         );
@@ -2193,7 +2278,9 @@ pub(crate) mod tests {
         )
         .expect("construct trusted context provider");
 
-        assert!(provider.fetch_quorum_public_key(6, [0x11; 32], 1).is_none());
+        assert!(provider
+            .fetch_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
+            .is_none());
     }
 
     #[test]
