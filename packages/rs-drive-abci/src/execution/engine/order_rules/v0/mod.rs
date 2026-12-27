@@ -4,7 +4,7 @@ pub(super) mod ledger;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::engine::order_rules::bill::Bill;
-use crate::execution::engine::order_rules::run_cost::{usual_limit, RunCost};
+use crate::execution::engine::order_rules::run_cost::{usual_limit, Expiry, RunCost};
 use crate::execution::engine::order_rules::{
     BlockOrder, Length, OrderChoice, OrderDraft, OrderPick, OrderSpace, Party, Shortage, Standing,
 };
@@ -199,7 +199,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let (kept, room) = match &place {
             Some((index, transition, own, bill, _)) => {
                 rank(transition, bill.as_deref(), false);
-                (Some(*index), limit - own.total())
+                (Some(*index), limit - own.room(&costs))
             }
             None => (None, limit),
         };
@@ -220,7 +220,12 @@ impl<C: CoreRPCLike> Platform<C> {
                 continue;
             };
             let size = waiting.transaction.len() + waiting.witness.len();
-            let own = self.run_cost_v0(&transition, size, None, platform_version);
+            // Many that wait may drop the same, and only what still fits matters.
+            let expiry = Expiry::At {
+                time_ms: draft.time_ms,
+                room: room - cost,
+            };
+            let own = self.run_cost_v0(&transition, size, expiry, platform_version);
             let Some(own) = tolerate(own)?.filter(|own| !own.is_long(&costs)) else {
                 continue;
             };
@@ -244,7 +249,7 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             let signer = signer(&transition);
             let share = signer.and_then(|signer| shares.get(&signer).copied());
-            if share.is_some_and(|share| share + own.total() > limit / SIGNER_SHARE) {
+            if share.is_some_and(|share| share + own.room(&costs) > limit / SIGNER_SHARE) {
                 crowded.push((index, transition, own, bill, draws));
                 continue;
             }
@@ -256,13 +261,14 @@ impl<C: CoreRPCLike> Platform<C> {
                     doubtful.push((rank, (index, transition, own, bill, draws)));
                 }
                 Verdict::Funded(booking) => {
-                    if cost + own.total() <= room && space.take(index) {
+                    let own = own.room(&costs);
+                    if cost + own <= room && space.take(index) {
                         ledger.enter(booking);
-                        cost += own.total();
+                        cost += own;
                         draw_work += draws;
                         choices[index] = OrderChoice::Taken;
                         if let Some(signer) = signer {
-                            *shares.entry(signer).or_default() += own.total();
+                            *shares.entry(signer).or_default() += own;
                         }
                     }
                 }
@@ -282,7 +288,7 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             // One that is larger than the share could never be ordered otherwise. It goes alone, or
             // with the one that has the place.
-            let own = own.total();
+            let own = own.room(&costs);
             let is_in_share = doubtful_cost + own <= share || own > share && !has_others;
             let is_drawn = draws == 0 || draw_work + draws <= draw_limit;
             let is_too_much = cost > 0 && cost + own > limit;
@@ -344,7 +350,11 @@ impl<C: CoreRPCLike> Platform<C> {
                 continue;
             };
             let size = waiting.transaction.len() + waiting.witness.len();
-            let own = self.run_cost_v0(&transition, size, None, platform_version);
+            let expiry = Expiry::At {
+                time_ms: draft.time_ms,
+                room: u64::MAX,
+            };
+            let own = self.run_cost_v0(&transition, size, expiry, platform_version);
             let Some(own) = tolerate(own)?.filter(|own| !own.is_too_long(&costs)) else {
                 choices[index] = OrderChoice::Refused;
                 continue;
@@ -364,12 +374,7 @@ impl<C: CoreRPCLike> Platform<C> {
             };
             if space.take(index) {
                 ledger.enter(booking);
-                // The others run beside it as if it cost no more than it seems to.
-                let needs = match own.is_long(&costs) {
-                    true => own.stated,
-                    false => own.total(),
-                };
-                return Ok(Some((index, needs, draws)));
+                return Ok(Some((index, own.room(&costs), draws)));
             }
         }
         Ok(None)
@@ -386,10 +391,10 @@ impl<C: CoreRPCLike> Platform<C> {
             return Ok(Length::Usual);
         };
         let size = raw.transaction.len() + witness.map_or(0, <[u8]>::len);
-        let own = self.run_cost_v0(&transition, size, None, platform_version)?;
+        let own = self.run_cost_v0(&transition, size, Expiry::Ignored, platform_version)?;
         Ok(if own.is_too_long(&costs) {
             Length::TooLong {
-                cost_us: own.total(),
+                cost_us: own.most(),
                 longest_us: costs.longest.into(),
             }
         } else if own.is_long(&costs) {
@@ -437,7 +442,12 @@ impl<C: CoreRPCLike> Platform<C> {
                 continue;
             }
             let size = waiting.transaction.len() + waiting.witness.len();
-            let Some(own) = self.cost_in_place(&transition, size, platform_version)? else {
+            let expiry = Expiry::At {
+                time_ms: draft.time_ms,
+                room: u64::MAX,
+            };
+            let own = self.cost_in_place(&transition, size, expiry, platform_version)?;
+            let Some(own) = own else {
                 choices[index] = OrderChoice::Refused;
                 continue;
             };
@@ -464,10 +474,11 @@ impl<C: CoreRPCLike> Platform<C> {
         &self,
         transition: &StateTransition,
         size: usize,
+        expiry: Expiry,
         platform_version: &PlatformVersion,
     ) -> Result<Option<RunCost>, Error> {
         let costs = costs(platform_version)?;
-        let own = self.run_cost_v0(transition, size, None, platform_version);
+        let own = self.run_cost_v0(transition, size, expiry, platform_version);
         let Some(own) = tolerate(own)? else {
             return Ok(None);
         };
@@ -489,7 +500,7 @@ impl<C: CoreRPCLike> Platform<C> {
             return Ok(Party::default());
         };
         let size = transaction.len() + witness.len();
-        let cost = self.cost_in_place(&transition, size, platform_version)?;
+        let cost = self.cost_in_place(&transition, size, Expiry::Ignored, platform_version)?;
         Ok(Party {
             payer,
             signer: signer(&transition),

@@ -41,9 +41,11 @@ pub const PROTOCOL_VERSION_18: ProtocolVersion = 18;
 ///    of a term, whose quorum does not sign the block after it (`decide_validator_set_rotation` 1).
 ///    The values are drawn as before (`PLATFORM_V17`, note 1), at the start of the next block that
 ///    is completed.
+/// 6. **What goes of expired time windows follows the state transition**: about as many trees as it
+///    can create itself, all in one batch (`DRIVE_VERSION_V13`). A block counts them (`OrderCosts`).
 pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_18,
-    drive: DRIVE_VERSION_V13, // changed: the block schedule (note 1), marks of blocks and anchors by time (note 4)
+    drive: DRIVE_VERSION_V13, // changed: the block schedule (note 1), marks of blocks and anchors by time (note 4), expired time windows (note 6)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V14, // changed: gather_epoch_info 1 (note 1), advance_block_schedule Some(0), block_protocol_version 1, decide_validator_set_rotation 1 (note 5), validator_set_update 4 and consensus_params_update 4 (note 2)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V13, // changed: marks of blocks by time (note 4)
@@ -76,17 +78,20 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
             costs: OrderCosts {
                 limit: 150_000,
                 rest_share: 8,
-                longest: 6_000_000,
+                longest: 8_000_000,
                 transition: 900,
                 kilobyte: 50,
                 signature: 100,
-                batch_member: 2_250,
-                index_level_written: 700,
-                index_level_removed: 1_000,
+                identity_key: 450,
+                batch_member: 2_750,
+                index_level_written: 750,
+                index_level_removed: 1_200,
                 reference: 600,
                 contract_loaded: 900,
                 contract_loaded_kilobyte: 30,
                 candidate_compared: 20,
+                expired_tree: 400,
+                expired_tree_found: 50,
                 contract: 20_000,
                 contract_kilobyte: 550,
                 bundle: 24_500,

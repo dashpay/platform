@@ -37,14 +37,14 @@ fn own_levels(document_type: DocumentTypeRef, counts: impl Fn(&str) -> Option<u6
     indexes.map(levels).fold(0, u64::saturating_add)
 }
 
-/// The levels of the documents that a new one of this type may consume, one for each value of a
-/// reference that does.
-fn consumed_levels(
-    contract: &DataContract,
+/// The types of the documents that a new one of this type may consume, and how many of each: one for
+/// each value of a reference that does.
+pub fn consumed_by<'a>(
+    contract: &'a DataContract,
     document_type: DocumentTypeRef,
     counts: impl Fn(&str) -> Option<u64>,
-) -> u64 {
-    let mut levels = 0u64;
+) -> Vec<(DocumentTypeRef<'a>, u64)> {
+    let mut all = Vec::new();
     for (holder, reference) in document_type.reference_declarations() {
         let values = values_of(holder, &reference, &counts);
         let leaves = reference.target().map(|target| target.leaves());
@@ -57,11 +57,23 @@ fn consumed_levels(
                 } if lookup.consume => contract.document_type_optional_for_name(document_type_name),
                 _ => None,
             };
-            let own = consumed.map_or(0, document_type_weighted_index_levels);
-            levels = levels.saturating_add(values.saturating_mul(own));
+            all.extend(consumed.map(|consumed| (consumed, values)));
         }
     }
-    levels
+    all
+}
+
+/// The levels of all these documents.
+fn consumed_levels(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    counts: impl Fn(&str) -> Option<u64>,
+) -> u64 {
+    let consumed = consumed_by(contract, document_type, counts).into_iter();
+    let levels = consumed.map(|(consumed, documents)| {
+        documents.saturating_mul(document_type_weighted_index_levels(consumed))
+    });
+    levels.fold(0, u64::saturating_add)
 }
 
 /// How many values of a document a reference is about: as many as its list has, or one.

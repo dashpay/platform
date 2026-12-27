@@ -326,6 +326,9 @@ where
         .flush_pending_prefix_drops(&platform_version.drive.grove_version)
     {
         Ok(report) => {
+            app.platform()
+                .dropped_trees
+                .note(block_height, report.reclaimed_records);
             if report.reclaimed_records > 0 || report.skipped_live > 0 {
                 tracing::debug!(
                     reclaimed_records = report.reclaimed_records,

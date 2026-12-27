@@ -1,5 +1,7 @@
 //! Orders of blocks: what goes into one, whether to vote for it, and the block that comes of it.
 
+mod expiry;
+
 use super::proposals::{finalize, prepare, process_at, ready};
 use super::*;
 use crate::abci::app::ConsensusAbciApplication;
@@ -8,7 +10,7 @@ use crate::execution::engine::order_rules::tests::{
     cost_limit, decoded, first_of, order_and_run, pick, picks, run_cost, standing, Few,
 };
 use crate::execution::engine::order_rules::{
-    Bill, BlockOrder, EarlierOrders, OrderChoice, Party, Standing,
+    Bill, BlockOrder, EarlierOrders, OrderChoice, Party, RanOrder, Standing,
 };
 use crate::execution::validation::state_transition::check_tx_verification::cost_of_a_contract;
 use crate::execution::validation::state_transition::processor::v1::tests::{withdrawal, Sender};
@@ -1638,7 +1640,21 @@ async fn should_run_no_more_documents_of_an_order_than_there_is_time_for() {
     // Nobody is to blame for these, not even with a node that only took the block from others.
     let all = bytes_of(&order);
     let crowded: Vec<_> = (fitting..notes.len()).collect();
-    assert_eq!(p.crowded_out(self::order(&all)).unwrap(), crowded);
+    assert_eq!(crowded_out(&p, &all, &places), crowded);
+}
+
+/// Which of these the block had no room for that has those at the places `kept`. It dropped nothing of
+/// expired time ranges.
+fn crowded_out(p: &Platform, all: &[Vec<u8>], kept: &[usize]) -> Vec<usize> {
+    let kept: Vec<_> = (0..all.len()).map(|place| kept.contains(&place)).collect();
+    p.dropped_trees.note(3, 0);
+    let ran = RanOrder {
+        order: order(all),
+        height: 3,
+        time_ms: 1_006_000,
+        kept: &kept,
+    };
+    p.crowded_out(ran).unwrap()
 }
 
 fn bytes_of(order: &RequestProcessProposal) -> Vec<Vec<u8>> {
@@ -1671,7 +1687,7 @@ async fn should_run_one_document_of_an_order_that_takes_longer_than_an_order_may
         check(&app, &block),
         (ProposalStatus::Accept, built.app_hash)
     );
-    assert_eq!(p.crowded_out(self::order(&all)).unwrap(), [1, 2]);
+    assert_eq!(crowded_out(&p, &all, &[0, 3]), [1, 2]);
 }
 
 #[tokio::test]
@@ -1718,10 +1734,10 @@ async fn should_count_what_goes_and_what_comes_in_the_indexes_of_a_document() {
     assert_eq!(run_cost(&p, &create).read, beyond(written));
     assert_eq!(replace, beyond(written + removed));
     assert_eq!(delete, beyond(removed));
-    // 1 + 4 * 54 levels, at 700 and 1,000 microseconds, less the 2,250 that each document counts.
+    // 1 + 4 * 54 levels, at 750 and 1,200 microseconds, less the 2,750 that each document counts.
     assert_eq!(
         (beyond(written) - own, beyond(removed) - own),
-        (149_650, 214_750)
+        (160_000, 257_650)
     );
 }
 
@@ -1919,8 +1935,14 @@ async fn should_run_nothing_that_takes_longer_than_all_can_wait() {
     }
     assert_eq!(chosen(&p), [1]);
     // Who owns the vouchers can still use them all, some at a time.
-    let [few, more] = [20, 21].map(|count| order_of_vouchers(&contract, &who, count));
-    let (few, more) = (few.await, more.await);
+    let (mut few, mut more) = (Vec::new(), all.clone());
+    for count in (10..32).rev() {
+        few = order_of_vouchers(&contract, &who, count).await;
+        if run_cost(&p, &few).total() <= longest {
+            break;
+        }
+        more = few.clone();
+    }
     assert!(run_cost(&p, &few).total() <= longest);
     assert!(run_cost(&p, &more).total() > longest);
     assert_eq!(check_transaction(&p, &few, false), (0, FOR_FEW_ORDERS));
@@ -1929,7 +1951,7 @@ async fn should_run_nothing_that_takes_longer_than_all_can_wait() {
     // A block leaves them out, whoever ordered them, and nobody is to blame. Others go on.
     let ordered = [all, more, small];
     let order = order_of(&mut p, &ordered);
-    assert_eq!(p.crowded_out(self::order(&ordered)).unwrap(), [0, 1]);
+    assert_eq!(crowded_out(&p, &ordered, &[2]), [0, 1]);
     let app = ConsensusAbciApplication::new(&p.platform);
     let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
     assert_eq!(kept(&built), [2]);
@@ -1975,17 +1997,20 @@ async fn should_count_the_same_whatever_is_in_the_cache() {
 fn should_count_the_roles_and_the_prices_of_a_document() {
     let p = platform();
     let id = |byte: u8| Identifier::from([byte; 32]);
+    let role = |contract: u8| {
+        json!({
+            "$formatVersion": "0",
+            "contractId": id(contract),
+            "documentType": "member",
+            "findBy": { "identityId": "$actorId" },
+        })
+    };
     let content = json!({
         "$formatVersion": "1",
         "id": id(9),
         "ownerId": id(8),
         "version": 1,
-        "config": { "$formatVersion": "3", "roles": { "editor": {
-            "$formatVersion": "0",
-            "contractId": id(5),
-            "documentType": "member",
-            "findBy": { "identityId": "$actorId" },
-        } } },
+        "config": { "$formatVersion": "3", "roles": { "editor": role(5), "author": role(7) } },
         "documentSchemas": { "note": {
             "type": "object",
             "properties": { "text": { "type": "string", "maxLength": 9, "position": 0 } },
@@ -1994,6 +2019,7 @@ fn should_count_the_roles_and_the_prices_of_a_document() {
             },
             "permissions": {
                 "editorsPost": { "roles": "@editor", "actions": ["create"], "fields": ["*"] },
+                "authorsPost": { "roles": "@author", "actions": ["create"], "fields": ["*"] },
             },
             "additionalProperties": false,
         } },
@@ -2015,8 +2041,8 @@ fn should_count_the_roles_and_the_prices_of_a_document() {
     let batch = StateTransition::from(BatchTransition::V1(batch));
     let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
     let own = kilobytes_of(&p, 9) * u64::from(costs.contract_loaded_kilobyte);
-    // One role, whose contract does not exist, and neither does the one of the token.
-    let read = own + u64::from(costs.reference + 2 * costs.contract_loaded);
+    // Two roles, whose contracts do not exist, and neither does the one of the token.
+    let read = own + u64::from(2 * costs.reference + 3 * costs.contract_loaded);
     let found = run_cost(&p, &batch.serialize_to_bytes().unwrap()).read;
     assert_eq!(found, read.saturating_sub(costs.batch_member.into()));
     assert!(found > 0, "{read}");
@@ -2113,8 +2139,8 @@ async fn should_order_others_beside_a_document_that_takes_long() {
     let these: Vec<_> = with.iter().map(|at| waiting[*at].clone()).collect();
     let is_good = p.check_order(&p.core_rpc, self::order(&these), None);
     assert!(is_good.unwrap() && cost(&with) <= cost_limit());
-    let crowded = p.crowded_out(self::order(&these)).unwrap();
-    assert_eq!(crowded, [] as [usize; 0]);
+    let all: Vec<_> = (0..these.len()).collect();
+    assert_eq!(crowded_out(&p, &these, &all), [] as [usize; 0]);
 }
 
 /// How much has to be loaded for a contract with this ID.

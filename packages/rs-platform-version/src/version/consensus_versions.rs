@@ -70,9 +70,11 @@ pub struct OrderCosts {
     pub kilobyte: u32,
     /// Each signature for an address. That of an identity is part of its transition.
     pub signature: u32,
+    /// Each key that an identity gets.
+    pub identity_key: u32,
     /// Each document or token transition of a batch.
     pub batch_member: u32,
-    /// Each level of each index entry that a document may have to write. This and the next six only
+    /// Each level of each index entry that a document may have to write. This and the next five only
     /// count as far as they are more than the above, and only a block that knows the contract can
     /// tell.
     pub index_level_written: u32,
@@ -86,6 +88,11 @@ pub struct OrderCosts {
     pub contract_loaded_kilobyte: u32,
     /// Each document that a reference may have to be compared with to find the first one.
     pub candidate_compared: u32,
+    /// Each tree of an expired time range that the change of a document drops, with the cleanup of its
+    /// storage. How many there are only the state tells, so this makes no transition long.
+    pub expired_tree: u32,
+    /// Finding one of these, if the document has no room after all.
+    pub expired_tree_found: u32,
     /// A transition that registers or changes a contract.
     pub contract: u32,
     /// Each kilobyte of such a one, on top of the above. Its rules may take long to compile.

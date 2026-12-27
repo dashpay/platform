@@ -11,7 +11,7 @@ use drive_abci::abci::app::{
 use drive_abci::error::execution::ExecutionError;
 use drive_abci::error::Error;
 use drive_abci::execution::engine::order_rules::{
-    BlockOrder, EarlierOrders, OrderChoice, OrderDraft, OrderSpace, WaitingTransaction,
+    BlockOrder, EarlierOrders, OrderChoice, OrderDraft, OrderSpace, RanOrder, WaitingTransaction,
 };
 use drive_abci::execution::engine::rules_change::{OrderingParams, RulesChange};
 use drive_abci::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
@@ -254,16 +254,20 @@ impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
 
     fn crowded_out(
         &self,
-        app_version: u64,
-        transactions: &[Vec<u8>],
-        witnesses: &[Vec<u8>],
+        ran: &platform_consensus_node::RanOrder<'_>,
     ) -> Result<Vec<usize>, String> {
-        let version = u32::try_from(app_version);
-        let crowded_out = self.platform.crowded_out(BlockOrder {
-            protocol_version: version.map_err(|error| error.to_string())?,
+        let text = |error: std::num::TryFromIntError| error.to_string();
+        let order = BlockOrder {
+            protocol_version: u32::try_from(ran.app_version).map_err(text)?,
             core_height: 0,
-            transactions,
-            witnesses,
+            transactions: ran.transactions,
+            witnesses: ran.witnesses,
+        };
+        let crowded_out = self.platform.crowded_out(RanOrder {
+            order,
+            height: u64::try_from(ran.height).map_err(text)?,
+            time_ms: u64::try_from(ran.time.millis()).map_err(text)?,
+            kept: ran.kept,
         });
         crowded_out.map_err(|error| error.to_string())
     }

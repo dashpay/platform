@@ -23,7 +23,7 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::types::CoreChainLock;
 use platform_consensus::{
     order_chain_id, Block, BlockId, ChainState, Commit, ConsensusError, PartSet, PreviousBlock,
-    SignatureScheme, Witnesses,
+    SignatureScheme, Time, Witnesses,
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -254,14 +254,26 @@ pub trait OrderRules: Send + Sync {
     fn check(&self, order: &RequestProcessProposal) -> Result<bool, String>;
 
     /// Which transactions of an order, by their places, its block had no room for.
-    fn crowded_out(
-        &self,
-        _app_version: u64,
-        _transactions: &[Vec<u8>],
-        _witnesses: &[Vec<u8>],
-    ) -> Result<Vec<usize>, String> {
+    fn crowded_out(&self, _ran: &RanOrder<'_>) -> Result<Vec<usize>, String> {
         Ok(Vec::new())
     }
+}
+
+/// An order whose block has run.
+#[derive(Debug, Clone, Copy)]
+pub struct RanOrder<'a> {
+    /// The application's version of the block.
+    pub app_version: u64,
+    /// The height of both.
+    pub height: i64,
+    /// The time of both.
+    pub time: Time,
+    /// The transactions.
+    pub transactions: &'a [Vec<u8>],
+    /// Their witnesses, or nothing when they are gone.
+    pub witnesses: &'a [Vec<u8>],
+    /// Which of the transactions the block has, by their places.
+    pub kept: &'a [bool],
 }
 
 /// The transactions of earlier orders.
@@ -421,13 +433,17 @@ impl Orderer {
                     Ok(Witnesses::Held(witnesses)) => witnesses,
                     _ => Vec::new(),
                 };
-                let missing = left_out_of(
-                    self.rules.as_ref(),
-                    order.header.version.as_ref().map_or(0, |own| own.app),
-                    &order.transactions,
-                    &witnesses,
-                    &block.transactions,
-                );
+                let in_block: BTreeSet<_> = block.transactions.iter().collect();
+                let kept = order.transactions.iter().map(|tx| in_block.contains(tx));
+                let ran = RanOrder {
+                    app_version: order.header.version.as_ref().map_or(0, |own| own.app),
+                    height,
+                    time: order.header.time.map(Time::from).unwrap_or_default(),
+                    transactions: &order.transactions,
+                    witnesses: &witnesses,
+                    kept: &kept.collect::<Vec<_>>(),
+                };
+                let missing = left_out_of(self.rules.as_ref(), &ran);
                 let missing = missing.map_err(io::Error::other)?;
                 left_out.extend(missing.iter().cloned());
                 self.left_out.insert(height, missing);
@@ -448,18 +464,12 @@ impl Orderer {
 }
 
 /// Those transactions of an order that its block lacks although it had room for them.
-fn left_out_of(
-    rules: &dyn OrderRules,
-    app_version: u64,
-    ordered: &[Vec<u8>],
-    witnesses: &[Vec<u8>],
-    kept: &[Vec<u8>],
-) -> Result<Vec<Vec<u8>>, String> {
-    let kept: BTreeSet<_> = kept.iter().collect();
-    let crowded_out = rules.crowded_out(app_version, ordered, witnesses)?;
-    let missing = ordered.iter().enumerate();
-    let missing = missing.filter(|(place, tx)| !kept.contains(tx) && !crowded_out.contains(place));
-    Ok(missing.map(|(_, tx)| tx.clone()).collect())
+fn left_out_of(rules: &dyn OrderRules, ran: &RanOrder<'_>) -> Result<Vec<Vec<u8>>, String> {
+    let crowded_out = rules.crowded_out(ran)?;
+    let missing = ran.transactions.iter().zip(ran.kept).enumerate();
+    let missing =
+        missing.filter(|(place, (_, is_kept))| !**is_kept && !crowded_out.contains(place));
+    Ok(missing.map(|(_, (tx, _))| tx.clone()).collect())
 }
 
 /// The transactions of a new order, no more than `count`, and its chain lock.
@@ -863,13 +873,8 @@ mod tests {
         }
 
         /// It has room for the first two.
-        fn crowded_out(
-            &self,
-            _: u64,
-            transactions: &[Vec<u8>],
-            _: &[Vec<u8>],
-        ) -> Result<Vec<usize>, String> {
-            Ok((2..transactions.len()).collect())
+        fn crowded_out(&self, ran: &RanOrder<'_>) -> Result<Vec<usize>, String> {
+            Ok((2..ran.transactions.len()).collect())
         }
     }
 
@@ -877,8 +882,16 @@ mod tests {
     fn should_not_count_as_left_out_what_a_block_had_no_room_for() {
         let ordered = [b"a", b"b", b"c", b"d"].map(|one| one.to_vec());
         let left_out = |kept: &[&[u8]]| {
-            let kept: Vec<_> = kept.iter().map(|one| one.to_vec()).collect();
-            left_out_of(&NoX, 18, &ordered, &[], &kept).unwrap()
+            let kept: Vec<_> = ordered.iter().map(|one| kept.contains(&&one[..])).collect();
+            let ran = RanOrder {
+                app_version: 18,
+                height: 3,
+                time: Time::default(),
+                transactions: &ordered,
+                witnesses: &[],
+                kept: &kept,
+            };
+            left_out_of(&NoX, &ran).unwrap()
         };
         assert_eq!(left_out(&[b"a", b"c"]), [b"b"]);
         assert_eq!(left_out(&[]), [b"a", b"b"]);

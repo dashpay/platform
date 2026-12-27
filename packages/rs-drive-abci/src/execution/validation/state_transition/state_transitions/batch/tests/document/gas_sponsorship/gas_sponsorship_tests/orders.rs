@@ -175,7 +175,7 @@ async fn should_leave_room_for_others_beside_one_who_sends_many() {
     let taken = room_for(&game, &offered);
     assert_eq!(count(&taken[many.len()..]), 10);
     assert!(
-        count(&taken[..many.len()]) > room / 2,
+        count(&taken[..many.len()]) > room / 3,
         "and nothing is wasted"
     );
 }

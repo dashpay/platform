@@ -1,3 +1,4 @@
+use super::ledger::new_keys;
 use crate::execution::validation::state_transition::authorization::shielded_bundle_sizes;
 use dpp::address_funds::AddressWitness;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -23,6 +24,7 @@ pub(crate) fn static_cost(transition: &StateTransition, size: usize, costs: &Ord
     u64::from(costs.transition)
         + part(size.div_ceil(1024), costs.kilobyte)
         + part(address_signatures(transition), costs.signature)
+        + part(new_keys(transition).len(), costs.identity_key)
         + own
         + part(bundles.len(), costs.bundle)
         + part(bundles.iter().sum(), costs.bundle_action)
@@ -58,6 +60,9 @@ mod tests {
     use dpp::state_transition::data_contract_create_transition::{
         DataContractCreateTransition, DataContractCreateTransitionV0,
     };
+    use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
+    use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+    use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use dpp::tests::fixtures::get_dashpay_contract_fixture;
     use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
 
@@ -92,6 +97,22 @@ mod tests {
         assert!(document(48) <= place);
         assert!(costs.transition + costs.contract > place);
         assert!(costs.transition + costs.bundle > place);
+    }
+
+    #[test]
+    fn should_count_each_key_of_a_new_identity() {
+        let ordering = PlatformVersion::latest().consensus.ordering;
+        let costs = ordering.expect("orders").costs;
+        let cost = |count| {
+            let key = IdentityPublicKeyInCreationV0::default();
+            let create = IdentityCreateFromAddressesTransitionV0 {
+                public_keys: vec![key.into(); count],
+                ..Default::default()
+            };
+            let create = IdentityCreateFromAddressesTransition::V0(create);
+            static_cost(&create.into(), 100, &costs)
+        };
+        assert_eq!(cost(6) - cost(2), 4 * u64::from(costs.identity_key));
     }
 
     #[test]
