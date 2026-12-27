@@ -15,14 +15,14 @@ class DashShieldedModuleIndexTest {
 
     @Test
     fun `should accept every whole number from 0 to the largest unsigned 32-bit integer`() {
-        assertEquals(0u, DashShieldedModule.index(0.0, "account"))
+        assertEquals(0L, DashShieldedModule.index(0.0, "account"))
         // JS has a negative zero, and it is still zero.
-        assertEquals(0u, DashShieldedModule.index(-0.0, "account"))
-        assertEquals(1u, DashShieldedModule.index(1.0, "account"))
-        assertEquals(9999u, DashShieldedModule.index(9999.0, "defaultPort"))
+        assertEquals(0L, DashShieldedModule.index(-0.0, "account"))
+        assertEquals(1L, DashShieldedModule.index(1.0, "account"))
+        assertEquals(9999L, DashShieldedModule.index(9999.0, "defaultPort"))
         // Past the signed 32-bit range, where a conversion through Int would go wrong.
-        assertEquals(2147483648u, DashShieldedModule.index(2147483648.0, "account"))
-        assertEquals(UInt.MAX_VALUE, DashShieldedModule.index(4294967295.0, "account"))
+        assertEquals(2147483648L, DashShieldedModule.index(2147483648.0, "account"))
+        assertEquals(4294967295L, DashShieldedModule.index(4294967295.0, "account"))
     }
 
     @Test

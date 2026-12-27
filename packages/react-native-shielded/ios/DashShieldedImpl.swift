@@ -1,3 +1,4 @@
+import DashShieldedFFI
 import Foundation
 
 /// A promise's resolve block, as the React Native module passes it.
@@ -7,28 +8,22 @@ public typealias DashShieldedReject = @Sendable (String, String, NSError?) -> Vo
 
 /// The Swift half of the React Native module `DashShielded`, for its
 /// Objective-C++ class only (`ios/DashShielded.mm`): the codegen spec of
-/// `src/NativeDashShielded.ts` over `libdashshielded`, through the Swift
-/// UniFFI generates from the crate's interface (`ios/vendor/dash.swift`).
+/// `src/NativeDashShielded.ts` over the C functions of `libdashshielded`
+/// (`dash_shielded.h`), whose answers `jsValue(of:)` reads.
 ///
 /// It marshals only. Each method runs one library call on a background
 /// thread, because every library call blocks until it returns.
-///
-/// The library's calls that need no open wallet are free functions of this
-/// same Swift module, and share their name with a method here. They are
-/// called with the module's name in front
-/// (`DashShieldedReactNative.isValidAddress`, the podspec's `module_name`),
-/// which always means the library's function.
 @objc(DashShieldedImpl)
 public final class DashShieldedImpl: NSObject, Sendable {
-    /// The wallets this instance opens, which no other instance reaches. The library keeps them open
-    /// for the process, longer than React Native keeps the instance.
-    private let host = WalletHost()
+    /// This instance as the library knows it. No other instance reaches the wallets it opens, which
+    /// the library keeps open for the process, longer than React Native keeps the instance.
+    private let host = dash_shielded_host_new()
 
     /// React Native drops this instance, as on a reload: has the library close the wallets the
     /// instance opened, so the next instance can open them. Returns at once. A payment is finished
     /// before its wallet closes.
     @objc public func invalidate() {
-        host.abandon()
+        dash_shielded_host_abandon(host)
     }
 
     // MARK: - Opening and syncing a wallet
@@ -47,45 +42,37 @@ public final class DashShieldedImpl: NSObject, Sendable {
              defaultPort: try Self.index(defaultPort, "defaultPort"))
         }
         Self.run(arguments, resolve, reject) { [host] in
-            try host.initialize(
-                mnemonicSeed: $0.mnemonicSeed,
-                account: $0.account,
-                alias: $0.alias,
-                networkName: $0.network,
-                defaultHost: $0.defaultHost,
-                defaultPort: $0.defaultPort
+            dash_shielded_initialize(
+                host, $0.mnemonicSeed, $0.account, $0.alias, $0.network, $0.defaultHost, $0.defaultPort
             )
-            return nil
         }
     }
 
     @objc(stop:resolve:reject:)
     public func stop(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
         Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
-            try host.stop(alias: $0)
+            dash_shielded_stop(host, $0)
         }
     }
 
     @objc(startSync:resolve:reject:)
     public func startSync(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
         Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
-            try host.startSync(alias: $0)
-            return nil
+            dash_shielded_start_sync(host, $0)
         }
     }
 
     @objc(stopSync:resolve:reject:)
     public func stopSync(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
         Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
-            try host.stopSync(alias: $0)
-            return nil
+            dash_shielded_stop_sync(host, $0)
         }
     }
 
     @objc(poll:resolve:reject:)
     public func poll(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
         Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
-            Self.dictionary(try host.poll(alias: $0))
+            dash_shielded_poll(host, $0)
         }
     }
 
@@ -96,8 +83,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
         _ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject
     ) {
         Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
-            let addresses = try host.deriveShieldedAddress(alias: $0)
-            return ["shieldedAddress": addresses.shieldedAddress]
+            dash_shielded_derive_shielded_address(host, $0)
         }
     }
 
@@ -109,7 +95,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
             (alias: try Self.string(alias, "alias"), account: try Self.index(account, "account"))
         }
         Self.run(arguments, resolve, reject) { [host] in
-            try host.platformReceiveAddress(alias: $0.alias, account: $0.account)
+            dash_shielded_platform_receive_address(host, $0.alias, $0.account)
         }
     }
 
@@ -127,10 +113,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
              memo: try Self.optionalString(memo, "memo"))
         }
         Self.run(arguments, resolve, reject) { [host] in
-            let proposal = try host.proposeTransfer(
-                alias: $0.alias, amountCredits: $0.amountCredits, toAddress: $0.toAddress, memo: $0.memo
-            )
-            return ["proposalId": proposal.proposalId, "feeCredits": proposal.feeCredits]
+            dash_shielded_propose_transfer(host, $0.alias, $0.amountCredits, $0.toAddress, $0.memo)
         }
     }
 
@@ -147,15 +130,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
         // Unplaced, a transfer is not known to be unsent: an earlier call with this proposal may
         // have sent it, before the app was last started.
         Self.run(arguments, resolve, reject, unplaced: "MAYBE_SENT", unclassed: "MAYBE_SENT") { [host] in
-            let spend = try host.createTransfer(
-                alias: $0.alias, proposalId: $0.proposalId, mnemonicSeed: $0.mnemonicSeed
-            )
-            return [
-                "txid": spend.txid,
-                "amountCredits": spend.amountCredits,
-                "feeCredits": spend.feeCredits,
-                "toAddress": spend.toAddress,
-            ]
+            dash_shielded_create_transfer(host, $0.alias, $0.proposalId, $0.mnemonicSeed)
         }
     }
 
@@ -171,12 +146,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
              mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"))
         }
         Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") { [host] in
-            try host.unshield(
-                alias: $0.alias,
-                toAddress: $0.toAddress,
-                amountCredits: $0.amountCredits,
-                mnemonicSeed: $0.mnemonicSeed
-            )
+            dash_shielded_unshield(host, $0.alias, $0.toAddress, $0.amountCredits, $0.mnemonicSeed)
         }
     }
 
@@ -193,12 +163,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
              mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"))
         }
         Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") { [host] in
-            try host.shieldedWithdraw(
-                alias: $0.alias,
-                toCoreAddress: $0.toCoreAddress,
-                amountCredits: $0.amountCredits,
-                coreFeePerByte: $0.coreFeePerByte,
-                mnemonicSeed: $0.mnemonicSeed
+            dash_shielded_withdraw(
+                host, $0.alias, $0.toCoreAddress, $0.amountCredits, $0.coreFeePerByte, $0.mnemonicSeed
             )
         }
     }
@@ -213,7 +179,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
             (address: try Self.string(address, "address"), network: try Self.string(network, "network"))
         }
         Self.run(arguments, resolve, reject) {
-            DashShieldedReactNative.isValidAddress(address: $0.address, network: $0.network)
+            dash_shielded_is_valid_address($0.address, $0.network)
         }
     }
 
@@ -226,7 +192,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
             (mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"), network: try Self.string(network, "network"))
         }
         Self.run(arguments, resolve, reject) {
-            try DashShieldedReactNative.deriveViewingKey(mnemonicSeed: $0.mnemonicSeed, network: $0.network)
+            dash_shielded_derive_viewing_key($0.mnemonicSeed, $0.network)
         }
     }
 
@@ -241,30 +207,27 @@ public final class DashShieldedImpl: NSObject, Sendable {
              account: try Self.index(account, "account"))
         }
         Self.run(arguments, resolve, reject) {
-            try DashShieldedReactNative.deriveShieldedAddressFromSeed(
-                mnemonicSeed: $0.mnemonicSeed, network: $0.network, account: $0.account
-            )
+            dash_shielded_derive_shielded_address_from_seed($0.mnemonicSeed, $0.network, $0.account)
         }
     }
 
     @objc(warmUpProver:reject:)
     public func warmUpProver(_ resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
         Self.run(.success(()), resolve, reject) {
-            try DashShieldedReactNative.warmUpProver()
-            return nil
+            dash_shielded_warm_up_prover()
         }
     }
 
     @objc(isProverReady:reject:)
     public func isProverReady(_ resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
         Self.run(.success(()), resolve, reject) {
-            DashShieldedReactNative.isProverReady()
+            dash_shielded_is_prover_ready()
         }
     }
 
     // MARK: - Running a call
 
-    /// Runs `body` with the arguments on a background thread of its own and
+    /// Runs `call` with the arguments on a background thread of its own and
     /// settles the promise with its result (`nil` resolves `undefined`). A
     /// failure rejects with the code of `src/errors.ts` that matches the
     /// library's own class of it. Arguments that did not convert reject
@@ -284,7 +247,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
         _ reject: @escaping DashShieldedReject,
         unplaced: String = "SHIELDED_ERROR",
         unclassed: String = "SHIELDED_ERROR",
-        _ body: @escaping @Sendable (Arguments) throws -> Any?
+        _ call: @escaping @Sendable (Arguments) -> DashShieldedAnswer
     ) {
         let thread = Thread {
             autoreleasepool {
@@ -293,13 +256,9 @@ public final class DashShieldedImpl: NSObject, Sendable {
                     let arguments = try arguments.get()
                     try documentDirectory.ensure()
                     code = unclassed
-                    resolve(try body(arguments))
-                } catch DashError.NotSent(let reason, let retryable) {
-                    reject(retryable ? "NOT_SENT_RETRYABLE" : "NOT_SENT", reason, nil)
-                } catch DashError.MaybeSent(let reason) {
-                    reject("MAYBE_SENT", reason, nil)
-                } catch DashError.Internal(let reason) {
-                    reject(code, reason, nil)
+                    resolve(try jsValue(of: call(arguments)))
+                } catch let failure as LibraryFailure {
+                    reject(failure.code, failure.reason, nil)
                 } catch {
                     reject(code, error.localizedDescription, nil)
                 }
@@ -325,6 +284,10 @@ public final class DashShieldedImpl: NSObject, Sendable {
         guard let string = value as? String else {
             throw ArgumentError(errorDescription: "\(name) must be a string")
         }
+        // A C string ends at its first NUL, so the library would read other text than it was given.
+        guard !string.utf8.contains(0) else {
+            throw ArgumentError(errorDescription: "\(name) must not contain a NUL character")
+        }
         return string
     }
 
@@ -344,36 +307,6 @@ public final class DashShieldedImpl: NSObject, Sendable {
             )
         }
         return index
-    }
-
-    // MARK: - Results
-
-    /// The shape of `NativePoll`.
-    private static func dictionary(_ poll: Poll) -> [String: Any] {
-        [
-            "alias": poll.alias,
-            "status": poll.status,
-            "scanProgress": poll.scanProgress,
-            "networkBlockHeight": poll.networkBlockHeight,
-            "availableCredits": poll.availableCredits,
-            "totalCredits": poll.totalCredits,
-            "transactions": poll.transactions.map(dictionary),
-        ]
-    }
-
-    /// The shape of `NativeTransaction`: an absent value is `null`.
-    private static func dictionary(_ transaction: Transaction) -> [String: Any] {
-        [
-            "txid": transaction.txid,
-            "blockTimeInSeconds": transaction.blockTimeInSeconds ?? NSNull(),
-            "minedHeight": transaction.minedHeight ?? NSNull(),
-            "direction": transaction.direction,
-            "value": transaction.value,
-            "fee": transaction.fee ?? NSNull(),
-            "toAddress": transaction.toAddress ?? NSNull(),
-            "memos": transaction.memos,
-            "status": transaction.status,
-        ]
     }
 }
 
@@ -399,7 +332,7 @@ private final class DocumentDirectory: @unchecked Sendable {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try directory.setResourceValues(values)
-        try setDocumentDirectory(path: directory.path)
+        _ = try jsValue(of: dash_shielded_set_document_directory(directory.path))
         isSet = true
     }
 }

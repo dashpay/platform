@@ -2,9 +2,9 @@ require "json"
 
 package = JSON.parse(File.read(File.join(__dir__, "package.json")))
 
-# One pod holds the module glue (ios/*), the Swift bindings UniFFI generates
-# and the static-library xcframework of libdashshielded. The last two are not
-# in git: scripts/build-ios.sh places them under ios/vendor/.
+# One pod holds the module (ios/*) and the static-library xcframework of
+# libdashshielded with its C header. The xcframework is not in git:
+# scripts/build-ios.sh places it under ios/vendor/.
 Pod::Spec.new do |s|
   s.name         = "react-native-shielded"
   s.version      = package["version"]
@@ -17,14 +17,10 @@ Pod::Spec.new do |s|
   # What libdashshielded is built for (packages/rs-shielded-wallet-ffi/build_native.sh).
   s.platforms     = { :ios => "15.6" }
   s.swift_version = "6.0"
-  # DashShieldedImpl.swift calls the generated functions by this name, and
-  # DashShielded.mm imports the Swift header by it.
+  # DashShielded.mm imports the Swift header by this name.
   s.module_name   = "DashShieldedReactNative"
 
-  s.source_files = [
-    "ios/*.{h,m,mm,swift}",
-    "ios/vendor/dash.swift",
-  ]
+  s.source_files = "ios/*.{h,m,mm,swift}"
   # The module's Objective-C++ header imports the codegen spec, which is C++
   # only. Kept out of the umbrella header, so the Swift half of the module
   # does not import it.

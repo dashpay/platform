@@ -17,12 +17,9 @@ The package started from
 
 | | Minimum system | Native library | Compressed as in an APK |
 |---|---|---|---|
-| Android arm64-v8a | Android 9 (API 28) | 20.4 MB | 10.7 MB |
+| Android arm64-v8a | Android 9 (API 28) | 20.4 MB | 10.6 MB |
 | Android armeabi-v7a | Android 9 (API 28) | 16.3 MB | 9.7 MB |
 | iOS arm64 | iOS 15.6 | 48.1 MB static archive, before linking | not measured |
-
-On Android it also brings JNA, which the generated Kotlin calls the library
-through (`libjnidispatch.so`, about 0.2 MB).
 
 ## Using it
 
@@ -121,12 +118,11 @@ node named by `defaultHost` and `defaultPort`.
 
 ## Installing
 
-The native library and the Kotlin and Swift generated for it are not in git.
-Build them before a host app is built against a checkout:
+The native library is not in git. Build it before a host app is built against a checkout:
 
 ```bash
 npm install
-npm run build:android    # android/src/main/jniLibs and android/src/main/java/uniffi
+npm run build:android    # android/src/main/jniLibs
 npm run build:ios        # ios/vendor
 ```
 

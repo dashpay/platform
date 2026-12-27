@@ -4,10 +4,8 @@ node_modules/
 # TypeScript output, built by `npm run build` before packing.
 lib/
 
-# Placed by scripts/build-android.sh and scripts/build-ios.sh: libdashshielded for each platform, and
-# the Kotlin and Swift bindings UniFFI generates from the crate's interface.
+# Placed by scripts/build-android.sh and scripts/build-ios.sh: libdashshielded for each platform.
 android/src/main/jniLibs/
-android/src/main/java/uniffi/
 ios/vendor/
 
 # Android build output.
