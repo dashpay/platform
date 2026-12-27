@@ -64,7 +64,9 @@ use crate::error::*;
 use crate::established_contact::ESTABLISHED_CONTACT_STORAGE;
 use crate::handle::*;
 use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
-use crate::runtime::{block_on_worker, keeping_other_tasks_running, runtime};
+use crate::runtime::{
+    block_on_worker, ensure_not_on_runtime, keeping_other_tasks_running, runtime,
+};
 use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
@@ -1924,7 +1926,9 @@ fn code_kind_number(kind: ContactCodeKind) -> u8 {
 /// seconds. It may also wait for the shielded store, which a scan can hold for a
 /// while: do not call it on a main thread.
 ///
-/// `out_code` is reset first, and stays so on an error.
+/// `out_code` is reset first, and stays so on an error: `ErrorIdentityNotFound` for
+/// an identity that is not one of the wallet's own, and `ErrorWalletOperation` from
+/// inside a callback of the wallet, where this cannot wait.
 ///
 /// # Safety
 /// - `owner_identity_id` must point to 32 readable bytes.
@@ -1948,6 +1952,7 @@ pub unsafe extern "C" fn platform_wallet_show_contact_code(
     // `read_identifier` null-checks the pointer (matches the sibling QR FFIs).
     let owner = unwrap_result_or_return!(read_identifier(owner_identity_id));
     let username = unwrap_result_or_return!(CStr::from_ptr(username).to_str()).to_string();
+    unwrap_result_or_return!(ensure_not_on_runtime("showing a contact code"));
 
     // Looked up under the registry guard, waited on outside it: a guard held across the wait would
     // stall `platform_wallet_destroy`
@@ -2003,7 +2008,8 @@ pub unsafe extern "C" fn platform_wallet_show_contact_code(
 ///
 /// Release the array with `platform_wallet_identifier_array_free`. It is reset to
 /// empty first. `ErrorIdentityNotFound` for an identity the wallet does not
-/// manage.
+/// manage, and `ErrorWalletOperation` from inside a callback of the wallet, where
+/// this cannot wait.
 ///
 /// # Safety
 /// - `identity_id` must point to 32 readable bytes.
@@ -2017,6 +2023,9 @@ pub unsafe extern "C" fn platform_wallet_get_contact_requests_from_code(
     check_ptr!(out_senders);
     unsafe { *out_senders = IdentifierArray::empty() };
     let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+    unwrap_result_or_return!(ensure_not_on_runtime(
+        "reading the requests from a contact code"
+    ));
     let option =
         PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
     let identity = unwrap_option_or_return!(option);
@@ -2245,6 +2254,8 @@ pub unsafe extern "C" fn platform_wallet_drainable_contact_crypto_count(
 
 #[cfg(test)]
 mod tests {
+    use dpp::identity::v0::IdentityV0;
+
     use super::*;
     use crate::handle::NULL_HANDLE;
     use crate::test_fixtures::{message, stored_wallet, test_mnemonic_resolver};
@@ -2341,6 +2352,107 @@ mod tests {
             );
         }
         PLATFORM_WALLET_STORAGE.remove(wallet);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// A wallet gives the code of its own identities only, by either function: not of one it observes,
+    /// nor of one it does not know.
+    #[test]
+    fn should_give_no_contact_code_of_an_identity_that_is_not_the_wallets_own() {
+        const OBSERVED: [u8; 32] = [0x5b; 32];
+        let (_manager, wallet) = stored_wallet(Some(OWNER));
+        let resolver = test_mnemonic_resolver();
+        PLATFORM_WALLET_STORAGE
+            .with_item(wallet, |wallet| {
+                let observed = Identity::V0(IdentityV0 {
+                    id: Identifier::from(OBSERVED),
+                    ..Default::default()
+                });
+                let mut manager = runtime().block_on(wallet.wallet_manager().write());
+                manager
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager
+                    .add_out_of_wallet_identity(observed, wallet.persister())
+                    .expect("observed");
+            })
+            .expect("the wallet");
+        for identity in [OBSERVED, [0xEE; 32]] {
+            let mut shown = ShownContactCodeFFI {
+                kind: 9,
+                ..ShownContactCodeFFI::empty()
+            };
+            let mut text = std::ptr::NonNull::<c_char>::dangling().as_ptr();
+            let (owner, alice) = (identity.as_ptr(), c"alice".as_ptr());
+            let refused = unsafe {
+                [
+                    platform_wallet_show_contact_code(wallet, owner, alice, resolver, &mut shown),
+                    platform_wallet_build_auto_accept_qr(wallet, owner, alice, resolver, &mut text),
+                ]
+            };
+            for refused in refused {
+                assert_eq!(
+                    refused.code,
+                    PlatformWalletFFIResultCode::ErrorIdentityNotFound,
+                    "{}",
+                    message(&refused)
+                );
+            }
+            assert!(shown.code.is_null() && shown.kind == 0 && text.is_null());
+        }
+        PLATFORM_WALLET_STORAGE.remove(wallet);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// Called from inside a Tokio runtime, as from a callback of the wallet, the calls that block are
+    /// refused with their outputs reset. The two that only read what they are given answer there too.
+    #[test]
+    fn should_refuse_the_blocking_contact_code_calls_inside_a_runtime() {
+        let resolver = test_mnemonic_resolver();
+        let code = CString::new(format!(
+            "dash:?du=bob&dapk={}",
+            bs58::encode([&[0x80, 1, 2, 3, 4, 0x20][..], &[1; 32]].concat()).into_string()
+        ))
+        .expect("no NUL");
+        let mut shown = ShownContactCodeFFI {
+            kind: 9,
+            valid_until: 9,
+            recorded: true,
+            ..ShownContactCodeFFI::empty()
+        };
+        let mut text = std::ptr::NonNull::<c_char>::dangling().as_ptr();
+        let mut senders = IdentifierArray {
+            items: std::ptr::NonNull::dangling().as_ptr(),
+            count: 3,
+        };
+        let mut kind = 0;
+        let (refused, read) = runtime().block_on(async {
+            let (wallet, owner, alice) = (NULL_HANDLE, OWNER.as_ptr(), c"alice".as_ptr());
+            unsafe {
+                let refused = [
+                    platform_wallet_show_contact_code(wallet, owner, alice, resolver, &mut shown),
+                    platform_wallet_build_auto_accept_qr(wallet, owner, alice, resolver, &mut text),
+                    platform_wallet_get_contact_requests_from_code(wallet, owner, &mut senders),
+                ];
+                let read = platform_wallet_contact_code_kind(code.as_ptr(), &mut kind);
+                (refused, read)
+            }
+        });
+        for refused in refused {
+            assert_eq!(
+                refused.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            let message = message(&refused);
+            assert!(message.contains("outside any Tokio runtime"), "{message}");
+        }
+        assert!(shown.code.is_null() && text.is_null() && senders.items.is_null());
+        assert_eq!(
+            (shown.kind, shown.valid_until, shown.recorded, senders.count),
+            (0, 0, false, 0)
+        );
+        assert_eq!(read.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(kind, CONTACT_CODE_KIND_KEY_EXCHANGE_REQUEST);
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 

@@ -3,7 +3,7 @@
 use dpp::identity::TimestampMillis;
 use dpp::prelude::{CoreBlockHeight, Identifier};
 
-use crate::wallet::identity::crypto::auto_accept::auto_accept_proof_expiry;
+use crate::wallet::identity::crypto::auto_accept::formed_auto_accept_proof_expiry;
 
 /// A contact request represents a one-way relationship between two identities
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,7 +111,7 @@ impl ContactRequest {
         let expiry = if self.came_through_key_exchange() {
             platform_encryption::auto_accept_proof_expiry(proof)
         } else {
-            auto_accept_proof_expiry(proof)
+            formed_auto_accept_proof_expiry(proof)
         };
         expiry.is_some_and(|expiry| self.created_at / 1_000 <= u64::from(expiry))
     }
@@ -140,7 +140,10 @@ impl ContactRequest {
 
 #[cfg(test)]
 mod tests {
+    use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+
     use super::*;
+    use crate::wallet::identity::crypto::auto_accept::sign_auto_accept_proof;
 
     fn create_test_contact_request() -> ContactRequest {
         ContactRequest::new(
@@ -183,6 +186,10 @@ mod tests {
         let new = |expiry| proof(expiry, 0x80, 0x20, 38);
         let older = |expiry| proof(expiry, 0x00, 0x40, 70);
         const SENT_AT: u32 = 1_800_000_000;
+        let request = create_test_contact_request();
+        let key = EcdsaSecretKey::from_bytes(&[7; 32]).unwrap();
+        let (sender, recipient) = (&request.sender_id, &request.recipient_id);
+        let signed = sign_auto_accept_proof(&key, sender, recipient, 1, SENT_AT);
         for (through_exchange, carried, expected) in [
             (true, None, false),
             (true, Some(new(SENT_AT)), true),
@@ -192,6 +199,16 @@ mod tests {
             (false, None, false),
             (false, Some(older(SENT_AT)), true),
             (false, Some(older(SENT_AT - 1)), false),
+            // What a wallet signs, and that with bytes after it, which the check takes too
+            (false, Some(signed.clone()), true),
+            (false, Some([&signed[..], &[7; 32]].concat()), true),
+            // Of the other kind, of no kind, of another signature size, and cut short
+            (false, Some(new(SENT_AT)), false),
+            (false, Some(proof(SENT_AT, 0x80, 0x40, 70)), false),
+            (false, Some(proof(SENT_AT, 0x00, 0x20, 70)), false),
+            (false, Some(proof(SENT_AT, 0x00, 0x40, 69)), false),
+            (false, Some(proof(SENT_AT, 0x00, 0x40, 6)), false),
+            (false, Some(vec![0; 3]), false),
         ] {
             let mut request = create_test_contact_request();
             request.created_at = u64::from(SENT_AT) * 1_000 + 999;
