@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.security
 
 import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.errors.releasingAfterPaidCall
 import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.NativeKeyExchangeSecretStoreBridge
 
@@ -44,15 +45,22 @@ internal class WalletStorageWrappingKeys(
 
 /**
  * Runs [call] with a native secret store over [storage], created for it and
- * destroyed once it returned. [call] must not return while Rust still uses the
- * handle: a blocking native call does not.
+ * destroyed once it ended. [call] may have paid, so a store that cannot be
+ * destroyed does not change how it ended ([releasingAfterPaidCall]). [call] must
+ * not return while Rust still uses the handle: a blocking native call does not.
+ * Tests replace [create] and [destroy], as they never load the native library.
  */
-internal inline fun <T> withKeyExchangeSecretStore(storage: WalletStorage, call: (handle: Long) -> T): T {
-    val handle = KeyExchangesNative.createSecretStore(WalletStorageWrappingKeys(storage))
+internal inline fun <T> withKeyExchangeSecretStore(
+    storage: WalletStorage,
+    create: (WalletStorageWrappingKeys) -> Long = KeyExchangesNative::createSecretStore,
+    destroy: (Long) -> Unit = KeyExchangesNative::destroySecretStore,
+    call: (handle: Long) -> T,
+): T {
+    val handle = create(WalletStorageWrappingKeys(storage))
     check(handle != 0L) { "native createSecretStore returned no handle" }
     try {
         return call(handle)
     } finally {
-        KeyExchangesNative.destroySecretStore(handle)
+        releasingAfterPaidCall("the key exchange secret store") { destroy(handle) }
     }
 }

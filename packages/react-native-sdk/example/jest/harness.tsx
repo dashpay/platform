@@ -19,6 +19,9 @@ import ReactTestRenderer, {
 } from 'react-test-renderer';
 import App from '../src/App';
 import { navigationRef } from '../src/navigation/Navigator';
+import { contactRequestReads } from '../src/screens/dashpay/contactRequestReads';
+import { contactRequests } from '../src/screens/dashpay/contactRequests';
+import { light } from '../src/theme';
 import { textContent } from './textContent';
 
 export const FILES = '/data/user/0/org.dashfoundation.dashsdk.example/files';
@@ -38,6 +41,9 @@ export function appRoot(): ReactTestInstance {
 }
 
 export async function renderApp(filesDirectory = FILES): Promise<void> {
+  // Kept outside the React tree, as long as the bundle: a new app has none.
+  contactRequests.reset();
+  contactRequestReads.reset();
   await ReactTestRenderer.act(async () => {
     renderer = ReactTestRenderer.create(
       <App filesDirectory={filesDirectory} />,
@@ -205,6 +211,16 @@ export function text(testID: string): string {
     throw new Error(`no host element ${testID}`);
   }
   return textContent(node);
+}
+
+/** The colour of the text of `testID` (the first shown one), by its name in the light palette. */
+export function colourOf(testID: string): string | undefined {
+  const [shown] = allByTestId(testID).filter(
+    node => typeof node.type === 'string' && isShown(node),
+  );
+  const [label] = shown.findAll(node => (node.type as unknown) === 'Text');
+  const colour = StyleSheet.flatten(label.props.style)?.color;
+  return Object.entries(light).find(([, value]) => value === colour)?.[0];
 }
 
 /** The parsed JSON of a call's output box. */
