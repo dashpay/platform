@@ -292,7 +292,12 @@ async fn assert_receiving_recovery(state: RestoreState) {
     let managed = info.managed(&owner);
     assert!(managed.dashpay().pending_contact_crypto.is_empty());
     if let Some(contact) = managed.dashpay().established_contacts().get(&contact) {
-        assert_eq!(contact.payment_channel_broken, channel_broken);
+        // A mark beside the account of the contact's current request is a leftover: the sync
+        // clears it.
+        assert_eq!(
+            contact.payment_channel_broken,
+            channel_broken && !has_external
+        );
     }
     let writes = persister.stored_changesets();
     assert_eq!(

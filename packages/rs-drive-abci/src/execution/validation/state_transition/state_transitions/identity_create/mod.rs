@@ -3194,6 +3194,9 @@ mod tests {
             /// The valid keys, except that the master key and the critical key are ML_DSA_65
             /// keys
             MlDsa65,
+            /// The [`Self::MlDsa65`] keys, except that the critical key expires at this block
+            /// time, in milliseconds
+            MlDsa65CriticalKeyExpiringAt(u64),
             /// The valid keys, and an ENCRYPTION key (id 3) and a DECRYPTION key (id 4) of this
             /// key type to encrypt to: an ML-KEM key type, or ML_KEM_768_ECDH_P384
             MlKem(KeyType),
@@ -3211,6 +3214,8 @@ mod tests {
             EcdsaP384(SecurityLevel),
             /// The valid keys, except that the master key is an ML_DSA_65_ECDSA_P384 key
             MlDsa65EcdsaP384,
+            /// The valid keys, except that the master key is an ML_DSA_65_ECDSA_P384_HASH256 key
+            MlDsa65EcdsaP384Hash256,
             /// The valid keys, except that the master key and the critical key are ML_DSA_44
             /// keys
             MlDsa44,
@@ -3274,7 +3279,8 @@ mod tests {
                 | Keys::WithAKeyBoundToContract(_)
                 | Keys::MlKem(_)
                 | Keys::EcdsaP384(_)
-                | Keys::MlDsa65EcdsaP384 => {
+                | Keys::MlDsa65EcdsaP384
+                | Keys::MlDsa65EcdsaP384Hash256 => {
                     IdentityPublicKey::random_addable_master_authentication_key(
                         0,
                         Some(58),
@@ -3288,15 +3294,17 @@ mod tests {
                         platform_version,
                     )
                 }
-                Keys::MlDsa65 => IdentityPublicKey::random_key_with_known_attributes(
-                    0,
-                    &mut StdRng::seed_from_u64(58),
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::MASTER,
-                    ML_DSA_65,
-                    None,
-                    platform_version,
-                ),
+                Keys::MlDsa65 | Keys::MlDsa65CriticalKeyExpiringAt(_) => {
+                    IdentityPublicKey::random_key_with_known_attributes(
+                        0,
+                        &mut StdRng::seed_from_u64(58),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::MASTER,
+                        ML_DSA_65,
+                        None,
+                        platform_version,
+                    )
+                }
                 Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
                     0,
                     &mut StdRng::seed_from_u64(58),
@@ -3337,22 +3345,25 @@ mod tests {
                 | Keys::WithAKeyBoundToContract(_)
                 | Keys::MlKem(_)
                 | Keys::EcdsaP384(_)
-                | Keys::MlDsa65EcdsaP384 => {
+                | Keys::MlDsa65EcdsaP384
+                | Keys::MlDsa65EcdsaP384Hash256 => {
                     IdentityPublicKey::random_addable_critical_level_authentication_key(
                         1,
                         Some(999),
                         platform_version,
                     )
                 }
-                Keys::MlDsa65 => IdentityPublicKey::random_key_with_known_attributes(
-                    1,
-                    &mut StdRng::seed_from_u64(999),
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::CRITICAL,
-                    ML_DSA_65,
-                    None,
-                    platform_version,
-                ),
+                Keys::MlDsa65 | Keys::MlDsa65CriticalKeyExpiringAt(_) => {
+                    IdentityPublicKey::random_key_with_known_attributes(
+                        1,
+                        &mut StdRng::seed_from_u64(999),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::CRITICAL,
+                        ML_DSA_65,
+                        None,
+                        platform_version,
+                    )
+                }
                 Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
                     1,
                     &mut StdRng::seed_from_u64(999),
@@ -3390,6 +3401,9 @@ mod tests {
                 };
                 second_key_v0.contract_bounds =
                     Some(ContractBounds::SingleContract { id: contract_id });
+            }
+            if let Keys::MlDsa65CriticalKeyExpiringAt(expires_at) = keys {
+                second_key = second_key.with_limits(None, Some(expires_at));
             }
             signer.add_identity_public_key(second_key.clone(), second_private_key);
 
@@ -3460,20 +3474,24 @@ mod tests {
             };
 
             let mut public_keys = BTreeMap::from([(0, first_key), (1, second_key), (2, hash_key)]);
-            if let Keys::MlDsa65EcdsaP384 = keys {
+            let composite_master_key_type = match keys {
+                Keys::MlDsa65EcdsaP384 => Some(KeyType::ML_DSA_65_ECDSA_P384),
+                Keys::MlDsa65EcdsaP384Hash256 => Some(KeyType::ML_DSA_65_ECDSA_P384_HASH256),
+                _ => None,
+            };
+            if let Some(key_type) = composite_master_key_type {
                 let private_key = [0x39u8; 80];
                 let key: IdentityPublicKey = IdentityPublicKeyV0 {
                     id: 0,
                     purpose: Purpose::AUTHENTICATION,
                     security_level: SecurityLevel::MASTER,
                     contract_bounds: None,
-                    key_type: KeyType::ML_DSA_65_ECDSA_P384,
+                    key_type,
                     read_only: false,
-                    data: dpp::util::ml_dsa_65_ecdsa_p384::public_key_from_private_key(
-                        &private_key,
-                    )
-                    .expect("expected a public key")
-                    .into(),
+                    data: key_type
+                        .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+                        .expect("expected key data")
+                        .into(),
                     disabled_at: None,
                 }
                 .into();
@@ -4214,6 +4232,59 @@ mod tests {
             }
         }
 
+        /// check_tx refuses, unpaid, an identity create with a key already expired at the last
+        /// block's time, also on a recheck. A block charges the asset lock for the same create.
+        #[tokio::test]
+        async fn should_refuse_at_check_tx_an_identity_create_with_an_expired_key_a_block_charges_for(
+        ) {
+            use dpp::consensus::state::state_error::StateError;
+
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let last_block_time_ms = platform.state.load().last_block_info().time_ms;
+            let expired = registration(
+                Keys::MlDsa65CriticalKeyExpiringAt(last_block_time_ms),
+                platform_version,
+            )
+            .await;
+            let expiring_later = registration(
+                Keys::MlDsa65CriticalKeyExpiringAt(last_block_time_ms + 1),
+                platform_version,
+            )
+            .await;
+
+            for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                let errors = check_tx(&platform, &expired.transition, level);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::StateError(
+                        StateError::IdentityPublicKeyAlreadyExpiredError(error)
+                    )] if error.public_key_id() == 1,
+                    "{errors:?}"
+                );
+                assert_eq!(
+                    check_tx(&platform, &expiring_later.transition, level),
+                    vec![]
+                );
+            }
+
+            let charged = process_block(&platform, &[&expired.transition]);
+            assert_matches!(
+                charged.as_slice(),
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::StateError(
+                        StateError::IdentityPublicKeyAlreadyExpiredError(_)
+                    ),
+                    ..
+                }],
+                "{charged:?}"
+            );
+            assert_matches!(
+                asset_lock_info(&platform, &expired, platform_version),
+                StoredAssetLockInfo::PartiallyConsumed(_)
+            );
+        }
+
         /// An identity create whose master key and critical key are ML_DSA_65 keys carries two
         /// keys of 1,952 bytes and two proofs of possession of 3,309 bytes. It fits a state
         /// transition, check_tx admits it, and a block creates the identity with both keys.
@@ -4430,6 +4501,84 @@ mod tests {
             assert_eq!(key.key_type(), KeyType::ML_DSA_65_ECDSA_P384);
             assert_eq!(key.security_level(), SecurityLevel::MASTER);
             assert_eq!(key.data().len(), 2001);
+        }
+
+        /// A new identity's master key may be an ML_DSA_65_ECDSA_P384_HASH256 key, which carries
+        /// no proof of possession: check_tx admits it, and a block creates the identity with the
+        /// 32 byte hash as its master key.
+        #[tokio::test]
+        async fn should_create_an_identity_with_an_ml_dsa_65_ecdsa_p384_hash256_master_key() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa65EcdsaP384Hash256, platform_version).await;
+
+            assert_eq!(
+                check_tx(
+                    &platform,
+                    &registration.transition,
+                    CheckTxLevel::FirstTimeCheck
+                ),
+                vec![]
+            );
+            let created = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                created.as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "{created:?}"
+            );
+
+            let identity = platform
+                .drive
+                .fetch_full_identity(
+                    registration.identity_id.into_buffer(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist");
+            let key = identity
+                .public_keys()
+                .get(&0)
+                .expect("expected the master key to be stored");
+            assert_eq!(key.key_type(), KeyType::ML_DSA_65_ECDSA_P384_HASH256);
+            assert_eq!(key.security_level(), SecurityLevel::MASTER);
+            assert_eq!(key.data().len(), 32);
+        }
+
+        /// Before protocol version 16 the key type does not exist: check_tx refuses the same
+        /// identity create as not active, and a block refuses it without spending the asset
+        /// lock.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_create_with_an_ml_dsa_65_ecdsa_p384_hash256_key_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version.protocol_version);
+            let registration = registration(Keys::MlDsa65EcdsaP384Hash256, platform_version).await;
+
+            let errors = check_tx(
+                &platform,
+                &registration.transition,
+                CheckTxLevel::FirstTimeCheck,
+            );
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+            let refused = process_block(&platform, &[&registration.transition]);
+            assert_matches!(
+                refused.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                )],
+                "{refused:?}"
+            );
+            assert_eq!(
+                asset_lock_info(&platform, &registration, platform_version),
+                StoredAssetLockInfo::NotPresent
+            );
         }
 
         /// A new identity's master key and critical key may be ML_DSA_44 keys, each with its

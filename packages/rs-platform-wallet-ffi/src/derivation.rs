@@ -509,6 +509,7 @@ mod tests {
         for key_type in [
             KeyType::BLS12_381 as u8,
             KeyType::BIP13_SCRIPT_HASH as u8,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 as u8,
             0xFF,
         ] {
             assert_eq!(

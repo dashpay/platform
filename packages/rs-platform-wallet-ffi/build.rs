@@ -54,7 +54,13 @@ fn main() {
 }
 
 fn run_git(args: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(args).output().ok()?;
+    // `git status` may rewrite the index, which this script watches: the next
+    // build would then find it changed and build this crate once more.
+    let output = Command::new("git")
+        .arg("--no-optional-locks")
+        .args(args)
+        .output()
+        .ok()?;
 
     if !output.status.success() {
         return None;

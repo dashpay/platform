@@ -9,7 +9,7 @@
  * At the top, `batch-limit-note` says that no batch executes today (no
  * protocol version accepts a documents batch of more than one transition,
  * and both SDKs take at least two items) and `batch-store-note` that the
- * calls need the wallet's shielded binding. The button still makes the call,
+ * calls need `configureShielded` on the manager. The button still makes the call,
  * so the refusal comes from the SDK and `executeBatch-output` shows it as it
  * came; the app checks no item count.
  *
@@ -340,10 +340,10 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
           style={[styles.notice, { color: palette.text }]}
         >
           The batch calls need the wallet's durable pending-batch store, which
-          comes from its shielded binding: run configureShielded (Wallets &gt;
-          Manager and wallets, before loadWallets) and bindShielded for this
-          wallet (Wallets &gt; Shielded pool) first, after every launch. Without
-          it each call here rejects with wallet code 110
+          every wallet of the manager has once configureShielded has run: run
+          it (Wallets &gt; Manager and wallets, before loadWallets) first, after
+          every launch. No bindShielded is needed. Without the store each call
+          here rejects with wallet code 110
           (PendingBatchStoreUnavailable; executeBatch on iOS with a null code).
         </IdText>
       </Section>

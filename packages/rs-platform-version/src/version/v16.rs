@@ -165,9 +165,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      fee schedule, when the cost is estimated and when the key is written. Generation 0
 ///      built that operation and left it out of what it returned, which cost nothing while
 ///      the data of every key of a type that is not unique was its hash already. An
-///      ML_DSA_65_HASH256 key (note 8) is found by a hash of its 32 bytes and pays for it the
-///      same way, 11,000 credits. A key of the three hash key types, whose data is the hash,
-///      pays nothing for one, as before.
+///      ML_DSA_65_HASH256 key (note 8) or an ML_DSA_65_ECDSA_P384_HASH256 key (note 55) is
+///      found by a hash of its 32 bytes and pays for it the same way, 11,000 credits. A key of
+///      the three hash key types, whose data is the hash, pays nothing for one, as before.
 ///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
 ///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
 ///      refuses adding a key of the type. Keys already registered stay readable, and
@@ -503,8 +503,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
 ///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
-///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16) or ML_DSA_44
-///       (note 17).
+///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16), ML_DSA_44
+///       (note 17) or ML_DSA_65_ECDSA_P384_HASH256 (note 55).
 ///     - Keys the system writes are not in a transition and are not checked: the keys of
 ///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
 ///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
@@ -1274,7 +1274,42 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     document over the limit is refused with `DocumentGeneratedPropertiesTooLargeError`
 ///     (10435) and nothing written; in a block it pays the nonce bump, as any refused
 ///     document transition does. A value the document sends itself is not counted.
-/// 55. **Contract updates check only the tokens they add, and token changes follow the rules
+///
+/// 55. **ML_DSA_65_ECDSA_P384_HASH256 identity keys**: the hashed form of the composite key of
+///     note 16, as ML_DSA_65_HASH256 (note 8) is of an ML_DSA_65 key, for a key that seldom
+///     signs, exists from this version
+///     (`ML_DSA_65_ECDSA_P384_HASH256_KEY_INITIAL_PROTOCOL_VERSION`). Like note 4 it names no
+///     table of its own: the key type is refused while a transition is decoded before this
+///     version.
+///     - `KeyType::ML_DSA_65_ECDSA_P384_HASH256` is 14. Its data is 32 bytes, the SHA-256 of
+///       the 2,001 byte composite public key with no domain tag. It is not unique to an
+///       identity and is registered without a proof of possession; one that carries a
+///       signature is refused (`SignatureShouldNotBePresentError`, 20008). It is found by
+///       `RIPEMD160(SHA256(data))`, which is not the hash the full key of the same key pair is
+///       found by, and pays 11,000 credits for that hash (note 5).
+///     - A transition signed with one carries the public key in front of the signature: a
+///       signature field of 5,406 bytes, 2,001 of key and 3,405 of signature. The size is
+///       checked, then the hash of the carried key, then both halves of the signature, under
+///       the context string `ML_DSA_65_ECDSA_P384_HASH256` as the `ctx` of the composite. The
+///       full key signs under the empty one, so a signature made for either form of a key pair
+///       is refused under the other. Any other size, another key and a signature either half of
+///       which does not verify are `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - Key structure validation 1 refuses key data that is not 32 bytes
+///       (`InvalidIdentityPublicKeyDataError`, 10511) and a key of the type registered for
+///       ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///       It is a post-quantum key, which key structure validation 2 (note 15) allows wherever
+///       the composite key may be added, a MASTER key included.
+///     - Checking one signature costs `verify_signature_ml_dsa_65_ecdsa_p384_hash256`, 505,000
+///       credits, a new entry of the signature fee table that no earlier version reads. Adding
+///       a key of the type checks no signature and is charged none
+///       (`KeyType::proof_of_possession_verify_cost`).
+///     - In the split form (note 48) its entry has the same 5,406 bytes and is verified by the
+///       same rules.
+///     - The key type has its own emergency switch, `KeyTypeMlDsa65EcdsaP384Hash256`, id 18
+///       (note 2); the switches of ML_DSA_65_ECDSA_P384 and ML_DSA_65_HASH256 do not reach it.
+///     - It is not a key type of platform addresses (note 12), which are hashes already.
+///
+/// 56. **Contract updates check only the tokens they add, and token changes follow the rules
 ///     of a new token**.
 ///     - A contract update holds the tokens it adds to the rules of a new token
 ///       (`validate_added_tokens` `Some(0)`, `CONTRACT_VERSIONS_V8`, run by the state
@@ -1312,12 +1347,12 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         // generations for unshield 1, identity_top_up_from_shielded_pool 1, shielded_withdrawal 2
         // and shield_from_asset_lock 3 include the byte charge. identity_create_from_shielded_pool.state
         // 2 includes it in the fallback penalty before the denomination cap.
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: document_reference_validation 2 treats a lookup no index can serve as not found (note 49); separate authorization (note 48), withdrawal transform_into_action 2 charges for destination reads (note 42); identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_state_transition_identity_signed 3 charges an identity signature for hashing the bytes it is checked over (note 9); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 2 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 checks local and foreign findBy index coverage (note 46) and the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35); validate_identity_public_keys_limits Some(1) and the key limits update state and transformation 1 hold a temporary classical key to 14 days and 10 Dash (note 15); the batch advanced_structure 3 holds the key that pays a cost in another contract's token to what a transfer of it asks (note 47); contract update basic_structure 3 and the batch token_config_update_transition_structure_validation 1 hold added tokens and token changes to the rules of a new token (note 55)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: document_reference_validation 2 treats a lookup no index can serve as not found (note 49); separate authorization (note 48), withdrawal transform_into_action 2 charges for destination reads (note 42); identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_state_transition_identity_signed 3 charges an identity signature for hashing the bytes it is checked over (note 9); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 2 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 checks local and foreign findBy index coverage (note 46) and the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35); validate_identity_public_keys_limits Some(1) and the key limits update state and transformation 1 hold a temporary classical key to 14 days and 10 Dash (note 15); the batch advanced_structure 3 holds the key that pays a cost in another contract's token to what a transfer of it asks (note 47); contract update basic_structure 3 and the batch token_config_update_transition_structure_validation 1 hold added tokens and token changes to the rules of a new token (note 56)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: validate_distinct_index_properties Some(0) checks submitted indexes (note 50), max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28); validate_new_contract_description 1 counts a new contract's description in characters (note 52); fill_generated_properties 1 limits the generated text written into one document (note 54); validate_added_tokens Some(0) checks the tokens an update adds (note 55)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: validate_distinct_index_properties Some(0) checks submitted indexes (note 50), max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28); validate_new_contract_description 1 counts a new contract's description in characters (note 52); fill_generated_properties 1 limits the generated text written into one document (note 54); validate_added_tokens Some(0) checks the tokens an update adds (note 56)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28). Document type update 4 checks new required properties against moderator abilities and immutable fields (note 45)

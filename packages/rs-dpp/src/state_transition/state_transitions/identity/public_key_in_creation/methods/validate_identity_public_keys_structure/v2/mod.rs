@@ -42,6 +42,7 @@ pub(super) fn may_be_added(
         | KeyType::ML_DSA_65_HASH256
         // Post-quantum while its ML-DSA-65 half holds, whatever becomes of its P-384 half.
         | KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::ML_DSA_44
         // Post-quantum while its ML-KEM-768 half holds, whatever becomes of its P-384 half.
         | KeyType::ML_KEM_768_ECDH_P384 => true,
@@ -653,6 +654,24 @@ mod tests {
             None,
         )]);
         assert!(result.is_valid(), "{:?}", result.errors);
+
+        // The hash of a composite key may be added wherever that key or an ML_DSA_65_HASH256
+        // key may, at MASTER too.
+        for (purpose, security_level) in [
+            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        ] {
+            let key_type = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+            let result = validate(&[key(0, key_type, purpose, security_level, None)]);
+            assert!(
+                result.is_valid(),
+                "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
     }
 
     /// A key set that breaks a rule of generation 1 is refused for that rule first.

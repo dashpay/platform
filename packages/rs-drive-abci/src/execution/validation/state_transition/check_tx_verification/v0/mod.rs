@@ -17,6 +17,7 @@ use crate::execution::validation::state_transition::transformer::StateTransition
 use crate::execution::validation::state_transition::shield_from_asset_lock::StateTransitionShieldFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::shield_from_identity::StateTransitionShieldFromIdentityTransitionActionTransformer;
 use crate::platform_types::platform::PlatformRef;
+use crate::execution::validation::state_transition::common::validate_identity_public_keys_limits::validate_identity_public_keys_not_expired;
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
@@ -368,6 +369,17 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
     mut state_transition_execution_context: StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
+    // A block refuses an expired key too, but charges the payer for it. First, as it reads the
+    // transition alone, and on a recheck too: a key may expire while its transition waits.
+    let result = validate_identity_public_keys_not_expired(
+        state_transition.public_keys_in_creation(),
+        platform.state.last_block_info(),
+        platform_version,
+    )?;
+    if !result.is_valid() {
+        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+    }
+
     // TODO: There is no point to have it here. There is "_" arm implemented.
     #[allow(unreachable_patterns)]
     match check_tx_level {

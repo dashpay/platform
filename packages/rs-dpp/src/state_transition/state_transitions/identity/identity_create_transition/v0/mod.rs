@@ -95,11 +95,8 @@ impl IdentityCreateTransitionV0 {
     ) -> Result<Self, ProtocolError> {
         let mut identity_create_transition = IdentityCreateTransitionV0::default();
 
-        let public_keys = identity
-            .public_keys()
-            .values()
-            .map(|public_key| public_key.into())
-            .collect::<Vec<IdentityPublicKeyInCreation>>();
+        let public_keys =
+            IdentityPublicKeyInCreation::from_enabled_keys(identity.public_keys().values())?;
         identity_create_transition.set_public_keys(public_keys);
 
         identity_create_transition.set_asset_lock_proof(asset_lock_proof)?;
