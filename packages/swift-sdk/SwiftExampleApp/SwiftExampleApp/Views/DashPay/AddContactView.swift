@@ -520,7 +520,8 @@ struct AddContactView: View {
             Toggle("Send privately", isOn: $sendPrivately)
                 .accessibilityIdentifier("dashpay.addContact.sendPrivately")
         } footer: {
-            Text("Paid from this wallet's shielded balance, so nothing on chain names either of you.")
+            Text(AddContactNotes.ofSwitch(sendPrivately: sendPrivately))
+                .accessibilityIdentifier("dashpay.addContact.sendPrivately.note")
         }
     }
 
@@ -845,13 +846,8 @@ struct AddContactView: View {
                 case .keyExchange:
                     // Adding a contact is a first request: one already sent
                     // is found and not paid for again.
-                    let sent = try await walletManager.sendContactRequestThroughKeyExchange(
-                        wallet: wallet,
-                        from: identity.identityId,
-                        to: recipient,
-                        intent: .first,
-                        accountLabel: label
-                    )
+                    let sent = try await walletManager.sendThroughKeyExchange(
+                        submission, wallet: wallet, of: pair(recipient))
                     if case .alreadySent = sent {
                         // For the name: a restored wallet knows the request,
                         // not how the contact was found

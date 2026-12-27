@@ -10,6 +10,7 @@ import {
   acceptContactRequestThroughKeyExchange,
   dashPaySyncNow,
   sendKeyExchangeContactRequest,
+  sendKeyExchangeContactRequestFromCode,
 } from '@dashevo/react-native-sdk';
 import type { KeyExchangeRequestIntent } from '@dashevo/react-native-sdk';
 import { hexToBase58 } from '../contracts/model';
@@ -18,6 +19,7 @@ import type { ContactRequestReadsState } from './contactRequestReads';
 import {
   contactRequests,
   endOfSend,
+  endOfSendFromCode,
   heldRequest,
   pairKey,
 } from './contactRequests';
@@ -103,10 +105,20 @@ function send(
   request: ContactRequest,
   intent: KeyExchangeRequestIntent,
 ): boolean {
-  const { account, accountLabel } = request;
+  const { account, accountLabel, code } = request;
   const { managerId, walletId, identityId, contactId } = request.pair;
   return run(request, async called => {
     called();
+    if (code !== undefined) {
+      return endOfSendFromCode(
+        await sendKeyExchangeContactRequestFromCode(managerId, walletId, {
+          account,
+          senderId: identityId,
+          recipientId: contactId,
+          code,
+        }),
+      );
+    }
     return endOfSend(
       await sendKeyExchangeContactRequest(managerId, walletId, {
         account,
@@ -157,15 +169,17 @@ const newRequest = (
 
 /**
  * Sends the first request through a key exchange to the contact. One already sent
- * that way is found and not paid for again. Returns whether it started.
+ * that way is found and not paid for again. With `code`, the contact code the
+ * contact was found by, it is sent from that, so that it can carry the code's proof.
+ * Returns whether it started.
  */
 export function sendFirstRequest(
   pair: ContactPair,
   contactName: string,
-  { accountLabel }: { accountLabel?: string } = {},
+  { accountLabel, code }: { accountLabel?: string; code?: string } = {},
 ): boolean {
   return send(
-    { ...newRequest(pair, 'first', contactName), accountLabel },
+    { ...newRequest(pair, 'first', contactName), accountLabel, code },
     'first',
   );
 }
@@ -186,8 +200,8 @@ export function sendReply(pair: ContactPair, contactName: string): boolean {
 
 /**
  * Asks the wallet again about the request of the pair that may be paid for: the
- * same one, with its kind, its account and its label, whatever a form or a list
- * shows now. The wallet decides whether anything is sent. Returns whether it
+ * same one, with its kind, its account, its label and the code it was sent from,
+ * whatever a form or a list shows now. The wallet decides whether anything is sent. Returns whether it
  * started: not where this app does not know what it sent.
  */
 export function askWalletAgain(pair: ContactPair): boolean {

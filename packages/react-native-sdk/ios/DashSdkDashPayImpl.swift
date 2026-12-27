@@ -152,6 +152,56 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
+    @objc(showContactCode:walletId:identityId:username:resolve:reject:)
+    public func showContactCode(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, username: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ours = try Self.identity(managerId, walletId, identityId)
+            return (
+                manager: ours.manager, wallet: ours.wallet, identity: ours.identity,
+                username: try DashSdkArguments.string(username, "username"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
+            return DashSdkDashPayMarshal.shownContactCode(
+                try await wallet.showContactCode(ownerIdentityId: input.identity, username: input.username))
+        }
+    }
+
+    @objc(contactRequestsFromCode:walletId:identityId:resolve:reject:)
+    public func contactRequestsFromCode(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.identity(managerId, walletId, identityId) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
+            return try await wallet.contactRequestsFromCode(identityId: input.identity).map(DashSdkMarshal.hex)
+        }
+    }
+
+    @objc(contactCodeUsername:resolve:reject:)
+    public func contactCodeUsername(
+        _ code: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let text = DashSdkCalls.read(reject, { try DashSdkArguments.string(code, "code") }) else { return }
+        DashSdkCalls.run(resolve, reject) { try ManagedPlatformWallet.contactCodeUsername(text) }
+    }
+
+    @objc(contactCodeKind:resolve:reject:)
+    public func contactCodeKind(
+        _ code: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let text = DashSdkCalls.read(reject, { try DashSdkArguments.string(code, "code") }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            DashSdkDashPayMarshal.contactCodeKind(try ManagedPlatformWallet.contactCodeKind(text))
+        }
+    }
+
     // MARK: - Contacts and requests
 
     /// The owner's `PersistentDashpayContactRequest` rows, in the store's
@@ -326,6 +376,38 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 intent: input.intent,
                 accountLabel: input.label)
             return DashSdkDashPayMarshal.keyExchangeRequestOutcome(outcome)
+        }
+    }
+
+    /// The SDK's `sendKeyExchangeContactRequest` with a `contactCode`, then what the
+    /// request it returned says of the code's proof.
+    @objc(sendKeyExchangeContactRequestFromCode:walletId:args:resolve:reject:)
+    public func sendKeyExchangeContactRequestFromCode(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkPayments.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            let given = try DashSdkArguments.object(args, "args")
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                account: try given.number("account"),
+                sender: try given.id("senderId"),
+                recipient: try given.id("recipientId"),
+                code: try given.string("code"))
+        }) else { return }
+        DashSdkPayments.run(resolve, reject) { willPay in
+            let entry = try DashSdkCalls.entry(input.manager)
+            willPay()
+            let outcome = try await entry.manager.sendKeyExchangeContactRequest(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                secretStore: KeyExchangeSecretStore(),
+                account: input.account,
+                senderIdentityId: input.sender,
+                recipientIdentityId: input.recipient,
+                contactCode: input.code)
+            return DashSdkDashPayMarshal.keyExchangeRequestFromCode(outcome)
         }
     }
 

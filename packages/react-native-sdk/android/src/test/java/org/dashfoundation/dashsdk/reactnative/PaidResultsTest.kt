@@ -103,6 +103,27 @@ class PaidResultsTest {
         assertEquals(1, contact.closes)
     }
 
+    /** Whether a request carries a code's proof is read after it was paid for: it was sent either way. */
+    @Test
+    fun shouldGiveTheOutcomeOfASendFromACodeWhoseProofCannotBeRead() {
+        fun sendFromCode(hasProof: () -> Boolean) = settled {
+            takingPaidResult(FakeResult(), report) {
+                DashPayMarshal.keyExchangeRequestFromCode(it.outcome(), orNullReporting("proof", report, hasProof))
+            }
+        }
+        assertEquals(mapOf("outcome" to "sent", "hasContactCodeProof" to true), sendFromCode { true }.value)
+        assertEquals(emptyList<Throwable>(), reports)
+
+        for (failure in listOf(IllegalStateException("closed"), OutOfMemoryError("heap"))) {
+            reports.clear()
+            val settled = sendFromCode { throw failure }
+
+            assertEquals(mapOf("outcome" to "sent", "hasContactCodeProof" to null), settled.value)
+            assertEquals(null, settled.error)
+            assertEquals(listOf(failure), reports)
+        }
+    }
+
     /** As on iOS: no code of the wallet, which gave none, and `maybeSent`, as the call had started to pay. */
     @Test
     fun shouldSayThatASendMayHaveBeenSentWhenItsOutcomeCannotBeRead() {

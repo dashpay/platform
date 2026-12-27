@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 187;
+const VARIANT_COUNT: usize = 189;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -213,6 +213,8 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::KeyExchangeSigningCutOffRefreshFailed { .. } => 184,
         E::QuorumHistoryNotCovered(_) => 185,
         E::KeyExchangeRequestsUsedUp { .. } => 186,
+        E::ContactInfoNotFullyReadable { .. } => 187,
+        E::ContactCodeRecipientMismatch { .. } => 188,
     }
 }
 
@@ -665,6 +667,14 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::SeedMismatch { wallet_id: s() }, NotSent),
         (E::SeedBindingUnanswered { wallet_id: s() }, NotSent),
         (E::ContactSyncUnreachable { identities: 1 }, NotSent),
+        (
+            E::ContactInfoNotFullyReadable {
+                contact_id: id(),
+                reason:
+                    crate::wallet::identity::crypto::contact_info::UnreadableContactInfo::Malformed,
+            },
+            NotSent,
+        ),
         (E::SpvAlreadyRunning, NotSent),
         (E::NoWalletsConfigured, NotSent),
         (E::SpvError(s()), MaybeSent),
@@ -849,6 +859,13 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::PlatformAddressStateBusy, NotSent),
         (
             E::ShieldedTipRecipientMismatch {
+                expected: id(),
+                resolved: Identifier::from([2; 32]),
+            },
+            NotSent,
+        ),
+        (
+            E::ContactCodeRecipientMismatch {
                 expected: id(),
                 resolved: Identifier::from([2; 32]),
             },

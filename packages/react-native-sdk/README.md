@@ -54,8 +54,8 @@ so far:
   against the Kotlin SDK and its JVM tests pass.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
-  ([#7193](https://github.com/dashpay/platform/pull/7193)); no 5.2 prerelease
-  has shipped since, so the package is not on npm yet. The Kotlin SDK's Maven
+  ([#7193](https://github.com/dashpay/platform/pull/7193)); the 5.2
+  prereleases are there under the tag `5.2-dev`. The Kotlin SDK's Maven
   Central publishing waits on
   [#7159](https://github.com/dashpay/platform/issues/7159).
 
@@ -612,6 +612,16 @@ if (route === 'keyExchange') {
   where `latestContactRequests` says `rotation: 'possible'`. `notReadYet` asks for
   a sync first; the other values name why none can follow. Every call can pay, a
   repeated one included, so send it only on the user's explicit wish.
+- A contact code belongs to the identity that showed it. `showContactCode` gives the
+  one to show, with its kind and until when it is valid. Who scans one reads its
+  username (`contactCodeUsername`), resolves it (`resolveName`), asks the user about
+  its owner and follows the route: where that is `keyExchange`,
+  `sendKeyExchangeContactRequestFromCode` sends the first request, and
+  `hasContactCodeProof` of its answer says whether it carries the proof that it came
+  from the code. `contactRequestsFromCode` names the senders whose pending requests
+  came from a code the identity showed on this device: show those first. They wait for
+  the user like any other, and nothing is paid without a tap. A code has a key in it:
+  never log it.
 - A reply or rotation uses the newest key exchange between the two identities,
   whichever of them wrote it, whose recipient still holds the key it was written
   to, neither disabled nor expired. Only when there is none does it also pay for a
@@ -881,7 +891,7 @@ so a call that moves no money can reject with `notSent` or `maybeSent`.
 Branch on `delivery` only after a call that pays, and ignore it otherwise. It
 is `null` when the error carries no class:
 
-- every `keystore` and `bridge` error, but for the two calls that pay for a
+- every `keystore` and `bridge` error, but for the calls that pay for a
   contact request through a key exchange (see below);
 - a `wallet` error that nothing classified;
 - `sdk` errors, on both platforms: on iOS every one (the Swift SDK's
@@ -923,7 +933,8 @@ are:
 four.
 
 Wallet codes 120 to 128 say why a key exchange, or a contact request through
-one, was not written, each with `notSent`. `sendKeyExchangeContactRequest` and
+one, was not written, each with `notSent`. `sendKeyExchangeContactRequest`,
+`sendKeyExchangeContactRequestFromCode` and
 `acceptContactRequestThroughKeyExchange` give them, and
 `KEY_EXCHANGE_ERROR_CODES` names them:
 
@@ -939,7 +950,7 @@ one, was not written, each with `notSent`. `sendKeyExchangeContactRequest` and
 | 127 | `signingTurnedOff` | Nothing: the network turned ECDSA P-384 off |
 | 128 | `requestsUsedUp` | Nothing: the identity can send this contact no further request. The contact stays as it is |
 
-The two calls also give code 71, which `delivery` tells apart. With `notSent`
+The three calls also give code 71, which `delivery` tells apart. With `notSent`
 another private request to the contact is being sent, or may already be paid
 for: run `syncKeyExchangeContactRequests` before trying again. With `maybeSent`
 it is this request, paid for and not read back yet: the same sync reads it. After
@@ -947,7 +958,10 @@ a `maybeSent` (71, or 18 when the payment itself is unconfirmed) never offer a
 new send. A `first` request, or an accept, may be asked for once more when the
 user says so: Rust finds one that arrived, refuses while its payment may still
 land, and pays only once it cannot. A `rotation` must never be repeated so.
-Every rejection of these two calls by the module carries a `delivery`, `bridge`
+`sendKeyExchangeContactRequestFromCode` gives code 86 with `notSent` where the
+username of the code belongs to another identity than `recipientId` by now:
+resolve it again and ask the user about the new owner.
+Every rejection of these three calls by the module carries a `delivery`, `bridge`
 errors included. What fails before the call that pays (an argument, an unknown
 manager, a request the wallet does not hold) is `notSent`; an error without a
 class of its own from then on is `maybeSent`. On Android the Kotlin SDK says when
@@ -1070,13 +1084,9 @@ On iOS:
   for that one call, on both platforms, without storing it
   (`trackedMasternodeWithdraw`, see
   [Tracked masternodes](#tracked-masternodes)).
-- **A contact code or an invitation answered through a key exchange.** Of the
-  post-quantum contact flow of protocol version 16 (see
-  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16))
-  the package reads, sends, accepts and rotates requests.
-  `sendContactRequestFromQr` sends the older public request only. A host that
-  scanned a code resolves its name (`resolveName`), asks `contactRequestRoute`,
-  and sends to the identity; the owner then accepts by hand.
+- **The contact step of an invitation.** No call sends the request to the inviter. A
+  host resolves the name the invitation gives (`resolveName`), asks
+  `contactRequestRoute`, and sends to the identity.
 - **Paying a contact made through a key exchange on Core.** Such a request gives
   no Core address, so `reserveContactPaymentAddress` and `sendDashPayPayment`
   are refused before anything is sent. Pay

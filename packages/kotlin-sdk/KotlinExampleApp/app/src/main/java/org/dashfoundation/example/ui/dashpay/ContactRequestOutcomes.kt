@@ -202,6 +202,9 @@ sealed interface ContactRequestSubmissionOutcome {
         const val CONTACT_WITHOUT_KEYS_MESSAGE = "This contact cannot be reached through a key " +
             "exchange yet: their identity has no key for one. They have to add it first."
 
+        const val CODE_OWNER_CHANGED_MESSAGE = "The username of this code belongs to somebody else " +
+            "now. Scan the code again to see whom a request would go to."
+
         const val KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE = "The wallet could not finish checking " +
             "its key exchanges with the network."
 
@@ -316,6 +319,8 @@ sealed interface ContactRequestSubmissionOutcome {
             is DashSdkError.PlatformWallet.KeyExchangeSigningKeyMissing ->
                 Failed(MissingDashPayKeys.KEY_EXCHANGE.addFirstMessage)
             is DashSdkError.PlatformWallet.KeyExchangeRecipientUnavailable -> Failed(CONTACT_WITHOUT_KEYS_MESSAGE)
+            // A contact request meets it only where it is sent from a scanned code.
+            is DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch -> Failed(CODE_OWNER_CHANGED_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangeReadNotSettled -> Failed(
                 KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE + if (error.isRetryable) " Try again in a moment." else "",
             )

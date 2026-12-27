@@ -87,8 +87,8 @@ not shown once the session names another (`useScoped`, `src/scoped.ts`).
 
 ### Requests through a key exchange
 
-Add contact, **Accept** on a request's page and **Send a new private address** on
-a contact's page send contact requests that are paid from the shielded balance
+Add contact, Add contact from a contact code, **Accept** on a request's page and
+**Send a new private address** on a contact's page send contact requests that are paid from the shielded balance
 (protocol version 16), with the rules and words of SwiftExampleApp and
 KotlinExampleApp. They are flows, not single calls: each reads the requests
 through key exchanges, asks `contactRequestRoute`, and only then makes the one
@@ -110,6 +110,17 @@ call that pays.
   asked for again. A new one is offered once the wallet says that one can follow
   (`rotation` is `possible`), which **Check** and the sync on the contact's page ask
   it for.
+- **A contact code** is pasted, as the app has no camera library. **Read the code**
+  has the wallet read it, looks its username up and checks how its owner is reached,
+  with the same form as Add contact (`FirstRequestForm.tsx`). The request is sent
+  from the code, and what is said of it is what the wallet says: whether it carries
+  the proof that it came from the code. The code stays in the store for **Ask the
+  wallet again**, and is never shown there.
+- **Requests that came from the identity's own code** stand first under Incoming
+  requests, marked **From your code**. The wallet is asked for them with every
+  Refresh and whenever the list is shown. A mark stays only on the row it was read
+  for: `dashPayContactRequests` alone does not ask the wallet, so it marks no new
+  one. They wait for a tap like any other.
 - **A reload loses the store**, as the end of the app does. Rust's saved payment
   decides then.
 - **How far the requests were read** is kept in

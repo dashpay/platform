@@ -11,7 +11,7 @@
 //! - [`contact_info`] — `contactInfo` (`encToUserId` + `privateData`).
 //! - [`account_reference`] — the masked `accountReference`.
 //! - [`contact_request_v2`]: the masked account reference and the entry salt of a DashPay contact
-//!   request through a key exchange.
+//!   request through a key exchange, and the key and proof of a contact code for one.
 //! - [`key_exchange`]: the private key exchange entry (format version 1), its routing and the
 //!   key of each use of its secret.
 //! - [`private_document_envelope`] — the standard private document envelope (version 1).
@@ -47,7 +47,10 @@ pub use compact_xpub::{
 pub use contact_info::{
     decrypt_enc_to_user_id, decrypt_private_data, encrypt_enc_to_user_id, encrypt_private_data,
 };
-pub use contact_request_v2::ContactRequestV2Keys;
+pub use contact_request_v2::{
+    auto_accept_proof_expiry, AutoAcceptKey, ContactRequestV2Keys, AUTO_ACCEPT_KEY_TYPE,
+    AUTO_ACCEPT_LEN,
+};
 pub use ecdh::derive_shared_key_ecdh;
 pub use error::CryptoError;
 pub use key_exchange::{

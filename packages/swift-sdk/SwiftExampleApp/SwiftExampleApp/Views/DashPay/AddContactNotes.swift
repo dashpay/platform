@@ -48,6 +48,14 @@ struct AddContactNotes: Equatable {
             + (error == nil ? [] : [.error]) + (answer == nil ? [] : [.answer])
     }
 
+    /// What stands under **Send privately**, by its position: how the request that
+    /// is about to go out shows on chain.
+    static func ofSwitch(sendPrivately: Bool) -> String {
+        sendPrivately
+            ? "Paid from this wallet's shielded balance, so nothing on chain names either of you."
+            : "This request is public: anybody can see on chain which two identities it connects."
+    }
+
     /// Whether the contact is known to have the request now, and was not before:
     /// what failed until then is over.
     func hasArrived(since old: AddContactNotes) -> Bool { arrived != nil && old.arrived == nil }

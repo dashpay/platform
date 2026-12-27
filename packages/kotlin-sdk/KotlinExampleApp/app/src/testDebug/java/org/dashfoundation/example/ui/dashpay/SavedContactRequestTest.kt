@@ -39,7 +39,7 @@ class SavedContactRequestTest(private val path: Path) {
     enum class Path(internal val hasLook: Boolean, internal val request: Request) {
         SEND(true, Request(Kind.FIRST, "bob")),
         SCANNED_CODE(true, Request(Kind.FIRST, "bob", Way.PUBLIC)),
-        SCANNED_CODE_CONFIRMED(false, Request(Kind.FIRST, "bob")),
+        SCANNED_CODE_CONFIRMED(false, Request(Kind.FIRST, "bob", code = "dash:?du=bob&dapk=x")),
         ACCEPT(true, Request(Kind.REPLY, "bob", Way.IN_KIND)),
         ACCEPT_CONFIRMED(false, Request(Kind.REPLY, "bob")),
         ACCEPT_IN_ADD_CONTACT(false, Request(Kind.REPLY, "bob", Way.PUBLIC)),
@@ -183,6 +183,17 @@ class SavedContactRequestTest(private val path: Path) {
         takeThePath()
         closeAndReturn()
         assertSendsNothingUntilAllWasRead()
+    }
+
+    /** It has a key in it. Without it no send from the code can be repeated, and none is offered. */
+    @Test
+    fun `should not keep the scanned code over the end of the app`() {
+        takeThePath()
+        endsAs(failed(ContactRequestSubmissionOutcome.MayHaveGoneThrough))
+        assertEquals(path.request.code, state.open[contact]?.code)
+        closeAndReturn()
+        assertEquals(path.request.copy(code = null), state.unseen[contact])
+        assertNull(state.retryOf(contact))
     }
 
     /** With the dialog that says so still open. */
