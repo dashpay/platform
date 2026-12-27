@@ -447,16 +447,42 @@ impl MnemonicResolverCoreSigner {
         &self,
         path: &DerivationPath,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
+        Self::require_auto_accept_path(path, "export_auto_accept_private_key")?;
+        self.derive_priv(path)
+    }
+
+    /// The key a contact code carries for requests through a key exchange
+    /// (`platform_encryption::AutoAcceptKey`), derived from the private key at `path`, an
+    /// auto-accept path as [`Self::export_auto_accept_private_key`] takes. The private key never
+    /// leaves the signer, and the key, a one-way hash of it, does not give it away.
+    pub fn auto_accept_key(
+        &self,
+        path: &DerivationPath,
+        owner_id: &[u8; 32],
+    ) -> Result<platform_encryption::AutoAcceptKey, MnemonicResolverSignerError> {
+        Self::require_auto_accept_path(path, "auto_accept_key")?;
+        let private_key = self.derive_priv(path)?;
+        Ok(platform_encryption::AutoAcceptKey::derive(
+            &private_key,
+            owner_id,
+        ))
+    }
+
+    /// Refuses any path but an auto-accept one, `m/9'/coin_type'/16'/expiry'`, for `caller`.
+    fn require_auto_accept_path(
+        path: &DerivationPath,
+        caller: &str,
+    ) -> Result<(), MnemonicResolverSignerError> {
         let purpose9 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE));
         let feature16 =
             ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT));
         let comps: &[ChildNumber] = path.as_ref();
         if comps.len() != 4 || comps[0] != purpose9 || comps[2] != feature16 {
-            return Err(MnemonicResolverSignerError::DerivationFailed(
-                "export_auto_accept_private_key: path is not an auto-accept path".to_string(),
-            ));
+            return Err(MnemonicResolverSignerError::DerivationFailed(format!(
+                "{caller}: path is not an auto-accept path"
+            )));
         }
-        self.derive_priv(path)
+        Ok(())
     }
 
     /// Export the raw DIP-13 invitation-funding private scalar at `path`
@@ -1335,6 +1361,14 @@ mod tests {
             .export_auto_accept_private_key(&auto_accept)
             .expect("a well-formed auto-accept path exports its scalar");
         assert_ne!(*scalar, [0u8; 32], "exported scalar must be non-zero");
+        // The code key of the same path is derived from that scalar, for one identity
+        let code_key = signer
+            .auto_accept_key(&auto_accept, &[0x44; 32])
+            .expect("a code key");
+        assert_eq!(
+            *code_key.to_code(123),
+            *platform_encryption::AutoAcceptKey::derive(&scalar, &[0x44; 32]).to_code(123)
+        );
 
         // Every non-auto-accept path MUST be rejected — otherwise a caller
         // could exfiltrate an identity-auth or contactInfo signing key.
@@ -1352,6 +1386,13 @@ mod tests {
                     Err(MnemonicResolverSignerError::DerivationFailed(_))
                 ),
                 "non-auto-accept path {bad} must be rejected, not exported"
+            );
+            assert!(
+                matches!(
+                    signer.auto_accept_key(&path, &[0x44; 32]),
+                    Err(MnemonicResolverSignerError::DerivationFailed(_))
+                ),
+                "no code key of {bad}"
             );
         }
 

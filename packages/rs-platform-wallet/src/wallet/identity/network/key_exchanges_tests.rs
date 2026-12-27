@@ -28,8 +28,8 @@ use dpp::platform_value::BinaryData;
 use dpp::system_data_contracts::key_exchange_contract;
 use dpp::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
 use platform_encryption::{
-    key_exchange_bucket, key_exchange_row, open_key_exchange_recovery, KEY_EXCHANGE_BUCKETS,
-    KEY_EXCHANGE_ENTRY_LEN,
+    key_exchange_bucket, key_exchange_row, open_key_exchange_recovery, AutoAcceptKey,
+    KEY_EXCHANGE_BUCKETS, KEY_EXCHANGE_ENTRY_LEN,
 };
 
 use super::*;
@@ -278,6 +278,14 @@ impl ContactCryptoProvider for TestCrypto {
         path: &DerivationPath,
     ) -> Result<EcdsaSecretKey, PlatformWalletError> {
         self.seed.export_auto_accept_private_key(path).await
+    }
+
+    async fn auto_accept_key(
+        &self,
+        path: &DerivationPath,
+        owner_id: &Identifier,
+    ) -> Result<AutoAcceptKey, PlatformWalletError> {
+        self.seed.auto_accept_key(path, owner_id).await
     }
 
     async fn account_reference(

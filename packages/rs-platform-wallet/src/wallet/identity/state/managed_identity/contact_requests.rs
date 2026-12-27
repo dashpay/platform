@@ -514,7 +514,8 @@ impl ManagedIdentity {
     /// next signer-present auto-accept drain. The signerless sweep can only do
     /// cheap local checks here — the cryptographic verify runs in the drain:
     ///
-    /// 1. Not already an established contact.
+    /// 1. Not already an established contact, and not a request through a key
+    ///    exchange, which has a proof of its own.
     /// 2. Carries a structurally-valid `autoAcceptProof` (DIP-15 size band +
     ///    the ECDSA key-type lead byte). The lower bound is the exact ECDSA
     ///    proof length — `key_type(1) + timestamp(4) + sig_size(1) +
@@ -531,7 +532,9 @@ impl ManagedIdentity {
         sender_id: &Identifier,
         request: &ContactRequest,
     ) -> bool {
-        if self.dashpay.established_contacts.contains_key(sender_id) {
+        if self.dashpay.established_contacts.contains_key(sender_id)
+            || request.came_through_key_exchange()
+        {
             return false;
         }
         let Some(proof) = request.auto_accept_proof.as_deref() else {

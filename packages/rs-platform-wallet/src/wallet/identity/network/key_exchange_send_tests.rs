@@ -205,6 +205,14 @@ impl ContactCryptoProvider for WriterCrypto {
         self.reader.export_auto_accept_private_key(path).await
     }
 
+    async fn auto_accept_key(
+        &self,
+        path: &DerivationPath,
+        owner_id: &Identifier,
+    ) -> Result<AutoAcceptKey, PlatformWalletError> {
+        self.reader.auto_accept_key(path, owner_id).await
+    }
+
     async fn account_reference(
         &self,
         path: &DerivationPath,
