@@ -117,8 +117,10 @@ call that pays.
   the proof that it came from the code. The code stays in the store for **Ask the
   wallet again**, and is never shown there.
 - **Requests that came from the identity's own code** stand first under Incoming
-  requests, marked **From your code**. The wallet is asked for them with every load
-  of the rows and whenever the list is shown. They wait for a tap like any other.
+  requests, marked **From your code**. The wallet is asked for them with every
+  Refresh and whenever the list is shown. A mark stays only on the row it was read
+  for: `dashPayContactRequests` alone does not ask the wallet, so it marks no new
+  one. They wait for a tap like any other.
 - **A reload loses the store**, as the end of the app does. Rust's saved payment
   decides then.
 - **How far the requests were read** is kept in

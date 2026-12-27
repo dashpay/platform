@@ -14,8 +14,6 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  contactRequestsFromCode,
-  dashPayContactRequests,
   privateContactReadiness,
   privatePaymentsRestoreFailure,
 } from '@dashevo/react-native-sdk';
@@ -58,10 +56,10 @@ function contactItem(contact: ContactRow): RowItem {
 }
 
 /** The mark of a request that came from a contact code this identity showed. It waits for a tap like any other. */
-const FROM_YOUR_CODE = {
-  testID: 'dashpay.request.fromCode',
+const fromYourCode = (senderId: string) => ({
+  testID: `dashpay.request.fromCode.${senderId}`,
   text: 'From your code',
-};
+});
 
 export function ContactListScreen() {
   const { managerId, walletId, identityId } = useSession();
@@ -156,14 +154,8 @@ export function ContactListScreen() {
       <Action
         call="dashPayContactRequests"
         note="Uses managerId and identityId (ownerIdentityId). The SDK's stored rows, both directions; a contact with both is established."
-        run={() => dashPayContactRequests(managerId, identityId)}
-        onSuccess={value =>
-          contactRequestReads.setRows(
-            managerId,
-            walletId,
-            identityId,
-            Array.isArray(value) ? value : [],
-          )
+        run={() =>
+          contactRequestReads.loadRowsAlone(managerId, walletId, identityId)
         }
       >
         <TextField
@@ -195,7 +187,7 @@ export function ContactListScreen() {
           rows={groups.incoming.map(contact => ({
             ...contactItem(contact),
             mark: fromCode.has(contact.contactIdentityId.toLowerCase())
-              ? FROM_YOUR_CODE
+              ? fromYourCode(contact.contactIdentityId)
               : undefined,
           }))}
           empty={emptyText(all.incoming, 'No pending requests from others.')}
@@ -213,14 +205,8 @@ export function ContactListScreen() {
       <Action
         call="contactRequestsFromCode"
         note="Uses managerId, walletId and identityId. The senders of the pending requests that came from a contact code this identity showed on this device: they stand first under Incoming requests. Refresh asks this too."
-        run={() => contactRequestsFromCode(managerId, walletId, identityId)}
-        onSuccess={value =>
-          contactRequestReads.setFromCode(
-            managerId,
-            walletId,
-            identityId,
-            Array.isArray(value) ? value : [],
-          )
+        run={() =>
+          contactRequestReads.askFromCode(managerId, walletId, identityId)
         }
       />
 

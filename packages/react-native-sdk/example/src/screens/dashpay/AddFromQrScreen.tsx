@@ -12,7 +12,7 @@
  * A code has a key in it, so it is never logged, and kept only while the app runs, for
  * **Ask the wallet again**.
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   contactCodeKind,
   contactCodeUsername,
@@ -50,9 +50,14 @@ export function AddFromQrScreen() {
   const [uri, setUri] = useState('');
   const [recipientId, setRecipientId] = useState('');
   const [account, setAccount] = useState('0');
-  const [read, setRead] = useScoped<CodeRead>(
-    [managerId, walletId, identityId, uri].join('\n'),
-  );
+  // By number, as a text that was changed and is back is read anew: its username may
+  // belong to somebody else by now.
+  const scope = [managerId, walletId, identityId, uri].join('\n');
+  const visit = useRef({ scope, number: 0 });
+  if (visit.current.scope !== scope) {
+    visit.current = { scope, number: visit.current.number + 1 };
+  }
+  const [read, setRead] = useScoped<CodeRead>(String(visit.current.number));
 
   const readCode = async () => {
     const text = uri.trim();
