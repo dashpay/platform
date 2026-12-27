@@ -143,8 +143,8 @@ pub fn initialize(
     ))
 }
 
-pub fn stop(alias: String) -> Result<String, DashError> {
-    block_on(session::stop(alias))
+pub fn stop(owner: String, alias: String) -> Result<String, DashError> {
+    block_on(session::stop(owner, alias))
 }
 
 /// Returns at once. The wallets are already refusing calls by then, so an [`initialize`] that
@@ -157,33 +157,39 @@ pub fn abandon(owner: String) {
     }
 }
 
-pub fn start_sync(alias: String) -> Result<(), DashError> {
-    block_on(session::start_sync(alias))
+pub fn start_sync(owner: String, alias: String) -> Result<(), DashError> {
+    block_on(session::start_sync(owner, alias))
 }
 
-pub fn stop_sync(alias: String) -> Result<(), DashError> {
-    block_on(session::stop_sync(alias))
+pub fn stop_sync(owner: String, alias: String) -> Result<(), DashError> {
+    block_on(session::stop_sync(owner, alias))
 }
 
-pub fn derive_shielded_address(alias: String) -> Result<Addresses, DashError> {
-    block_on(session::derive_shielded_address(alias))
+pub fn derive_shielded_address(owner: String, alias: String) -> Result<Addresses, DashError> {
+    block_on(session::derive_shielded_address(owner, alias))
 }
 
-pub fn platform_receive_address(alias: String, account: u32) -> Result<String, DashError> {
-    block_on(session::platform_receive_address(alias, account))
+pub fn platform_receive_address(
+    owner: String,
+    alias: String,
+    account: u32,
+) -> Result<String, DashError> {
+    block_on(session::platform_receive_address(owner, alias, account))
 }
 
-pub fn poll(alias: String) -> Result<Poll, DashError> {
-    block_on(session::poll(alias))
+pub fn poll(owner: String, alias: String) -> Result<Poll, DashError> {
+    block_on(session::poll(owner, alias))
 }
 
 pub fn propose_transfer(
+    owner: String,
     alias: String,
     amount_credits: String,
     to_address: String,
     memo: Option<String>,
 ) -> Result<ProposalQuote, DashError> {
     block_on(session::propose_transfer(
+        owner,
         alias,
         amount_credits,
         to_address,
@@ -192,6 +198,7 @@ pub fn propose_transfer(
 }
 
 pub fn create_transfer(
+    owner: String,
     alias: String,
     proposal_id: String,
     mnemonic_seed: String,
@@ -199,11 +206,12 @@ pub fn create_transfer(
     let mnemonic_seed = Zeroizing::new(mnemonic_seed);
     spend(
         confirmation_refused,
-        session::create_transfer(alias, proposal_id, mnemonic_seed),
+        session::create_transfer(owner, alias, proposal_id, mnemonic_seed),
     )
 }
 
 pub fn unshield(
+    owner: String,
     alias: String,
     to_address: String,
     amount_credits: String,
@@ -212,11 +220,12 @@ pub fn unshield(
     let mnemonic_seed = Zeroizing::new(mnemonic_seed);
     spend(
         spend_refused,
-        session::unshield(alias, to_address, amount_credits, mnemonic_seed),
+        session::unshield(owner, alias, to_address, amount_credits, mnemonic_seed),
     )
 }
 
 pub fn shielded_withdraw(
+    owner: String,
     alias: String,
     to_core_address: String,
     amount_credits: String,
@@ -227,6 +236,7 @@ pub fn shielded_withdraw(
     spend(
         spend_refused,
         session::shielded_withdraw(
+            owner,
             alias,
             to_core_address,
             amount_credits,

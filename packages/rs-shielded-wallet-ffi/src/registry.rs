@@ -8,9 +8,10 @@
 //! - a call holds its wallet for as long as it runs, and closing waits for the calls under way;
 //! - a wallet that did not close cleanly keeps its alias and its manager, so the next close
 //!   finishes the job and nothing opens the files meanwhile;
-//! - every wallet has an owner, such as one React Native instance. An owner that goes away leaves its
-//!   wallets to be closed, those it is still opening included, and whoever opens such an alias next
-//!   waits until it is free.
+//! - every wallet has an owner, such as one React Native instance, and is there for no other: a call
+//!   an old instance left behind does not reach the wallet a new one opened under the same alias;
+//! - an owner that goes away leaves its wallets to be closed, those it is still opening included,
+//!   and whoever opens such an alias next waits until it is free.
 //!
 //! It knows nothing of wallets, so its rules are tested without one.
 
@@ -134,10 +135,10 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
         }
     }
 
-    /// Start a call on the open wallet of `alias`.
-    pub fn call(&self, alias: &str) -> Result<Call<S>, String> {
+    /// Start a call on the wallet `owner` has open under `alias`.
+    pub fn call(&self, alias: &str, owner: &str) -> Result<Call<S>, String> {
         match self.slots().by_alias.get(alias) {
-            Some(Slot::Open(open)) => {
+            Some(Slot::Open(open)) if open.owner == owner => {
                 let under_way = Arc::clone(&open.calls)
                     .try_read_owned()
                     .map_err(|_| format!("alias {alias:?} is being closed"))?;
@@ -150,14 +151,22 @@ impl<S: Into<M>, M: Closable> Registry<S, M> {
             Some(Slot::Closing | Slot::CloseFailed(_)) => {
                 Err(format!("alias {alias:?} is being closed"))
             }
-            None => Err(format!("unknown alias {alias:?}")),
+            Some(Slot::Open(_)) | None => Err(format!("unknown alias {alias:?}")),
         }
     }
 
-    /// Begin to close the wallet of `alias`: from here on new calls are refused. `None` for an alias
-    /// that is not open. The close is done by [`Closing::finish`].
-    pub fn start_close(&self, alias: &str) -> Result<Option<Closing<'_, S, M>>, String> {
+    /// Begin to close the wallet `owner` has open under `alias`: from here on new calls are refused.
+    /// `None` when it has none. One that did not close cleanly may be closed by anyone, because its
+    /// owner may be gone. The close is done by [`Closing::finish`].
+    pub fn start_close(
+        &self,
+        alias: &str,
+        owner: &str,
+    ) -> Result<Option<Closing<'_, S, M>>, String> {
         let slots = &mut self.slots().by_alias;
+        if matches!(slots.get(alias), Some(Slot::Open(open)) if open.owner != owner) {
+            return Ok(None);
+        }
         let held = match slots.remove(alias) {
             None => return Ok(None),
             Some(Slot::Open(open)) => Held::Session(open),

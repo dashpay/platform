@@ -63,7 +63,8 @@ namespace dash {
   [Throws=DashError]
   void set_document_directory(string path);
 
-  // `owner` names who opens the wallet, for `abandon`. Any text, never used twice.
+  // `owner` names who opens the wallet. Any text, never used twice. The other calls on the wallet
+  // take the same one: for any other owner the alias is not open.
   [Throws=DashError]
   void initialize(
     string owner,
@@ -76,7 +77,7 @@ namespace dash {
   );
 
   [Throws=DashError]
-  string stop(string alias);
+  string stop(string owner, string alias);
 
   // `owner` goes away for good, such as a React Native instance that is reloaded: closes the
   // wallets it opened, without waiting, and opens none for it any more. The next `initialize` of
@@ -84,22 +85,23 @@ namespace dash {
   void abandon(string owner);
 
   [Throws=DashError]
-  void start_sync(string alias);
+  void start_sync(string owner, string alias);
 
   [Throws=DashError]
-  void stop_sync(string alias);
+  void stop_sync(string owner, string alias);
 
   [Throws=DashError]
-  Addresses derive_shielded_address(string alias);
+  Addresses derive_shielded_address(string owner, string alias);
 
   [Throws=DashError]
-  string platform_receive_address(string alias, u32 account);
+  string platform_receive_address(string owner, string alias, u32 account);
 
   [Throws=DashError]
-  Poll poll(string alias);
+  Poll poll(string owner, string alias);
 
   [Throws=DashError]
   Proposal propose_transfer(
+    string owner,
     string alias,
     string amount_credits,
     string to_address,
@@ -108,6 +110,7 @@ namespace dash {
 
   [Throws=DashError]
   Spend create_transfer(
+    string owner,
     string alias,
     string proposal_id,
     string mnemonic_seed
@@ -115,6 +118,7 @@ namespace dash {
 
   [Throws=DashError]
   string unshield(
+    string owner,
     string alias,
     string to_address,
     string amount_credits,
@@ -123,6 +127,7 @@ namespace dash {
 
   [Throws=DashError]
   string shielded_withdraw(
+    string owner,
     string alias,
     string to_core_address,
     string amount_credits,

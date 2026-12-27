@@ -378,9 +378,9 @@ fn direction_text(direction: ShieldedDirection) -> &'static str {
     }
 }
 
-/// Start a call on the open wallet of `alias`, which then stays open until the call is done.
-fn session(alias: &str) -> Result<Call<Session>, String> {
-    SESSIONS.call(alias)
+/// Start a call on the wallet `owner` has open under `alias`, which then stays open until the call is done.
+fn session(owner: &str, alias: &str) -> Result<Call<Session>, String> {
+    SESSIONS.call(alias, owner)
 }
 
 /// The SDK for `network`. Mainnet and testnet use the SDK's own node list; any other network has
@@ -558,9 +558,9 @@ async fn open_wallet(
 
 /// Close the wallet of `alias` and release its files, so the alias can be opened again. Waits for
 /// the calls under way, a spend included. After an error the wallet is still held: call it again.
-pub async fn stop(alias: String) -> SessionResult<String> {
+pub async fn stop(owner: String, alias: String) -> SessionResult<String> {
     if let Some(closing) = SESSIONS
-        .start_close(&alias)
+        .start_close(&alias, &owner)
         .map_err(|e| format!("stop: {e}"))?
     {
         closing.finish().await.map_err(|e| format!("stop: {e}"))?;
@@ -579,27 +579,39 @@ pub fn abandon(owner: &str) -> impl Iterator<Item = impl Future<Output = ()> + S
 
 /// Start the background note sync, which begins with a pass at once. The outcome of every pass
 /// reaches [`poll`] through the wallet's events.
-pub async fn start_sync(alias: String) -> SessionResult<()> {
-    session(&alias)?.workers.manager.shielded_sync_arc().start();
+pub async fn start_sync(owner: String, alias: String) -> SessionResult<()> {
+    session(&owner, &alias)?
+        .workers
+        .manager
+        .shielded_sync_arc()
+        .start();
     Ok(())
 }
 
 /// Stop the background note sync. The wallet stays open.
-pub async fn stop_sync(alias: String) -> SessionResult<()> {
-    session(&alias)?.workers.manager.shielded_sync().stop();
+pub async fn stop_sync(owner: String, alias: String) -> SessionResult<()> {
+    session(&owner, &alias)?
+        .workers
+        .manager
+        .shielded_sync()
+        .stop();
     Ok(())
 }
 
 /// The wallet's default shielded address.
-pub async fn derive_shielded_address(alias: String) -> SessionResult<Addresses> {
+pub async fn derive_shielded_address(owner: String, alias: String) -> SessionResult<Addresses> {
     Ok(Addresses {
-        shielded_address: session(&alias)?.address.clone(),
+        shielded_address: session(&owner, &alias)?.address.clone(),
     })
 }
 
 /// The next unused transparent Platform address of `account`, which an unshield can pay.
-pub async fn platform_receive_address(alias: String, account: u32) -> SessionResult<String> {
-    let session = session(&alias)?;
+pub async fn platform_receive_address(
+    owner: String,
+    alias: String,
+    account: u32,
+) -> SessionResult<String> {
+    let session = session(&owner, &alias)?;
     let address = session
         .wallet
         .platform()
@@ -611,8 +623,8 @@ pub async fn platform_receive_address(alias: String, account: u32) -> SessionRes
 
 /// Sync state, balance and history, as the wallet holds them now. Makes no request, and does not
 /// wait for a sync pass: while one holds the note store, the balance and history are the last read.
-pub async fn poll(alias: String) -> SessionResult<Poll> {
-    let session = session(&alias)?;
+pub async fn poll(owner: String, alias: String) -> SessionResult<Poll> {
+    let session = session(&owner, &alias)?;
     let events = &session.events;
     let sync_error = lock(&events.error).clone();
 
@@ -715,13 +727,14 @@ async fn history(session: &Session) -> Result<Vec<ShieldedActivityEntry>, String
 
 /// The exact fee of a shielded transfer, and an id to send it with. Nothing is reserved.
 pub async fn propose_transfer(
+    owner: String,
     alias: String,
     amount_credits: String,
     to_address: String,
     memo: Option<String>,
 ) -> SessionResult<ProposalQuote> {
     let amount = parse_credits(&amount_credits)?;
-    let session = session(&alias)?;
+    let session = session(&owner, &alias)?;
     let recipient = shielded_recipient(&to_address, session.network)?;
     let memo = match memo.filter(|text| !text.is_empty()) {
         Some(text) => ShieldedMemo::text(text).map_err(|e| e.to_string())?,
@@ -750,11 +763,12 @@ pub async fn propose_transfer(
 ///
 /// `txid` is the id [`poll`] lists the transfer under.
 pub async fn create_transfer(
+    owner: String,
     alias: String,
     proposal_id: String,
     mnemonic_seed: Zeroizing<String>,
 ) -> SessionResult<Spend> {
-    let session = session(&alias).map_err(confirmation_refused)?;
+    let session = session(&owner, &alias).map_err(confirmation_refused)?;
     let sent = session
         .wallet
         .send_proposed_shielded_transfer(
@@ -778,6 +792,7 @@ pub async fn create_transfer(
 
 /// Move shielded value to a transparent Platform address.
 pub async fn unshield(
+    owner: String,
     alias: String,
     to_address: String,
     amount_credits: String,
@@ -785,7 +800,7 @@ pub async fn unshield(
 ) -> SessionResult<String> {
     let amount = parse_credits(&amount_credits).map_err(spend_refused)?;
     let seed = seed_of(&mnemonic_seed).map_err(spend_refused)?;
-    let session = session(&alias).map_err(spend_refused)?;
+    let session = session(&owner, &alias).map_err(spend_refused)?;
     session
         .wallet
         .shielded_unshield_to(
@@ -803,6 +818,7 @@ pub async fn unshield(
 
 /// Move shielded value out to a Core chain address, at `core_fee_per_byte` duffs per byte.
 pub async fn shielded_withdraw(
+    owner: String,
     alias: String,
     to_core_address: String,
     amount_credits: String,
@@ -811,7 +827,7 @@ pub async fn shielded_withdraw(
 ) -> SessionResult<String> {
     let amount = parse_credits(&amount_credits).map_err(spend_refused)?;
     let seed = seed_of(&mnemonic_seed).map_err(spend_refused)?;
-    let session = session(&alias).map_err(spend_refused)?;
+    let session = session(&owner, &alias).map_err(spend_refused)?;
     session
         .wallet
         .shielded_withdraw_to(

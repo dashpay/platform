@@ -226,7 +226,7 @@ async fn should_not_call_a_transfer_unsent_while_its_wallet_is_opening() {
         .await
         .expect("a free alias");
     let seed = Zeroizing::new(PHRASE.to_string());
-    let result = create_transfer("reopening".into(), "p-1".into(), seed).await;
+    let result = create_transfer("app".into(), "reopening".into(), "p-1".into(), seed).await;
     assert!(
         matches!(result, Err(SessionError::MaybeSent(_))),
         "{result:?}"

@@ -65,7 +65,8 @@ what the wallet knows about the payment:
   wallet's notes changed since. Both return records, not JSON text.
 - A memo is written in Platform's memo format, so another Dash wallet reads it
   as text.
-- `initialize` takes an `owner`, the one who opens the wallet, for `abandon`.
+- Every call on a wallet takes the `owner` that opened it. For any other owner
+  the alias is not open.
 - `initialize` uses the SDK's own node list on mainnet and testnet. Its host
   and port name the one node of a devnet (`devnet:<name>`). There is no
   `regtest`: quorum keys come from a quorum service, and a local network has
