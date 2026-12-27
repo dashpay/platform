@@ -10,9 +10,9 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::class_methods::try_from_schema::where_condition_literal_error;
 use crate::data_contract::document_type::permissions::{RoleLeaf, ACTOR_ID};
 use crate::data_contract::document_type::property::{
-    is_referenced_system_agreement_property, is_transient, typed_array_property,
-    DocumentPropertyType, DocumentReferenceKind, LookupKeySource, WhereCondition,
-    WhereContainsBound, WhereLiteralKind, WhereNotEqualBound,
+    is_drawn_at_random, is_referenced_system_agreement_property, is_transient,
+    typed_array_property, DocumentPropertyType, DocumentReferenceKind, LookupKeySource,
+    WhereCondition, WhereContainsBound, WhereLiteralKind, WhereNotEqualBound,
 };
 use crate::data_contract::document_type::{ContractSchemaDefinitions, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
@@ -171,7 +171,8 @@ pub fn role_where_referenced_side_error(
 /// Why the property `property` of `source`, the referenced side of a `where` entry, holds no
 /// value the entry could read, `None` when it does: `$creatorId` on a type that records none
 /// (`records_creator_id`, resolved by the caller from the type's contract), a property the type
-/// does not define, or one no stored document carries. `$ownerId` and `$id` always hold one.
+/// does not define, one no stored document carries, or one drawn at random, which a document
+/// lacks at first. `$ownerId` and `$id` always hold one.
 /// Shared by the role checks here and contract create's checks of `refersTo` and role leaves.
 pub fn where_referenced_side_unread_error(
     source: DocumentTypeRef,
@@ -191,6 +192,14 @@ pub fn where_referenced_side_unread_error(
         return Some(
             "the referenced property is transient or inside a transient object: no stored \
              document carries its value, so none could be compared with",
+        );
+    }
+    // In place, inert before protocol version 17, the first whose `random_generated_from`
+    // admits a `sys.random` function
+    if is_drawn_at_random(source, property) {
+        return Some(
+            "the referenced property is drawn at random in the block after its document's: until \
+             then there is no value to compare with",
         );
     }
     None

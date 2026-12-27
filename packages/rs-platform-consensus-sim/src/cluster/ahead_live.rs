@@ -284,6 +284,23 @@ impl AheadNetwork {
             pro_tx_hash: member.pro_tx_hash,
             guard,
         };
+        // What it signs depends on no step of the votes.
+        let seed_signer = Signer {
+            record: Arc::default(),
+            ..signer(&member.disk)
+        };
+        let (seed_disks, chain_id) = (disks(), self.genesis.chain.chain_id.clone());
+        let pro_tx_hash = member.pro_tx_hash;
+        let seed_guard = Box::new(move || {
+            Guard::open(
+                Box::new(seed_disks.clone()) as Box<_>,
+                Box::new(seed_signer.clone()) as Box<_>,
+                &chain_id,
+                pro_tx_hash,
+                now(),
+            )
+            .map_err(|error| error.to_string())
+        });
         let places = Places {
             orders: member.orders.clone(),
             fate: fate.clone(),
@@ -343,7 +360,7 @@ impl AheadNetwork {
                 Some(path) => Deaths::open(path).map_err(|error| error.to_string())?,
                 None => Deaths::default(),
             },
-            seed_guard: None,
+            seed_guard: Some(seed_guard),
             seed_window: 8,
             mempool: MempoolSettings::default(),
             checker: Arc::new(AcceptAll),
@@ -457,6 +474,15 @@ impl AheadNetwork {
     /// How often another quorum took over.
     pub fn handovers(&self) -> usize {
         lock(&self.members[0].state).handovers
+    }
+
+    /// How many of a node's blocks have the seed of the block before them.
+    pub fn seeds(&self, index: usize) -> usize {
+        let store = Store::new(self.members[index].disk.database.clone());
+        (1..=self.height(index))
+            .filter_map(|height| store.block(height).ok()?)
+            .filter(|(block, _)| block.last_block_seed.is_some())
+            .count()
     }
 
     /// The transactions in a node's blocks.

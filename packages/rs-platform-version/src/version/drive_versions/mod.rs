@@ -34,6 +34,7 @@ pub mod v1;
 pub mod v10;
 pub mod v11;
 pub mod v12;
+pub mod v13;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -201,6 +202,15 @@ pub struct DrivePlatformSystemMethodVersions {
     pub fetch_block_marks: OptionalFeatureVersion,
     /// Writes these marks. `None` (not active) before protocol version 18.
     pub store_block_marks: OptionalFeatureVersion,
+    /// Stores the random values a block asks its seed for, until the next block draws them.
+    /// `None` (not active) before protocol version 17.
+    pub store_pending_random_requests: OptionalFeatureVersion,
+    /// Reads the random values the last block asked its seed for. `None` (not active) before
+    /// protocol version 17.
+    pub fetch_pending_random_requests: OptionalFeatureVersion,
+    /// Removes the stored random requests once they are drawn. `None` (not active) before
+    /// protocol version 17.
+    pub delete_pending_random_requests: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

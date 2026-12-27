@@ -313,6 +313,7 @@ where
     // in the block execution context retains them.
     let proposed_app_version = block_proposal.proposed_app_version;
     let validator_set_quorum_hash = block_proposal.validator_set_quorum_hash;
+    let last_block_seed = block_proposal.last_block_seed;
 
     // Running the proposal executes all the state transitions for the block
     let mut run_result = app.platform().run_block_proposal(
@@ -332,6 +333,7 @@ where
         app_hash,
         state_transitions_result,
         validator_set_update,
+        seed_required,
         platform_version,
         mut block_execution_context,
     } = run_result.into_data().map_err(Error::Protocol)?;
@@ -397,7 +399,7 @@ where
                 );
                 TxAction::Removed
             }
-            // The proposal reached its time, sidecar or rewind limit.
+            // The proposal reached its time, sidecar, rewind or random draw limit.
             StateTransitionExecutionResult::NotExecuted(..) => {
                 delayed_tx_count += 1;
                 TxAction::Delayed
@@ -454,6 +456,7 @@ where
             platform_version,
         )?,
         app_version: platform_version.protocol_version as u64,
+        seed_required,
     };
 
     block_execution_context.set_proposer_results(Some(ProposerResults {
@@ -464,6 +467,7 @@ where
         response: response.clone(),
         proposed_app_version,
         validator_set_quorum_hash,
+        last_block_seed,
     }));
 
     app.block_execution_context()

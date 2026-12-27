@@ -265,6 +265,29 @@ async fn should_start_from_a_snapshot_or_from_what_the_application_has() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn should_start_from_a_snapshot_whose_seed_the_next_block_needs() {
+    let mut network = network(5, 1, 4, LateStart::Snapshot).await;
+    for index in 0..5 {
+        network.start(index).await.expect("the node starts");
+    }
+    // Every block asks for its seed, and so does the one of the snapshot.
+    for number in 0..40 {
+        let transaction = format!("seed {number}");
+        let sent = network.submit(number % 5, transaction.as_bytes()).await;
+        sent.expect("it is good");
+        let height = network.height(1) + 1;
+        network.reach(height, PATIENCE).await.expect("blocks");
+        if number == 15 {
+            network.start(5).await.expect("the node starts");
+        }
+    }
+    let blocks = network.node(5).expect("it runs").store().range();
+    let (first, _) = blocks.expect("no damage").expect("some blocks");
+    assert!(first > 1, "it fetched the first blocks");
+    network.check().expect("one chain");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn should_start_from_a_snapshot_after_the_threshold_changed() {
     let mut network = network(5, 1, 3, LateStart::Snapshot).await;
     for index in 0..5 {

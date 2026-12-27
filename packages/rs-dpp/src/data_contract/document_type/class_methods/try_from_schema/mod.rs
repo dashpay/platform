@@ -42,18 +42,19 @@ use crate::data_contract::document_type::v0::DocumentTypeV0;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
-    is_path_listed, is_referenced_system_agreement_property,
-    is_referring_system_agreement_property, is_transient, names_the_writer, property_at_path,
-    property_names, ChooseFirstOrder, ContestedPatterns, ContractReferenceModeration,
-    ContractReferenceOwner, ContractReferenceRequirements, ContractSchemaDefinitions, DistinctFrom,
-    DocumentProperty, DocumentPropertyReferenceTarget, DocumentPropertyType,
-    DocumentPropertyTypeParsingOptions, DocumentReferenceDeclaration, DocumentReferenceKind,
-    DocumentReferenceLookup, DocumentType, DocumentTypeRef, EncryptedFor, EncryptedForRecipient,
-    EncryptionScheme, GeneratedFrom, GenerationParam, IdentityKeyReferenceRequirements,
-    KeyIdReference, KeyReferenceIdentityProperty, ListElementReference, LookupChooseFirst,
-    LookupHashKey, LookupKeySource, PropertyReference, ReferenceCombinator, ReferenceOperands,
-    SystemFunction, TokenFunction, WhereBoundRead, WhereCondition, WhereContainsBound,
-    WhereLiteral, WhereLiteralKind, WhereNotEqualBound, WhereOrdering, WhereOrderingBound,
+    integer_type_bounds, is_drawn_at_random, is_path_listed,
+    is_referenced_system_agreement_property, is_referring_system_agreement_property, is_transient,
+    names_the_writer, property_at_path, property_names, ChooseFirstOrder, ContestedPatterns,
+    ContractReferenceModeration, ContractReferenceOwner, ContractReferenceRequirements,
+    ContractSchemaDefinitions, DistinctFrom, DocumentProperty, DocumentPropertyReferenceTarget,
+    DocumentPropertyType, DocumentPropertyTypeParsingOptions, DocumentReferenceDeclaration,
+    DocumentReferenceKind, DocumentReferenceLookup, DocumentType, DocumentTypeRef, EncryptedFor,
+    EncryptedForRecipient, EncryptionScheme, GeneratedFrom, GenerationParam,
+    IdentityKeyReferenceRequirements, KeyIdReference, KeyReferenceIdentityProperty,
+    ListElementReference, LookupChooseFirst, LookupHashKey, LookupKeySource, PropertyReference,
+    RandomFunction, RandomRange, ReferenceCombinator, ReferenceOperands, SystemFunction,
+    TokenFunction, WhereBoundRead, WhereCondition, WhereContainsBound, WhereLiteral,
+    WhereLiteralKind, WhereNotEqualBound, WhereOrdering, WhereOrderingBound,
     COMBINABLE_REFERENCE_TARGET_TYPES,
 };
 use crate::data_contract::errors::DataContractError;
@@ -71,6 +72,8 @@ use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 use typed_properties::TypedProperty;
 use typed_properties::TypedSource;
+
+use common::paths_read_by_references;
 
 mod actor_reference;
 mod common;
@@ -3641,7 +3644,7 @@ fn apply_generated_from(
     {
         None => Ok(None),
         Some(0) => apply_generated_from_v0(inner_properties, property_type),
-        Some(1) => apply_generated_from_v1(inner_properties, property_type),
+        Some(1) => apply_generated_from_v1(inner_properties, property_type, platform_version),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_generated_from version {version} is not supported"
         ))),
@@ -3664,7 +3667,7 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_defined_gene
         .apply_generated_from
     {
         None => Ok(None),
-        Some(1) => defined_generated_from_v1(property, property_type),
+        Some(1) => defined_generated_from_v1(property, property_type, platform_version),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_generated_from version {version} has no reader of a typed definition"
         ))),
@@ -3790,7 +3793,11 @@ fn apply_generated_from_v0(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(Some(GeneratedFrom { function, params }))
+    Ok(Some(GeneratedFrom {
+        function,
+        params,
+        range: None,
+    }))
 }
 
 /// Generation 1 (protocol version 15): generation 0, and a property may also be
@@ -3800,9 +3807,15 @@ fn apply_generated_from_v0(
 /// declares them, admit 0 to 255, and it declares none of the keywords that can refuse some of
 /// those values (`enum`, `const`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`). A
 /// string transformation still generates a string property only.
+///
+/// A property may also be generated with `sys.random.uniform`, which takes no parameters (an
+/// empty `params` list) and draws an integer from the property's `minimum` to its `maximum`,
+/// read into [`GeneratedFrom::range`] ([`uniform_range`]), where the platform version's
+/// `random_generated_from` admits it, from protocol version 17.
 fn apply_generated_from_v1(
     inner_properties: &BTreeMap<String, &Value>,
     property_type: &DocumentPropertyType,
+    platform_version: &PlatformVersion,
 ) -> Result<Option<GeneratedFrom>, DataContractError> {
     if let DocumentPropertyType::TypedArray(_) = property_type {
         if inner_properties.contains_key(property_names::GENERATED_FROM)
@@ -3864,7 +3877,9 @@ fn apply_generated_from_v1(
                 .iter()
                 .map(|param| param.as_text()))
         },
+        |function| uniform_range(inner_properties, property_type, function),
         shape_error,
+        platform_version,
     )
     .map(Some)
 }
@@ -3874,6 +3889,7 @@ fn apply_generated_from_v1(
 fn defined_generated_from_v1(
     property: &DefinedProperty,
     property_type: &DocumentPropertyType,
+    platform_version: &PlatformVersion,
 ) -> Result<Option<GeneratedFrom>, DataContractError> {
     if let DocumentPropertyType::TypedArray(_) = property_type {
         if property.generated_from.is_some()
@@ -3907,7 +3923,9 @@ fn defined_generated_from_v1(
         property_type,
         || defined_admits_every_decimals(property),
         || Ok(declared.params.iter().map(|param| Some(param.as_str()))),
+        |function| defined_uniform_range(property, property_type, function),
         shape_error,
+        platform_version,
     )
     .map(Some)
 }
@@ -3950,13 +3968,17 @@ fn bounds_admit_every_decimals(minimum: i128, maximum: i128, constrained: bool) 
 /// generates, held against `property_type` (`admits_decimals` reads, only for a function that
 /// generates a token's decimals, whether an integer property admits every one of them), and
 /// its parameters, which `params` reads last, each the path it names or `None` where it is not
-/// text. They are counted before any of them is looked at.
+/// text. They are counted before any of them is looked at. `random_range` reads, only for a
+/// function that draws a value at random and only where `random_generated_from` admits one,
+/// the range the value is drawn from.
 fn generated_from_v1_of<'a, Params>(
     function_name: &str,
     property_type: &DocumentPropertyType,
     admits_decimals: impl FnOnce() -> Result<bool, DataContractError>,
     params: impl FnOnce() -> Result<Params, DataContractError>,
+    random_range: impl FnOnce(SystemFunction) -> Result<RandomRange, DataContractError>,
     shape_error: impl Fn() -> DataContractError,
+    platform_version: &PlatformVersion,
 ) -> Result<GeneratedFrom, DataContractError>
 where
     Params: ExactSizeIterator<Item = Option<&'a str>>,
@@ -3977,6 +3999,7 @@ where
 
     // The property's type is the one its function generates; `sys.hash` belongs
     // to the `refersTo` lookup keys
+    let mut range = None;
     match function {
         SystemFunction::StringTransformation(_) => {
             if !matches!(property_type, DocumentPropertyType::String(_)) {
@@ -4006,10 +4029,37 @@ where
                 )));
             }
         }
+        SystemFunction::Random(RandomFunction::Uniform) => {
+            match platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .random_generated_from
+            {
+                // No block of these protocol versions is followed by a draw, so a document
+                // would wait for its value for good
+                None => {
+                    return Err(DataContractError::InvalidContractStructure(format!(
+                        "generatedFrom function {function} is not active at this protocol \
+                         version: the platform does not draw random values yet"
+                    )));
+                }
+                Some(0) => {
+                    range = Some(random_range(function)?);
+                }
+                Some(version) => {
+                    return Err(DataContractError::Unsupported(format!(
+                        "random_generated_from version {version} is not supported"
+                    )));
+                }
+            }
+        }
         SystemFunction::Hash(_) => {
             return Err(DataContractError::InvalidContractStructure(format!(
                 "generatedFrom function {function} does not generate a string or an integer: a \
-                 property is generated with a sys.stringTransformations or sys.tokens function"
+                 property is generated with a sys.stringTransformations, sys.tokens or \
+                 sys.random function"
             )));
         }
     }
@@ -4048,7 +4098,139 @@ where
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(GeneratedFrom { function, params })
+    Ok(GeneratedFrom {
+        function,
+        params,
+        range,
+    })
+}
+
+/// The values a property generated with `function`, `sys.random.uniform`, is drawn from: its
+/// `minimum` to its `maximum`, both included. The property must be an integer one of at most
+/// 64 bits, declare both bounds, with `minimum` not above `maximum` and both inside its type,
+/// and declare none of the keywords that refuse some values in between (`enum`, `const`,
+/// `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`), so every value drawn passes its
+/// schema. At most 64 bits keeps the range within 2^64 values, which a draw maps 128 random
+/// bits onto.
+fn uniform_range(
+    map: &BTreeMap<String, &Value>,
+    property_type: &DocumentPropertyType,
+    function: SystemFunction,
+) -> Result<RandomRange, DataContractError> {
+    uniform_range_of(
+        property_type,
+        function,
+        || {
+            Ok((
+                map.get_optional_integer::<i128>(property_names::MINIMUM)?,
+                map.get_optional_integer::<i128>(property_names::MAXIMUM)?,
+            ))
+        },
+        || {
+            [
+                property_names::ENUM,
+                property_names::CONST,
+                property_names::EXCLUSIVE_MINIMUM,
+                property_names::EXCLUSIVE_MAXIMUM,
+                property_names::MULTIPLE_OF,
+            ]
+            .into_iter()
+            .find(|keyword| map.contains_key(*keyword))
+        },
+    )
+}
+
+/// [`uniform_range`] for a property of a typed definition: the same rules in the same order,
+/// on the bounds and keywords the definition declares.
+fn defined_uniform_range(
+    property: &DefinedProperty,
+    property_type: &DocumentPropertyType,
+    function: SystemFunction,
+) -> Result<RandomRange, DataContractError> {
+    let bound = |declared: Option<DefinedNumber>| match declared {
+        None => Ok(None),
+        Some(DefinedNumber::Unsigned(integer)) => Ok(Some(i128::from(integer))),
+        Some(DefinedNumber::Signed(integer)) => Ok(Some(i128::from(integer.get()))),
+        Some(DefinedNumber::Float(number)) => Err(DataContractError::from(
+            platform_value::Error::StructureError(format!(
+                "value is not an integer, found {}",
+                Value::Float(number.get())
+            )),
+        )),
+    };
+    uniform_range_of(
+        property_type,
+        function,
+        || Ok((bound(property.minimum)?, bound(property.maximum)?)),
+        || {
+            [
+                (property_names::ENUM, property.allowed_values.is_some()),
+                (property_names::CONST, property.constant.is_some()),
+                (
+                    property_names::EXCLUSIVE_MINIMUM,
+                    property.exclusive_minimum.is_some(),
+                ),
+                (
+                    property_names::EXCLUSIVE_MAXIMUM,
+                    property.exclusive_maximum.is_some(),
+                ),
+                (property_names::MULTIPLE_OF, property.multiple_of.is_some()),
+            ]
+            .into_iter()
+            .find_map(|(keyword, declared)| declared.then_some(keyword))
+        },
+    )
+}
+
+/// The rules of [`uniform_range`] on what a property declares: `bounds` reads its `minimum` and
+/// `maximum` (each `None` where it declares none), and `constraining_keyword` the first of the
+/// keywords that refuse some values in between that it declares.
+fn uniform_range_of(
+    property_type: &DocumentPropertyType,
+    function: SystemFunction,
+    bounds: impl FnOnce() -> Result<(Option<i128>, Option<i128>), DataContractError>,
+    constraining_keyword: impl FnOnce() -> Option<&'static str>,
+) -> Result<RandomRange, DataContractError> {
+    let refusal = |reason: String| {
+        DataContractError::InvalidContractStructure(format!(
+            "generatedFrom function {function} draws an integer from the property's minimum to \
+             its maximum, so {reason}"
+        ))
+    };
+    let Some((type_minimum, type_maximum)) = integer_type_bounds(property_type) else {
+        return Err(refusal(format!(
+            "it is only allowed on an integer property of at most 64 bits, not on a {}",
+            property_type.name()
+        )));
+    };
+    let (Some(minimum), Some(maximum)) = bounds()? else {
+        return Err(refusal(
+            "the property must declare both a minimum and a maximum".to_string(),
+        ));
+    };
+    if minimum > maximum {
+        return Err(refusal(format!(
+            "its minimum, {minimum}, may not be above its maximum, {maximum}"
+        )));
+    }
+    if minimum < type_minimum || maximum > type_maximum {
+        return Err(refusal(format!(
+            "both must fit the property's type, {}",
+            property_type.name()
+        )));
+    }
+    if let Some(keyword) = constraining_keyword() {
+        return Err(refusal(format!(
+            "the property may not declare {keyword}, which would refuse some of the values \
+             in between"
+        )));
+    }
+    // Inside a type of at most 64 bits, so at most 2^64 values
+    RandomRange::new(minimum, maximum).ok_or_else(|| {
+        refusal(format!(
+            "its range, {minimum} to {maximum}, may hold at most 2^64 values"
+        ))
+    })
 }
 
 /// Whether the property schema `map` admits every token's decimals, 0 to 255: its `minimum`
@@ -4197,6 +4379,149 @@ fn refuse_state_generated_schema_path(schema: &Value, path: &str) -> Result<(), 
     }
 }
 
+/// What a property drawn at random (`sys.random`, protocol version 17) may be combined with:
+/// the document is stored without its value, which the next block writes, when nothing can be
+/// refused any more.
+fn validate_random_declaration(
+    document_type: &DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
+    path: &str,
+    property: &DocumentProperty,
+    function: &SystemFunction,
+    structure_error: impl Fn(String) -> DataContractError,
+) -> Result<(), DataContractError> {
+    if property.required {
+        return Err(structure_error(format!(
+            "function {function} draws a value the platform writes after the block that creates \
+                 the document, which lacks the property until then, so the property may not \
+                 be required"
+        )));
+    }
+    if let Some(object) = path
+        .match_indices('.')
+        .map(|(end, _)| &path[..end])
+        .find(|object| {
+            !property_at_path(&document_type.properties, object)
+                .is_some_and(DocumentProperty::always_required)
+        })
+    {
+        return Err(structure_error(format!(
+            "function {function} draws a value the platform writes into the object \"{object}\" \
+                 after the block that creates the document, so every document must hold the \
+                 object: list it in required, without requiredSince"
+        )));
+    }
+    if document_type.index_only {
+        return Err(structure_error(format!(
+            "function {function} draws a value the platform keeps from the document's creation, \
+                 and an indexOnly type keeps no document: draw it on a type that stores its \
+                 documents"
+        )));
+    }
+    if document_type.documents_keep_history {
+        return Err(structure_error(format!(
+            "function {function} draws a value the platform writes once the block is accepted, \
+                 and a type that keeps history would keep the document as it was without it"
+        )));
+    }
+    if let Some(index) = document_type.indices.values().find(|index| {
+        index.unique
+            && index
+                .properties
+                .iter()
+                .any(|property| property.name == path)
+    }) {
+        return Err(structure_error(format!(
+            "function {function} draws a value once the block is accepted, when nothing can be \
+                 refused any more, so the property may not be in unique index \"{}\", where \
+                 two drawn values could collide",
+            index.name
+        )));
+    }
+    // A contested create waits in its contest, outside the documents tree the draw
+    // rewrites, so the document a contest awards would never be drawn
+    if let Some(index) = document_type
+        .indices
+        .values()
+        .find(|index| index.contested_index.is_some())
+    {
+        return Err(structure_error(format!(
+            "function {function} draws a value into the documents a block stored, and the type \
+                 has contested index \"{}\": a contested document waits in its contest \
+                 until it is awarded, so it would never be drawn",
+            index.name
+        )));
+    }
+    for index in document_type.indices.values().filter(|index| {
+        index
+            .properties
+            .iter()
+            .any(|property| property.name == path)
+    }) {
+        if let Some(summed) = &index.summable {
+            return Err(structure_error(format!(
+                "function {function} draws a value once the block is accepted, when nothing \
+                 can be refused any more, so index \"{}\" holding the property may \
+                 not sum or average \"{summed}\": the draw moves the document's \
+                 contribution into the group of the drawn value, whose total could not \
+                 be held to its bounds",
+                index.name
+            )));
+        }
+        if index
+            .integer_range
+            .as_ref()
+            .is_some_and(|transform| transform.source == path)
+        {
+            return Err(structure_error(format!(
+                "function {function} draws a value once the block is accepted, and integerRange \
+                 index \"{}\" files a value in every window holding it, so the draw \
+                 could create more entries than the create wrote and prepaid",
+                index.name
+            )));
+        }
+    }
+    // A reference is judged when the document is written, before the draw
+    if paths_read_by_references(DocumentTypeRef::V2(document_type)).contains(path) {
+        return Err(structure_error(format!(
+            "function {function} draws a value once the block is accepted, and a reference \
+                 declared on the type reads the property: it would be judged before the \
+                 value is drawn"
+        )));
+    }
+    if let Some((holder, _)) = document_type
+        .flattened_properties
+        .iter()
+        .find(|(_, property)| {
+            property
+                .encrypted_for
+                .as_ref()
+                .is_some_and(|encrypted_for| {
+                    encrypted_for.recipient_key == path || encrypted_for.sender_key == path
+                })
+        })
+    {
+        return Err(structure_error(format!(
+            "function {function} draws a value once the block is accepted, and the encryptedFor \
+                 of \"{holder}\" names the property as a key: the ciphertext is made \
+                 before the key it names is drawn"
+        )));
+    }
+    // A client leaves the value out, and its schema check reads a stand-in, as for a
+    // value read from state
+    match definition {
+        Some(definition) => refuse_state_generated_defined_path(definition, path),
+        None => refuse_state_generated_schema_path(&document_type.schema, path),
+    }
+    .map_err(|message| {
+        structure_error(format!(
+            "function {function} draws a value a client cannot know, so {message}: the client \
+                 could not tell whether its document matches"
+        ))
+    })?;
+    Ok(())
+}
+
 /// Checks every `generatedFrom` declaration of a document type against the
 /// properties its parameters name, once all of them are parsed. Each
 /// parameter:
@@ -4228,6 +4553,31 @@ fn refuse_state_generated_schema_path(schema: &Value, path: &str) -> Result<(), 
 /// document), and no object holding it, the root included, declares `const` or
 /// `enum`, which compare the whole object, the value included
 /// ([`refuse_state_generated_schema_path`]).
+///
+/// A `sys.random` function takes no parameters. A client cannot know
+/// the value either, so the same in-place declaration is required, and the type may not be
+/// indexOnly. A document lacks the property until the draw that follows its block, which is what
+/// marks it as pending, so the property may not be required, and every object around it must be,
+/// so that the document holds the object the draw writes into. The draw comes when nothing can
+/// be refused any more, so the property may not be in a unique index, where
+/// two drawn values could collide, and the type may not keep history, which would keep the
+/// document without its value. Nor may the type have a contested index, anywhere: a contested
+/// create waits in its contest, outside the documents the draw rewrites, and the document a
+/// contest awards would never be drawn. The property may not be summed either, since a summed
+/// property has to be required. Nor may an index holding it sum another property, since the
+/// draw moves the document's contribution into the group of the drawn value, whose total could
+/// pass `i64::MAX` when nothing can be refused any more. A create prepays the entries
+/// the draw may create in the indexes holding it, priced on the document it writes
+/// (`prepay_random_document_draw`), so the draw may not create more entries than the
+/// create wrote: such an index may not be an `integerRange` index on it, which files a value
+/// in every window holding it, more for some drawn values than for others (the inputs a
+/// replace or a moderator could change are judged once the moderators' abilities are known,
+/// [`validate_random_declarations_after_moderation`]).
+/// And nothing a write is judged by may read it: not a reference declared on the type (the property holding it, a `where`
+/// value, a `findBy` source, a function's params, a key id), nor an `encryptedFor` key, which
+/// would name another key once drawn. The rules reading it are refused where their reads are
+/// checked ([`property_read_error`]), and a value of another type reading it through a
+/// reference is not fixed once written (`schema_property_is_fixed_once_written`).
 ///
 /// Owned by parser generation 3: the only generation that admits the keyword.
 pub(super) fn validate_generated_from_declarations(
@@ -4298,13 +4648,25 @@ pub(super) fn validate_generated_from_declarations(
             })?;
         }
 
+        if generated_from.function.draws_at_random() {
+            validate_random_declaration(
+                document_type,
+                definition,
+                path,
+                property,
+                &generated_from.function,
+                structure_error,
+            )?;
+        }
+
         // The kind of property a param names: the messages of the string functions are
         // those protocol version 14 gives
         let (param_kind, a_param_kind) = match generated_from.function {
             SystemFunction::Token(_) => ("identifier", "an identifier"),
-            SystemFunction::StringTransformation(_) | SystemFunction::Hash(_) => {
-                ("string", "a string")
-            }
+            // A random function takes no parameters, so the loop below never reads its kind
+            SystemFunction::StringTransformation(_)
+            | SystemFunction::Hash(_)
+            | SystemFunction::Random(_) => ("string", "a string"),
         };
         for param in generated_from.property_params() {
             if param == path {
@@ -4339,7 +4701,9 @@ pub(super) fn validate_generated_from_declarations(
                         )));
                     }
                 }
-                SystemFunction::StringTransformation(_) | SystemFunction::Hash(_) => {
+                SystemFunction::StringTransformation(_)
+                | SystemFunction::Hash(_)
+                | SystemFunction::Random(_) => {
                     if !matches!(
                         param_property.property_type,
                         DocumentPropertyType::String(_)
@@ -4375,6 +4739,121 @@ pub(super) fn validate_generated_from_declarations(
                          supplying the params always has the object the value is written into"
                     )));
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a `sys.random` property (protocol version 17) needs of the rest of its type once the
+/// moderators' abilities are applied (`apply_moderator_abilities`) and the derived index
+/// properties are (`apply_derived_index_properties`), both after
+/// [`validate_generated_from_declarations`].
+///
+/// A create prepays the entries the draw may create in the indexes holding the property,
+/// priced on the document it writes (`prepay_random_document_draw`), so no write
+/// between the create and the draw may make the draw create more: an index holding it may not
+/// skip documents on another stored property a replace or a moderator's change could add before
+/// the draw (`skipIfAbsent`, or a typed array), nor be an `integerRange` index whose source either
+/// could move into more windows. A property is safe there only when it is fixed once written
+/// (`schema_property_is_fixed_once_written`: the type's documents are immutable, or it lists
+/// the property `immutable`, and no moderator may change it). And a moderator may not delete
+/// such a document keeping a record of it (`deleteKeepsRecord`, on by default): a restore puts
+/// the removed document back as it was, still pending if the draw had not reached it yet, and
+/// nothing draws it after.
+///
+/// `max_draw_work` is the most work the draw of one document may take
+/// (`SystemLimits::max_random_draw_work_per_document`), so that a block can always hold one.
+/// `None` for a type read back from state, which registered under the limit of its time.
+///
+/// Owned by parser generation 3: the only generation that admits the keyword.
+pub(super) fn validate_random_declarations_after_moderation(
+    document_type: &DocumentTypeV2,
+    document_type_name: &str,
+    max_draw_work: Option<u32>,
+) -> Result<(), DataContractError> {
+    if let Some(maximum) = max_draw_work {
+        let work = DocumentTypeRef::V2(document_type).random_draw_work();
+        if work > maximum {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "drawing the random values of one document of type \"{document_type_name}\" \
+                 takes {work} units of work, over the maximum of {maximum}: one for each value, \
+                 and for each entry of the document in an index holding one, one for the entry \
+                 and one for each property of the index. Index the drawn properties in fewer or \
+                 shorter indexes"
+            )));
+        }
+    }
+    for (path, property) in &document_type.flattened_properties {
+        let Some(generated_from) = &property.generated_from else {
+            continue;
+        };
+        if !generated_from.function.draws_at_random() {
+            continue;
+        }
+        let structure_error = |message: String| {
+            DataContractError::InvalidContractStructure(format!(
+                "document type \"{document_type_name}\" property \"{path}\" generatedFrom \
+                 {message}"
+            ))
+        };
+
+        if document_type.documents_can_be_deleted_by_moderators
+            && document_type.moderator_deletions_keep_records
+        {
+            return Err(structure_error(format!(
+                "function {} draws a value once the block is accepted, and the type's \
+                 moderators delete its documents keeping a record of them, from which a \
+                 restore puts a removed document back as it was, never to be drawn if it was \
+                 removed before the draw: set deleteKeepsRecord to false",
+                generated_from.function
+            )));
+        }
+
+        let fixed_once_written = |path: &str| {
+            schema_property_is_fixed_once_written(DocumentTypeRef::V2(document_type), path)
+        };
+        for index in document_type.indices.values().filter(|index| {
+            index
+                .properties
+                .iter()
+                .any(|property| &property.name == path)
+        }) {
+            // A replace or a moderator's change in the block of the create may move a window
+            // source it can change before the draw, into more windows than the create's
+            if let Some(source) = index
+                .integer_range
+                .as_ref()
+                .map(|transform| transform.source.as_str())
+                .filter(|source| !fixed_once_written(source))
+            {
+                return Err(structure_error(format!(
+                    "function {} draws a value once the block is accepted, and integerRange \
+                     index \"{}\" files a document in every window its source \"{source}\" \
+                     falls in, which a replace or a moderator's change in the block of the \
+                     create could change before the draw, creating entries the create did not \
+                     prepay: window such an index only on a property fixed once written",
+                    generated_from.function, index.name
+                )));
+            }
+            // A derived property is fixed once written, so only a stored one a replace or a
+            // moderator's change can change can be added. The draw adds the drawn ones, whose
+            // entries the create prepays
+            if let Some(skipped_on) = index.skip_if_absent_properties.iter().find(|skipped_on| {
+                !is_drawn_at_random(DocumentTypeRef::V2(document_type), skipped_on)
+                    && !document_type
+                        .derived_index_properties
+                        .contains_key(skipped_on.as_str())
+                    && !fixed_once_written(skipped_on)
+            }) {
+                return Err(structure_error(format!(
+                    "function {} draws a value once the block is accepted, and index \"{}\" \
+                     skips a document without \"{skipped_on}\", which a replace or a \
+                     moderator's change in the block of the create could add before the draw, \
+                     creating entries the create did not prepay: skip only on a property fixed \
+                     once written",
+                    generated_from.function, index.name
+                )));
             }
         }
     }
@@ -4808,8 +5287,9 @@ fn stored_read_in_delete_rule(subject: &str, path: &str) -> String {
 
 /// Why `document_type` has no property at `lookup` a rule `subject` can read
 /// as `read`, the message naming it `path`; `None` when it has one: of the kind
-/// the read needs, neither transient nor inside a transient object. Shared by
-/// the reads of the type's own properties and those of a referenced document.
+/// the read needs, neither transient nor inside a transient object, nor drawn at
+/// random ([`is_drawn_at_random`]). Shared by the reads of the type's own
+/// properties and those of a referenced document.
 pub(super) fn property_read_error(
     document_type: DocumentTypeRef,
     subject: &str,
@@ -5078,6 +5558,16 @@ pub(super) fn property_read_error(
             "{subject} {reads} \"{path}\", which is transient or inside a \
              transient object: a transient value is never stored, so a stored document \
              could not be held to the rule"
+        ));
+    }
+    // A value drawn once the block's transitions are accepted is absent while they are judged.
+    // In place, inert before protocol version 17, the first whose `random_generated_from`
+    // admits a `sys.random` function
+    if is_drawn_at_random(document_type, lookup) {
+        return Some(format!(
+            "{subject} {reads} \"{path}\", which the platform draws at random once the \
+             block's transitions are accepted: a write would be judged before the value is \
+             drawn"
         ));
     }
     None
@@ -6458,6 +6948,16 @@ fn validate_property_constraint_aggregates_with(
                                  \"{counted_name}\" (a nested one is named by its dotted path)"
                             )));
                         };
+                        // The documents a block created lack their value while the block's
+                        // writes are judged. In place, inert before protocol version 17, where no
+                        // type declares a `sys.random` function
+                        if is_drawn_at_random(counted, key) {
+                            return Err(error(format!(
+                                "{totals} by \"{key}\", which \"{counted_name}\" draws at random \
+                                 once the block's transitions are accepted: the total would \
+                                 miss the documents the block created"
+                            )));
+                        }
                         let Some(kind) = (grammar.kind_of)(&property.property_type) else {
                             return Err(error(format!(
                                 "{totals} by \"{key}\", which has type {}: {}",

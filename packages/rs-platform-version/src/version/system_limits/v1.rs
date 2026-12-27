@@ -173,4 +173,6 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_p2pqsh_keys: None,              // read only from protocol version 16
     max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
     max_temporary_classical_key_budget: None, // read only from protocol version 16
+    max_random_draw_work_per_block: None, // no type draws a value before protocol version 17
+    max_random_draw_work_per_document: None, // no type draws a value before protocol version 17
 };

@@ -16,7 +16,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::execution::ordered_request;
+use super::execution::{ordered_request, seed_bytes};
 use super::witnesses::{Readiness, Sidecar};
 #[cfg(doc)]
 use super::Input;
@@ -24,8 +24,8 @@ use super::{Act, BlockAndParts, Env, Halt, Machine, Output, Step};
 use crate::proto::abci::response_process_proposal::ProposalStatus;
 use crate::proto::abci::{RequestProcessProposal, ResponsePrepareProposal};
 use crate::{
-    completer, is_order_chain, Block, BlockId, Changes, ConsensusError, PartSet, Proposal,
-    Witnesses, MILLISECOND, ROUNDS_TO_EMPTY, SECOND,
+    completer, is_order_chain, Block, BlockId, BlockSeed, Changes, ConsensusError, PartSet,
+    Proposal, Witnesses, MILLISECOND, ROUNDS_TO_EMPTY, SECOND,
 };
 
 /// How long a validator builds in round 0 before it prevotes nil.
@@ -129,6 +129,8 @@ pub(super) struct Completion {
     is_ready: bool,
     /// The order that the height completes.
     order: Option<Arc<Order>>,
+    /// The seed of the last block, when the block has to carry it.
+    pub(super) seed: Option<BlockSeed>,
     /// Whether runs of this order killed the node before, so that it runs nothing of it that
     /// others did not run.
     is_careful: bool,
@@ -208,7 +210,8 @@ impl Machine {
 
     /// Whether the height still waits for what [`Input::Ready`] reports.
     pub fn is_waiting(&self) -> bool {
-        (self.is_completing() || self.is_ordering()) && !self.completion.is_ready
+        let waits = self.is_completing() || self.is_ordering() || self.chain.is_seed_due;
+        waits && !self.completion.is_ready
     }
 
     /// Whether the height runs no transactions but those that others have run, as they ended the
@@ -308,6 +311,9 @@ impl Machine {
             }
             self.completion.order = Some(order);
             self.completion.is_careful = is_careful;
+        }
+        if self.chain.is_seed_due {
+            self.completion.seed = Some(env.block_seed(height - 1)?);
         }
         self.completion.is_ready = true;
         let is_due = std::mem::take(&mut self.completion.is_due);
@@ -641,6 +647,10 @@ impl Machine {
         if !is_part_of(&block.transactions, &order.block.transactions) {
             return Err(refused("the block has other transactions than its order"));
         }
+        // A quorum signs one seed for a block, and this node has it before it runs the next one.
+        if block.last_block_seed != self.completion.seed {
+            return Err(refused("the block has another seed of the last block"));
+        }
         Ok(())
     }
 
@@ -804,7 +814,8 @@ impl Machine {
                 let order = self.completion.order.as_ref();
                 let order = order.ok_or_else(|| super::halt("the order to run is gone"))?;
                 let last_commit = self.state.last_commit.as_deref();
-                let request = ordered_request(&self.chain, order, last_commit)?;
+                let mut request = ordered_request(&self.chain, order, last_commit)?;
+                request.last_block_seed = seed_bytes(self.completion.seed.as_ref());
                 let without = match extent {
                     Extent::Full => BTreeSet::new(),
                     Extent::Without(broken) => broken.clone(),

@@ -93,6 +93,8 @@ use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_value::{Identifier, Value};
+use platform_version::version::feature_initial_protocol_versions::CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION;
+use platform_version::version::ProtocolVersion;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -152,6 +154,25 @@ pub struct DataContractInSerializationFormatV3 {
 }
 
 impl DataContractInSerializationFormatV3 {
+    /// The first protocol version every keyword and name its typed definitions declare, those
+    /// of its `$defs` included, is available from (see
+    /// [`DocumentTypeDefinition::initial_protocol_version`]): a transition carrying the
+    /// contract is not active before it.
+    pub fn initial_protocol_version(&self) -> ProtocolVersion {
+        self.document_definitions
+            .values()
+            .map(DocumentTypeDefinition::initial_protocol_version)
+            .chain(
+                self.definitions
+                    .iter()
+                    .map(SchemaDefinitions::initial_protocol_version),
+            )
+            .fold(
+                CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION,
+                ProtocolVersion::max,
+            )
+    }
+
     /// `contract` in format version 3: the fields format version 1 takes from it, its config
     /// lowered to what `platform_version` admits, and its document types and `$defs` as typed
     /// definitions: the ones a contract built from definitions holds, as they are, with no

@@ -95,19 +95,18 @@ pub struct AppDisk {
     pub app_hash: Vec<u8>,
     /// Whether it needs the seed of its last block.
     pub needs_seed: bool,
-    /// The state after each height that it committed or restored.
-    pub past: Vec<(i64, Vec<u8>)>,
+    /// The state after each height that it committed or restored, and whether that needs the seed.
+    pub past: Vec<(i64, Vec<u8>, bool)>,
     /// The snapshot that it restores.
     pub restoring: Option<Restoring>,
 }
 
 impl AppDisk {
-    pub(super) fn commit(&mut self, height: i64, app_hash: Vec<u8>) {
-        self.past.push((height, app_hash.clone()));
+    pub(super) fn commit(&mut self, height: i64, app_hash: Vec<u8>, needs_seed: bool) {
+        self.past.push((height, app_hash.clone(), needs_seed));
         self.height = height;
         self.app_hash = app_hash;
-        // A snapshot does not say so here.
-        self.needs_seed = false;
+        self.needs_seed = needs_seed;
     }
 }
 
@@ -505,8 +504,7 @@ impl Application for SimulatedApp {
         self.fate.run(|| {
             lock(&self.committed).push((ran.height, ran.hash));
             let mut disk = lock(&self.disk);
-            disk.commit(ran.height, response.app_hash);
-            disk.needs_seed = response.seed_required;
+            disk.commit(ran.height, response.app_hash, response.seed_required);
             drop(disk);
             self.app.finalize(&request)
         })

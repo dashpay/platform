@@ -133,3 +133,103 @@ impl BlockSeed {
         Ok(seed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use prost::Message;
+
+    use super::*;
+    use crate::proto::version::Consensus;
+    use crate::{digest, Block, Commit, ConsensusParams};
+
+    const SEED: [u8; 96] = [7; 96];
+
+    /// A block with these bytes after its other fields.
+    fn block_with(rest: &[u8]) -> Vec<u8> {
+        let commit = Commit::empty();
+        let header = pb::Header {
+            version: Some(Consensus { block: 14, app: 1 }),
+            chain_id: "chain".to_string(),
+            height: 5,
+            time: Some(Default::default()),
+            last_block_id: Some(BlockId::default().to_proto()),
+            last_commit_hash: digest::commit_hash(&commit.threshold_block_signature).to_vec(),
+            data_hash: digest::data_hash(&[]).to_vec(),
+            evidence_hash: digest::evidence_hash(&[]).to_vec(),
+            validators_hash: vec![1; 32],
+            next_validators_hash: vec![1; 32],
+            consensus_hash: vec![1; 32],
+            next_consensus_hash: vec![1; 32],
+            app_hash: vec![1; 32],
+            results_hash: vec![1; 32],
+            proposer_pro_tx_hash: vec![2; 32],
+            ..Default::default()
+        };
+        let block = pb::Block {
+            header: Some(header),
+            data: Some(Default::default()),
+            evidence: Some(Default::default()),
+            last_commit: Some(commit.to_proto()),
+            ..Default::default()
+        };
+        [block.encode_to_vec(), rest.to_vec()].concat()
+    }
+
+    fn field(content: &[u8]) -> Vec<u8> {
+        let mut field = vec![7 << 3 | 2];
+        prost::encoding::encode_varint(content.len() as u64, &mut field);
+        field.extend(content);
+        field
+    }
+
+    fn at(version: i32) -> ConsensusParams {
+        ConsensusParams {
+            consensus_version: version,
+            ..Default::default()
+        }
+    }
+
+    /// Tenderdash takes no other encoding: with one, a field that a later version gives a meaning
+    /// could be in a block that only some releases take.
+    #[test]
+    fn should_read_a_seed_in_its_one_encoding_only() {
+        let seed = BlockSeed {
+            height: 4,
+            signature: SEED,
+        };
+        let content = seed.to_proto().encode_to_vec();
+        let signature = &content[2..];
+        let read = |rest: &[u8], version| {
+            let block = Block::decode_at(&block_with(rest), &at(version));
+            block.map(|block| block.last_block_seed)
+        };
+        assert_eq!(read(&[], 4), Ok(None));
+        assert_eq!(read(&field(&content), 4), Ok(Some(seed.clone())));
+        assert_eq!(read(&field(&content), 5), Ok(Some(seed)));
+        let odd = [
+            field(&[&content[..], &[3 << 3, 1]].concat()),
+            field(&[&content[..], &content[..]].concat()),
+            field(&content).repeat(2),
+            [field(&content), field(&[])].concat(),
+            field(&[signature, &content[..2]].concat()),
+            field(&[&[8, 0x84, 0][..], signature].concat()),
+            field(&[]),
+            field(&[1, 2, 3]),
+            vec![7 << 3, 1],
+        ];
+        for (index, rest) in odd.iter().enumerate() {
+            assert!(read(rest, 4).is_err(), "{index}");
+            // Nobody looked at the field before.
+            assert_eq!(read(rest, 3), Ok(None), "{index}");
+        }
+    }
+
+    #[test]
+    fn should_read_a_stored_block_whatever_is_in_a_field_that_had_no_meaning() {
+        let junk = vec![7 << 3, 1];
+        let read = |rest: &[u8]| Block::decode(&block_with(rest)).map(|block| block.height());
+        assert_eq!(read(&junk), Ok(5));
+        assert_eq!(read(&[&junk[..], &[6 << 3, 1]].concat()), Ok(5));
+        assert!(read(&[1 << 3, 1]).is_err());
+    }
+}

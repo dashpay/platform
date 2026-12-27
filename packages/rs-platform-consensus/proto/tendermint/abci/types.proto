@@ -233,6 +233,9 @@ message RequestPrepareProposal {
   // Maximum length of the witness sidecar built from the UNMODIFIED and ADDED
   // records of the response.
   int64 max_witness_bytes = 15;
+  // The signature of the seed of the last block, when the application asked for
+  // one there.
+  bytes last_block_seed = 16;
 }
 
 // Execute a proposed block deterministically against the last committed state.
@@ -281,6 +284,9 @@ message RequestProcessProposal {
   // Witness part set header of the block. Absent when the block has no witness
   // sidecar.
   tendermint.types.PartSetHeader witness_part_set_header = 17;
+  // The signature of the seed of the last block, when the application asked for
+  // one there.
+  bytes last_block_seed = 18;
 }
 
 // Return the vote_extensions vector for the block and round processed last.

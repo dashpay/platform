@@ -133,6 +133,9 @@ pub const DRIVE_VERSION_V10: DriveVersion = DriveVersion {
             store_validator_terms: None,
             fetch_block_marks: None,
             store_block_marks: None,
+            store_pending_random_requests: None,
+            fetch_pending_random_requests: None,
+            delete_pending_random_requests: None,
         },
         fees: DriveFeesMethodVersions { calculate_fee: 1 }, // changed in v10: refunds at the storing epoch's rate (note 27)
         ..DRIVE_VERSION_V9.methods

@@ -176,6 +176,32 @@ internal object QueriesNative {
         limit: Int,
     ): String?
 
+    /**
+     * JSON object `{"document":{…},"pending":["rarity"]}` from
+     * `dash_sdk_document_fetch_pending_random_values`: the document (null if
+     * it does not exist) and the names of its properties whose values
+     * Platform still has to draw.
+     */
+    external fun documentPendingRandomValues(
+        sdk: Long,
+        contractId: String,
+        documentType: String,
+        documentId: String,
+    ): String?
+
+    /**
+     * JSON object of the document with the values Platform draws for it, from
+     * `dash_sdk_document_wait_for_random_values`. Blocks for [timeoutMs] at
+     * most; a negative number is refused.
+     */
+    external fun documentWaitForRandomValues(
+        sdk: Long,
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        timeoutMs: Long,
+    ): String?
+
     /** JSON count result (optionally grouped). */
     external fun documentCount(
         sdk: Long,

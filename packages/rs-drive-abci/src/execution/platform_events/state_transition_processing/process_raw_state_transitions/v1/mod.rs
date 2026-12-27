@@ -1,6 +1,7 @@
 use super::super::pair_decode_error::pair_decode_error;
 use super::super::process_batch::{eligible, BatchRewinds};
 use super::super::StateTransitionAwareError;
+use super::random_draws::{random_draw_work_limit, RandomDraws};
 #[cfg(test)]
 use super::test_fault_injection;
 use super::v0::token_shielded_pools_touched;
@@ -68,6 +69,8 @@ impl<C: CoreRPCLike> Platform<C> {
         let mut has_sidecar = false;
         let mut is_over = false;
         let mut has_run = false;
+        let random_draw_work_limit = random_draw_work_limit(state, platform_version)?;
+        let mut random_draw_work: u32 = 0;
         for (index, tx) in block.txs.iter().enumerate() {
             if let Some(run) = block.ordered {
                 let is_left_out = run.without.contains(&index);
@@ -129,6 +132,24 @@ impl<C: CoreRPCLike> Platform<C> {
                 DecodedStateTransition::Legacy(st) => st,
                 DecodedStateTransition::Split(SplitStateTransition::V0(split)) => &split.transition,
             };
+            // Before the state transition is executed, by a proposer and a validator alike
+            // (see `random_draws`)
+            let random_draws = if random_draw_work_limit.is_some() {
+                let draws = self.random_draws_of(transition, Some(transaction), platform_version);
+                draws.map_err(|error| match block.ordered {
+                    Some(_) if error.is_local_failure() => run_ended(OrderedRunEnd::Failed(index)),
+                    _ => error,
+                })?
+            } else {
+                RandomDraws::default()
+            };
+            let draw_work_if_executed = random_draw_work.saturating_add(random_draws.work);
+            if random_draw_work_limit.is_some_and(|limit| draw_work_if_executed > limit) {
+                results.add(StateTransitionExecutionResult::NotExecuted(
+                    NotExecutedReason::RandomDrawWork,
+                ))?;
+                continue;
+            }
             let name = transition.name();
             let pools = token_shielded_pools_touched(transition);
             let batch_trial = eligible(transition, platform_version);
@@ -271,6 +292,9 @@ impl<C: CoreRPCLike> Platform<C> {
             let code = match &result {
                 StateTransitionExecutionResult::SuccessfulExecution { .. } => {
                     results.add_token_shielded_pools_touched(pools);
+                    // Likewise only a successful execution creates a document
+                    random_draw_work = draw_work_if_executed;
+                    results.add_random_requests(random_draws.requests);
                     0
                 }
                 StateTransitionExecutionResult::PaidConsensusError { error, .. }

@@ -46,12 +46,13 @@ fn prepare(r: &RequestProcessProposal) -> RequestPrepareProposal {
         quorum_hash: r.quorum_hash.clone(),
         proposed_app_version: r.proposed_app_version,
         version: r.version,
+        last_block_seed: r.last_block_seed.clone(),
         ..Default::default()
     }
 }
 
 #[test]
-fn should_round_trip_witness_requests_and_limits_from_debug_logs() {
+fn should_round_trip_witness_requests_limits_and_seeds_from_debug_logs() {
     let mut file = NamedTempFile::new().unwrap();
     let init = RequestInitChain {
         chain_id: "private".into(),
@@ -75,6 +76,7 @@ fn should_round_trip_witness_requests_and_limits_from_debug_logs() {
             total: 1,
             hash: vec![17; 32],
         }),
+        last_block_seed: vec![7; 96],
         ..Default::default()
     };
     let omitted = RequestProcessProposal {

@@ -463,3 +463,89 @@ fn should_report_the_invalid_witness_limit_before_staging_activation() {
     );
     assert!(context.consensus_params_record().is_none());
 }
+
+/// The block that activates a protocol version returns the consensus parameters it selects, and a
+/// chain may start at it: a Tenderdash consensus version this method refuses would stop the chain
+/// there.
+#[test]
+fn should_install_the_consensus_version_of_every_protocol_version_from_16() {
+    let platform = platform();
+    let state = platform.state.load();
+    for target in PLATFORM_VERSIONS
+        .iter()
+        .filter(|v| v.protocol_version >= 16)
+        // Later generations go by the block schedule.
+        .filter(|v| v.drive_abci.methods.engine.consensus_params_update == 3)
+    {
+        let expected = i32::from(target.consensus.tenderdash_consensus_version);
+        // From the last version without the full parameters, and from the one before
+        for original in [15, target.protocol_version - 1] {
+            let case = format!("from {original} to {}", target.protocol_version);
+            let tx = platform.drive.grove.start_transaction();
+            let original = PlatformVersion::get(original).expect("a protocol version");
+            if original.consensus.segregated_witness_active {
+                let params = activation_consensus_params(Network::Regtest, original)
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+                platform
+                    .store_consensus_params(&params, &tx, original)
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+            }
+            let mut context = block_execution_context(state.as_ref().clone());
+            platform
+                .consensus_params_update(original, &mut context, &tx, target)
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            let installed = context
+                .consensus_params_record()
+                .cloned()
+                .or_else(|| {
+                    platform
+                        .fetch_consensus_params(Some(&tx), target)
+                        .unwrap_or_else(|error| panic!("{case}: {error}"))
+                })
+                .and_then(|params| params.version)
+                .map(|version| version.consensus_version);
+            assert_eq!(installed, Some(expected), "{case}");
+        }
+        for network in [
+            Network::Mainnet,
+            Network::Testnet,
+            Network::Devnet,
+            Network::Regtest,
+        ] {
+            activation_consensus_params(network, target).unwrap_or_else(|error| {
+                panic!("{network} at {}: {error}", target.protocol_version)
+            });
+        }
+    }
+}
+
+/// From consensus version 3 the chain keeps every value of its own: block seeds need the new
+/// version alone.
+#[test]
+fn should_send_only_the_version_when_block_seeds_activate() {
+    let platform = platform();
+    let version = PlatformVersion::get(16).unwrap();
+    let next = PlatformVersion::get(17).unwrap();
+    let tx = platform.drive.grove.start_transaction();
+    let mut record = complete_consensus_params(5);
+    platform
+        .store_consensus_params(&record, &tx, version)
+        .unwrap();
+    let mut context = block_execution_context(platform.state.load().as_ref().clone());
+    let update = platform
+        .consensus_params_update(version, &mut context, &tx, next)
+        .unwrap()
+        .expect("an update");
+    let new_version = VersionParams {
+        consensus_version: 4,
+    };
+    assert_eq!(
+        update,
+        ConsensusParams {
+            version: Some(new_version),
+            ..Default::default()
+        }
+    );
+    record.version = Some(new_version);
+    assert_eq!(context.consensus_params_record(), Some(&record));
+}

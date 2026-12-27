@@ -21,6 +21,7 @@ fn settings(seed: u64) -> Settings {
         serial: false,
         careless: false,
         odd: false,
+        draws: false,
         evidence_bytes: 512_000,
         slowness: 1,
         disk: 0,

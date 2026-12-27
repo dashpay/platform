@@ -496,6 +496,44 @@ fn should_refuse_a_role_reading_under_a_field_moderators_change() {
     );
 }
 
+/// The forge whose maintainers carry a `rank` the platform draws at random.
+fn forge_with_ranked_maintainers() -> Value {
+    let mut contract = forge();
+    contract["documentSchemas"]["maintainer"]["properties"]["rank"] = json!({
+        "type": "u8",
+        "minimum": 1,
+        "maximum": 100,
+        "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+        "position": 2
+    });
+    contract
+}
+
+/// Nothing that judges a write reads a property drawn at random, whose document lacks it until
+/// its draw: neither a role finding such a document nor a rule of its type.
+#[test]
+fn should_refuse_a_role_or_a_rule_reading_a_property_drawn_at_random() {
+    accepted(&forge_with_ranked_maintainers());
+
+    let mut contract = forge_with_ranked_maintainers();
+    contract["config"]["roles"]["maintainer"]["where"] = json!({ "rank": { "const": 7 } });
+    refused(&contract, "the referenced property is drawn at random");
+
+    // Whether it only asks if the value is there, or reads it once it is
+    for when in [
+        json!({ "present": "rank" }),
+        json!({ "allOf": [{ "present": "rank" }, { "greaterThan": ["rank", 50] }] }),
+    ] {
+        let mut contract = forge_with_ranked_maintainers();
+        contract["documentSchemas"]["maintainer"]["permissions"]["removeRanked"] = json!({
+            "roles": "$contractOwner",
+            "actions": ["delete"],
+            "when": when
+        });
+        refused(&contract, "\"rank\", which the platform draws at random");
+    }
+}
+
 /// A role's `findBy` reads each acted-on property for one key at most: two keys bound to one
 /// scope property are two ways for the classifier to close one leaf, and which of them it
 /// tries first could then decide whether the contract registers. Such a binding finds nothing

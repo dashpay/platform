@@ -183,6 +183,16 @@ pub(crate) enum Next {
     End,
 }
 
+impl Next {
+    fn ready(node: &Node, reached: i64, is_careful: bool) -> Result<Self, NodeError> {
+        let input = ready_input(node, reached, is_careful).map_err(crate::node::halt)?;
+        Ok(match input {
+            Some(input) => Self::Input(Box::new(input)),
+            None => Self::Wait,
+        })
+    }
+}
+
 /// Follows a state machine after each of its steps.
 pub(crate) trait Aside {
     fn follow(&mut self, node: &mut Node, outputs: &[Output]) -> Result<Next, NodeError>;
@@ -195,11 +205,15 @@ pub(crate) trait Aside {
 pub(crate) struct Following(pub(crate) Runs);
 
 impl Aside for Following {
-    fn follow(&mut self, _: &mut Node, outputs: &[Output]) -> Result<Next, NodeError> {
+    fn follow(&mut self, node: &mut Node, outputs: &[Output]) -> Result<Next, NodeError> {
         for output in outputs {
             self.0.follow(output);
         }
-        Ok(Next::Wait)
+        // It never has an order to wait for.
+        match node.machine().is_completing() {
+            true => Ok(Next::Wait),
+            false => Next::ready(node, 0, false),
+        }
     }
 }
 
@@ -286,13 +300,17 @@ impl Aside for Completing {
         if self.told != Some(last) {
             self.told = Some(last);
             self.pair.complete(chain.clone());
-            // The application has something for the next block, such as a withdrawal to sign.
-            if machine.state().propose_immediately {
+            // The application has something for the next block, such as a withdrawal to sign or
+            // values to draw.
+            if machine.state().propose_immediately || chain.is_seed_due {
                 self.pair.orders.push_transactions_available();
             }
         }
         let first = chain.params.ordered_from;
-        let Some(ordered) = self.pair.last_order(first).filter(|_| first > 0) else {
+        if first == 0 {
+            return Next::ready(node, 0, false);
+        }
+        let Some(ordered) = self.pair.last_order(first) else {
             return Ok(Next::Wait);
         };
         if self.linked != first {
@@ -300,10 +318,7 @@ impl Aside for Completing {
             node.link(Box::new(OrderedChain(store)));
             self.linked = first;
         }
-        Ok(match ready_input(node, ordered, is_careful) {
-            Some(input) => Next::Input(Box::new(input)),
-            None => Next::Wait,
-        })
+        Next::ready(node, ordered, is_careful)
     }
 
     fn pass_on(&mut self, evidence: &[DuplicateVoteEvidence]) {
@@ -360,10 +375,7 @@ impl Aside for Ordering {
         if !orders.params.orders_ahead() {
             return Ok(Next::Wait);
         }
-        Ok(match ready_input(node, completed.last_height, false) {
-            Some(input) => Next::Input(Box::new(input)),
-            None => Next::Wait,
-        })
+        Next::ready(node, completed.last_height, false)
     }
 }
 
@@ -391,7 +403,7 @@ impl Ordering {
 
 impl Inbox {
     /// Has the thread look at what the other one did.
-    fn push_look(&self) {
+    pub(crate) fn push_look(&self) {
         self.push_item(Item::Look);
     }
 

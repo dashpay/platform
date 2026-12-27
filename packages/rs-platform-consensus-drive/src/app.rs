@@ -337,7 +337,7 @@ impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
             height: info.last_block_height,
             app_hash: info.last_block_app_hash,
             app_version: info.app_version,
-            seed_required: false,
+            seed_required: info.last_block_seed_required,
         })
     }
 
@@ -403,6 +403,7 @@ impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
             proposed_app_version: order.proposed_app_version,
             version: order.version.as_ref().map(convert).transpose()?,
             quorum_hash: order.quorum_hash.clone(),
+            last_block_seed: order.last_block_seed.clone(),
             ..Default::default()
         };
         let core_chain_lock = core_chain_lock.map(chain_lock).transpose()?;

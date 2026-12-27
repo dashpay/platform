@@ -408,4 +408,37 @@ final class PlatformQueryOffMainTests: XCTestCase {
       XCTFail("expected the native SDKError.invalidParameter, got \(error)")
     }
   }
+
+  @MainActor
+  func testPendingRandomValuesPreserveNativeErrors() async throws {
+    let sdk = try SDK(mockVectorsDirectory: nil)
+    do {
+      _ = try await sdk.documentGetPendingRandomValues(
+        dataContractId: "not-base58-0OIl",
+        documentType: "card",
+        documentId: "not-base58-0OIl")
+      XCTFail("documentGetPendingRandomValues should refuse a malformed id")
+    } catch SDKError.invalidParameter(let message) {
+      XCTAssertTrue(message.contains("Invalid contract ID"))
+    } catch {
+      XCTFail("expected the native SDKError.invalidParameter, got \(error)")
+    }
+  }
+
+  @MainActor
+  func testWaitForRandomValuesPreservesNativeErrors() async throws {
+    let sdk = try SDK(mockVectorsDirectory: nil)
+    do {
+      _ = try await sdk.documentWaitForRandomValues(
+        dataContractId: "not-base58-0OIl",
+        documentType: "card",
+        documentId: "not-base58-0OIl",
+        timeoutMs: 50)
+      XCTFail("documentWaitForRandomValues should refuse a malformed id")
+    } catch SDKError.invalidParameter(let message) {
+      XCTAssertTrue(message.contains("Invalid contract ID"))
+    } catch {
+      XCTFail("expected the native SDKError.invalidParameter, got \(error)")
+    }
+  }
 }

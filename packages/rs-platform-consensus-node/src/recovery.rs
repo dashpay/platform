@@ -146,6 +146,7 @@ fn start_chain(
         last_app_hash: response.app_hash,
         last_results_hash: platform_consensus::digest::results_hash(&[]).to_vec(),
         previous: None,
+        is_seed_due: false,
     })
 }
 

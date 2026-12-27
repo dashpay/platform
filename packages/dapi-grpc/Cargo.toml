@@ -60,7 +60,9 @@ serde = ["dep:serde", "dep:serde_bytes", "tenderdash-proto/serde", "bytes/serde"
 mocks = ["serde", "dep:serde_json"]
 
 [dependencies]
-tenderdash-proto = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag = "v3.0.0-dev.1", default-features = false }
+# Not to be merged like this: the branch of dashpay/rs-tenderdash-abci#255, which has the block
+# seed fields. It has to become a release tag first, as do the other two uses of the repository.
+tenderdash-proto = { git = "https://github.com/dashpay/rs-tenderdash-abci", branch = "feat/block-seed", default-features = false }
 
 prost = { version = "0.14" }
 bytes = "1"

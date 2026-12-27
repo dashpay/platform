@@ -35,6 +35,9 @@ pub struct BlockProposal<'a> {
     pub proposer_pro_tx_hash: [u8; 32],
     /// The validator set quorum hash
     pub validator_set_quorum_hash: [u8; 32],
+    /// The seed of the last block, from which this one draws the random values the last one
+    /// asked for: a signature of the last block's quorum, verified by the consensus engine
+    pub last_block_seed: Option<[u8; 96]>,
     /// The raw state transitions inside a block proposal
     pub raw_state_transitions: BlockTransactions<'a>,
 }
@@ -69,6 +72,11 @@ impl fmt::Debug for BlockProposal<'_> {
         )?;
         writeln!(
             f,
+            "  last_block_seed: {:?},",
+            self.last_block_seed.as_ref().map(hex::encode)
+        )?;
+        writeln!(
+            f,
             "  raw_state_transitions: [{:?}],",
             self.raw_state_transitions
                 .txs
@@ -78,6 +86,17 @@ impl fmt::Debug for BlockProposal<'_> {
         )?;
         write!(f, "}}")
     }
+}
+
+/// The seed of the last block, which Tenderdash has verified. The field is empty when the block
+/// carries none.
+fn seed_from_field(seed: &[u8]) -> Result<Option<[u8; 96]>, AbciError> {
+    if seed.is_empty() {
+        return Ok(None);
+    }
+    seed.try_into()
+        .map(Some)
+        .map_err(|_| AbciError::BadRequestDataSize(format!("invalid seed of {} bytes", seed.len())))
 }
 
 impl<'a> TryFrom<&'a RequestPrepareProposal> for BlockProposal<'a> {
@@ -100,6 +119,7 @@ impl<'a> TryFrom<&'a RequestPrepareProposal> for BlockProposal<'a> {
             proposed_app_version,
             version,
             quorum_hash,
+            last_block_seed,
         } = value;
         let consensus_versions = version.as_ref().ok_or(AbciError::BadRequest(
             "request is missing version".to_string(),
@@ -147,6 +167,7 @@ impl<'a> TryFrom<&'a RequestPrepareProposal> for BlockProposal<'a> {
             proposed_app_version: *proposed_app_version,
             proposer_pro_tx_hash,
             validator_set_quorum_hash,
+            last_block_seed: seed_from_field(last_block_seed)?,
 
             block_time_ms,
             raw_state_transitions: BlockTransactions {
@@ -182,6 +203,7 @@ impl<'a> TryFrom<&'a RequestProcessProposal> for BlockProposal<'a> {
             proposed_app_version,
             version,
             quorum_hash,
+            last_block_seed,
         } = value;
         let consensus_versions = version.as_ref().ok_or(AbciError::BadRequest(
             "process proposal request is missing version".to_string(),
@@ -260,6 +282,7 @@ impl<'a> TryFrom<&'a RequestProcessProposal> for BlockProposal<'a> {
             proposed_app_version: *proposed_app_version,
             proposer_pro_tx_hash,
             validator_set_quorum_hash,
+            last_block_seed: seed_from_field(last_block_seed)?,
             block_time_ms,
             raw_state_transitions: BlockTransactions {
                 txs,
@@ -301,6 +324,7 @@ mod tests {
             proposed_app_version: 5,
             version: Some(Consensus { block: 1, app: 2 }),
             quorum_hash: vec![0xBBu8; 32],
+            last_block_seed: vec![],
         }
     }
 
@@ -323,7 +347,20 @@ mod tests {
             proposed_app_version: 7,
             version: Some(Consensus { block: 1, app: 3 }),
             quorum_hash: vec![0xEEu8; 32],
+            last_block_seed: vec![],
         }
+    }
+
+    #[test]
+    fn should_take_a_seed_of_96_bytes_or_none() {
+        let seed_of = |seed: Vec<u8>| {
+            let mut request = valid_process_proposal();
+            request.last_block_seed = seed;
+            BlockProposal::try_from(&request).map(|proposal| proposal.last_block_seed)
+        };
+        assert_eq!(seed_of(vec![]).expect("no seed"), None);
+        assert_eq!(seed_of(vec![7; 96]).expect("a seed"), Some([7; 96]));
+        seed_of(vec![7; 95]).expect_err("a seed cut short");
     }
 
     // ---- BlockProposal from RequestPrepareProposal ----

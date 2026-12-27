@@ -111,7 +111,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // Derive features for versioned messages
     //
     // "GetConsensusParamsRequest" is excluded as this message does not support proofs
-    const VERSIONED_REQUESTS: [&str; 80] = [
+    const VERSIONED_REQUESTS: [&str; 81] = [
         "GetContractModerationStatusRequest",
         "GetContractModerationEntriesRequest",
         "GetContractDocumentRemovalsRequest",
@@ -191,6 +191,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetPrivateDocumentEntriesRequest",
         "GetOwnerTransactionsInBlockRequest",
         "GetBlocksRequest",
+        "GetBlockSeedRequest",
         "SubscribeToEventsRequest",
     ];
 
@@ -202,6 +203,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // - "GetConsensusParamsResponse"
     // - "GetStatusResponse"
     // - "GetRecentStateTransitionStatusResponse"
+    // - "GetBlockSeedResponse"
     //
     // The following responses are excluded as they need custom proof handling:
     // - "GetOwnerTransactionsInBlockResponse" (a Tenderdash block proof, not a GroveDB one)

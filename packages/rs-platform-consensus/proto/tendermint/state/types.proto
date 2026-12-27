@@ -70,4 +70,8 @@ message State {
 
   // last_block_round is the round number at which the last block was committed.
   int32 last_block_round = 16;
+
+  // last_block_seed_required is whether the application asked for a seed of the
+  // last block, which the next one has to carry.
+  bool last_block_seed_required = 17;
 }

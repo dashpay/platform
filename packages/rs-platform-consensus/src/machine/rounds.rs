@@ -52,6 +52,7 @@ impl Machine {
             && !self.starts_at_genesis()
             && !self.is_completing()
             && !self.state.propose_immediately
+            && !self.chain.is_seed_due
             && !(self.state.proposal.is_some() && self.round_skipping());
         if !wait {
             return self.enter_propose(env, height, round);

@@ -90,6 +90,10 @@ pub enum AbciError {
     /// Generic with code should only be used in tests
     #[error("invalid state transition error: {0}")]
     InvalidStateTransition(#[from] ConsensusError),
+
+    /// The block carries a seed of the last block that it should not, or lacks the one it should
+    #[error("invalid seed of the last block: {0}")]
+    InvalidLastBlockSeed(String),
 }
 
 #[cfg(test)]

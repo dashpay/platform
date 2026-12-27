@@ -891,6 +891,7 @@ fn write_state(
         app_hash: state.last_app_hash.clone(),
         last_core_chain_locked_block_height: state.last_core_chain_locked_height,
         last_block_round: state.previous.as_ref().map_or(0, |previous| previous.round),
+        last_block_seed_required: state.is_seed_due,
     };
     level.put(&key(&[keys::STATE]), &stored.encode_to_vec())
 }
@@ -928,6 +929,8 @@ struct StoredState {
     last_core_chain_locked_block_height: u32,
     #[prost(int32, tag = "16")]
     last_block_round: i32,
+    #[prost(bool, tag = "17")]
+    last_block_seed_required: bool,
 }
 
 /// Writes the evidence, in place of what Tenderdash had waiting.

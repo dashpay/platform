@@ -16,7 +16,7 @@ use crate::util::object_size_info::{DocumentAndContractInfo, DocumentInfoV0Metho
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
-use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
+use dpp::data_contract::document_type::methods::{DocumentTypeBasicMethods, DocumentTypeV0Methods};
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::DocumentV0Getters;
 use dpp::fee::fee_result::FeeResult;
@@ -296,6 +296,44 @@ impl Drive {
                 &mut batch_operations,
                 platform_version,
             )?;
+        }
+
+        // The create of a document whose type draws a value at random (protocol version 17)
+        // prepays the draw (`Self::prepay_random_document_draw`), here, with the insert: a create
+        // refused at any stage inserts nothing, so it prepays nothing. Only a create inserts such
+        // a document, since a moderator's restore is refused on such a type, and a change's dry
+        // run creates no draw. Added in place to this shipped generation: the draw's method
+        // version is `None` before protocol version 17, where no type declares such a property.
+        if !estimates_a_change
+            && platform_version
+                .drive
+                .methods
+                .document
+                .draw_random_document_properties
+                .is_some()
+        {
+            let document_type = document_and_contract_info.document_type;
+            if let Some(document) = document_and_contract_info
+                .owned_document_info
+                .document_info
+                .get_borrowed_document()
+                .filter(|document| {
+                    !document_type
+                        .pending_random_properties(document.properties())
+                        .is_empty()
+                })
+            {
+                let prepayment = self.prepay_random_document_draw(
+                    document,
+                    document.owner_id(),
+                    document_and_contract_info.contract,
+                    document_type,
+                    block_info,
+                    transaction,
+                    platform_version,
+                )?;
+                batch_operations.push(LowLevelDriveOperation::PreCalculatedFeeResult(prepayment));
+            }
         }
 
         Ok(batch_operations)

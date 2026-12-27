@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine as _, BASE64_STANDARD as BASE64};
@@ -22,7 +24,7 @@ use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use platform_consensus_sim::rpc::post;
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde_json::{json, Value};
 use simple_signer::signer::SimpleSigner;
 use strategy_tests::transitions::{
@@ -52,6 +54,10 @@ struct Arguments {
     /// How many milliseconds to wait between transfers.
     #[arg(long, default_value_t = 200)]
     interval: u64,
+    /// Waits for each transfer before the next one, and tells how long they took: from the call
+    /// that sends it until a node has its result.
+    #[arg(long)]
+    latency: bool,
     /// Where the random choices start.
     #[arg(long, default_value_t = 1)]
     seed: u64,
@@ -169,6 +175,20 @@ impl Load {
         Ok(answer["hash"].as_str().unwrap_or_default().to_string())
     }
 
+    /// How long it takes until the node that got a transition has its result.
+    async fn time(&mut self, transition: &StateTransition) -> Result<Duration, Box<dyn Error>> {
+        let start = Instant::now();
+        let hash = self.send(transition)?;
+        let node = &self.nodes[self.turn % self.nodes.len()];
+        while self.ask(node, "tx", json!({"hash": hash})).is_err() {
+            if start.elapsed() > PATIENCE {
+                return Err(format!("{hash} is in no block").into());
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        Ok(start.elapsed())
+    }
+
     /// Waits until a node has a transition in a block. Gives the height and the code.
     async fn wait(&self, hash: &str) -> Result<(String, u64), Box<dyn Error>> {
         let start = Instant::now();
@@ -234,7 +254,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let mut nonces = BTreeMap::new();
-    let (mut sent, mut refused) = (Vec::new(), 0);
+    let (mut sent, mut refused, mut times) = (Vec::new(), 0, Vec::new());
+    let start = Instant::now();
+    let seen = watch(load.nodes[0].clone());
     for number in 0..arguments.transfers {
         let sender = &identities[number % identities.len()];
         let recipient = &identities[(number + 1) % identities.len()];
@@ -246,8 +268,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             1_000_000,
         )
         .await;
+        if arguments.latency {
+            times.push(load.time(&transition).await?);
+            sleep(Duration::from_millis(rng.gen_range(0..=arguments.interval))).await;
+            continue;
+        }
         match load.send(&transition) {
-            Ok(hash) => sent.push(hash),
+            Ok(hash) => sent.push((hash, Instant::now())),
             Err(error) => {
                 refused += 1;
                 println!("transfer {number}: {error}");
@@ -255,10 +282,29 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         sleep(Duration::from_millis(arguments.interval)).await;
     }
+    if arguments.latency {
+        times.sort();
+        let at = |part: usize| times.get(times.len() * part / 100).copied();
+        println!(
+            "{} transfers one after the other: 10% {:?}, half {:?}, 90% {:?}, 99% {:?}",
+            times.len(),
+            at(10),
+            at(50),
+            at(90),
+            at(99)
+        );
+        return Ok(());
+    }
     let mut codes: BTreeMap<u64, usize> = BTreeMap::new();
     let mut heights: BTreeMap<String, usize> = BTreeMap::new();
-    for hash in &sent {
+    let mut last = start;
+    for (hash, sending) in &sent {
         let (height, code) = load.wait(hash).await?;
+        let height_seen = height.parse().ok().and_then(|height| when(&seen, height));
+        if let Some(at) = height_seen {
+            times.push(at.saturating_duration_since(*sending));
+            last = last.max(at);
+        }
         *codes.entry(code).or_default() += 1;
         *heights.entry(height).or_default() += 1;
     }
@@ -267,5 +313,46 @@ async fn main() -> Result<(), Box<dyn Error>> {
         sent.len(),
         heights.len()
     );
+    times.sort();
+    let at = |part: usize| times.get(times.len() * part / 100).copied();
+    println!(
+        "{:.0} a second, from sending to the result: half {:?}, 90% {:?}, 99% {:?}",
+        sent.len() as f64 / (last - start).as_secs_f64(),
+        at(50),
+        at(90),
+        at(99)
+    );
     Ok(())
+}
+
+type Seen = Arc<Mutex<Vec<(u64, Instant)>>>;
+
+/// Notes when a node comes to each height.
+fn watch(node: String) -> Seen {
+    let seen = Seen::default();
+    let noted = seen.clone();
+    thread::spawn(move || loop {
+        let answer = post(
+            &node,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "status"}),
+        );
+        let height = answer.ok().and_then(|status| {
+            let height = &status["result"]["sync_info"]["latest_block_height"];
+            height.as_str().and_then(|height| height.parse().ok())
+        });
+        if let (Some(height), Ok(mut noted)) = (height, noted.lock()) {
+            if noted.last().is_none_or(|(last, _)| *last < height) {
+                noted.push((height, Instant::now()));
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    });
+    seen
+}
+
+/// When a node had a block.
+fn when(seen: &Seen, height: u64) -> Option<Instant> {
+    let seen = seen.lock().ok()?;
+    let first = seen.iter().find(|(last, _)| *last >= height);
+    first.map(|(_, at)| *at)
 }

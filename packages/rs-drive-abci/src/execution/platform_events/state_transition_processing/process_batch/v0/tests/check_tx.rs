@@ -131,7 +131,7 @@ async fn should_price_priority_per_transaction_byte_in_both_forms() {
         for level in [FirstTimeCheck, Recheck] {
             let result = check(&f.platform, tx, witness, level, &v).unwrap();
             assert!(result.is_valid(), "{result:?}");
-            assert_eq!(result.data.unwrap().priority, 37_000_000 / tx.len() as u32);
+            assert_eq!(result.data.unwrap().priority, 37_000_000 / tx.len() as i64);
         }
     }
 }

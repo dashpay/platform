@@ -28,6 +28,8 @@
 @class GetAddressesTrunkStateResponse;
 @class GetAssetLockOutpointInfoRequest;
 @class GetAssetLockOutpointInfoResponse;
+@class GetBlockSeedRequest;
+@class GetBlockSeedResponse;
 @class GetBlocksRequest;
 @class GetBlocksResponse;
 @class GetConsensusParamsRequest;
@@ -597,6 +599,16 @@ NS_ASSUME_NONNULL_BEGIN
  * syncing a chain: the gateway allows each IP very few of these requests.
  */
 - (GRPCUnaryProtoCall *)getBlocksWithMessage:(GetBlocksRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getBlockSeed(GetBlockSeedRequest) returns (GetBlockSeedResponse)
+
+/**
+ * The seed of a committed block, which the block's quorum signs once the block
+ * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+ * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+ * block without a seed, or while the seed is not known.
+ */
+- (GRPCUnaryProtoCall *)getBlockSeedWithMessage:(GetBlockSeedRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 #pragma mark subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse)
 
@@ -1367,6 +1379,29 @@ NS_ASSUME_NONNULL_BEGIN
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
 - (GRPCProtoCall *)RPCTogetBlocksWithRequest:(GetBlocksRequest *)request handler:(void(^)(GetBlocksResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getBlockSeed(GetBlockSeedRequest) returns (GetBlockSeedResponse)
+
+/**
+ * The seed of a committed block, which the block's quorum signs once the block
+ * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+ * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+ * block without a seed, or while the seed is not known.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getBlockSeedWithRequest:(GetBlockSeedRequest *)request handler:(void(^)(GetBlockSeedResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * The seed of a committed block, which the block's quorum signs once the block
+ * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+ * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+ * block without a seed, or while the seed is not known.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetBlockSeedWithRequest:(GetBlockSeedRequest *)request handler:(void(^)(GetBlockSeedResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
 #pragma mark subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse)

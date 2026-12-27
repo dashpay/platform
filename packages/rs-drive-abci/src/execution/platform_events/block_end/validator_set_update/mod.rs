@@ -4,12 +4,14 @@ mod v0;
 mod v1;
 mod v2;
 mod v3;
+mod v4;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 
 use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0MutableGetters;
 use crate::execution::types::block_execution_context::BlockExecutionContext;
+use crate::execution::types::validator_set_rotation::ValidatorSetRotation;
 
 use crate::platform_types::platform::Platform;
 
@@ -32,6 +34,9 @@ where
     ///
     /// # Arguments
     ///
+    /// * `rotation` - What `decide_validator_set_rotation` decided before the state transitions,
+    ///   which generation 3 announces; `None` for the generations before it, which decide here.
+    ///   Generation 4 goes by the schedule.
     /// * `platform_state` - A `PlatformState` reference.
     /// * `block_execution_context` - A mutable `BlockExecutionContext` reference.
     /// * `transaction` - The block's transaction.
@@ -50,6 +55,7 @@ where
     pub fn validator_set_update(
         &self,
         proposer_pro_tx_hash: [u8; 32],
+        rotation: Option<ValidatorSetRotation>,
         platform_state: &PlatformState,
         block_execution_context: &mut BlockExecutionContext,
         transaction: &Transaction,
@@ -76,7 +82,8 @@ where
                 platform_state,
                 block_execution_context,
             ),
-            3 => self.validator_set_update_v3(
+            3 => self.validator_set_update_v3(rotation, platform_state, block_execution_context),
+            4 => self.validator_set_update_v4(
                 platform_state,
                 block_execution_context,
                 transaction,
@@ -84,7 +91,7 @@ where
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "validator_set_update".to_string(),
-                known_versions: vec![0, 1, 2, 3],
+                known_versions: vec![0, 1, 2, 3, 4],
                 received: version,
             })),
         }?;
@@ -165,6 +172,7 @@ mod tests {
 
         let result = platform.validator_set_update(
             [0u8; 32],
+            None,
             &platform_state,
             &mut block_execution_context,
             &platform.drive.grove.start_transaction(),
@@ -179,7 +187,7 @@ mod tests {
                 received,
             })) => {
                 assert_eq!(method, "validator_set_update");
-                assert_eq!(known_versions, vec![0, 1, 2, 3]);
+                assert_eq!(known_versions, vec![0, 1, 2, 3, 4]);
                 assert_eq!(received, 255);
             }
             _ => panic!("expected UnknownVersionMismatch error"),

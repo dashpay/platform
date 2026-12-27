@@ -29,6 +29,7 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 
 use crate::app::{AppInfo, Application, Chain, Genesis};
+use crate::block_seed::SEED_WINDOW;
 use crate::mempool::Mempool;
 use crate::node::Node;
 use crate::space::{Candidate, Space};
@@ -700,6 +701,7 @@ pub fn adopt_order(
             round: commit.round,
             validators_hash: validators.hash(),
         }),
+        is_seed_due: false,
     };
     orders.begin_with(&state, (&block, &parts, &commit), witness_parts.as_ref())?;
     Ok(())
@@ -735,20 +737,39 @@ pub fn order_genesis(last: &ChainState) -> Genesis {
     }
 }
 
-/// What to tell a node when the other chain has reached a height, if it waits for that, or does not
-/// know yet that it has to be careful there.
-pub fn ready_input(node: &Node, reached: i64, is_careful: bool) -> Option<Input> {
+/// What to tell a node when the other chain has reached a height, if it waits for that or for the
+/// seed of the last block, or does not know yet that it has to be careful there.
+pub fn ready_input(node: &Node, reached: i64, is_careful: bool) -> io::Result<Option<Input>> {
     let machine = node.machine();
     let is_news = is_careful && machine.is_completing() && !machine.is_careful();
     if !machine.is_waiting() && !is_news {
-        return None;
+        return Ok(None);
     }
     let height = machine.state().height;
-    let needed = match machine.is_ordering() {
-        true => height - LAG,
-        false => height,
+    let is_reached = match (machine.is_ordering(), machine.is_completing()) {
+        (true, _) => reached >= height - LAG,
+        (_, true) => reached >= height,
+        _ => true,
     };
-    (reached >= needed).then_some(Input::Ready { height, is_careful })
+    let is_ready = is_reached && has_seed(node)?;
+    Ok(is_ready.then_some(Input::Ready { height, is_careful }))
+}
+
+/// Whether the seed of the last block is on disk, if the next one has to carry it. Whoever is behind
+/// takes it from that block, where it proves itself: the others may not pass it on any more.
+fn has_seed(node: &Node) -> io::Result<bool> {
+    let (machine, store) = (node.machine(), node.store());
+    let chain = machine.chain();
+    if !chain.is_seed_due || store.block_seed(chain.last_height)?.is_some() {
+        return Ok(true);
+    }
+    let block = machine.state().proposal_block.as_ref();
+    let seed = block.and_then(|block| block.last_block_seed.as_ref());
+    let Some(seed) = seed.filter(|seed| node.is_seed_good(seed)) else {
+        return Ok(false);
+    };
+    store.save_block_seed(seed, SEED_WINDOW)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -978,6 +999,7 @@ mod tests {
             last_app_hash: vec![5; 32],
             last_results_hash: Vec::new(),
             previous: None,
+            is_seed_due: false,
         }
     }
 

@@ -1,11 +1,11 @@
 use crate::version::consensus_versions::{
     ConsensusBlockParams, ConsensusOrderingParams, ConsensusVersions, OrderCosts,
 };
-use crate::version::drive_abci_versions::drive_abci_method_versions::v13::DRIVE_ABCI_METHOD_VERSIONS_V13;
+use crate::version::drive_abci_versions::drive_abci_method_versions::v14::DRIVE_ABCI_METHOD_VERSIONS_V14;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::v13::DRIVE_ABCI_VALIDATION_VERSIONS_V13;
 use crate::version::drive_abci_versions::drive_abci_withdrawal_constants::v4::DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V4;
 use crate::version::drive_abci_versions::DriveAbciVersion;
-use crate::version::drive_versions::v12::DRIVE_VERSION_V12;
+use crate::version::drive_versions::v13::DRIVE_VERSION_V13;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::v17::PLATFORM_V17;
 use crate::version::ProtocolVersion;
@@ -22,8 +22,8 @@ pub const PROTOCOL_VERSION_18: ProtocolVersion = 18;
 ///    one settled. The epoch of a block is the one that the time of the block three heights
 ///    below falls into, and never an earlier one than that of the block before it. The protocol
 ///    version changes with the first block of an epoch, as before: an epoch never has two fee
-///    versions. Drive records the times of the last blocks (`DRIVE_VERSION_V12`,
-///    `DRIVE_ABCI_METHOD_VERSIONS_V13`).
+///    versions. Drive records the times of the last blocks (`DRIVE_VERSION_V13`,
+///    `DRIVE_ABCI_METHOD_VERSIONS_V14`).
 /// 2. **Validators, consensus parameters and protocol version are settled three heights ahead**, in
 ///    an item of the state, for the same reason. The list of a quorum's members is fixed for its
 ///    term: banned ones vote and do not propose. A term ends by time and not after one pass
@@ -33,15 +33,19 @@ pub const PROTOCOL_VERSION_18: ProtocolVersion = 18;
 /// 4. **What was counted in blocks and means time follows the time of the blocks**, as they come
 ///    twice a second now. The state marks the first block of each ten minutes for two days. The
 ///    shielded anchors that these began with stay, beside those of the last 1,000 blocks
-///    (`DRIVE_VERSION_V12`, `DRIVE_ABCI_VALIDATION_VERSIONS_V13`). What Platform holds is
+///    (`DRIVE_VERSION_V13`, `DRIVE_ABCI_VALIDATION_VERSIONS_V13`). What Platform holds is
 ///    recorded once in ten minutes for the daily withdrawal limit, which adds up one entry for all
 ///    that enters or leaves in between. Withdrawals are pooled every 6 seconds
 ///    (`DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V4`).
+/// 5. **Which block takes no request for a random value** follows from the schedule: the last one
+///    of a term, whose quorum does not sign the block after it (`decide_validator_set_rotation` 1).
+///    The values are drawn as before (`PLATFORM_V17`, note 1), at the start of the next block that
+///    is completed.
 pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_18,
-    drive: DRIVE_VERSION_V12, // changed: the block schedule (note 1), marks of blocks and anchors by time (note 4)
+    drive: DRIVE_VERSION_V13, // changed: the block schedule (note 1), marks of blocks and anchors by time (note 4)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V13, // changed: gather_epoch_info 1 (note 1), advance_block_schedule Some(0), block_protocol_version 1, validator_set_update 3 and consensus_params_update 4 (note 2)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V14, // changed: gather_epoch_info 1 (note 1), advance_block_schedule Some(0), block_protocol_version 1, decide_validator_set_rotation 1 (note 5), validator_set_update 4 and consensus_params_update 4 (note 2)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V13, // changed: marks of blocks by time (note 4)
         withdrawal_constants: DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V4, // changed: withdrawals are pooled by time (note 4)
         ..PLATFORM_V17.drive_abci

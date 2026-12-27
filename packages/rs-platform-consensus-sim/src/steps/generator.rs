@@ -95,6 +95,7 @@ impl Scenario {
             last_app_hash: vec![5; 32],
             last_results_hash: Vec::new(),
             previous: None,
+            is_seed_due: false,
         };
         let validator =
             (random.below(12) != 0).then(|| world.masternode(random.below(size) as u64));

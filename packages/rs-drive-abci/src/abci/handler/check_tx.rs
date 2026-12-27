@@ -68,7 +68,7 @@ where
                     ))
                 })?;
 
-            let mut priority = check_tx_result.priority as i64;
+            let mut priority = check_tx_result.priority;
             if errors.is_empty() {
                 let bill = check_tx_result.bill.take();
                 let standing = platform.standing(&raw.transaction, bill, platform_version)?;

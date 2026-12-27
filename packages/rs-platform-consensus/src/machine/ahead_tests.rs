@@ -12,7 +12,8 @@ use crate::proto::abci::*;
 use crate::proto::types as pb;
 use crate::proto::version::Consensus;
 use crate::{
-    Block, ConsensusParams, PartSet, Proposal, SignatureScheme, Validator, ValidatorSet, Vote,
+    Block, BlockSeed, ConsensusParams, PartSet, Proposal, SignatureScheme, Validator, ValidatorSet,
+    Vote,
 };
 
 struct Yes;
@@ -25,6 +26,26 @@ impl SignatureScheme for Yes {
     }
     fn recover_public_key(&self, _: &[([u8; 32], [u8; 48])]) -> Result<[u8; 48], ConsensusError> {
         Ok([9; 48])
+    }
+}
+
+/// Takes no signature.
+struct No;
+impl SignatureScheme for No {
+    fn verify(&self, _: &[u8], _: &[u8; 32], _: &[u8]) -> bool {
+        false
+    }
+    fn recover_signature(
+        &self,
+        shares: &[([u8; 32], [u8; 96])],
+    ) -> Result<[u8; 96], ConsensusError> {
+        Yes.recover_signature(shares)
+    }
+    fn recover_public_key(
+        &self,
+        shares: &[([u8; 32], [u8; 48])],
+    ) -> Result<[u8; 48], ConsensusError> {
+        Yes.recover_public_key(shares)
     }
 }
 
@@ -174,6 +195,7 @@ fn machine(chain_id: &str, idle: i64) -> Machine {
         last_app_hash: vec![5; 32],
         last_results_hash: Vec::new(),
         previous: None,
+        is_seed_due: false,
     };
     let config = Config {
         create_empty_blocks: true,
@@ -212,6 +234,7 @@ fn block(witnessed: bool) -> (Block, PartSet, Option<Sidecar>) {
         evidence: Vec::new(),
         evidence_size: 0,
         witnesses: witnessed.then(|| sidecar.header().clone()),
+        last_block_seed: None,
         completed_commit: None,
         id: BlockId {
             hash: vec![6; 32],
@@ -786,4 +809,32 @@ fn should_give_a_proposal_more_time_in_each_round() {
         }
     }
     assert!(latest(5, i32::MAX).is_some());
+}
+
+#[test]
+fn should_take_the_seed_of_the_last_block_exactly_when_it_is_due() {
+    let mut chain = ChainState::clone(&machine("chain", 0).chain);
+    let seed = |height| {
+        Some(BlockSeed {
+            height,
+            signature: [1; 96],
+        })
+    };
+    let judge = |chain: &ChainState, last_block_seed| {
+        let block = Block {
+            last_block_seed,
+            ..next_block(chain, 0)
+        };
+        chain.validate_block(&Yes, &block).is_ok()
+    };
+    assert!(judge(&chain, None));
+    assert!(!judge(&chain, seed(9)));
+    chain.is_seed_due = true;
+    assert!(!judge(&chain, None));
+    assert!(judge(&chain, seed(9)));
+    assert!(!judge(&chain, seed(8)));
+    assert_eq!(
+        chain.check_seed(&No, seed(9).as_ref()),
+        Err(ConsensusError::Signature("block seed"))
+    );
 }

@@ -27,9 +27,12 @@ use crate::proto::types::VoteExtensionType;
 use crate::proto::version::Consensus;
 use crate::witness::{make_parts, MAX_COMMITMENT_SIZE};
 use crate::{
-    digest, Block, BlockId, ChainState, Changes, Commit, ConsensusError, Outcome, PartSet,
-    PartSetHeader, Time, ValidatorSet, Witnesses,
+    digest, Block, BlockId, BlockSeed, ChainState, Changes, Commit, ConsensusError, Outcome,
+    PartSet, PartSetHeader, Time, ValidatorSet, Witnesses,
 };
+
+/// The most bytes that the seed of the last block takes in a block.
+const MAX_SEED_SIZE: i64 = 111;
 
 const REJECTED: ConsensusError =
     ConsensusError::Refused("vote extensions", "the application rejects them");
@@ -380,6 +383,10 @@ impl Machine {
             true => (chain.params.max_witness_bytes, MAX_COMMITMENT_SIZE),
             false => (0, 0),
         };
+        let seed_size = match chain.params.releases_seeds() {
+            true => MAX_SEED_SIZE,
+            false => 0,
+        };
         let completed_commit = match self.is_ordering() {
             true => env.completed_commit(height)?,
             false => None,
@@ -393,7 +400,8 @@ impl Machine {
             - commit_size
             - ahead.len() as i64
             - evidence_size
-            - commitment_size;
+            - commitment_size
+            - seed_size;
         if max_bytes < 0 {
             return Err(halt("the block size leaves no room for transactions"));
         }
@@ -431,6 +439,7 @@ impl Machine {
             quorum_hash: chain.validators.quorum_hash.to_vec(),
             witnesses,
             max_witness_bytes,
+            last_block_seed: seed_bytes(self.completion.seed.as_ref()),
         })?;
         let sealed = self.seal(block, &mut response, &offered, max_bytes, &ahead)?;
         for transaction in &sealed.removed {
@@ -603,6 +612,7 @@ impl Machine {
             last_commit: Some(last_commit.to_proto()),
             core_chain_lock: None,
             witness_part_set_header: None,
+            last_block_seed: self.completion.seed.as_ref().map(BlockSeed::to_proto),
         }
     }
 
@@ -737,8 +747,14 @@ impl RequestProcessProposal {
                 .as_ref()
                 .filter(|_| has_witnesses)
                 .map(PartSetHeader::to_proto),
+            last_block_seed: seed_bytes(block.last_block_seed.as_ref()),
         }
     }
+}
+
+/// A seed as the application gets it, which is empty when there is none.
+pub(super) fn seed_bytes(seed: Option<&BlockSeed>) -> Vec<u8> {
+    seed.map_or(Vec::new(), |seed| seed.signature.to_vec())
 }
 
 impl From<&Commit> for CommitInfo {

@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::execution::check_tx::priority::priority_of;
 use crate::execution::check_tx::{inactive_batch_error, CheckTxLevel, CheckTxResult};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -39,12 +40,6 @@ use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
 #[cfg(test)]
 use drive::grovedb::Transaction;
-
-/// Scale factor applied to `user_fee_increase / raw_tx.len()` when computing mempool priority.
-/// Normalizing by serialized byte length prevents large transitions from outbidding compact
-/// transactions cheaply, while keeping `user_fee_increase == 0` at priority `0` (FIFO) across
-/// both `FirstTimeCheck` and `Recheck`.
-const PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE: u64 = 1_000_000;
 
 impl<C> Platform<C>
 where
@@ -196,14 +191,7 @@ where
 
         let user_fee_increase = state_transition.user_fee_increase();
 
-        check_tx_result.priority = if user_fee_increase == 0 {
-            0
-        } else {
-            let tx_len = (raw_tx.len() as u64).max(1);
-            ((user_fee_increase as u64).saturating_mul(PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
-                / tx_len)
-                .min(u32::MAX as u64) as u32
-        };
+        check_tx_result.priority = priority_of(user_fee_increase, raw_tx.len());
 
         check_tx_result.state_transition_name = Some(state_transition.name().to_string());
 
@@ -253,6 +241,9 @@ where
         }
 
         // If we are here then state transition pre-validation succeeded
+
+        check_tx_result.priority -=
+            self.priority_reduction_of(&state_transition, platform_version)?;
 
         // We should run the execution event in dry run (estimated fees)
         // to see if we would have enough fees for the transition
@@ -441,8 +432,8 @@ pub(super) fn gas_wanted_without_reservations(
 
 #[cfg(test)]
 mod tests {
-    use super::PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE;
     use crate::config::{PlatformConfig, PlatformTestConfig};
+    use crate::execution::check_tx::priority::PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE;
     use crate::execution::check_tx::CheckTxResult;
     use crate::platform_types::event_execution_result::EventExecutionResult::{
         SuccessfulPaidExecution, UnpaidConsensusExecutionError, UnsuccessfulPaidExecution,
@@ -1403,7 +1394,7 @@ mod tests {
         assert_eq!(validation_result.errors.as_slice(), &[]);
 
         let expected_priority = ((100u64 * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
-            / (serialized.len() as u64)) as u32;
+            / (serialized.len() as u64)) as i64;
         assert!(expected_priority > 0);
         let first_priority = validation_result.data.unwrap().priority;
         assert_eq!(first_priority, expected_priority);
@@ -1561,7 +1552,7 @@ mod tests {
         assert_eq!(validation_result.errors.as_slice(), &[]);
 
         let expected_priority = ((100u64 * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
-            / (serialized.len() as u64)) as u32;
+            / (serialized.len() as u64)) as i64;
         assert!(expected_priority > 0);
         let first_priority = validation_result.data.unwrap().priority;
         assert_eq!(first_priority, expected_priority);

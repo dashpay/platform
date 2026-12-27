@@ -143,6 +143,8 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V7: DriveAbciMethodVersions = DriveAbciMeth
     },
     block_start: DriveAbciBlockStartMethodVersions {
         clear_drive_block_cache: 0,
+        draw_pending_random_requests: None,
+        decide_validator_set_rotation: None,
     },
     block_end: DriveAbciBlockEndMethodVersions {
         update_state_cache: 0,
@@ -156,6 +158,8 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V7: DriveAbciMethodVersions = DriveAbciMeth
         prune_shielded_pool_anchors: None,
         record_token_shielded_pool_anchors: None,
         expire_documents: None,
+        store_random_requests: None,
+        has_pending_random_requests: None,
     },
     platform_state_storage: DriveAbciPlatformStateStorageMethodVersions {
         fetch_platform_state: 0,

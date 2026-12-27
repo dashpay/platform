@@ -607,15 +607,46 @@ impl DocumentTypeRef<'_> {
     /// holding them, for good on a type whose documents are never replaced; with a new
     /// param, those documents lack it, and the generated property is rightly absent. A
     /// property that already existed keeps its declaration unchanged: the schema
-    /// compatibility differ freezes the keyword.
+    /// compatibility differ freezes the keyword. It does not freeze the `minimum` and `maximum`
+    /// a `sys.random` property is drawn from, so this does (inert before protocol version 17,
+    /// where no declaration holds a range): a document that waits for its draw is drawn from the
+    /// range its creator read. A new `sys.random` property has no param, so it is always refused.
     pub(super) fn validate_generated_from_additions(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
         let old_properties = self.flattened_properties();
         for (path, generated_from) in new_document_type.generated_from_fields() {
-            if old_properties.contains_key(path) {
+            if let Some(old_property) = old_properties.get(path) {
+                let old_range = old_property
+                    .generated_from
+                    .as_ref()
+                    .and_then(|generated_from| generated_from.range);
+                if old_range.is_some() && old_range != generated_from.range {
+                    return SimpleConsensusValidationResult::new_with_error(
+                        DocumentTypeUpdateError::new(
+                            self.data_contract_id(),
+                            self.name(),
+                            format!(
+                                "document type can not change the minimum or maximum of property \"{path}\", the range its value is drawn from at random"
+                            ),
+                        )
+                        .into(),
+                    );
+                }
                 continue;
+            }
+            if generated_from.function.draws_at_random() {
+                return SimpleConsensusValidationResult::new_with_error(
+                    DocumentTypeUpdateError::new(
+                        self.data_contract_id(),
+                        self.name(),
+                        format!(
+                            "document type can not add property \"{path}\" drawn at random: documents stored before the update were never drawn"
+                        ),
+                    )
+                    .into(),
+                );
             }
             if generated_from
                 .property_params()

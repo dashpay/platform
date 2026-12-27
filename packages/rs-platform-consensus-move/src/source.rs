@@ -234,6 +234,7 @@ impl Tenderdash {
             validators,
             params: ConsensusParams::from_stored(&params).map_err(at(height))?,
             last_app_hash: stored.app_hash,
+            is_seed_due: stored.last_block_seed_required,
             last_results_hash: stored.last_results_hash,
         };
         if let Some(header) = header {

@@ -52,7 +52,12 @@ tracing-subscriber = { version = "0.3.22", default-features = false, features = 
   "registry",
   "tracing-log",
 ], optional = false }
-tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag = "v3.0.0-dev.1", features = [
+# Not to be merged like this: the branch of dashpay/rs-tenderdash-abci#255, which has the block
+# seed fields. It has to become a release tag first, as do the other two uses of the repository.
+# It speaks ABCI 2.1, so Drive refuses a Tenderdash that speaks 2.0, at every protocol version:
+# dashmate's image has to become a release with dashpay/tenderdash#1780 in the same change, with a
+# config migration, since every node stores the image in its config.
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", branch = "feat/block-seed", features = [
   "grpc",
   "crypto",
 ] }

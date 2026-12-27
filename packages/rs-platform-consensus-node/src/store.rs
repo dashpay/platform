@@ -121,6 +121,8 @@ struct StoredState {
     previous: Option<StoredPrevious>,
     #[prost(uint64, tag = "13")]
     last_app_version: u64,
+    #[prost(bool, tag = "14")]
+    is_seed_due: bool,
 }
 
 /// The blocks, the commits that decided them and the state after them.
@@ -614,6 +616,7 @@ impl Store {
                 round: previous.round,
             }),
             last_app_version: state.last_app_version,
+            is_seed_due: state.is_seed_due,
         };
         batch.extend([
             Write::Put(key(VALIDATORS, next), validators),
@@ -660,12 +663,13 @@ impl Store {
                     })
                 })
                 .transpose()?,
+            is_seed_due: stored.is_seed_due,
         }))
     }
 
     /// Follows a decision: stores the new state, then forgets what the application does not need.
     /// Stores the seed of a block, and forgets those from before the last `window` heights.
-    pub(crate) fn save_block_seed(&self, seed: &BlockSeed, window: i64) -> io::Result<()> {
+    pub fn save_block_seed(&self, seed: &BlockSeed, window: i64) -> io::Result<()> {
         let first = (seed.height - window + 1).max(0);
         let batch = vec![
             Write::DeleteRange(key(BLOCK_SEED, 0), key(BLOCK_SEED, first)),

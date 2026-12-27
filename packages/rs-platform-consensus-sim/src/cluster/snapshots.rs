@@ -33,13 +33,13 @@ pub(super) struct Snapshots {
 impl SnapshotSource for Snapshots {
     fn snapshots(&self) -> Result<Vec<Snapshot>, String> {
         let disk = lock(&self.disk);
-        let some = disk.past.iter().filter(|(height, _)| *height % EVERY == 0);
+        let some = disk.past.iter().filter(|(height, ..)| *height % EVERY == 0);
         Ok(some
-            .map(|(height, app_hash)| Snapshot {
+            .map(|(height, app_hash, needs_seed)| Snapshot {
                 height: height.unsigned_abs(),
                 version: VERSION,
                 hash: name(*height, app_hash),
-                metadata: Vec::new(),
+                metadata: vec![u8::from(*needs_seed)],
             })
             .collect())
     }
@@ -49,8 +49,8 @@ impl SnapshotSource for Snapshots {
         let found = disk
             .past
             .iter()
-            .find(|(past, _)| past.unsigned_abs() == height && version == VERSION);
-        let Some((height, app_hash)) = found else {
+            .find(|(past, ..)| past.unsigned_abs() == height && version == VERSION);
+        let Some((height, app_hash, _)) = found else {
             return Ok(None);
         };
         let (first, second) = app_hash.split_at(app_hash.len() / 2);
@@ -69,6 +69,7 @@ impl SnapshotSource for Snapshots {
 pub struct Restoring {
     height: i64,
     app_hash: Vec<u8>,
+    needs_seed: bool,
     has_first: bool,
     has_second: bool,
 }
@@ -85,6 +86,7 @@ pub(super) fn offer(disk: &mut AppDisk, request: &RequestOfferSnapshot) -> Respo
         disk.restoring = Some(Restoring {
             height,
             app_hash: request.app_hash.clone(),
+            needs_seed: snapshot.metadata == [1],
             ..Restoring::default()
         });
         OfferResult::Accept
@@ -130,10 +132,13 @@ pub(super) fn apply(
         return answer(ChunkResult::Accept);
     }
     let Restoring {
-        height, app_hash, ..
+        height,
+        app_hash,
+        needs_seed,
+        ..
     } = std::mem::take(restoring);
     disk.restoring = None;
-    disk.commit(height, app_hash);
+    disk.commit(height, app_hash, needs_seed);
     answer(ChunkResult::CompleteSnapshot)
 }
 

@@ -126,3 +126,8 @@ pub const POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION: ProtocolVers
 /// that names the buckets it appends to, one or several (version 1), is not active before it, as
 /// software that predates it cannot decode one.
 pub const PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// The `generatedFrom` function `sys.random.uniform` is a name of a contract's typed
+/// definitions from protocol version 17: a contract create or update transition whose
+/// definitions use it is not active before it, as software that predates the name cannot decode
+/// one. Registration admits the function only where `random_generated_from` does.
+pub const RANDOM_GENERATED_FROM_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 17;

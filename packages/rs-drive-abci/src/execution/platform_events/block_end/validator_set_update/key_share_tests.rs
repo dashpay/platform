@@ -463,7 +463,7 @@ fn settle_terms(
 fn run_block_end(
     platform: &TempPlatform<MockCoreRPCLike>,
     committed: &PlatformState,
-    block_state: PlatformState,
+    mut block_state: PlatformState,
     proposer: ProTxHash,
     platform_version: &PlatformVersion,
 ) -> (Option<ValidatorSetUpdate>, BlockExecutionContext) {
@@ -476,10 +476,20 @@ fn run_block_end(
         &transaction,
         platform_version,
     );
+    let rotation = platform
+        .decide_validator_set_rotation(
+            proposer.to_byte_array(),
+            committed,
+            &mut block_state,
+            &transaction,
+            platform_version,
+        )
+        .expect("expected the rotation to be decided");
     let mut context = block_execution_context(block_state, proposer, BLOCK_CORE_HEIGHT);
     let update = platform
         .validator_set_update(
             proposer.to_byte_array(),
+            rotation,
             committed,
             &mut context,
             &transaction,
@@ -634,11 +644,21 @@ fn should_send_the_key_shares_core_has_now_when_rotating_into_a_quorum_first_see
         &transaction,
         platform_version,
     );
+    let rotation = platform
+        .decide_validator_set_rotation(
+            last_member.to_byte_array(),
+            &last_committed_state,
+            &mut block_state,
+            &transaction,
+            platform_version,
+        )
+        .expect("expected the rotation to be decided");
     let mut context = block_execution_context(block_state, last_member, core_height);
 
     let update = platform
         .validator_set_update(
             last_member.to_byte_array(),
+            rotation,
             &last_committed_state,
             &mut context,
             &transaction,

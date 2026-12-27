@@ -5,6 +5,7 @@ use crate::drive::system::block_schedule::{
     BLOCK_MARKS_KEY, BLOCK_SCHEDULE_KEY, VALIDATOR_TERMS_KEY,
 };
 use crate::drive::system::core_fork_activations::CORE_FORK_V24_ACTIVATION_KEY;
+use crate::drive::system::pending_random_requests::PENDING_RANDOM_REQUESTS_KEY;
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, KeyEncoding, KeyMatcher, StructureNode};
 
@@ -16,8 +17,8 @@ pub(crate) fn structure() -> StructureNode {
         .describe(
             "Chain wide values: total credits, total token \
              supplies, the genesis core height, the Core forks \
-             Platform has seen active, and the documents waiting \
-             to expire.",
+             Platform has seen active, the documents waiting to \
+             expire, and the random values waiting to be drawn.",
         )
         .children(vec![
             StructureNode::fixed(
@@ -150,6 +151,25 @@ pub(crate) fn structure() -> StructureNode {
                              for the time it lives.",
                         ),
                 ),
+            ),
+            StructureNode::fixed(
+                "pending_random_requests",
+                PENDING_RANDOM_REQUESTS_KEY,
+                "PendingRandomRequests",
+                "PENDING_RANDOM_REQUESTS_KEY",
+            )
+            .ascii()
+            .kind(ElementKind::Item)
+            .lazy()
+            .since(17)
+            .source("packages/rs-drive/src/drive/system/pending_random_requests/mod.rs")
+            .book("contract-keywords/generated-from.md")
+            .value("PendingRandomRequests, bincode")
+            .describe(
+                "The documents the last block created with values to draw \
+                 at random, with that block's info and protocol version. \
+                 Written by a block that creates one; the next block draws \
+                 the values before anything else and removes the item.",
             ),
             StructureNode::fixed(
                 "total_system_credits",

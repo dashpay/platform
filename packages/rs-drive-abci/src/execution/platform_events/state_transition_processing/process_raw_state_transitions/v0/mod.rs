@@ -34,6 +34,7 @@ use drive::grovedb::Transaction;
 use std::time::Instant;
 
 use super::super::StateTransitionAwareError;
+use super::random_draws::{random_draw_work_limit, RandomDraws};
 
 /// Test-only fault injection: force the next successfully executed state transition to be
 /// reported as an `InternalError` AFTER its drive operations were applied. This models the
@@ -189,10 +190,14 @@ where
         // daily withdrawal limit adds to its daily maximum.
         let mut block_credit_mints: Credits = 0;
 
+        let random_draw_work_limit =
+            random_draw_work_limit(block_platform_state, platform_version)?;
+        let mut random_draw_work: u32 = 0;
+
         for decoded_state_transition in state_transition_container.into_iter() {
             // If we propose state transitions, we need to check if we have a time limit for processing
             // set and if we have exceeded it.
-            let execution_result = if proposing_state_transitions
+            let out_of_time = proposing_state_transitions
                 && timer.is_some_and(|timer| {
                     timer.elapsed().as_millis()
                         > self
@@ -200,8 +205,24 @@ where
                             .abci
                             .proposer_tx_processing_time_limit
                             .unwrap_or(u16::MAX) as u128
-                }) {
+                });
+            // Before the state transition is executed, by a proposer and a validator alike
+            // (see `random_draws`)
+            let random_draws = if random_draw_work_limit.is_some() && !out_of_time {
+                match &decoded_state_transition {
+                    DecodedStateTransition::SuccessfullyDecoded(decoded) => {
+                        self.random_draws_of(&decoded.decoded, Some(transaction), platform_version)?
+                    }
+                    _ => RandomDraws::default(),
+                }
+            } else {
+                RandomDraws::default()
+            };
+            let draw_work_if_executed = random_draw_work.saturating_add(random_draws.work);
+            let execution_result = if out_of_time {
                 StateTransitionExecutionResult::NotExecuted(NotExecutedReason::ProposerRanOutOfTime)
+            } else if random_draw_work_limit.is_some_and(|limit| draw_work_if_executed > limit) {
+                StateTransitionExecutionResult::NotExecuted(NotExecutedReason::RandomDrawWork)
             } else {
                 match decoded_state_transition {
                     DecodedStateTransition::SuccessfullyDecoded(
@@ -345,6 +366,9 @@ where
                         ) {
                             processing_result
                                 .add_token_shielded_pools_touched(token_shielded_pools_touched);
+                            // Likewise only a successful execution creates a document
+                            random_draw_work = draw_work_if_executed;
+                            processing_result.add_random_requests(random_draws.requests);
                         }
 
                         // Store metrics

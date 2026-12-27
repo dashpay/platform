@@ -18,7 +18,7 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::types::evidence::Sum;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, EvidenceList};
 use platform_consensus::{
-    is_order_chain, Block, BlockId, ChainState, Changes, Commit, ConsensusParams,
+    is_order_chain, Block, BlockId, BlockSeed, ChainState, Changes, Commit, ConsensusParams,
     Message as ConsensusMessage, PartSet, SignatureScheme, Time, Vote, MILLISECOND, SECOND,
 };
 use platform_consensus_safety::{Guard, Quorum, QuorumSigner, RecordStore, Refusal};
@@ -773,6 +773,12 @@ impl Env for Host {
 
     fn order(&mut self, height: i64) -> Result<Arc<Order>, Halt> {
         self.other()?.order(height).map_err(failed("the orders"))
+    }
+
+    fn block_seed(&mut self, height: i64) -> Result<BlockSeed, Halt> {
+        let seed = self.store.block_seed(height);
+        seed.map_err(failed("the seed of a block"))?
+            .ok_or_else(|| Halt(format!("the seed of block {height} is gone")))
     }
 
     fn completed_commit(&mut self, height: i64) -> Result<Option<Commit>, Halt> {

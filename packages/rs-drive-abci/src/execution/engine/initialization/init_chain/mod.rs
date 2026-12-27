@@ -38,7 +38,7 @@ where
         // Reject impossible combinations before versioned dispatch.
         if let Some(params) = &request.consensus_params {
             let version = params.version.map_or(0, |v| v.consensus_version);
-            if !(0..=ConsensusVersion::ConsensusVersion3 as i32).contains(&version) {
+            if !(0..=ConsensusVersion::ConsensusVersion4 as i32).contains(&version) {
                 return Err(AbciError::BadRequest(format!(
                     "unknown genesis consensus version {version}"
                 ))

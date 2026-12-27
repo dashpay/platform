@@ -15,5 +15,11 @@ pub(in crate::execution) mod update_checkpoints;
 /// Deletes documents whose time to live has passed, after the block's state transitions
 pub(in crate::execution) mod expire_documents;
 
+/// Stores what a block asks its random seed for, which the next block draws
+pub(in crate::execution) mod store_random_requests;
+
+/// Whether the last block asked its random seed for anything
+pub(crate) mod has_pending_random_requests;
+
 /// Creates a GroveDB checkpoint (called after transaction commit)
 pub(crate) mod create_grovedb_checkpoint;

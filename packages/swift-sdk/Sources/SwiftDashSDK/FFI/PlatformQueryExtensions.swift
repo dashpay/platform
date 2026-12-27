@@ -884,6 +884,70 @@ extension SDK {
         return try Self.parseJSONObject(json)
     }
 
+    /// Get a document together with the names of its properties whose values
+    /// Platform still has to draw at random (`sys.random`, protocol version
+    /// 17).
+    ///
+    /// Returns the FFI's JSON object: `document`, `NSNull` if it does not
+    /// exist, and `pending`, an array of names. The document lacks these
+    /// properties until the block after the one that created it writes them;
+    /// `documentWaitForRandomValues` gives them earlier.
+    public nonisolated func documentGetPendingRandomValues(
+        dataContractId: String,
+        documentType: String,
+        documentId: String
+    ) async throws -> sending [String: Any] {
+        try Self.refuseEmbeddedNul([
+            ("dataContractId", dataContractId),
+            ("documentType", documentType),
+            ("documentId", documentId),
+        ])
+        let json = try await performBlockingQuery { handle in
+            try Self.consumeStringResult(dash_sdk_document_fetch_pending_random_values(
+                handle,
+                dataContractId,
+                documentType,
+                documentId
+            ))
+        }
+        return try Self.parseJSONObject(json)
+    }
+
+    /// Get a document with the values Platform draws for it at random
+    /// (`sys.random`, protocol version 17), as soon as they can be known,
+    /// which is before the next block writes them.
+    ///
+    /// Call it once the state transition that creates the document was
+    /// executed. Throws `SDKError.timeout` when the values cannot be read
+    /// within `timeoutMs` milliseconds, for example because the document does
+    /// not exist. Throws as well when they are not written yet and the
+    /// network runs a protocol version newer than this SDK knows.
+    ///
+    /// The wait blocks a thread of the shared Platform query queue, and
+    /// cancelling the task does not cut it short.
+    public nonisolated func documentWaitForRandomValues(
+        dataContractId: String,
+        documentType: String,
+        documentId: String,
+        timeoutMs: UInt64
+    ) async throws -> sending [String: Any] {
+        try Self.refuseEmbeddedNul([
+            ("dataContractId", dataContractId),
+            ("documentType", documentType),
+            ("documentId", documentId),
+        ])
+        let json = try await performBlockingQuery { handle in
+            try Self.consumeStringResult(dash_sdk_document_wait_for_random_values(
+                handle,
+                dataContractId,
+                documentType,
+                documentId,
+                timeoutMs
+            ))
+        }
+        return try Self.parseJSONObject(json)
+    }
+
     /// List documents
     ///
     /// One page of the `documentType` documents of contract `dataContractId`

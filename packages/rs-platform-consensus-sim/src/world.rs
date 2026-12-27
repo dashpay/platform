@@ -660,6 +660,7 @@ impl App {
                 results_hash: digest::results_hash(&response.tx_results),
                 params: chain.params.clone(),
                 validators: chain.validators.clone(),
+                is_seed_due: false,
             },
             Err(error) => return Err(error),
         };
@@ -694,6 +695,7 @@ impl App {
             last_commit: Some(last_commit.to_proto()),
             core_chain_lock,
             witness_part_set_header: witnesses.map(|parts| parts.header().to_proto()),
+            last_block_seed: None,
         };
         let parts = PartSet::from_bytes(&block.encode_to_vec());
         let block = Block::from_parts(&parts, &chain.params)?;

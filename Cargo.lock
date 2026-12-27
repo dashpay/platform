@@ -1677,7 +1677,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_json",
- "tenderdash-proto",
+ "tenderdash-proto 3.0.0-dev.1 (git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed)",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -2567,7 +2567,7 @@ dependencies = [
  "simple-signer",
  "strategy-tests",
  "tempfile",
- "tenderdash-abci",
+ "tenderdash-abci 3.0.0-dev.1 (git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed)",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -2597,7 +2597,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tenderdash-abci",
+ "tenderdash-abci 3.0.0-dev.1 (git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed)",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -5746,7 +5746,7 @@ dependencies = [
  "serde_json",
  "simple-signer",
  "strategy-tests",
- "tenderdash-abci",
+ "tenderdash-abci 3.0.0-dev.1 (git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1)",
  "tokio",
  "tokio-util",
  "tracing",
@@ -8352,8 +8352,28 @@ dependencies = [
  "hex",
  "lhash",
  "semver",
+ "tenderdash-proto 3.0.0-dev.1 (git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1)",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "tenderdash-abci"
+version = "3.0.0-dev.1"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed#c3e09e065b460d5ec1a861f41d8d629bbc69e5c9"
+dependencies = [
+ "bytes",
+ "futures",
+ "hex",
+ "lhash",
+ "semver",
  "serde_json",
- "tenderdash-proto",
+ "tenderdash-proto 3.0.0-dev.1 (git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed)",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -8374,9 +8394,28 @@ dependencies = [
  "num-derive",
  "num-traits",
  "prost",
+ "subtle-encoding",
+ "tenderdash-proto-compiler 3.0.0-dev.1 (git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1)",
+ "thiserror 2.0.21",
+ "time",
+ "tonic",
+ "tonic-prost",
+]
+
+[[package]]
+name = "tenderdash-proto"
+version = "3.0.0-dev.1"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed#c3e09e065b460d5ec1a861f41d8d629bbc69e5c9"
+dependencies = [
+ "bytes",
+ "chrono",
+ "derive_more 2.1.1",
+ "num-derive",
+ "num-traits",
+ "prost",
  "serde",
  "subtle-encoding",
- "tenderdash-proto-compiler",
+ "tenderdash-proto-compiler 3.0.0-dev.1 (git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed)",
  "thiserror 2.0.21",
  "time",
  "tonic",
@@ -8387,6 +8426,21 @@ dependencies = [
 name = "tenderdash-proto-compiler"
 version = "3.0.0-dev.1"
 source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1#314fd64f594d54e84c7908696acea301c313d252"
+dependencies = [
+ "fs_extra",
+ "prost-build",
+ "regex",
+ "tempfile",
+ "tonic-prost-build",
+ "ureq",
+ "walkdir 3.1.1",
+ "zip",
+]
+
+[[package]]
+name = "tenderdash-proto-compiler"
+version = "3.0.0-dev.1"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed#c3e09e065b460d5ec1a861f41d8d629bbc69e5c9"
 dependencies = [
  "fs_extra",
  "prost-build",

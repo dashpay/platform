@@ -221,7 +221,7 @@ describe('Tenderdash config template', () => {
   it('should preserve explicit consensus version 3 genesis parameters on a devnet', () => {
     const config = getLocalConfigFactory(getBaseConfig)();
     config.set('network', 'devnet');
-    config.set(`${tenderdashPath}.initialProtocolVersion`, 17);
+    config.set(`${tenderdashPath}.initialProtocolVersion`, 16);
     const genesis = config.getStored(`${tenderdashPath}.genesis`);
     genesis.chain_id = 'dashmate-devnet';
     genesis.validator_quorum_type = 106;
@@ -237,7 +237,7 @@ describe('Tenderdash config template', () => {
     const rendered = JSON.parse(render(config)[genesisPath]);
     expect(rendered.consensus_params).to.deep.equal(params);
     expect(Buffer.from(rendered.app_state, 'base64').toString('utf8'))
-      .to.equal('{"version":1,"initial_protocol_version":17}');
+      .to.equal('{"version":1,"initial_protocol_version":16}');
   });
 
   it('should omit the first and last bootstrap peers when they match the local node ID', () => {

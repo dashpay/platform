@@ -17,8 +17,8 @@ use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::proto::consensus::HasVotes;
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    digest, duplicate_vote_evidence, order_chain_id, BitArray, Block, BlockId, ChainState, Changes,
-    Commit, ConsensusParams, Message, PartSet, Proposal, ProposerHeartbeat, RoundSkipVote,
+    digest, duplicate_vote_evidence, order_chain_id, BitArray, Block, BlockId, BlockSeed, ChainState,
+    Changes, Commit, ConsensusParams, Message, PartSet, Proposal, ProposerHeartbeat, RoundSkipVote,
     SignatureScheme, Time, ValidatorSet, VerifiedBlock, Vote, VoteType, Witnesses, MILLISECOND,
     SECOND,
 };
@@ -89,6 +89,8 @@ pub struct Settings {
     /// Whether the dishonest validators make orders that are odd in any field, and Dash Core tells
     /// each node only the key shares of its own quorums, and some late.
     pub odd: bool,
+    /// Whether some transactions ask for the seed of their block.
+    pub draws: bool,
     /// The room for evidence in a block, in bytes.
     pub evidence_bytes: i64,
     /// How many times slower the last masternode runs blocks.
@@ -144,6 +146,10 @@ pub struct Report {
     pub locked_blackouts: usize,
     /// How often a node took an order from another one to go on.
     pub fetched: usize,
+    /// How many blocks carry the seed of the one before.
+    pub seeds: usize,
+    /// How often a node took a seed from the block that carries it.
+    pub late_seeds: usize,
     /// How often a node heard late of the keys of its quorum.
     pub learned: usize,
     /// Whether the network stopped for good before ordering ahead began.
@@ -204,6 +210,8 @@ enum Event {
     Gossip,
     Transaction,
     Activation,
+    /// Enough shares of a seed may have come together at a node.
+    Seed(usize, u64, i64),
     Restart(usize),
     Trouble,
     Equivocate,
@@ -305,6 +313,8 @@ struct Member {
     announced: Option<(u64, Side, i64)>,
     skew: i64,
     slowness: i64,
+    /// The last height whose seed it waits for.
+    awaited: i64,
     /// The transactions that came back after their block left them out.
     returned: BTreeSet<Vec<u8>>,
     /// The transactions that ended the process twice, which it does not propose any more.
@@ -439,6 +449,7 @@ impl AheadCluster {
                     true => settings.slowness,
                     false => 1,
                 },
+                awaited: 0,
                 returned: BTreeSet::new(),
                 quarantine: BTreeSet::new(),
                 announced: None,
@@ -547,6 +558,12 @@ impl AheadCluster {
         let cuts = self.members.iter().map(|member| lock(&member.power).cuts);
         self.report.cuts = cuts.sum();
         self.report.height = self.lowest_height();
+        for height in 1..=self.report.height {
+            let block = self.store(0, Blocks).block(height);
+            let block = block.map_err(|error| error.to_string())?;
+            let has_seed = block.is_some_and(|(block, _)| block.last_block_seed.is_some());
+            self.report.seeds += usize::from(has_seed);
+        }
         self.report.signatures = lock(&self.signed).len();
         let state = lock(&self.members[0].state);
         self.report.handovers = state.handovers;
@@ -762,6 +779,12 @@ impl AheadCluster {
             }
             Event::Transaction => self.add_transaction(),
             Event::Activation => self.submit(b"ahead".to_vec()),
+            Event::Seed(index, life, height) => {
+                if self.members[index].life == life {
+                    self.collect_seed(index, height)?;
+                }
+                Ok(())
+            }
             Event::Restart(index) => {
                 if self.members[index].lanes.is_empty() {
                     self.start(index)?;
@@ -870,12 +893,64 @@ impl AheadCluster {
         }))
     }
 
+    /// Gives a node the seed of its last block, once so many are at that block that their shares
+    /// make one, or somebody there has it. Whoever is behind them does not get it.
+    fn collect_seed(&mut self, index: usize, height: i64) -> Result<(), Failure> {
+        let text = |error: std::io::Error| error.to_string();
+        let store = self.store(index, Blocks);
+        let Some(chain) = self.members[index].lanes.get(&Blocks) else {
+            return Ok(());
+        };
+        let chain = chain.node.machine().chain().clone();
+        if chain.last_height != height {
+            return Ok(());
+        }
+        let (mut shares, mut is_known) = (0, false);
+        for (other, member) in self.members.iter().enumerate() {
+            let lane = member.lanes.get(&Blocks);
+            let is_there = lane.is_some_and(|lane| {
+                let own = lane.node.machine().chain();
+                own.last_height == height && own.is_seed_due
+            });
+            if !is_there {
+                continue;
+            }
+            let validators = &chain.last_validators;
+            shares += usize::from(validators.index_of(&member.pro_tx_hash).is_some());
+            is_known |= self
+                .store(other, Blocks)
+                .block_seed(height)
+                .map_err(text)?
+                .is_some();
+        }
+        if shares < self.settings.threshold && !is_known {
+            let pause = 50 + self.random.below(200) as i64;
+            let life = self.members[index].life;
+            self.schedule(pause * MILLISECOND, Event::Seed(index, life, height));
+            return Ok(());
+        }
+        let world = lock(&self.world);
+        let quorum = world.quorum_of(&chain.last_validators);
+        let quorum = quorum.ok_or("an unknown quorum")?.clone();
+        drop(world);
+        let item = BlockSeed::sign_item(&chain.chain_id, height, &chain.last_block_id);
+        let signature = quorum.sign_together(&item).try_into();
+        let signature = signature.map_err(|_| "a signature of another size")?;
+        let seed = BlockSeed { height, signature };
+        match store.save_block_seed(&seed, 1) {
+            Err(error) if error.to_string().contains(CRASH) => self.fall(index, CRASH),
+            Err(error) => Err(error.to_string()),
+            Ok(()) => self.follow_other(index),
+        }
+    }
+
     /// Starts a node from its disks.
     fn start(&mut self, index: usize) -> Result<(), Failure> {
         let member = &mut self.members[index];
         member.life += 1;
         member.running = None;
         member.waiting = None;
+        member.awaited = 0;
         if member.note.is_running {
             member.note.is_running = false;
             member.note.deaths += 1;
@@ -956,8 +1031,22 @@ impl AheadCluster {
                 return Ok(());
             };
             let chain = blocks.node.machine().chain().clone();
+            let store = blocks.node.store();
+            let seed = store.block_seed(chain.last_height);
+            let lacks_seed = chain.is_seed_due && seed.is_ok_and(|seed| seed.is_none());
+            if lacks_seed && member.awaited != chain.last_height {
+                let (life, height) = (member.life, chain.last_height);
+                self.members[index].awaited = height;
+                let pause = 20 + self.random.below(600) as i64;
+                self.schedule(pause * MILLISECOND, Event::Seed(index, life, height));
+                continue;
+            }
             let Some(orders) = member.lanes.get(&Orders) else {
                 if !chain.params.orders_ahead() {
+                    if let Some(input) = self.ready(index, Blocks, 0, false)? {
+                        self.feed_one(index, Blocks, input)?;
+                        continue;
+                    }
                     return Ok(());
                 }
                 if !self.start_orders(index, &chain)? {
@@ -974,10 +1063,13 @@ impl AheadCluster {
             }
             let ordered = orders.node.machine().chain().last_height;
             let is_careful = member.note.deaths >= 2 && member.note.height == chain.next_height();
-            if let Some(input) = ready_input(&blocks.node, ordered, is_careful) {
+            if let Some(input) = self.ready(index, Blocks, ordered, is_careful)? {
                 self.feed_one(index, Blocks, input)?;
                 continue;
             }
+            let Some(orders) = self.members[index].lanes.get(&Orders) else {
+                return Ok(());
+            };
             let ordering = orders.node.machine().chain();
             let lacks_keys = !ordering.validators.has_public_keys;
             if lacks_keys && learn_keys(&mut ChainState::clone(ordering), &chain) {
@@ -986,13 +1078,38 @@ impl AheadCluster {
                 continue;
             }
             if ordering.params.orders_ahead() {
-                if let Some(input) = ready_input(&orders.node, chain.last_height, false) {
+                if let Some(input) = self.ready(index, Orders, chain.last_height, false)? {
                     self.feed_one(index, Orders, input)?;
                     continue;
                 }
             }
             return Ok(());
         }
+    }
+
+    /// What a node may go on with.
+    fn ready(
+        &mut self,
+        index: usize,
+        side: Side,
+        reached: i64,
+        is_careful: bool,
+    ) -> Result<Option<Input>, Failure> {
+        let Some(lane) = self.members[index].lanes.get(&side) else {
+            return Ok(None);
+        };
+        let (store, last) = (lane.node.store(), lane.node.machine().chain().last_height);
+        let lacks_seed = |store: &Store| matches!(store.block_seed(last), Ok(None));
+        let lacked = lane.node.machine().chain().is_seed_due && lacks_seed(store);
+        let input = match ready_input(&lane.node, reached, is_careful) {
+            Err(error) if error.to_string().contains(CRASH) => {
+                self.fall(index, CRASH)?;
+                return Ok(None);
+            }
+            input => input.map_err(|error| error.to_string())?,
+        };
+        self.report.late_seeds += usize::from(lacked && input.is_some());
+        Ok(input)
     }
 
     /// Starts to order blocks. Says whether that worked: a node that lacks the order of the last
@@ -1933,6 +2050,7 @@ impl AheadCluster {
             8 if kills => format!("kill {number}"),
             9..=11 => format!("slow {number}"),
             12..=30 => format!("unpaid {number}"),
+            31..=90 if self.settings.draws => format!("draw {number}"),
             _ => format!("plain {number}"),
         };
         if transaction.starts_with("plain") {
@@ -2436,6 +2554,7 @@ impl AheadCluster {
             last_commit: Some(last_commit.to_proto()),
             core_chain_lock,
             witness_part_set_header: None,
+            last_block_seed: self.false_seed(target, side, &chain, draw),
         };
         let parts = PartSet::from_bytes(&[block.encode_to_vec(), ahead].concat());
         let block = Block::from_parts(&parts, &chain.params).ok()?;
@@ -2457,6 +2576,30 @@ impl AheadCluster {
             core_chain_lock_update: None,
         };
         Some((proposal, parts))
+    }
+
+    /// The seed that a false block carries, which is the right one most of the time.
+    fn false_seed(
+        &self,
+        target: usize,
+        side: Side,
+        chain: &ChainState,
+        draw: u64,
+    ) -> Option<pb::BlockSeed> {
+        let is_wrong = self.settings.draws && draw.is_multiple_of(7);
+        let seed = match is_wrong {
+            true => Some(BlockSeed {
+                height: chain.last_height,
+                signature: [6; 96],
+            }),
+            false if side == Orders => None,
+            false => {
+                let store = self.store(target, Blocks);
+                store.block_seed(chain.last_height).ok().flatten()
+            }
+        };
+        let seed = seed.filter(|_| is_wrong || chain.is_seed_due);
+        seed.as_ref().map(BlockSeed::to_proto)
     }
 
     /// Two votes that an honest member of an earlier quorum never signed.
@@ -2620,6 +2763,7 @@ pub(super) fn replay(
         last_app_hash: vec![5; 32],
         last_results_hash: digest::results_hash(&[]).to_vec(),
         previous: None,
+        is_seed_due: false,
     };
     for height in 1..=last {
         let (block, parts) = store

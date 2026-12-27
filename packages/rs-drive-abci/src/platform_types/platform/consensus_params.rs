@@ -18,10 +18,10 @@ fn min_max_witness_bytes(platform_version: &PlatformVersion) -> Result<i64, Stri
 }
 
 /// The consensus version of complete parameters. A chain whose blocks are ordered ahead takes that
-/// up after its first block, which cannot have an order.
+/// up after its first block, which cannot have an order but may ask for its seed.
 pub(crate) fn activation_consensus_version(platform_version: &PlatformVersion) -> i32 {
     match platform_version.consensus.ordering {
-        Some(_) => ConsensusVersion::ConsensusVersion3 as i32,
+        Some(_) => ConsensusVersion::ConsensusVersion4 as i32,
         None => i32::from(platform_version.consensus.tenderdash_consensus_version),
     }
 }
@@ -158,7 +158,10 @@ mod tests {
 
     #[test]
     fn should_bound_the_combined_block_and_witness_size_at_activation() {
+        let platform_version = PlatformVersion::latest();
         let mut params = complete_consensus_params(0);
+        params.version.as_mut().unwrap().consensus_version =
+            activation_consensus_version(platform_version);
         params.block.as_mut().unwrap().max_witness_bytes = 1_048_576;
         for (size, valid) in [
             (0, false),
@@ -168,7 +171,7 @@ mod tests {
         ] {
             params.block.as_mut().unwrap().max_bytes = size;
             assert_eq!(
-                validate_activation_params(&params, PlatformVersion::latest()).is_ok(),
+                validate_activation_params(&params, platform_version).is_ok(),
                 valid
             );
         }
@@ -244,7 +247,7 @@ mod tests {
 
     #[test]
     fn should_reject_unsupported_consensus_versions() {
-        for version in [2, 4] {
+        for version in [2, 5] {
             let mut params = complete_consensus_params(0);
             params.version.as_mut().unwrap().consensus_version = version;
             assert_invalid(&params);

@@ -124,6 +124,11 @@ fn process_proposal_request(
         proposed_app_version: header.proposed_app_version,
         version: header.version,
         quorum_hash: commit.quorum_hash.clone(),
+        last_block_seed: block
+            .last_block_seed
+            .as_ref()
+            .map(|seed| seed.signature.clone())
+            .unwrap_or_default(),
     })
 }
 
@@ -426,13 +431,16 @@ mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::version::PlatformVersion;
     use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
+    use drive::drive::system::pending_random_requests::{
+        PendingRandomRequests, PendingRandomRequestsV0,
+    };
     use drive::error::{drive::DriveError, Error as StorageError};
     use drive::grovedb::Transaction;
     use std::sync::{Arc, Mutex, RwLock};
     use tenderdash_abci::proto::abci::CommitInfo;
     use tenderdash_abci::proto::google::protobuf::Timestamp;
     use tenderdash_abci::proto::types::{
-        Block, BlockId, Data, EvidenceList, Header, PartSetHeader,
+        Block, BlockId, BlockSeed, Data, EvidenceList, Header, PartSetHeader,
     };
     use tenderdash_abci::proto::version::Consensus;
     use tracing_subscriber::layer::SubscriberExt;
@@ -542,6 +550,7 @@ mod tests {
             height: height as i64,
             round: 0,
             block: Some(Block {
+                last_block_seed: None,
                 witness_part_set_header: None,
                 header: Some(Header {
                     version: Some(Consensus { block: 0, app: 1 }),
@@ -639,17 +648,23 @@ mod tests {
     }
 
     #[test]
-    fn should_forward_the_sidecar_header_but_omit_witnesses_on_reexecution() {
+    fn should_forward_the_sidecar_header_and_the_seed_but_omit_witnesses_on_reexecution() {
         let mut request = finalize_block_request("chain".into(), [1; 32], 2, 1000);
         let header = PartSetHeader {
             total: 1,
             hash: vec![42; 32],
         };
-        request.block.as_mut().unwrap().witness_part_set_header = Some(header.clone());
+        let block = request.block.as_mut().unwrap();
+        block.witness_part_set_header = Some(header.clone());
+        block.last_block_seed = Some(BlockSeed {
+            height: 1,
+            signature: vec![7; 96],
+        });
         let replay = process_proposal_request(&request).unwrap();
         assert!(replay.witnesses_omitted);
         assert!(replay.witnesses.is_empty());
         assert_eq!(replay.witness_part_set_header, Some(header));
+        assert_eq!(replay.last_block_seed, vec![7; 96]);
     }
 
     /// Runs a block through `finalize_block` on `app`, committing it into `platform` for real.
@@ -1182,6 +1197,42 @@ mod tests {
             Some(first_time + 2_000),
         )
         .expect("finalize block");
+        assert!(response.propose_next_block_immediately);
+    }
+
+    /// The hint is on as well when the block asked for random values: the next one draws them.
+    #[test]
+    fn finalize_block_reports_pending_random_requests_to_tenderdash() {
+        let mut config = PlatformConfig::default_testnet();
+        config.testing_configs.block_commit_signature_verification = false;
+        let platform: TempPlatform<MockCoreRPCLike> = TestPlatformBuilder::new()
+            .with_config(config)
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_version = PlatformVersion::latest();
+        let app = FullAbciApplication::new(&platform.platform);
+        let first_time = 1_700_000_000_000u64;
+
+        let response =
+            finalize_real_block(&platform, &app, 1, first_time, None).expect("finalize block");
+        assert!(!response.propose_next_block_immediately);
+
+        platform
+            .drive
+            .store_pending_random_requests(
+                &PendingRandomRequests::V0(PendingRandomRequestsV0 {
+                    block_info: BlockInfo::default(),
+                    protocol_version: platform_version.protocol_version,
+                    documents: vec![],
+                }),
+                None,
+                platform_version,
+            )
+            .expect("expected to store the requests");
+        let response =
+            finalize_real_block(&platform, &app, 2, first_time + 1_000, Some(first_time))
+                .expect("finalize block");
         assert!(response.propose_next_block_immediately);
     }
 

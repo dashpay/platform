@@ -1,50 +1,33 @@
-use crate::version::drive_versions::drive_identity_method_versions::{
-    DriveIdentityMethodVersions, DriveIdentityWithdrawalMethodVersions,
-};
+use crate::version::drive_versions::drive_document_method_versions::DriveDocumentMethodVersions;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 use crate::version::drive_versions::{
-    DriveMethodVersions, DrivePlatformSystemMethodVersions, DriveShieldedMethodVersions,
-    DriveVersion,
+    DriveMethodVersions, DrivePlatformSystemMethodVersions, DriveVersion,
 };
 
-/// Drive version 12, introduced in protocol version 18, whose blocks are ordered before they run.
-/// Differs from `DRIVE_VERSION_V11` in:
+/// Drive version 12, introduced in protocol v17:
 ///
-/// * `fetch_block_schedule` and `store_block_schedule` are `Some(0)`: Drive keeps, in `Misc`, what
-///   the last blocks settle for the next ones.
-/// * `fetch_validator_terms` and `store_validator_terms` are `Some(0)`: beside it are the
-///   validators of these blocks, whose list is fixed for the term of their quorum.
-/// * `fetch_block_marks` and `store_block_marks` are `Some(0)`: Drive keeps the first block of each
-///   ten minutes of the last two days, for what counts by time.
-/// * `prune_anchors` 1: with blocks twice a second the last 1,000 blocks are less than eight
-///   minutes, too short for a proof that is signed on another device. The anchors that the ten
-///   minutes of the last two days began with stay as well. A pool is looked at when it changes.
-/// * `record_total_credits_history` 1 and `withdrawal_flow_expiration` 1: the daily withdrawal
-///   limit adds up what entered and left Platform since a total of a day ago, with one entry for
-///   each block that had any: up to 200,000 in 25 hours now. The totals are recorded once in ten
-///   minutes, and what lies between two of them has one entry.
+/// * **Properties drawn at random** (protocol v17 note 1): `draw_random_document_properties`
+///   0 fills the `sys.random` properties of the documents a block created from the block's
+///   random seed and prices what a create prepays for them; `None` in every earlier Drive
+///   version.
+/// * **Pending random requests** (protocol v17 note 2): `platform_system`'s
+///   `store_pending_random_requests`, `fetch_pending_random_requests` and
+///   `delete_pending_random_requests` 0 keep the documents a block created with values to draw,
+///   in one item of `Misc`, until the next block draws them; `None` in every earlier Drive
+///   version.
+///
+/// Everything else matches `DRIVE_VERSION_V11`.
 pub const DRIVE_VERSION_V12: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
+        document: DriveDocumentMethodVersions {
+            draw_random_document_properties: Some(0), // changed in v12: sys.random properties are drawn
+            ..DRIVE_VERSION_V11.methods.document
+        },
         platform_system: DrivePlatformSystemMethodVersions {
-            fetch_block_schedule: Some(0),  // changed in v12: the block schedule
-            store_block_schedule: Some(0),  // changed in v12: the block schedule
-            fetch_validator_terms: Some(0), // changed in v12: the fixed lists of validators
-            store_validator_terms: Some(0), // changed in v12: the fixed lists of validators
-            fetch_block_marks: Some(0),     // changed in v12: the first blocks of stretches of time
-            store_block_marks: Some(0),     // changed in v12: the first blocks of stretches of time
+            store_pending_random_requests: Some(0), // changed in v12: the next block draws what a block asks for
+            fetch_pending_random_requests: Some(0), // changed in v12: the next block draws what a block asks for
+            delete_pending_random_requests: Some(0), // changed in v12: the next block draws what a block asks for
             ..DRIVE_VERSION_V11.methods.platform_system
-        },
-        identity: DriveIdentityMethodVersions {
-            withdrawals: DriveIdentityWithdrawalMethodVersions {
-                record_total_credits_history: Some(1), // changed in v12: once in ten minutes
-                withdrawal_flow_expiration: 1, // changed in v12: one entry for all that lies between
-                ..DRIVE_VERSION_V11.methods.identity.withdrawals
-            },
-            ..DRIVE_VERSION_V11.methods.identity
-        },
-        shielded: DriveShieldedMethodVersions {
-            prune_anchors: 1, // changed in v12: anchors are kept by time as well
-            ..DRIVE_VERSION_V11.methods.shielded
         },
         ..DRIVE_VERSION_V11.methods
     },

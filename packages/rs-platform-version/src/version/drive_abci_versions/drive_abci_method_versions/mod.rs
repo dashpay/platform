@@ -5,6 +5,7 @@ pub mod v10;
 pub mod v11;
 pub mod v12;
 pub mod v13;
+pub mod v14;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -167,6 +168,14 @@ pub struct DriveAbciEpochMethodVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DriveAbciBlockStartMethodVersions {
     pub clear_drive_block_cache: FeatureVersion,
+    /// Draws what the last block asked its random seed for, from the seed the block carries,
+    /// before the block changes anything else. Selected by the version of the last block.
+    /// `None` before protocol version 17, where a block carrying a seed is refused.
+    pub draw_pending_random_requests: OptionalFeatureVersion,
+    /// Decides before the state transitions which quorum the next block runs under, which
+    /// `block_end.validator_set_update` 3 then announces. `None` before protocol version 17,
+    /// whose `validator_set_update` decides at the end of the block.
+    pub decide_validator_set_rotation: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -184,6 +193,12 @@ pub struct DriveAbciBlockEndMethodVersions {
     /// Records the anchor of every token shielded pool a block touched and prunes that
     /// pool's anchors older than the retention window. `None` before token pools exist.
     pub record_token_shielded_pool_anchors: OptionalFeatureVersion,
+    /// Stores the documents a block created with values to draw at random, which the next
+    /// block draws. `None` before protocol version 17, where a block collects none.
+    pub store_random_requests: OptionalFeatureVersion,
+    /// Whether the block left random requests for the next one to draw. `None` before protocol
+    /// version 17, where no block does.
+    pub has_pending_random_requests: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

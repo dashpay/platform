@@ -394,6 +394,7 @@ mod tests {
             last_app_hash: Vec::new(),
             last_results_hash: Vec::new(),
             previous: None,
+            is_seed_due: false,
         })
     }
 

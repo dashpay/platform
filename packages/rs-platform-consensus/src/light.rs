@@ -194,6 +194,8 @@ impl LightBlock {
                     .map_err(|_| ConsensusError::UnknownProposer)?,
                 round: self.commit.round,
             }),
+            // No header tells it.
+            is_seed_due: false,
         })
     }
 }

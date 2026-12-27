@@ -7,6 +7,7 @@
 //!   `kill…` ends the process of every node that runs it;
 //! - `differ…` gives one result on even nodes and another on odd ones, in blocks ordered ahead;
 //! - `ahead` turns ordering ahead on, and `serial` off;
+//! - `draw…` asks for the seed of the block, which the next one draws from;
 //! - after `next…` the application has something for the next block.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -249,6 +250,8 @@ pub struct State {
     last_proposer: [u8; 32],
     /// The changes of validators that were announced.
     pub handovers: usize,
+    /// Whether the next block has to carry the seed of the last one.
+    pub draws: bool,
     /// Who votes and who proposes at each height with a fixed list, for the checks at the end.
     pub lists: BTreeMap<i64, VotersAndProposers>,
 }
@@ -350,6 +353,14 @@ impl Platform {
         let mut state = before.clone();
         state.height = height;
         state.last_proposer = proposer;
+        // Drive refuses such a block. The engine must never show it one.
+        if before.draws != (request.last_block_seed.len() == 96) {
+            return Err(format!(
+                "block {height} has a seed of {} bytes, and one is due: {}",
+                request.last_block_seed.len(),
+                before.draws
+            ));
+        }
         let (mut params_update, mut validators, mut announcement) = (None, None, None);
 
         if before.schedule.is_empty() {
@@ -414,6 +425,12 @@ impl Platform {
             }
         }
 
+        // The quorum that signs the seed has to decide the next block.
+        let old = before.schedule.front().map(|rule| rule.list.number);
+        let new = state.schedule.front().map(|rule| rule.list.number);
+        let is_drawn = |tx: &Vec<u8>| tx.starts_with(b"draw");
+        state.draws = (old.is_none() || old == new) && request.txs.iter().any(is_drawn);
+
         if let Some(Rule { list, .. }) = state.schedule.front() {
             let proposers = list.proposers.iter().copied().collect();
             state
@@ -444,6 +461,7 @@ impl Platform {
             .collect();
         let numbers = [height.to_le_bytes(), (time.millis()).to_le_bytes()].concat();
         let mut content: Vec<Vec<u8>> = vec![before.app_hash.clone(), numbers, proposer.to_vec()];
+        content.push(request.last_block_seed.clone());
         for (tx, result) in request.txs.iter().zip(&results) {
             content.extend([tx.clone(), result.data.clone()]);
         }
@@ -519,7 +537,7 @@ impl Platform {
             consensus_param_updates: executed.params.clone(),
             validator_set_update: executed.validators.clone(),
             events: Vec::new(),
-            seed_required: false,
+            seed_required: executed.state.draws,
             announcement: executed.announcement.clone(),
         }
     }
@@ -565,7 +583,7 @@ impl Platform {
             core_chain_lock_update: None,
             validator_set_update: answer.validator_set_update,
             app_version: VERSION,
-            seed_required: false,
+            seed_required: answer.seed_required,
             announcement: answer.announcement,
         })
     }
@@ -616,7 +634,7 @@ impl Application for Platform {
             height: state.height,
             app_hash: state.app_hash.clone(),
             app_version: VERSION,
-            seed_required: false,
+            seed_required: state.draws,
         })
     }
 
@@ -638,6 +656,7 @@ impl Application for Platform {
             time: request.time,
             proposer_pro_tx_hash: request.proposer_pro_tx_hash,
             quorum_hash: request.quorum_hash,
+            last_block_seed: request.last_block_seed,
             ..Default::default()
         };
         self.fate.run(|| ())?;

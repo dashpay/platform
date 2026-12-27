@@ -8,7 +8,9 @@ use crate::proto::abci::{
 use crate::proto::types::DuplicateVoteEvidence;
 
 use super::{Beginning, Input, Order, Outcome};
-use crate::{Block, BlockId, ChainState, Commit, PartSet, Proposal, Time, ValidatorSet, Vote};
+use crate::{
+    Block, BlockId, BlockSeed, ChainState, Commit, PartSet, Proposal, Time, ValidatorSet, Vote,
+};
 
 /// The machine cannot go on: a disk, the application or an invariant failed. The process must
 /// stop, and nothing it has not yet sent may be sent.
@@ -181,6 +183,11 @@ pub trait Env {
     /// The decided order of a height, which is on disk with its commit.
     fn order(&mut self, height: i64) -> Result<Arc<Order>, Halt> {
         Err(Halt(format!("there is no order of height {height}")))
+    }
+
+    /// The seed of the last block, when the next one has to carry it. It is on disk.
+    fn block_seed(&mut self, height: i64) -> Result<BlockSeed, Halt> {
+        Err(Halt(format!("there is no seed of block {height}")))
     }
 
     /// The commit of a completed block that the order of a height has to hold, if any.

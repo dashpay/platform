@@ -877,6 +877,9 @@ impl<'a> StateSync<'a> {
             }
             state.validators = validators;
         }
+        // No header tells whether the next block needs the seed of this one.
+        let is_required = app.info().map_err(app_failed)?.seed_required;
+        state.is_seed_due = state.params.releases_seeds() && is_required;
         self.store.save_light_block(last).map_err(halt)?;
         let max_age = state.params.evidence_max_age.saturating_neg();
         let missing = MissingHeaders {

@@ -39,7 +39,7 @@ use dpp::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV1Getters, DocumentTypeV2Getters,
 };
 use dpp::data_contract::document_type::action_fees::{ActionFeePricing, DocumentActionFee};
-use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
+use dpp::data_contract::document_type::methods::{DocumentTypeBasicMethods, DocumentTypeV0Methods};
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
@@ -286,7 +286,10 @@ impl DocumentCreateCost {
 /// uncontested create's: a value that starts a contest is stored in the
 /// contest's vote poll until it ends, which this does not price. A signing key
 /// type that does not exist at `platform_version` (an ECDSA_P384 key before
-/// protocol version 16, say) is refused: no such key can sign there.
+/// protocol version 16, say) is refused: no such key can sign there. A type
+/// with a property drawn at random (protocol version 17) is refused: its create
+/// also prepays the draw (`Drive::prepay_random_document_draw`), which this does
+/// not price either, and an estimate leaving it out would understate the create.
 ///
 /// It builds no batch, so it leaves out the archive fee and, from protocol
 /// version 16, the hash of the batch's signable bytes:
@@ -307,6 +310,12 @@ pub fn document_create_cost(
             key_type.initial_protocol_version(),
             platform_version.protocol_version
         ))));
+    }
+    if document_type.random_draw_work() > 0 {
+        return Err(Error::Drive(DriveError::NotSupported(
+            "the cost of creating a document of a type with a property drawn at random, whose \
+             create also prepays the draw",
+        )));
     }
     let fee_version = &platform_version.fee_version;
     // A document with a `ttl` pays for its bytes by the lifetime it has

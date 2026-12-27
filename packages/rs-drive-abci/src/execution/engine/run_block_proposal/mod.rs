@@ -105,6 +105,21 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("prepare_drive_caches");
 
+        // Draw what the last block asked its random seed for, before the block changes
+        // anything, a protocol change included: at the version of the last block, over the state
+        // that block left. No block asks for anything before protocol version 17, where only a
+        // block carrying a seed all the same is refused.
+        if let Some(refusal) = self.draw_pending_random_requests(
+            block_proposal.last_block_seed.as_ref(),
+            transaction,
+            last_committed_platform_version,
+        )? {
+            return Ok(ValidationResult::new_with_error(refusal.into()));
+        }
+
+        #[cfg(debug_assertions)]
+        phases.end_phase("draw_pending_random_requests");
+
         // Create a bock state from previous committed state
         let mut block_platform_state = platform_state.clone();
 
@@ -146,6 +161,8 @@ Your software version: {}, latest supported protocol version: {}."#,
                 // Set current protocol version to the block platform state
                 block_platform_state
                     .set_current_protocol_version_in_consensus(next_protocol_version);
+                // Which decides the Tenderdash consensus version this block runs under
+                block_platform_state.set_switched_from_protocol_version(Some(old_protocol_version));
 
                 let last_block_time_ms = platform_state.last_committed_block_time_ms();
 
@@ -270,6 +287,7 @@ mod tests {
             proposed_app_version: app_version,
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
+            last_block_seed: None,
             raw_state_transitions: raw.into(),
         }
     }

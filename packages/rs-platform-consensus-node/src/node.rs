@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use platform_consensus::machine::{Beginning, Config, Env, Halt, Input, Machine, Output, Step};
 use platform_consensus::proto::types::DuplicateVoteEvidence;
-use platform_consensus::{Commit, Message, Proposal, SignatureScheme, Time, VoteType};
+use platform_consensus::{BlockSeed, Commit, Message, Proposal, SignatureScheme, Time, VoteType};
 use platform_consensus_safety::{Quorum, RecordStep};
 
 use crate::ahead::OtherChain;
@@ -434,6 +434,12 @@ impl Node {
     /// The blocks and the state.
     pub fn store(&self) -> &Store {
         &self.host.store
+    }
+
+    /// Whether a seed is that of the last block.
+    pub(crate) fn is_seed_good(&self, seed: &BlockSeed) -> bool {
+        let chain = self.machine.chain();
+        chain.check_seed(self.host.bls.as_ref(), Some(seed)).is_ok()
     }
 
     /// Takes in evidence from a peer or a client.

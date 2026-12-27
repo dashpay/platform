@@ -33,6 +33,7 @@ describe('PlatformPromiseClient', () => {
       getRecentStateTransitionStatus: this.sinon.stub().resolves(response),
       getOwnerTransactionsInBlock: this.sinon.stub().resolves(response),
       getBlocks: this.sinon.stub().resolves(response),
+      getBlockSeed: this.sinon.stub().resolves(response),
       subscribeToEvents: this.sinon.stub().returns(response),
     };
   });
@@ -417,6 +418,16 @@ describe('PlatformPromiseClient', () => {
       } catch (e) {
         expect(e.message).to.equal('metadata must be an object');
       }
+    });
+  });
+
+  describe('#getBlockSeed', () => {
+    it('should get a block seed', async () => {
+      const result = await platformPromiseClient.getBlockSeed(request);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getBlockSeed)
+        .to.be.calledOnceWith(request);
     });
   });
 

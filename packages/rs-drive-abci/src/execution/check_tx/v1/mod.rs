@@ -1,5 +1,6 @@
 mod batch;
 
+use super::priority::priority_of;
 use super::{inactive_batch_error, CheckTxInput, CheckTxLevel, CheckTxResult};
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::platform_events::state_transition_processing::pair_decode_error::pair_decode_error;
@@ -35,14 +36,6 @@ use dpp::util::hash::hash_single;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-
-const PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE: u64 = 1_000_000;
-
-fn priority(st: &StateTransition, split: &SplitStateTransitionV0) -> u32 {
-    ((u64::from(st.user_fee_increase()) * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
-        / (split.transaction_len() as u64).max(1))
-    .min(u64::from(u32::MAX)) as u32
-}
 
 impl<C: CoreRPCLike> Platform<C> {
     pub(super) fn check_tx_v1(
@@ -216,14 +209,15 @@ impl<C: CoreRPCLike> Platform<C> {
         let increase = st.user_fee_increase();
         let accepted = |mut result: CheckTxResult| {
             result.unique_identifiers = st.unique_identifiers();
-            result.priority = priority(st, split);
-            ConsensusValidationResult::new_with_data(result)
+            result.priority = priority_of(increase, split.transaction_len())
+                - self.priority_reduction_of(st, platform_version)?;
+            Ok(ConsensusValidationResult::new_with_data(result))
         };
         // Both admission paths finish with the same signed bundles, proof permits
         // and nonce lifetime. Only ordinary transitions have a single event to bill.
         let priced_event = if eligible(st, platform_version) {
             result.unique_identifiers = st.unique_identifiers();
-            result.priority = priority(st, split);
+            result.priority = priority_of(increase, split.transaction_len());
             let mut errors =
                 self.check_batch(&input, &auth, &mut result, platform, platform_version)?;
             if errors.is_empty() && input.has_split_batch_bundles() {
@@ -261,7 +255,7 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             let Some(event) = event.into_data()? else {
                 // Asset lock rechecks have no execution event or new fee estimate.
-                return Ok(accepted(result));
+                return accepted(result);
             };
             let fees = self.validate_fees_of_event(
                 &event.event,
@@ -368,7 +362,7 @@ impl<C: CoreRPCLike> Platform<C> {
         if matches!(level, CheckTxLevel::FirstTimeCheck) {
             verifier.admit_split(id, keys, version);
         }
-        Ok(accepted(result))
+        accepted(result)
     }
 
     /// First-time checks reach this point after all signatures and unpaid checks.

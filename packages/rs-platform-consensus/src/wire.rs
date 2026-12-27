@@ -28,7 +28,7 @@ const BYTES_PER_MESSAGE: usize = 64;
 
 /// Decodes a message, accepting and reading exactly what Tenderdash does.
 pub fn decode<M: Message + Name + Default>(bytes: &[u8]) -> Result<M, ConsensusError> {
-    decode_without(bytes, 0)
+    decode_without(bytes, &[])
 }
 
 /// Decodes a message of a peer as [`decode`] does, unless it holds so many messages in itself that
@@ -73,10 +73,10 @@ fn holds_more(bytes: &[u8], schema: &Schema, room: &mut usize) -> bool {
     false
 }
 
-/// Decodes a message as [`decode`] does, by a schema that does not have one of its fields yet.
+/// Decodes a message as [`decode`] does, by a schema that does not have some of its fields yet.
 pub(crate) fn decode_without<M: Message + Name + Default>(
     bytes: &[u8],
-    unknown: i32,
+    unknown: &[i32],
 ) -> Result<M, ConsensusError> {
     let failed = |reason: String| ConsensusError::decode(M::NAME, reason);
     let schema = SCHEMAS
@@ -87,6 +87,22 @@ pub(crate) fn decode_without<M: Message + Name + Default>(
     }
     let rewritten = rewrite(bytes, schema, unknown).map_err(|reason| failed(reason.to_string()))?;
     M::decode(rewritten.as_slice()).map_err(|error| failed(error.to_string()))
+}
+
+/// The bytes of all fields with a number, as they are in a message.
+pub(crate) fn raw_fields(bytes: &[u8], number: i32) -> Result<Vec<u8>, ConsensusError> {
+    let failed = |reason: &str| ConsensusError::decode("field", reason);
+    let mut reader = Reader { bytes, at: 0 };
+    let mut found = Vec::new();
+    while !reader.is_done() {
+        let start = reader.at;
+        let tag = reader.varint().map_err(failed)?;
+        reader.skip(tag & 7).map_err(failed)?;
+        if (tag >> 3) as i32 == number {
+            found.extend(&bytes[start..reader.at]);
+        }
+    }
+    Ok(found)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -251,7 +267,7 @@ impl<'a> Reader<'a> {
 
 /// Whether nothing in a message is odd, so that `prost` reads it as Go does. Gives nothing when it
 /// is damaged.
-fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: i32) -> Option<bool> {
+fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: &[i32]) -> Option<bool> {
     let mut reader = Reader { bytes, at: 0 };
     // The `oneof`s and the messages there were that belong there once, by their numbers.
     let (mut oneofs, mut messages) = (0_u64, 0_u64);
@@ -269,7 +285,7 @@ fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: i32) -> Option<bool> {
     while !reader.is_done() {
         let tag = u32::try_from(reader.shortest_varint()?).ok()?;
         let (number, wire_type) = ((tag >> 3) as i32, u64::from(tag & 7));
-        let field = schema.get(&number).filter(|_| number != unknown)?;
+        let field = schema.get(&number).filter(|_| !unknown.contains(&number))?;
         if field
             .oneof
             .is_some_and(|oneof| is_second(&mut oneofs, oneof))
@@ -297,7 +313,7 @@ fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: i32) -> Option<bool> {
                         let is_repeated = !field.is_repeated && is_second(&mut messages, number);
                         !is_repeated
                             && (!is_time(name) || is_in_range(name, content))
-                            && is_ordinary(content, SCHEMAS.get(name)?, 0)?
+                            && is_ordinary(content, SCHEMAS.get(name)?, &[])?
                     }
                     _ => true,
                 };
@@ -312,7 +328,7 @@ fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: i32) -> Option<bool> {
 }
 
 /// A message in the form `prost` reads as Go reads the original.
-fn rewrite(bytes: &[u8], schema: &Schema, unknown: i32) -> Result<Vec<u8>, &'static str> {
+fn rewrite(bytes: &[u8], schema: &Schema, unknown: &[i32]) -> Result<Vec<u8>, &'static str> {
     let mut reader = Reader { bytes, at: 0 };
     let mut written = Vec::with_capacity(bytes.len());
     // Where the last field of each kind is that a later one takes the place of, and those that
@@ -330,7 +346,7 @@ fn rewrite(bytes: &[u8], schema: &Schema, unknown: i32) -> Result<Vec<u8>, &'sta
         if number <= 0 {
             return Err("an illegal field number");
         }
-        let Some(field) = schema.get(&number).filter(|_| number != unknown) else {
+        let Some(field) = schema.get(&number).filter(|_| !unknown.contains(&number)) else {
             reader.skip(wire_type)?;
             continue;
         };
@@ -407,7 +423,7 @@ fn rewrite_message(
     written: &mut Vec<u8>,
 ) -> Result<(), &'static str> {
     let schema = SCHEMAS.get(name).ok_or("an unknown message")?;
-    let content = rewrite(content, schema, 0)?;
+    let content = rewrite(content, schema, &[])?;
     if is_time(name) && !is_in_range(name, &content) {
         return Err("a time is out of range");
     }
@@ -608,11 +624,11 @@ mod tests {
                 inserted.insert(at, byte);
                 let doubled = [&message[..at], message.as_slice()].concat();
                 for bytes in [replaced, inserted, doubled] {
-                    let rewritten = rewrite(&bytes, schema, 0);
+                    let rewritten = rewrite(&bytes, schema, &[]);
                     let theirs = rewritten.ok().map(|bytes| pbc::Message::decode(&*bytes));
                     let ours = decode::<pbc::Message>(&bytes).ok();
                     assert_eq!(ours, theirs.and_then(Result::ok), "{bytes:?}");
-                    match is_ordinary(&bytes, schema, 0) {
+                    match is_ordinary(&bytes, schema, &[]) {
                         Some(true) => ordinary += 1,
                         _ => odd += 1,
                     }

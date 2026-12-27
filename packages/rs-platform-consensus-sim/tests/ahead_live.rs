@@ -237,6 +237,26 @@ async fn should_go_on_without_a_transaction_that_most_nodes_keep_out() {
     assert!(!blocks.contains(&b"deadly".to_vec()));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn should_draw_from_the_seed_of_each_block_while_nodes_crash_and_quorums_change() {
+    let mut network = network(&[0, 4]).await;
+    start_all(&mut network).await;
+    network.reach(5, PATIENCE).await.expect("blocks");
+    for number in 0..24 {
+        send(&network, number % 4, &format!("draw {number}")).await;
+        if number % 6 == 5 {
+            let index = number / 6;
+            network.stop(index, true).await.expect("it stops");
+            network.start(index, 1).await.expect("the node starts");
+        }
+    }
+    let height = network.height(0) + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    assert!(network.is_ahead(0));
+    assert!(network.seeds(0) >= 12, "{}", network.seeds(0));
+    network.check().expect("one chain");
+}
+
 /// The votes that got no signature are missing until the nodes ask for them again.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_go_on_once_the_signers_answer_again() {

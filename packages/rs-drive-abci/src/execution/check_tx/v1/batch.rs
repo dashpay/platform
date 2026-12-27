@@ -46,13 +46,19 @@ impl<C: CoreRPCLike> Platform<C> {
     ) -> Result<ConsensusValidationResult<CheckTxResult>, Error> {
         let (mut result, decoded) = self.decode_for_check_tx(raw_tx, level, platform_version)?;
         let errors = match decoded {
-            Ok(transition) if eligible(&transition, platform_version) => self.check_legacy_batch(
-                &transition,
-                raw_tx,
-                &mut result,
-                platform,
-                platform_version,
-            )?,
+            Ok(transition) if eligible(&transition, platform_version) => {
+                let errors = self.check_legacy_batch(
+                    &transition,
+                    raw_tx,
+                    &mut result,
+                    platform,
+                    platform_version,
+                )?;
+                if errors.is_empty() {
+                    result.priority -= self.priority_reduction_of(&transition, platform_version)?;
+                }
+                errors
+            }
             Ok(transition) => {
                 return self.check_decoded_tx(
                     raw_tx,

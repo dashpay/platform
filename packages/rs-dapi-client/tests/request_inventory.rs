@@ -74,6 +74,8 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ),
     ("rpc getOwnerTransactionsInBlock GetOwnerTransactionsInBlockRequest", Verdict::Gate(15)),
     ("rpc getBlocks GetBlocksRequest", Verdict::Gate(15)),
+    // Added in 5.3: a 5.2 node does not know the method.
+    ("rpc getBlockSeed GetBlockSeedRequest", Verdict::Gate(17)),
     // A 4.1 node drops both and proves the plain page or the inner query instead. The SDK
     // refuses them before protocol 14 from the query they are encoded from, which reads its
     // version tables; the wire request declares nothing.
@@ -252,6 +254,7 @@ requests!(
     GetPrivateDocumentEntriesRequest,
     GetOwnerTransactionsInBlockRequest,
     GetBlocksRequest,
+    GetBlockSeedRequest,
     GetPrefundedSpecializedBalanceRequest,
     GetTotalCreditsInPlatformRequest,
     GetPathElementsRequest,

@@ -20,7 +20,7 @@ use tenderdash_abci::merkle::merkle_hash;
 use tenderdash_abci::proto::abci::{CommitInfo, RequestFinalizeBlock, RequestProcessProposal};
 use tenderdash_abci::proto::google::protobuf::Timestamp;
 use tenderdash_abci::proto::types::{
-    Block, BlockId, Data, EvidenceList, Header, PartSetHeader, WitnessData,
+    Block, BlockId, BlockSeed, Data, EvidenceList, Header, PartSetHeader, WitnessData,
 };
 use tenderdash_abci::proto::version::Consensus;
 use tenderdash_abci::proto::FromMillis;
@@ -150,6 +150,10 @@ pub fn finalize(
         }),
         block: Some(Block {
             witness_part_set_header: r.witness_part_set_header.clone(),
+            last_block_seed: (!r.last_block_seed.is_empty()).then(|| BlockSeed {
+                height: r.height - 1,
+                signature: r.last_block_seed.clone(),
+            }),
             header: Some(Header {
                 version: r.version,
                 height: r.height,

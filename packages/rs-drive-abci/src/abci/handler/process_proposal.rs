@@ -65,6 +65,15 @@ fn prepared_proposal_difference(
         return Some("validator set quorum hash");
     }
 
+    if request.last_block_seed.as_slice()
+        != proposer_results
+            .last_block_seed
+            .as_ref()
+            .map_or(&[][..], |seed| &seed[..])
+    {
+        return Some("last block seed");
+    }
+
     if request.version.as_ref().map(|version| version.app)
         != Some(proposer_results.response.app_version)
     {
@@ -278,6 +287,7 @@ where
                                 .clone(),
                             validator_set_update: cached.response.validator_set_update.clone(),
                             events: Vec::new(),
+                            seed_required: cached.response.seed_required,
                         };
                         if hash.is_none() {
                             context.block_state_info_mut().set_block_hash(Some(
@@ -443,6 +453,7 @@ where
         app_hash,
         state_transitions_result: state_transition_results,
         validator_set_update,
+        seed_required,
         platform_version,
         mut block_execution_context,
     } = run_result.into_data().map_err(Error::Protocol)?;
@@ -515,6 +526,7 @@ where
         validator_set_update,
         consensus_param_updates,
         events: Vec::new(),
+        seed_required,
     };
 
     // Cache accepted sidecar verdicts. A validator re-executes a block
@@ -523,6 +535,7 @@ where
         && platform_state
             .split_form_active_at_height(block_execution_context.block_state_info().height())?
     {
+        let last_block_seed = request.last_block_seed.as_slice().try_into().ok();
         let mut witnesses = request.witnesses.into_iter();
         block_execution_context.set_proposer_results(Some(ProposerResults {
             #[cfg(any(test, feature = "mocks"))]
@@ -549,7 +562,9 @@ where
                 consensus_param_updates: response.consensus_param_updates.clone(),
                 core_chain_lock_update: request.core_chain_lock_update,
                 validator_set_update: response.validator_set_update.clone(),
+                seed_required,
             },
+            last_block_seed,
         }));
     }
     app.block_execution_context()

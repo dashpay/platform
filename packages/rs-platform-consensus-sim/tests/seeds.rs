@@ -199,6 +199,7 @@ fn should_refuse_a_seed_in_a_block_that_hands_over() {
             last_app_hash: Vec::new(),
             last_results_hash: Vec::new(),
             previous: None,
+            is_seed_due: false,
         };
         let next = if is_same { &own } else { &other };
         let changes = Changes {

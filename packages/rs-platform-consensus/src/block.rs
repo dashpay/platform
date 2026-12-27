@@ -9,8 +9,8 @@ use crate::sign::{
     block_id_hash, extension_sign_items, is_order_chain, vote_extension_type, vote_sign_item,
     SignItem, ORDER_CHAIN_SUFFIX,
 };
-use crate::wire::decode_without;
-use crate::{decode, ConsensusError, ConsensusParams, PartSet, Time, VoteType};
+use crate::wire::{decode_without, raw_fields};
+use crate::{decode, BlockSeed, ConsensusError, ConsensusParams, PartSet, Time, VoteType};
 
 /// The bytes in each part of a block but the last.
 pub const BLOCK_PART_SIZE: usize = 65_536;
@@ -20,6 +20,8 @@ const MAX_CHAIN_ID_LEN: usize = 50;
 pub(crate) const BLOCK_PROTOCOL: u64 = 14;
 /// The field of a block that commits to its witnesses, which older consensus versions pass over.
 const WITNESS_FIELD: i32 = 6;
+/// The field of a block that holds the seed of the one before it, from consensus version 4 on.
+const SEED_FIELD: i32 = 7;
 
 /// How a block's bytes were cut into parts, and the Merkle root of the parts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -240,6 +242,8 @@ pub struct Block {
     pub evidence_size: i64,
     /// The parts of the witnesses of its transactions, when it has any.
     pub witnesses: Option<PartSetHeader>,
+    /// The seed of the last block, when the application asked for one there.
+    pub last_block_seed: Option<BlockSeed>,
     /// The commit of the completed block two heights below, when this is an order that holds one.
     pub completed_commit: Option<Commit>,
     /// The block's ID, computed from its bytes.
@@ -252,19 +256,40 @@ impl Block {
     /// no chain state: the header's form, and that it commits to the transactions, the evidence
     /// and the previous commit.
     pub fn decode_at(bytes: &[u8], params: &ConsensusParams) -> Result<Self, ConsensusError> {
-        match params.commits_to_all() {
-            true => Self::read(decode(bytes)?, bytes),
-            false => Self::read(decode_without(bytes, WITNESS_FIELD)?, bytes),
+        let known = [
+            (WITNESS_FIELD, params.commits_to_all()),
+            (SEED_FIELD, params.releases_seeds()),
+        ];
+        let unknown = known.into_iter().filter(|(_, is_known)| !is_known);
+        let unknown: Vec<i32> = unknown.map(|(field, _)| field).collect();
+        let block: pb::Block = decode_without(bytes, &unknown)?;
+        // A field within the seed that a later version gives a meaning would part the releases.
+        let seed = block.last_block_seed.clone().map(|seed| pb::Block {
+            last_block_seed: Some(seed),
+            ..Default::default()
+        });
+        let is_strange = params.releases_seeds()
+            && raw_fields(bytes, SEED_FIELD)? != seed.unwrap_or_default().encode_to_vec();
+        if is_strange {
+            return Err(ConsensusError::malformed(
+                "block",
+                "the seed has another encoding",
+            ));
         }
+        Self::read(block, bytes)
     }
 
     /// Decodes a block of a height whose parameters are not at hand.
     pub fn decode(bytes: &[u8]) -> Result<Self, ConsensusError> {
-        Self::read(decode(bytes)?, bytes).or_else(|error| {
-            let older = decode_without(bytes, WITNESS_FIELD);
-            older
-                .and_then(|block| Self::read(block, bytes))
-                .map_err(|_| error)
+        let read = |unknown: &[i32]| Self::read(decode_without(bytes, unknown)?, bytes);
+        read(&[]).or_else(|error| {
+            let mut older = [
+                &[SEED_FIELD][..],
+                &[WITNESS_FIELD],
+                &[WITNESS_FIELD, SEED_FIELD],
+            ]
+            .into_iter();
+            older.find_map(|unknown| read(unknown).ok()).ok_or(error)
         })
     }
 
@@ -291,6 +316,8 @@ impl Block {
             .as_ref()
             .map(Commit::from_proto)
             .transpose()?;
+        let seed = block.last_block_seed.as_ref();
+        let last_block_seed = seed.map(BlockSeed::from_proto).transpose()?;
         let transactions = block.data.unwrap_or_default().txs;
         let (evidence, encoded_evidence, evidence_size) = decode_evidence(block.evidence.as_ref())?;
 
@@ -333,6 +360,7 @@ impl Block {
                 .witness_part_set_header
                 .as_ref()
                 .map(PartSetHeader::from_proto),
+            last_block_seed,
             completed_commit,
             id,
             last_block_id,
@@ -372,6 +400,7 @@ impl Block {
             last_commit: Some(self.last_commit.to_proto()),
             core_chain_lock: self.core_chain_lock.clone(),
             witness_part_set_header: self.witnesses.as_ref().map(PartSetHeader::to_proto),
+            last_block_seed: self.last_block_seed.as_ref().map(BlockSeed::to_proto),
         }
     }
 

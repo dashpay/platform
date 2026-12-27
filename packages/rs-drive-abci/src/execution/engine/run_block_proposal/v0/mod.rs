@@ -279,6 +279,19 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase_if(core_info_update_needed, "update_core_info");
 
+        // Decide which quorum the next block runs under now that the quorums are up to date, so
+        // that the state transitions of a block handing over to another one ask for no random
+        // values. Added in place to this shipped generation: the decision is `None` before
+        // protocol version 17, where nothing is recorded in the block's state and
+        // `validator_set_update` decides at the end of the block as it did.
+        let validator_set_rotation = self.decide_validator_set_rotation(
+            proposer_pro_tx_hash,
+            last_committed_platform_state,
+            &mut block_platform_state,
+            transaction,
+            platform_version,
+        )?;
+
         // Update the validator proposed app version
         // It should be called after protocol version upgrade
         self.drive
@@ -490,6 +503,20 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("clean_up_expired_locks_of_withdrawal_amounts");
 
+        // Store what the block's state transitions ask its random seed for, which the next
+        // block draws. A system event, so nobody pays fees for the write: each create prepaid
+        // its draw. Added in place to this shipped generation: `store_random_requests` is `None`
+        // before protocol version 17, where the call writes nothing.
+        let seed_required = self.store_random_requests(
+            state_transitions_result.random_requests(),
+            &block_info,
+            transaction,
+            platform_version,
+        )?;
+
+        #[cfg(debug_assertions)]
+        phases.end_phase("store_random_requests");
+
         // Create a new block execution context
 
         let mut block_execution_context: BlockExecutionContext =
@@ -581,6 +608,7 @@ where
 
         let validator_set_update = self.validator_set_update(
             block_proposal.proposer_pro_tx_hash,
+            validator_set_rotation,
             last_committed_platform_state,
             &mut block_execution_context,
             transaction,
@@ -609,6 +637,7 @@ where
                 app_hash: root_hash,
                 state_transitions_result,
                 validator_set_update,
+                seed_required,
                 platform_version,
                 block_execution_context,
             },

@@ -7,6 +7,7 @@ pub mod v5;
 pub mod v6;
 pub mod v7;
 pub mod v8;
+pub mod v9;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPContractVersions {
@@ -328,6 +329,12 @@ pub struct DocumentTypeSchemaVersions {
     /// contract registration. `None` on versions that predate the keyword: they ignore
     /// it entirely, exactly as they parsed before it existed.
     pub apply_generated_from: OptionalFeatureVersion,
+    /// Admits the `generatedFrom` function `sys.random.uniform` in `apply_generated_from` 1:
+    /// an integer property the platform draws from the random seed of the block that creates
+    /// the document, in the next block. `None`, in every table before `CONTRACT_VERSIONS_V9`
+    /// (protocol version 17), refuses the function at registration: no block of theirs draws the
+    /// values, so a document would wait for its value for good. 0 parses it.
+    pub random_generated_from: OptionalFeatureVersion,
     /// `DocumentType::expand_property_type_shorthands`: rewrites the property
     /// type shorthands of a document type schema and of the contract's
     /// `$defs` into the long form they stand for, `"type": "identifier"` into

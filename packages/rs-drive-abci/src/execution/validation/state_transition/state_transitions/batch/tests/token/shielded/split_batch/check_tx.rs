@@ -275,7 +275,7 @@ async fn should_run_unpaid_checks_before_the_proof_of_a_split_form_batch() {
         assert!(!result.is_valid(), "{result:?}");
         assert_eq!(
             result.data.as_ref().unwrap().priority,
-            100_000_000 / raw.transaction.len() as u32
+            100_000_000 / raw.transaction.len() as i64
         );
         assert_eq!(BUNDLE_CHECKS.get(), 0);
         result

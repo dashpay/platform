@@ -8,8 +8,8 @@ use crate::evidence::GO_ZERO_TIME;
 use crate::proposer::PreviousBlock;
 use crate::time::MILLISECOND;
 use crate::{
-    digest, is_order_chain, proposer, Block, BlockId, Commit, ConsensusError, ConsensusParams,
-    ValidatorSet,
+    digest, is_order_chain, proposer, Block, BlockId, BlockSeed, Commit, ConsensusError,
+    ConsensusParams, ValidatorSet,
 };
 
 /// What the blocks so far decide about the next one.
@@ -41,6 +41,8 @@ pub struct ChainState {
     pub last_results_hash: Vec<u8>,
     /// What the choice of the next proposer needs from the last block.
     pub previous: Option<PreviousBlock>,
+    /// Whether the next block has to carry the seed of the last one, as the application asked for it.
+    pub is_seed_due: bool,
 }
 
 /// A block that a quorum committed and that continues the chain. The application has yet to agree.
@@ -90,6 +92,8 @@ pub struct Outcome {
     pub params: ConsensusParams,
     /// The next height's validators.
     pub validators: ValidatorSet,
+    /// Whether the next block has to carry the seed of this one.
+    pub is_seed_due: bool,
 }
 
 impl ChainState {
@@ -172,6 +176,7 @@ impl ChainState {
         if self.params.fixes_validators() && !is_genesis && !is_whole {
             return Err(ConsensusError::Time);
         }
+        self.check_seed(bls, block.last_block_seed.as_ref())?;
         if block.evidence_size > self.params.evidence_max_bytes {
             return Err(ConsensusError::EvidenceTooLarge {
                 got: block.evidence_size,
@@ -179,6 +184,28 @@ impl ChainState {
             });
         }
         Ok(())
+    }
+
+    /// Checks what the next block carries as the seed of the last one: that seed when it is due, and
+    /// nothing otherwise.
+    pub fn check_seed(
+        &self,
+        bls: &dyn SignatureScheme,
+        seed: Option<&BlockSeed>,
+    ) -> Result<(), ConsensusError> {
+        let bad = |reason| Err(ConsensusError::Refused("the last block's seed", reason));
+        match (seed, self.is_seed_due) {
+            (None, false) => Ok(()),
+            (None, true) => bad("it is missing"),
+            (Some(_), false) => bad("it is not due"),
+            (Some(seed), true) if seed.height != self.last_height => bad("it is of another height"),
+            (Some(seed), true) => seed.verify(
+                bls,
+                &self.chain_id,
+                &self.last_block_id,
+                &self.last_validators,
+            ),
+        }
     }
 
     /// The height of the next block.
@@ -232,6 +259,7 @@ impl ChainState {
             results_hash: digest::results_hash(changes.tx_results),
             validators,
             params,
+            is_seed_due,
         })
     }
 
@@ -280,6 +308,7 @@ impl ChainState {
                     .map_err(|_| ConsensusError::UnknownProposer)?,
                 round,
             }),
+            is_seed_due: outcome.is_seed_due,
         })
     }
 

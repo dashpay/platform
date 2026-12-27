@@ -428,6 +428,10 @@ pub fn start(
         store.clone(),
         bls.clone(),
         news.clone(),
+        {
+            let inbox = inbox.clone();
+            Box::new(move || inbox.push_look())
+        },
         seed_window,
         own,
         seed_guard,

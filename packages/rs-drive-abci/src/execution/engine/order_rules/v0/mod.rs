@@ -19,6 +19,7 @@ use dpp::state_transition::split_form::{
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
 use dpp::version::{OrderCosts, PlatformVersion};
+use drive::drive::system::block_schedule::BlockSchedule;
 use ledger::{signer, Ledger, Verdict};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -107,7 +108,11 @@ impl<C: CoreRPCLike> Platform<C> {
         for transaction in tries.keys() {
             let is_known = self.bills.get(&hash_single(transaction)).is_some();
             let transition = decode(transaction, None, platform_version).filter(|_| is_known);
-            if let Some(transition) = transition {
+            let Some(transition) = transition else {
+                continue;
+            };
+            // Room for draws can be missing, which is nobody's fault.
+            if self.draw_work_of(&transition, platform_version)? == 0 {
                 tolerate(ledger.blame(&transition))?;
             }
         }
@@ -124,6 +129,8 @@ impl<C: CoreRPCLike> Platform<C> {
             }
         }
 
+        let draw_limit = self.draw_limit(draft.height, height, platform_version)?;
+        let mut draw_work = 0;
         let mut choices = vec![OrderChoice::Later; draft.waiting.len()];
         let mut cost = 0_u64;
         let mut shares: BTreeMap<_, u64> = BTreeMap::new();
@@ -152,31 +159,47 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             let tries = tries.get(waiting.transaction).copied().unwrap_or_default();
             let transition = decode(waiting.transaction, Some(waiting.witness), platform_version);
-            let transition = transition.filter(|_| tries < MOST_TRIES);
             let Some(transition) = transition.filter(|one| self.is_sound(one, platform_version))
             else {
                 choices[index] = OrderChoice::Refused;
                 continue;
             };
+            // The block would leave out what the next one has no room to draw.
+            let draws = self.draw_work_of(&transition, platform_version)?;
+            // One with draws may have been left out for want of room, which is nobody's fault.
+            if tries >= MOST_TRIES && draws == 0 {
+                choices[index] = OrderChoice::Refused;
+                continue;
+            }
+            if draws > 0 && draw_work + draws > draw_limit {
+                continue;
+            }
             let size = waiting.transaction.len() + waiting.witness.len();
             let own = static_cost(&transition, size, &costs);
             let bill = self.bills.get(&hash_single(waiting.transaction));
+            // Nobody knows whether the room was missing or somebody who pays.
+            if tries > 0 && draws > 0 {
+                let rank = rank(&transition, bill.as_deref());
+                doubtful.push((rank, (index, transition, own, bill, draws)));
+                continue;
+            }
             let signer = signer(&transition);
             let share = signer.and_then(|signer| shares.get(&signer).copied());
             if share.is_some_and(|share| share + own > limit / SIGNER_SHARE) {
-                crowded.push((index, transition, own, bill));
+                crowded.push((index, transition, own, bill, draws));
                 continue;
             }
             match judge(&mut ledger, &transition, bill.as_deref())? {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
                 Verdict::Doubtful(_) => {
                     let rank = rank(&transition, bill.as_deref());
-                    doubtful.push((rank, (index, transition, own, bill)));
+                    doubtful.push((rank, (index, transition, own, bill, draws)));
                 }
                 Verdict::Funded(booking) => {
                     if (cost == 0 || cost + own <= limit) && space.take(index) {
                         ledger.enter(booking);
                         cost += own;
+                        draw_work += draws;
                         choices[index] = OrderChoice::Taken;
                         if let Some(signer) = signer {
                             *shares.entry(signer).or_default() += own;
@@ -190,12 +213,14 @@ impl<C: CoreRPCLike> Platform<C> {
         doubtful.sort_by_key(|(rank, _)| *rank);
         let doubtful = doubtful.into_iter().map(|(_, rest)| (rest, true));
         let crowded = crowded.into_iter().map(|rest| (rest, false));
-        for ((index, transition, own, bill), is_doubtful) in doubtful.chain(crowded) {
+        for ((index, transition, own, bill, draws), is_doubtful) in doubtful.chain(crowded) {
             if space.is_over() {
                 break;
             }
             let is_in_share = doubtful_cost == 0 || doubtful_cost + own <= limit / DOUBTFUL_SHARE;
-            if is_doubtful && !is_in_share || cost > 0 && cost + own > limit {
+            let is_drawn = draws == 0 || draw_work + draws <= draw_limit;
+            let is_too_much = cost > 0 && cost + own > limit;
+            if !is_drawn || is_too_much || is_doubtful && !is_in_share {
                 continue;
             }
             match judge(&mut ledger, &transition, bill.as_deref())? {
@@ -205,6 +230,7 @@ impl<C: CoreRPCLike> Platform<C> {
                     if space.take(index) {
                         ledger.enter(booking);
                         cost += own;
+                        draw_work += draws;
                         doubtful_cost += if is_doubtful { own } else { 0 };
                         choices[index] = OrderChoice::Taken;
                     }
@@ -232,6 +258,42 @@ impl<C: CoreRPCLike> Platform<C> {
             }
         }
         Ok(Standing::Funded)
+    }
+
+    /// How much work the draws may take that a block asks the next one for, when the state is that of
+    /// `state_height`. The last block of a quorum can ask for none.
+    fn draw_limit(
+        &self,
+        height: u64,
+        state_height: u64,
+        platform_version: &PlatformVersion,
+    ) -> Result<u32, Error> {
+        let limits = &platform_version.system_limits;
+        let limit = limits.max_random_draw_work_per_block.unwrap_or_default();
+        let schedule = self.drive.fetch_block_schedule(None, platform_version)?;
+        let Some(BlockSchedule::V0(schedule)) = schedule else {
+            return Ok(0);
+        };
+        // A block may have been committed since the ledger looked at the state.
+        let state_time = self.state.load().last_committed_block_time_ms();
+        if state_time.is_some_and(|time| schedule.block_times_ms.last() != Some(&time)) {
+            return Ok(0);
+        }
+        let place = height.checked_sub(state_height).map(|place| place as usize);
+        let term = |place: usize| schedule.rules.get(place).map(|rules| rules.term);
+        let goes_on = place
+            .is_some_and(|place| term(place).is_some_and(|this| term(place + 1) == Some(this)));
+        Ok(if goes_on { limit } else { 0 })
+    }
+
+    /// How much work the draws take that a transition asks for.
+    fn draw_work_of(
+        &self,
+        transition: &StateTransition,
+        platform_version: &PlatformVersion,
+    ) -> Result<u32, Error> {
+        let draws = tolerate(self.random_draws_of(transition, None, platform_version))?;
+        Ok(draws.map_or(0, |draws| draws.work))
     }
 
     /// Whether the rules that need no state let a transition pass.

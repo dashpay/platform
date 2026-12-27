@@ -28,8 +28,8 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     limit: u64,
     /// What the networks go through: some of crashes, blackouts, bans, faults, kills, slow, lossy,
-    /// returns, byzantine, rotation, disjoint, idle, patient, big, serial, careless, odd, bare and halves.
-    /// All but the last seven take turns without this.
+    /// returns, byzantine, rotation, disjoint, idle, patient, big, serial, careless, odd, bare, halves
+    /// and draws. All but the last eight take turns without this.
     #[arg(long, value_delimiter = ',')]
     with: Vec<String>,
     /// Whether to print every block when the first node decides it.
@@ -120,6 +120,7 @@ fn settings(seed: u64, args: &Args) -> Settings {
         patient: is_patient,
         careless: args.with.iter().any(|one| one == "careless"),
         odd: is_odd,
+        draws: args.with.iter().any(|one| one == "draws"),
         // Without room for evidence, as on Dash's networks.
         evidence_bytes: if is_bare { 0 } else { 512_000 },
         serial: args.with.iter().any(|one| one == "serial"),
@@ -181,6 +182,8 @@ struct Sums {
     handovers: usize,
     signatures: usize,
     activations: usize,
+    seeds: usize,
+    late_seeds: usize,
     serial: usize,
     rounds: BTreeMap<i32, usize>,
     order_rounds: BTreeMap<i32, usize>,
@@ -201,6 +204,8 @@ impl Sums {
         self.cuts += report.cuts;
         self.outages += report.outages;
         self.asks += report.asks;
+        self.seeds += report.seeds;
+        self.late_seeds += report.late_seeds;
         self.halts += report.halts;
         self.fetched += report.fetched;
         self.learned += report.learned;
@@ -291,6 +296,10 @@ fn main() {
         part(50),
         part(99),
         part(100)
+    );
+    println!(
+        "{} blocks with a seed, {} of which gave it to a node that was late",
+        sums.seeds, sums.late_seeds
     );
     println!(
         "{} orders taken from others, keys learned late {} times; networks that stopped before the new rules began: {:?}",

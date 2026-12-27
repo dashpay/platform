@@ -35,6 +35,8 @@ pub struct ProposerResults {
     pub witnesses_omitted: bool,
     /// Part-set commitment, which the block hash does not cover.
     pub witness_part_set_header: Option<PartSetHeader>,
+    /// The seed of the last block the prepared block carries.
+    pub last_block_seed: Option<[u8; 96]>,
 }
 
 /// V0 of the Block execution context

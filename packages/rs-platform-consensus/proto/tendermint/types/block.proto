@@ -16,6 +16,9 @@ message Block {
   // part count and Merkle root of its parts. Absent when no transaction of the
   // block is a witness envelope.
   PartSetHeader witness_part_set_header = 6;
+  // last_block_seed is the seed of the previous height. Present, from consensus
+  // version 4 on, exactly when the application asked for one there.
+  BlockSeed last_block_seed = 7;
 }
 
 // OrderedAhead is what a block that validators order before they run it holds
@@ -23,7 +26,7 @@ message Block {
 message OrderedAhead {
   // completed_commit is the commit of the completed block two heights below.
   // Absent when the chain of orders has none yet.
-  Commit completed_commit = 7;
+  Commit completed_commit = 8;
 }
 
 // WitnessData is the witness sidecar of a block: one witness per transaction,

@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use crate::data_contract::document_type::index::{Index, IndexProperty};
 use crate::data_contract::document_type::index_level::IndexLevel;
-use crate::document::Document;
 use crate::document::INITIAL_REVISION;
+use crate::document::{Document, DocumentV0Getters};
 use crate::prelude::{BlockHeight, CoreBlockHeight, Revision};
 use crate::validation::SimpleConsensusValidationResult;
 use crate::version::PlatformVersion;
@@ -31,8 +31,8 @@ use crate::data_contract::document_type::property_constraints::{
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::StringPropertySizes;
 use crate::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentPropertyType, GeneratedFrom, SystemFunction,
-    TokenFunction,
+    integer_value_for_type, DocumentPropertyReferenceTarget, DocumentPropertyType, GeneratedFrom,
+    RandomDraw, RandomRange, SystemFunction, TokenFunction,
 };
 use crate::fee::Credits;
 use crate::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
@@ -419,13 +419,215 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         Ok(None)
     }
 
+    /// Keeps every `generatedFrom` property of `data` that a random function generates
+    /// (`sys.random`, protocol version 17) as the stored document has it. The platform draws
+    /// such a value from the block's random seed after the block that creates the document,
+    /// so no client knows it when it sends the document:
+    ///
+    /// * on a create (`stored` is `None`), the property stays absent, which marks it as pending
+    ///   ([`Self::pending_random_properties`]), and a sent one is refused, since a client cannot
+    ///   pick the value;
+    /// * on a replace (`stored`, the replaced document's properties), a left-out property is
+    ///   written with the stored value, and a sent one must equal it. While the stored document
+    ///   waits for its draw, it stays absent and a sent one is refused.
+    ///
+    /// Returns the refusal of the first property that does not pass
+    /// (`DocumentPropertyNotGeneratedError`). Leaves alone a property whose path repeats a key,
+    /// which the schema validation and `validate_generated_from_properties` refuse on their
+    /// own. Only the platform calls this: a client leaves such a property out
+    /// (`regenerate_generated_properties` removes it).
+    ///
+    /// Inert on a type without such a declaration, which covers every type parsed before
+    /// protocol version 17.
+    fn keep_random_properties(
+        &self,
+        data: &mut BTreeMap<String, Value>,
+        stored: Option<&BTreeMap<String, Value>>,
+    ) -> Option<ConsensusError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        for (path, generated_from) in self.generated_from_fields() {
+            if !generated_from.function.draws_at_random() {
+                continue;
+            }
+            let Ok(sent) = read_data_at_path(data, path) else {
+                continue;
+            };
+            let kept = match stored.map(|stored| read_data_at_path(stored, path)) {
+                None => None,
+                Some(Ok(kept)) => kept,
+                Some(Err(RepeatedKey)) => continue,
+            };
+            match (sent, kept) {
+                (Some(sent), Some(kept)) if same_integer(sent, kept) => {}
+                (Some(_), _) => return Some(not_generated(self.name(), path, generated_from)),
+                (None, Some(kept)) => {
+                    let kept = kept.clone();
+                    // Registration requires every object around the property, so the objects on
+                    // the way are there; the schema validation refuses a document without them
+                    let _ = data.insert_at_path(path, kept);
+                }
+                (None, None) => {}
+            }
+        }
+        None
+    }
+
+    /// The paths of the `sys.random` properties (protocol version 17) that a document holding
+    /// `properties` still waits for: the type draws them and the document lacks them. The draw
+    /// that follows the block creating the document writes them, and nothing removes them
+    /// after. Empty on a type without such a declaration, which covers every type parsed before
+    /// protocol version 17.
+    fn pending_random_properties(&self, properties: &BTreeMap<String, Value>) -> Vec<&str>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        self.generated_from_fields()
+            .iter()
+            .filter(|(path, generated_from)| {
+                generated_from.function.draws_at_random()
+                    && matches!(read_data_at_path(properties, path), Ok(None))
+            })
+            .map(|(path, _)| path.as_str())
+            .collect()
+    }
+
+    /// Writes into `document` each `sys.random` property it still waits for
+    /// ([`Self::pending_random_properties`]), with what `value_of` gives for its path and
+    /// range, at the property's width. Returns whether there was one.
+    ///
+    /// Fails only on a type registration does not admit.
+    fn write_pending_random_properties(
+        &self,
+        document: &mut Document,
+        value_of: impl Fn(&str, RandomRange) -> Option<i128>,
+    ) -> Result<bool, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters + Sized,
+    {
+        let pending = self.pending_random_properties(document.properties());
+        for path in &pending {
+            let corrupted = |reason: &str| {
+                ProtocolError::CorruptedCodeExecution(format!(
+                    "cannot write the random value at {path} of a {}: {reason}",
+                    self.name()
+                ))
+            };
+            let property = self
+                .flattened_properties()
+                .get(*path)
+                .ok_or_else(|| corrupted("the type has no such property"))?;
+            let range = property
+                .generated_from
+                .as_ref()
+                .and_then(|generated_from| generated_from.range)
+                .ok_or_else(|| corrupted("the property has no range"))?;
+            let value = value_of(path, range)
+                .and_then(|value| integer_value_for_type(&property.property_type, value))
+                .ok_or_else(|| corrupted("the value does not fit the property"))?;
+            document
+                .properties_mut()
+                .insert_at_path(path, value)
+                .map_err(|error| corrupted(&error.to_string()))?;
+        }
+        Ok(!pending.is_empty())
+    }
+
+    /// Draws the `sys.random` properties `document` still waits for from `seed`, the seed of
+    /// the block that created it (protocol version 17), as the platform does at the start of
+    /// the next block. Returns whether there was one.
+    ///
+    /// A client that holds the document as that block left it, and a seed it has verified,
+    /// knows the values before the next block.
+    fn draw_pending_random_properties(
+        &self,
+        document: &mut Document,
+        seed: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters + Sized,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .random_generated_from
+        {
+            Some(0) => {
+                let document_id = document.id();
+                self.write_pending_random_properties(document, |path, range| {
+                    RandomDraw {
+                        contract_id: self.data_contract_id(),
+                        document_type_name: self.name(),
+                        document_id,
+                        path,
+                    }
+                    .uniform_v0(seed, range)
+                })
+            }
+            None => Err(ProtocolError::UnknownVersionMismatch {
+                method: "draw_pending_random_properties (not active)".to_string(),
+                known_versions: vec![0],
+                received: 0,
+            }),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "draw_pending_random_properties".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// The work the draw of one document of this type takes (protocol version 17): the values
+    /// drawn, plus, for each entry the document has in an index holding one of them, the index's
+    /// properties and the entry itself. Zero for a type without a `sys.random` property. A block
+    /// adds it up over the documents it creates (`SystemLimits::max_random_draw_work_per_block`),
+    /// and registration bounds it for one document
+    /// (`SystemLimits::max_random_draw_work_per_document`).
+    fn random_draw_work(&self) -> u32
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        let drawn: Vec<&str> = self
+            .generated_from_fields()
+            .iter()
+            .filter(|(_, generated_from)| generated_from.function.draws_at_random())
+            .map(|(path, _)| path.as_str())
+            .collect();
+        if drawn.is_empty() {
+            return 0;
+        }
+        let index_work = self
+            .indexes()
+            .values()
+            .filter(|index| {
+                index
+                    .properties
+                    .iter()
+                    .any(|property| drawn.contains(&property.name.as_str()))
+            })
+            .fold(0u64, |work, index| {
+                work.saturating_add(
+                    index
+                        .entries_per_document(self.flattened_properties())
+                        .saturating_mul((index.properties.len() as u64).saturating_add(1)),
+                )
+            });
+        u32::try_from(index_work.saturating_add(drawn.len() as u64)).unwrap_or(u32::MAX)
+    }
+
     /// Writes into `data` (a document rebuilt from a create or replace transition) every
-    /// property generated from state (`sys.tokens`) that it leaves out while supplying the
-    /// parameter, as `stored` (the document as the platform stored it) holds it. A proof
+    /// property only the platform generates (`sys.tokens`, read from state, and `sys.random`,
+    /// drawn from the block's random seed) that it leaves out while supplying the
+    /// parameters, as `stored` (the document as the platform stored it) holds it. A proof
     /// verifier rebuilds the document a transition wrote to compare it with the proved one,
     /// and holds no state: it takes such a value from the proved document, which the
-    /// platform judged when it wrote it (`generate_state_read_properties`). A value the
-    /// transition sent stays, so a proved document holding another fails the comparison.
+    /// platform judged when it wrote it (`generate_state_read_properties`), or drew after the
+    /// block. A value the proved document still waits for stays absent. A value the transition
+    /// sent stays, so a proved document holding another fails the comparison.
     ///
     /// Inert on a type without such a declaration, which covers every type parsed before
     /// protocol version 15.
@@ -437,7 +639,7 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         Self: DocumentTypeV2Getters,
     {
         for (path, generated_from) in self.generated_from_fields() {
-            if !generated_from.function.reads_state() {
+            if !generated_from.function.platform_generated() {
                 continue;
             }
             let params_supplied = generated_from
@@ -635,12 +837,12 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
                     if arguments.iter().any(Option::is_none) {
                         // Nothing to generate from: the property must be left out too
                         value.is_none()
-                    } else if generated_from.function.reads_state() {
-                        // Generated from state (protocol version 15, inert before: no type
-                        // parsed earlier declares such a function): the platform wrote or
-                        // checked it when it built the write
-                        // (`generate_state_read_properties`), and a client, which holds no
-                        // state, leaves it out
+                    } else if generated_from.function.platform_generated() {
+                        // Generated from state (protocol version 15) or drawn at random (17; inert
+                        // before: no type parsed earlier declares such a function): the
+                        // platform checked it when it built the write
+                        // (`generate_state_read_properties`, `keep_random_properties`), and a
+                        // client, which cannot know it, leaves it out
                         true
                     } else {
                         let texts: Option<Vec<&str>> = arguments
@@ -751,10 +953,11 @@ pub fn read_data_at_path<'a>(
     read_path_segments(value, segments)
 }
 
-/// The paths of the properties generated from state (`sys.tokens`, protocol version 15) that
-/// `properties`, a document's data, leaves out while supplying their parameter. The platform
-/// writes such a value when it builds the write (`generate_state_read_properties`), before it
-/// judges the rules; a client, which reads no state, leaves it out
+/// The paths of the properties only the platform generates (`sys.tokens`, read from state, and
+/// `sys.random`, drawn from the block's random seed) that `properties`, a document's data,
+/// leaves out while supplying their parameters. The platform writes a value read from state
+/// when it builds the write (`generate_state_read_properties`), before it judges the rules, and
+/// no rule reads a value drawn at random; a client leaves both out
 /// (`regenerate_generated_properties`) and does not know it. Empty on a type without such a
 /// declaration, which covers every type parsed before protocol version 15.
 pub(crate) fn state_generated_paths_left_out<'a>(
@@ -764,7 +967,7 @@ pub(crate) fn state_generated_paths_left_out<'a>(
     generated_from_fields
         .iter()
         .filter(|(path, generated_from)| {
-            generated_from.function.reads_state()
+            generated_from.function.platform_generated()
                 && matches!(read_path_segments(properties, path.split('.')), Ok(None))
                 && generated_from.property_params().all(|param| {
                     matches!(
@@ -784,20 +987,59 @@ pub(crate) fn state_generated_paths_left_out<'a>(
 /// not know. Registration admits `sys.tokens.decimals` only on an integer property holding
 /// every value from 0 to 255, declared in place with every object holding it (no `$ref`,
 /// which would bring in schemas it does not judge), inside no object declaring `const` or
-/// `enum` (which would compare the value), so 0 stands in. A `required` list naming such a property, and its
+/// `enum` (which would compare the value), so 0 stands in. `sys.random.uniform` is admitted on
+/// the same terms, on an integer property whose `minimum` and `maximum` bound the values drawn,
+/// so its `minimum` stands in. A `required` list naming such a property, and its
 /// bounds, then pass, the keys of every object are those the platform's document has, and
 /// every other check reads the data as it is. `properties` as it
 /// is on a type without such a declaration, which covers every type parsed before protocol
 /// version 15.
 pub(crate) fn with_state_generated_stand_ins(
     generated_from_fields: &[(String, GeneratedFrom)],
+    properties: Value,
+) -> Value {
+    with_stand_ins_for(generated_from_fields, properties, |_| true)
+}
+
+/// `properties`, a document's data, as consensus's schema check reads it: a `sys.random`
+/// property the document still waits for holds the stand-in a client's check reads
+/// ([`with_state_generated_stand_ins`]), so the document is judged as it stands once drawn, and
+/// what counts the properties of an object counts the drawn ones. `properties` as it is on a type
+/// without such a declaration, which covers every type parsed before protocol version 17.
+pub(crate) fn with_pending_random_stand_ins(
+    generated_from_fields: &[(String, GeneratedFrom)],
+    properties: Value,
+) -> Value {
+    with_stand_ins_for(generated_from_fields, properties, |function| {
+        function.draws_at_random()
+    })
+}
+
+/// `properties` with a stand-in for each property only the platform generates that it leaves
+/// out, among those generated by a function `covered` admits.
+fn with_stand_ins_for(
+    generated_from_fields: &[(String, GeneratedFrom)],
     mut properties: Value,
+    covered: impl Fn(&SystemFunction) -> bool,
 ) -> Value {
     for (path, generated_from) in state_generated_paths_left_out(generated_from_fields, &properties)
+        .into_iter()
+        .filter(|(_, generated_from)| covered(&generated_from.function))
     {
         let stand_in = match generated_from.function {
             SystemFunction::Token(TokenFunction::Decimals) => Value::U8(0),
-            // These read no state
+            SystemFunction::Random(_) => {
+                let Some(minimum) = generated_from.range.map(|range| range.minimum()) else {
+                    continue;
+                };
+                // At most 64 bits wide, so one of the two holds it
+                match (i64::try_from(minimum), u64::try_from(minimum)) {
+                    (Ok(minimum), _) => Value::I64(minimum),
+                    (_, Ok(minimum)) => Value::U64(minimum),
+                    _ => continue,
+                }
+            }
+            // A client generates these itself
             SystemFunction::StringTransformation(_) | SystemFunction::Hash(_) => continue,
         };
         // The parameter was read through the objects on the way, which registration puts

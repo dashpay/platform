@@ -751,6 +751,15 @@ type PlatformgetBlocks = {
   readonly responseType: typeof platform_pb.GetBlocksResponse;
 };
 
+type PlatformgetBlockSeed = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetBlockSeedRequest;
+  readonly responseType: typeof platform_pb.GetBlockSeedResponse;
+};
+
 type PlatformsubscribeToEvents = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -845,6 +854,7 @@ export class Platform {
   static readonly getPrivateDocumentEntries: PlatformgetPrivateDocumentEntries;
   static readonly getOwnerTransactionsInBlock: PlatformgetOwnerTransactionsInBlock;
   static readonly getBlocks: PlatformgetBlocks;
+  static readonly getBlockSeed: PlatformgetBlockSeed;
   static readonly subscribeToEvents: PlatformsubscribeToEvents;
 }
 
@@ -1626,6 +1636,15 @@ export class PlatformClient {
   getBlocks(
     requestMessage: platform_pb.GetBlocksRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetBlocksResponse|null) => void
+  ): UnaryResponse;
+  getBlockSeed(
+    requestMessage: platform_pb.GetBlockSeedRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetBlockSeedResponse|null) => void
+  ): UnaryResponse;
+  getBlockSeed(
+    requestMessage: platform_pb.GetBlockSeedRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetBlockSeedResponse|null) => void
   ): UnaryResponse;
   subscribeToEvents(requestMessage: platform_pb.SubscribeToEventsRequest, metadata?: grpc.Metadata): ResponseStream<platform_pb.SubscribeToEventsResponse>;
 }

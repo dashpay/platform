@@ -123,11 +123,22 @@ struct Target {
 }
 
 impl Target {
+    /// The entry of a member that has its key, if any has. The block itself can bring keys that
+    /// this node did not know before.
     fn member(&self, pro_tx_hash: &[u8]) -> Option<&Validator> {
         let sets = [Some(&self.validators), self.next.as_ref()];
-        sets.into_iter()
+        let found = sets
+            .into_iter()
             .flatten()
-            .find_map(|set| Some(&set.validators[set.index_of(pro_tx_hash)?]))
+            .filter_map(|set| Some(&set.validators[set.index_of(pro_tx_hash)?]));
+        let mut found = found.collect::<Vec<_>>().into_iter();
+        let first = found.next()?;
+        Some(match first.public_key {
+            Some(_) => first,
+            None => found
+                .find(|entry| entry.public_key.is_some())
+                .unwrap_or(first),
+        })
     }
 
     fn has_enough(&self) -> bool {
@@ -522,6 +533,8 @@ struct Shared {
     /// There is something to send.
     news: Notify,
     newsroom: Newsroom,
+    /// Tells the state machine that a seed is on disk.
+    wake: Box<dyn Fn() + Send + Sync>,
     /// The way to this validator's signature, until the thread that signs starts.
     guard: Mutex<Option<Option<OpenSeedGuard>>>,
     start: Instant,
@@ -619,6 +632,11 @@ impl Shared {
                 })
                 .collect()
         };
+        let fail_with = |commit: &Commit, count| {
+            if let Some(target) = lock(&self.state).targets.get_mut(&commit.height) {
+                target.failed_with = count;
+            }
+        };
         for (commit, validators, shares) in ready {
             let seed = BlockSeed::recover(
                 self.bls.as_ref(),
@@ -629,34 +647,39 @@ impl Shared {
                 &shares,
             );
             match seed {
-                Ok(seed) => self.learn(&seed),
+                Ok(seed) => {
+                    if !self.learn(&seed) {
+                        fail_with(&commit, shares.len());
+                    }
+                }
                 Err(error) => {
                     // Another share may help.
                     error!(height = commit.height, shares = shares.len(), %error,
                         "cannot recover the seed of a block");
-                    if let Some(target) = lock(&self.state).targets.get_mut(&commit.height) {
-                        target.failed_with = shares.len();
-                    }
+                    fail_with(&commit, shares.len());
                 }
             }
         }
     }
 
-    /// Takes in a seed that is good.
-    fn learn(&self, seed: &BlockSeed) {
-        // The quorum makes the same one again if this is lost.
+    /// Takes in a seed that is good. Gives `false` when it does not reach the disk: the next block
+    /// reads it from there, so it is not known then, and may come again.
+    fn learn(&self, seed: &BlockSeed) -> bool {
         let window = lock(&self.state).window;
         if let Err(error) = self.store.save_block_seed(seed, window) {
             warn!(height = seed.height, %error, "cannot store the seed of a block");
+            return false;
         }
         let Some(quorum_hash) = lock(&self.state).learn(seed) else {
-            return;
+            return true;
         };
         debug!(height = seed.height, "the seed of a block is known");
+        (self.wake)();
         self.newsroom.tell(News::BlockSeed {
             seed: Arc::new(seed.clone()),
             quorum_hash,
         });
+        true
     }
 
     fn sign_all(&self, mut open: OpenSeedGuard) {
@@ -775,6 +798,7 @@ impl SeedWave {
         store: Store,
         bls: Arc<dyn SignatureScheme>,
         newsroom: Newsroom,
+        wake: Box<dyn Fn() + Send + Sync>,
         window: i64,
         own: Option<[u8; 32]>,
         guard: Option<OpenSeedGuard>,
@@ -788,6 +812,7 @@ impl SeedWave {
             work: Condvar::new(),
             news: Notify::new(),
             newsroom,
+            wake,
             guard: Mutex::new(Some(guard)),
             start: Instant::now(),
         }))
@@ -953,11 +978,13 @@ impl SeedWave {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use platform_consensus::{BlockId, Bls, PartSetHeader, QuorumKey, Time};
     use platform_consensus_safety::{SeedRecord, SignerError, SigningRequest};
 
     use super::*;
-    use crate::database::MemoryDatabase;
+    use crate::database::{Batch, Database, MemoryDatabase};
 
     const CHAIN: &str = "chain";
     const HEIGHT: i64 = 7;
@@ -1295,6 +1322,7 @@ mod tests {
             last_app_hash: Vec::new(),
             last_results_hash: Vec::new(),
             previous: None,
+            is_seed_due: false,
         };
         let commit = bench.members.commit(HEIGHT);
         for index in 0..2 {
@@ -1318,7 +1346,7 @@ mod tests {
         let mut state = State::new(1, 0);
         let mut target = members.target(HEIGHT);
         target.next = Some(target.validators.clone());
-        // An address or a key share that this node does not know changes nothing for the others.
+        // An address that differs and a key share that comes only with the block change nothing.
         let back = target.validators.validators.remove(0);
         target.validators.validators[0].node_address = "elsewhere".to_string();
         target.validators.validators[1].public_key = None;
@@ -1328,9 +1356,9 @@ mod tests {
                 .offer_share(1, members.share(member, HEIGHT), 0)
                 .unwrap();
         }
-        assert_eq!(settle(&mut state, 0), 3);
+        assert_eq!(settle(&mut state, 0), 4);
         let counted: Vec<_> = state.targets[&HEIGHT].shares.keys().copied().collect();
-        assert_eq!(counted, [back.pro_tx_hash, [2; 32], [4; 32]]);
+        assert_eq!(counted, [back.pro_tx_hash, [2; 32], [3; 32], [4; 32]]);
     }
 
     #[test]
@@ -1457,6 +1485,7 @@ mod tests {
                 self.stores[index].clone(),
                 Arc::new(Bls),
                 Newsroom::default(),
+                Box::new(|| ()),
                 SEED_WINDOW,
                 own,
                 guard,
@@ -1532,6 +1561,57 @@ mod tests {
         bench.begin(2);
         let seeds = bench.run(&[0, 1, 2, 3, 4]);
         assert!(seeds.iter().all(|seed| seed.signature == expected));
+    }
+
+    type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
+    /// Writes nothing while it is full.
+    #[derive(Default)]
+    struct Disk {
+        database: MemoryDatabase,
+        is_full: AtomicBool,
+    }
+
+    impl Database for Disk {
+        fn get(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+            self.database.get(key)
+        }
+
+        fn write(&self, batch: Batch, is_synced: bool) -> io::Result<()> {
+            match self.is_full.load(Ordering::Relaxed) {
+                true => Err(io::Error::other("the disk is full")),
+                false => self.database.write(batch, is_synced),
+            }
+        }
+
+        fn scan(&self, from: &[u8], to: &[u8], count: usize) -> io::Result<Entries> {
+            self.database.scan(from, to, count)
+        }
+
+        fn scan_back(&self, from: &[u8], to: &[u8], count: usize) -> io::Result<Entries> {
+            self.database.scan_back(from, to, count)
+        }
+    }
+
+    #[test]
+    fn should_not_take_a_seed_for_known_that_is_not_on_disk() {
+        let mut bench = Bench::new();
+        let disk = Arc::new(Disk::default());
+        bench.stores[4] = Store::new(disk.clone());
+        bench.waves[4].close();
+        bench.waves[4] = bench.wave(4, 0);
+        bench.begin(4);
+        let seed = BlockSeed {
+            height: HEIGHT,
+            signature: bench.members.key.sign(&bench.members.sign_hash(HEIGHT)),
+        };
+        let shared = &bench.waves[4].0;
+        let is_known = || lock(&shared.state).targets[&HEIGHT].seed.is_some();
+        disk.is_full.store(true, Ordering::Relaxed);
+        assert!(!shared.learn(&seed) && !is_known());
+        disk.is_full.store(false, Ordering::Relaxed);
+        assert!(shared.learn(&seed) && is_known());
+        assert_eq!(bench.stores[4].block_seed(HEIGHT).unwrap(), Some(seed));
     }
 
     #[test]
