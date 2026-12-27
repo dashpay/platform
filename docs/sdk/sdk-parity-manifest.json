@@ -318,10 +318,10 @@
     "platform_wallet_manager_get_latest_contact_requests": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "platform_wallet_contact_code_username": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
     "platform_wallet_show_contact_code": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
-    "platform_wallet_contact_code_kind": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
     "platform_wallet_get_contact_requests_from_code": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
-    "platform_wallet_manager_send_private_contact_request_v2_from_code": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_contact_code_kind": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
     "contact_request_has_contact_code_proof": "packages/rs-platform-wallet-ffi/src/contact_request.rs",
+    "platform_wallet_manager_send_private_contact_request_v2_from_code": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "platform_wallet_manager_send_private_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "platform_wallet_manager_accept_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "managed_identity_is_key_exchange_request_pending": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
@@ -11519,11 +11519,6 @@
         "platform_wallet_get_contact_request_route",
         "platform_wallet_manager_get_latest_contact_requests",
         "platform_wallet_contact_code_username",
-        "platform_wallet_show_contact_code",
-        "platform_wallet_contact_code_kind",
-        "platform_wallet_get_contact_requests_from_code",
-        "platform_wallet_manager_send_private_contact_request_v2_from_code",
-        "contact_request_has_contact_code_proof",
         "platform_wallet_manager_send_private_contact_request_v2",
         "platform_wallet_manager_accept_contact_request_v2",
         "managed_identity_is_key_exchange_request_pending"
@@ -11534,32 +11529,16 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "KeyExchangeContactRequests.swift wraps the read (Rust reads the key exchanges first), the route (contactRequestRoute), the send with the user's intent and whether this call paid (sendKeyExchangeContactRequest), the accept (acceptContactRequestThroughKeyExchange), all counted as native manager operations, the pending read (ManagedIdentity.isKeyExchangeRequestPending), how the latest requests between two identities went and whether another one can follow (latestContactRequests), and the username a contact code names (contactCodeUsername); ContactRequest.cameThroughKeyExchange() is the accessor. Whether a read is complete is Rust's disposition, never read off the counts. Code 128 is typed and pinned in ErrorHandlingTests. KeyExchangeTests cover the marshalling, the admission and that a refused send or accept says nothing was sent. No test reads, sends or accepts a request: that needs a protocol version 16 network, and a payment needs shielded funds. The contact rows such a request becomes are stored and restored by the existing contact callbacks; the persister keeps no key exchange state, which is gone after a restart. Rust holds a contact again after a restart from the saved spend of a payment that may still land. The example app syncs, asks for the route and follows it in Add Contact, Accept, Add via QR and the contact step of an invitation claim, and rotates only from the contact's page after a warning, where latestContactRequests says that one can follow. While a first request or a reply is held because it may have been sent, Add Contact and Requests let the user ask the wallet again, after a confirmation: the same first send or accept, about which Rust decides, and never a rotation. It reads the pending mark from the wallet (privatePairHeld, and the pending read for which sync ends it), and points to the DashPay tab's cards where keys are missing. A scanned code sends no auto-accept proof this way. ContactRequestRoutesTests cover the order, the wording and the outcomes. A draft build sent, accepted, rotated and restored such requests on a devnet (mezcal, 2026-12-25, test plan rows DP-61 to DP-64), driven by hand; the scanned code, the invitation claim and the refusals of DP-65 were not run."
+          "reason": "KeyExchangeContactRequests.swift wraps the read (Rust reads the key exchanges first), the route (contactRequestRoute), the send with the user's intent and whether this call paid (sendKeyExchangeContactRequest), the accept (acceptContactRequestThroughKeyExchange), all counted as native manager operations, the pending read (ManagedIdentity.isKeyExchangeRequestPending), how the latest requests between two identities went and whether another one can follow (latestContactRequests), and the username a contact code names (contactCodeUsername); ContactRequest.cameThroughKeyExchange() is the accessor. Whether a read is complete is Rust's disposition, never read off the counts. Code 128 is typed and pinned in ErrorHandlingTests. KeyExchangeTests cover the marshalling, the admission and that a refused send or accept says nothing was sent. No test reads, sends or accepts a request: that needs a protocol version 16 network, and a payment needs shielded funds. The contact rows such a request becomes are stored and restored by the existing contact callbacks; the persister keeps no key exchange state, which is gone after a restart. Rust holds a contact again after a restart from the saved spend of a payment that may still land. The example app syncs, asks for the route and follows it in Add Contact, Accept, Add via QR and the contact step of an invitation claim, and rotates only from the contact's page after a warning, where latestContactRequests says that one can follow. While a first request or a reply is held because it may have been sent, Add Contact and Requests let the user ask the wallet again, after a confirmation: the same first send or accept, about which Rust decides, and never a rotation. It reads the pending mark from the wallet (privatePairHeld, and the pending read for which sync ends it), and points to the DashPay tab's cards where keys are missing. What a scanned code adds is dashpay.contact_codes. ContactRequestRoutesTests cover the order, the wording and the outcomes. A draft build sent, accepted, rotated and restored such requests on a devnet (mezcal, 2026-12-25, test plan rows DP-61 to DP-64), driven by hand; the scanned code, the invitation claim and the refusals of DP-65 were not run."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first), Dashpay.contactRequestRoute the route, PlatformWalletManager.sendKeyExchangeContactRequest the send (the caller says first or rotation, and learns whether this call paid), acceptContactRequestThroughKeyExchange the accept and Dashpay.keyExchangeRequestsPending the pending read. KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, KeyExchangeContactRequestResultTest and KeyExchangeContactSyncResultTest the numbers that cross, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. PlatformWalletManager.latestContactRequests asks the wallet which kind of request went each way last and whether another one can follow (platform_wallet_manager_get_latest_contact_requests); LatestContactRequestsTest covers that a number it does not know is an error. KeyExchangeContactSyncResult.disposition is the wallet's word whether a read is complete, and Dashpay.contactCodeUsername reads a scanned code (platform_wallet_contact_code_username). The example app reads, then asks for the route, then sends, in Add Contact, the accept, a contact QR scan and after an invitation claim, and offers a rotation on a contact. The pending mark is the wallet's. While a first request or a reply is held because it may have been sent, Add Contact and Requests let the user ask the wallet again, after a confirmation: the same first send or accept, about which Rust decides, and never a rotation. The app runs each such request outside the screen that started it, one at a time for a contact, and offers nothing for that contact meanwhile (ContactRequestRunsTest, RecreatedContactRequestScreenTest). A contact code is shown with its kind, its expiry and whether it is recorded (Dashpay.showContactCode), a scanned one is sent from with its proof (sendKeyExchangeContactRequestFromCode, ContactRequestRef.hasContactCodeProof), and Requests shows those that came from the identity's code first (Dashpay.contactRequestsFromCode), all as the wallet says (ShownContactCodeTest, ContactCodeTest). No test sends or reads a request: that needs a protocol version 16 network and shielded funds. After a restart the wallet holds the contact again for a saved spend that may still land. One seen to execute before its request was read back is not known then (#7030). The contact rows such a request becomes are stored and restored by the existing contact callbacks. The React Native SDK bridges both hosts' read, route, send, accept and pending read, and how the latest requests between two identities went. Its example app follows the route in Add contact, on a request's page and, for a rotation, on a contact's page, and runs each such request outside the screen that started it (ContactRequestFlows.test.tsx). On Android it also bridges the contact code: its example app shows one, sends from a pasted one with its proof and shows the requests that came from the identity's code first (ContactRequestFlows.test.tsx)."
+          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first), Dashpay.contactRequestRoute the route, PlatformWalletManager.sendKeyExchangeContactRequest the send (the caller says first or rotation, and learns whether this call paid), acceptContactRequestThroughKeyExchange the accept and Dashpay.keyExchangeRequestsPending the pending read. KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, KeyExchangeContactRequestResultTest and KeyExchangeContactSyncResultTest the numbers that cross, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. PlatformWalletManager.latestContactRequests asks the wallet which kind of request went each way last and whether another one can follow (platform_wallet_manager_get_latest_contact_requests); LatestContactRequestsTest covers that a number it does not know is an error. KeyExchangeContactSyncResult.disposition is the wallet's word whether a read is complete, and Dashpay.contactCodeUsername reads a scanned code (platform_wallet_contact_code_username). The example app reads, then asks for the route, then sends, in Add Contact, the accept, a contact QR scan and after an invitation claim, and offers a rotation on a contact. The pending mark is the wallet's. While a first request or a reply is held because it may have been sent, Add Contact and Requests let the user ask the wallet again, after a confirmation: the same first send or accept, about which Rust decides, and never a rotation. The app runs each such request outside the screen that started it, one at a time for a contact, and offers nothing for that contact meanwhile (ContactRequestRunsTest, RecreatedContactRequestScreenTest). No test sends or reads a request: that needs a protocol version 16 network and shielded funds. After a restart the wallet holds the contact again for a saved spend that may still land. One seen to execute before its request was read back is not known then (#7030). The contact rows such a request becomes are stored and restored by the existing contact callbacks. The React Native SDK bridges both hosts' read, route, send, accept and pending read, and how the latest requests between two identities went. Its example app follows the route in Add contact, on a request's page and, for a rotation, on a contact's page, and runs each such request outside the screen that started it (ContactRequestFlows.test.tsx)."
         }
       },
       "verification": [
-        {
-          "host": "kotlin",
-          "kind": "unit",
-          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/tokens/ShownContactCodeTest.kt",
-          "id": "should read a shown code from its bytes",
-          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ShownContactCodeTest'",
-          "covers_restart": false
-        },
-        {
-          "host": "kotlin",
-          "kind": "unit",
-          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/testDebug/java/org/dashfoundation/example/ui/dashpay/ContactCodeTest.kt",
-          "id": "should show the requests from the code first, each group in the order it had",
-          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContactCodeTest'",
-          "covers_restart": false
-        },
         {
           "host": "shared",
           "kind": "unit",
@@ -11638,6 +11617,75 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/dashpay/ContactRequestRoutesTest.kt",
           "id": "should read the requests through key exchanges before it asks for the route",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContactRequestRoutesTest'",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "dashpay.contact_codes",
+      "title": "DashPay contact codes for requests through a key exchange (protocol version 16): show one, send a request from one, and which pending requests came from one",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_show_contact_code",
+        "platform_wallet_get_contact_requests_from_code",
+        "platform_wallet_contact_code_kind",
+        "contact_request_has_contact_code_proof",
+        "platform_wallet_manager_send_private_contact_request_v2_from_code"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "ContactCodes.swift wraps the code to show with its kind, its expiry and whether this device has a record of it (showContactCode), the senders of the pending requests that came from one (contactRequestsFromCode) and the kind of a scanned one (contactCodeKind); sendKeyExchangeContactRequest with a contactCode sends from one, and ContactRequest.hasContactCodeProof() says whether the request carries its proof. The first two and the send are counted as native manager operations. KeyExchangeTests cover the marshalling, the admission and that a refused send says nothing was sent. The record is Rust's, in the shielded store, so the mark is the same after a restart; the host keeps none. The example app shows the code on the own profile, sends a scanned one by the guards of every first request, and repeats a held one from its code. Requests lists the requests from the code first, with a mark, and asks the wallet again after each read and whenever the list is shown. ContactCodeTests cover the texts, the order and that a scanned request goes out from its code. No test shows a code on a loaded wallet or sends from one: that needs a network of protocol version 16 and shielded funds. Not run on a device (test plan row DP-67)."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "Dashpay.showContactCode gives the code to show with its kind, its expiry and whether this device has a record of it, contactRequestsFromCode the senders of the pending requests that came from one, contactCodeKind the kind of a scanned one; PlatformWalletManager.sendKeyExchangeContactRequestFromCode sends from one, and ContactRequestRef.hasContactCodeProof says whether the request carries its proof. ShownContactCodeTest covers the bytes that cross, the JNI tests hold all five declarations to the exports, and FfiSmokeTest the bound symbols. The record is Rust's, so the mark is the same after a restart; the host keeps none. The example app shows the code on the own profile, sends a scanned one by the guards of every first request, repeats a held one from its code, and shows the requests from the code first, with a mark, asking the wallet again with every read and whenever the list is shown. ContactCodeTest covers the texts, the mark and the order, ContactRequestRunsTest that a scanned request goes out from its code. The app has no use for the kind of a scanned code. No test shows a code on a loaded wallet or sends from one: that needs a network of protocol version 16 and shielded funds. Not run on a device (test plan row DP-67). The React Native SDK bridges all of it over both hosts (showContactCode, contactRequestsFromCode, contactCodeUsername, contactCodeKind and sendKeyExchangeContactRequestFromCode, which gives the proof with the outcome). Its example app shows the code on the own profile, sends a pasted one by the guards of every first request, and shows the requests from the code first, with a mark (ContactRequestFlows.test.tsx)."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
+          "id": "should_give_a_contact_code_with_its_kind_and_its_expiry",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib dashpay",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeyExchangeTests.swift",
+          "id": "testShouldTakeACodeToShowAsRustGivesIt",
+          "command": "swift test --package-path packages/swift-sdk --filter KeyExchangeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ContactCodeTests.swift",
+          "id": "testShouldSendAScannedRequestFromItsCode",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ContactCodeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/tokens/ShownContactCodeTest.kt",
+          "id": "should read a shown code from its bytes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ShownContactCodeTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/testDebug/java/org/dashfoundation/example/ui/dashpay/ContactCodeTest.kt",
+          "id": "should show the requests from the code first, each group in the order it had",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContactCodeTest'",
           "covers_restart": false
         }
       ]

@@ -386,6 +386,62 @@ final class KeyExchangeTests: XCTestCase {
         }
     }
 
+    // MARK: - Contact codes
+
+    /// The text of a code as the wallet writes one: the type of its key, when it
+    /// expires, the length, the key.
+    private func contactCode(type: UInt8) -> String {
+        let key = Data([type, 0, 0, 3, 0xE7, 32]) + Data(repeating: 9, count: 32)
+        return "dash:?du=alice&dapk=\(key.toBase58String())"
+    }
+
+    /// The wallet's own parser says which kind it is, and refuses what it refuses
+    /// for the username.
+    func testShouldReadWhichKindOfRequestAContactCodeHoldsAKeyFor() throws {
+        XCTAssertEqual(try ManagedPlatformWallet.contactCodeKind(contactCode(type: 0)), .olderRequest)
+        XCTAssertEqual(try ManagedPlatformWallet.contactCodeKind(contactCode(type: 0x80)), .keyExchangeRequest)
+        XCTAssertEqual(try ManagedPlatformWallet.contactCodeUsername(contactCode(type: 0x80)), "alice")
+        for code in ["", "alice", String(contactCode(type: 0x80).dropLast(8)), contactCode(type: 0x80) + "\0"] {
+            XCTAssertThrowsError(try ManagedPlatformWallet.contactCodeKind(code), code)
+        }
+        XCTAssertThrowsError(try ContactCodeKind(ffi: 0), "what a failed call leaves")
+        XCTAssertThrowsError(try ContactCodeKind(ffi: 3))
+    }
+
+    func testShouldTakeACodeToShowAsRustGivesIt() throws {
+        // A text Rust allocated, as the one of a code to show is
+        var name: UnsafeMutablePointer<CChar>?
+        try platform_wallet_contact_code_username(contactCode(type: 0), &name).check()
+        defer { platform_wallet_string_free(name) }
+        for (kind, expected, recorded) in [
+            (CONTACT_CODE_KIND_KEY_EXCHANGE_REQUEST, ContactCodeKind.keyExchangeRequest, true),
+            (CONTACT_CODE_KIND_KEY_EXCHANGE_REQUEST, .keyExchangeRequest, false),
+            (CONTACT_CODE_KIND_OLDER_REQUEST, .olderRequest, false),
+        ] {
+            let shown = try ShownContactCode(ffi: ShownContactCodeFFI(
+                code: name, valid_until: 1_800_000_000, kind: UInt8(kind), recorded: recorded))
+            XCTAssertEqual(shown, ShownContactCode(
+                code: "alice", validUntil: Date(timeIntervalSince1970: 1_800_000_000),
+                kind: expected, recorded: recorded))
+        }
+        XCTAssertThrowsError(try ShownContactCode(ffi: ShownContactCodeFFI(
+            code: name, valid_until: 1, kind: 9, recorded: true)), "a kind this SDK does not know")
+        XCTAssertThrowsError(try ShownContactCode(ffi: ShownContactCodeFFI(
+            code: nil, valid_until: 1, kind: 2, recorded: true)))
+    }
+
+    /// Rust judges the proof. A request that is gone was not asked.
+    func testShouldTellARequestWithoutTheProofOfACode() throws {
+        for (encryptedKey, coreHeight) in [(Data(), UInt32(0)), (Data(repeating: 1, count: 96), 900)] {
+            let request = ContactRequest(
+                handle: try makeRequest(encryptedKey: encryptedKey, coreHeight: coreHeight))
+            XCTAssertFalse(try request.hasContactCodeProof())
+        }
+        XCTAssertThrowsError(try ContactRequest(handle: NULL_HANDLE).hasContactCodeProof()) {
+            guard case PlatformWalletError.notFound = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
     /// "There is none" is nil. A snapshot that is gone was not asked anything.
     func testShouldTellAGoneSnapshotFromOneWithoutTheRequest() throws {
         let identity = try ManagedIdentity.fromIdentityBytes(Data([0]) + walletId + Data(count: 3))
@@ -643,6 +699,36 @@ final class KeyExchangeTests: XCTestCase {
         }
     }
 
+    /// Showing a code records it, and the read of the requests from one waits for
+    /// the shielded store: a manager that shuts down waits for both.
+    @MainActor
+    func testShouldHoldTheManagersAdmissionForContactCodes() async {
+        let identityId = walletId
+        await assertHoldsTheManagersAdmission(handle: 0x7FFF_FD49, "showContactCode") { wallet, _ in
+            _ = try await wallet.showContactCode(ownerIdentityId: identityId, username: "alice")
+        }
+        await assertHoldsTheManagersAdmission(handle: 0x7FFF_FD4A, "contactRequestsFromCode") { wallet, _ in
+            _ = try await wallet.contactRequestsFromCode(identityId: identityId)
+        }
+    }
+
+    func testShouldRefuseAContactCodeForAnIdThatIsNot32Bytes() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        let (id, short) = (walletId, Data(repeating: 1, count: 31))
+        for call in [
+            { _ = try await wallet.showContactCode(ownerIdentityId: short, username: "alice") },
+            { _ = try await wallet.showContactCode(ownerIdentityId: id, username: "ali\0ce") },
+            { _ = try await wallet.contactRequestsFromCode(identityId: short) },
+        ] as [() async throws -> Void] {
+            do {
+                try await call()
+                XCTFail("a bad argument reached Rust")
+            } catch {
+                guard case PlatformWalletError.invalidParameter = error else { return XCTFail("\(error)") }
+            }
+        }
+    }
+
     func testShouldRefuseARouteForAnIdThatIsNot32Bytes() async {
         let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
         let short = Data(repeating: 1, count: 31)
@@ -669,6 +755,14 @@ final class KeyExchangeTests: XCTestCase {
                 walletId: walletId, resolver: MnemonicResolver(), secretStore: store,
                 senderIdentityId: walletId, recipientIdentityId: contactId,
                 intent: .rotation, accountLabel: "Main")
+        }
+        let code = contactCode(type: 0x80)
+        try await assertPaidCall(
+            handle: 0x7FFF_FD4B, "sendKeyExchangeContactRequestFromCode"
+        ) { manager, store in
+            _ = try await manager.sendKeyExchangeContactRequest(
+                walletId: walletId, resolver: MnemonicResolver(), secretStore: store,
+                senderIdentityId: walletId, recipientIdentityId: contactId, contactCode: code)
         }
         try await assertPaidCall(
             handle: 0x7FFF_FD47, "acceptContactRequestThroughKeyExchange"
@@ -697,6 +791,26 @@ final class KeyExchangeTests: XCTestCase {
                 return XCTFail("\(error)")
             }
             XCTAssertTrue(message.contains("accountLabel"), message)
+        }
+        XCTAssertEqual(admitted.values, [], "Rust was asked")
+        await manager.shutdown()
+    }
+
+    /// The same for a scanned code: another text than the scanned one would be read.
+    @MainActor
+    func testShouldRefuseAContactCodeWithANULBeforeAnythingIsPaid() async {
+        let manager = makeManager(handle: 0x7FFF_FD4C)
+        let admitted = Recorded<String>()
+        manager.nativeOpAdmissionObserver = { admitted.values.append($0) }
+        do {
+            _ = try await manager.sendKeyExchangeContactRequest(
+                walletId: walletId, resolver: MnemonicResolver(),
+                secretStore: KeyExchangeSecretStore(storage: ScriptedWrappingKeyStorage()),
+                senderIdentityId: walletId, recipientIdentityId: walletId,
+                contactCode: contactCode(type: 0x80) + "\0")
+            XCTFail("the code was cut")
+        } catch {
+            guard case PlatformWalletError.invalidParameter = error else { return XCTFail("\(error)") }
         }
         XCTAssertEqual(admitted.values, [], "Rust was asked")
         await manager.shutdown()

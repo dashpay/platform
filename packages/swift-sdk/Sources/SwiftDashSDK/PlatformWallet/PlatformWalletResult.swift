@@ -386,7 +386,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorShieldedTipPending = 85
     /// A shielded tip started from a saved contact was refused because the
     /// username now belongs to another identity than the contact's. Nothing
-    /// was sent; the user picks the recipient again.
+    /// was sent; the user picks the recipient again. Also a contact request from
+    /// a scanned contact code whose username belongs to another identity than
+    /// the one the caller named.
     case errorShieldedTipRecipientMismatch = 86
     /// A local shielded balance read did not finish within its wait budget
     /// (the wallet's state or its shielded store was held, by a scan for
@@ -1634,6 +1636,12 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// moved since the contact was saved. Nothing was sent. The user picks
     /// the recipient again; a tip to the name's new owner starts from the
     /// name, not from the contact.
+    ///
+    /// Also a contact request sent from a scanned contact code
+    /// (`PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned
+    /// text) whose username names another identity than the given one. Nothing
+    /// was sent or paid: ask the user again, about the identity the name
+    /// belongs to now.
     case shieldedTipRecipientMismatch(String, payment: PlatformPaymentClass? = nil)
     /// A shielded tip was reviewed or sent for a username that has no DPNS
     /// name. Nothing was sent.
