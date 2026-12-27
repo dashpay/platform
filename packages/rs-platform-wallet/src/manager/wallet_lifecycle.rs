@@ -776,6 +776,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
+        self.incoming_credit_watch
+            .forget_generation(*wallet_id, &generation);
+
         tear_down(&removed);
 
         Ok(removed)

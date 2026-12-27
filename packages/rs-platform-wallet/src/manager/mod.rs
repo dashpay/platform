@@ -1277,7 +1277,7 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();
         self.registry.cancel(WalletWorker::StateTransitionWatch);
-        self.registry.cancel(WalletWorker::IncomingCreditWatch);
+        self.incoming_credit_watch.retire();
     }
 }
 

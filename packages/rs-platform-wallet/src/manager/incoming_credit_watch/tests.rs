@@ -8,13 +8,13 @@ use crate::changeset::{
     IncomingCreditEntry, IncomingCreditGap, Merge, PersistenceErrorKind, PlatformWalletPersistence,
 };
 use crate::test_support::{
-    test_platform_wallet_manager_on, test_platform_wallet_manager_with, Gate, GatedPersister,
-    RecordingPersister, TEST_PLATFORM_WALLET_MNEMONIC,
+    mock_testnet, test_platform_wallet_manager_on, test_platform_wallet_manager_with, Gate,
+    GatedPersister, NoopTestEventHandler, RecordingPersister, TEST_PLATFORM_WALLET_MNEMONIC,
 };
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::ManagedIdentity;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use crate::PlatformWalletManager;
+use crate::{PlatformEventHandler, PlatformWalletManager};
 use dash_sdk::dapi_grpc::tonic::Status;
 use dash_sdk::dash_platform_queries::subscriptions::MAX_FILTERS;
 use dash_sdk::dpp::identity::v0::IdentityV0;
@@ -22,6 +22,8 @@ use dash_sdk::dpp::identity::Identity;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::test_utils::TestWalletContext;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -1572,11 +1574,8 @@ async fn should_report_what_it_does_however_on_and_off_calls_interleave() {
         });
         let epoch = watch.switch.epoch();
         let stored = Io::store(&*watch, &key, &raise(&[7]), &incarnations, epoch).await;
-        assert_eq!(
-            stored.durable,
-            watch.records_incoming_credits(),
-            "round {round}"
-        );
+        // The switch alone: no watch thread runs here.
+        assert_eq!(stored.durable, Switch::is_on(epoch), "round {round}");
     }
     watch.switch.set(true);
     let before = watch.switch.epoch();
@@ -1622,4 +1621,95 @@ async fn should_not_report_recording_once_the_manager_shut_down() {
     assert!(watch.set_record_incoming_credits(true).is_err());
     assert!(!watch.records_incoming_credits());
     watch.set_record_incoming_credits(false).expect("off");
+}
+
+/// A handle kept past its manager starts nothing again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_refuse_to_record_once_the_manager_is_dropped() {
+    let (manager, _) = test_platform_wallet_manager_with(Arc::new(RecordingPersister::new())).await;
+    let watch = Arc::clone(&manager.incoming_credit_watch);
+    watch.switch.set(true);
+    assert!(!watch.records_incoming_credits(), "no thread is running");
+    drop(manager);
+    assert!(watch.set_record_incoming_credits(true).is_err());
+    assert!(!watch.records_incoming_credits());
+}
+
+/// A generation the manager's info no longer belongs to holds nothing, and a removed wallet's
+/// seed is not kept.
+#[tokio::test]
+#[allow(clippy::mutable_key_type)]
+async fn should_keep_nothing_for_a_generation_that_is_gone() {
+    let (manager, wallet_id) =
+        test_platform_wallet_manager_with(Arc::new(RecordingPersister::new())).await;
+    let watch = Arc::clone(&manager.incoming_credit_watch);
+    let key = WalletKey::of(&wallet_of(&manager, &wallet_id));
+    assert!(watch.host_heights.lock().unwrap().contains_key(&key));
+    manager.remove_wallet(&wallet_id).await.expect("removed");
+    assert!(!watch.host_heights.lock().unwrap().contains_key(&key));
+
+    let (manager, wallet_id) =
+        test_platform_wallet_manager_with(Arc::new(RecordingPersister::new())).await;
+    add_identity(&manager, wallet_id, 8).await;
+    manager
+        .wallet_manager
+        .write()
+        .await
+        .get_wallet_info_mut(&wallet_id)
+        .expect("wallet info")
+        .generation = Arc::new(WalletGeneration::new());
+    let (watched, held) = Io::watched(&*manager.incoming_credit_watch).await;
+    assert!(watched.is_empty() && held.is_empty());
+}
+
+/// A loaded wallet's generation starts from the heights the host keeps for it.
+#[tokio::test]
+#[allow(clippy::mutable_key_type)]
+async fn should_seed_a_loaded_wallet_from_the_hosts_heights() {
+    let persister = RecordingPersister::new().loading(|| {
+        let wallet = Wallet::from_mnemonic(
+            Mnemonic::from_phrase(TEST_PLATFORM_WALLET_MNEMONIC).expect("mnemonic"),
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("wallet");
+        let wallet_id = wallet.compute_wallet_id();
+        let mut identity_manager = IdentityManagerStartState::default();
+        identity_manager.wallet_identities.insert(
+            wallet_id,
+            BTreeMap::from([(0, ManagedIdentity::new(identity(7), 0))]),
+        );
+        let mut state = ClientStartState::default();
+        state
+            .incoming_credit_resume_heights
+            .insert(wallet_id, BTreeMap::from([(id(7), 10), (id(9), 10)]));
+        state.wallets.insert(
+            wallet_id,
+            ClientWalletStartState {
+                wallet_info: ManagedWalletInfo::from_wallet(&wallet, 0),
+                wallet,
+                identity_manager,
+                unused_asset_locks: BTreeMap::new(),
+                unconfirmed_outgoing_txs: Vec::new(),
+                dashpay_backfill: Default::default(),
+                funding_issuance_floors: Default::default(),
+            },
+        );
+        state
+    });
+    let manager = PlatformWalletManager::new(
+        Arc::new(mock_testnet()),
+        Arc::new(persister),
+        Arc::new(NoopTestEventHandler) as Arc<dyn PlatformEventHandler>,
+    );
+    manager.load_from_persistor().await.expect("loaded");
+    let seeded: Vec<_> = manager
+        .incoming_credit_watch
+        .host_heights
+        .lock()
+        .unwrap()
+        .values()
+        .cloned()
+        .collect();
+    assert_eq!(seeded, [BTreeMap::from([(id(7), 10)])]);
 }

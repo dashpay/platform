@@ -501,6 +501,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 });
             }
             let rolled_back = rolled_back.into_inner();
+            for (id, generation) in &inserted_in_wallets {
+                self.incoming_credit_watch
+                    .forget_generation(*id, generation);
+            }
             let still_mapped = self.wallets.load();
             if !inserted_in_manager.is_empty() {
                 let mut wm = self.wallet_manager.write().await;

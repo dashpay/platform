@@ -709,6 +709,8 @@ pub struct IncomingCreditWatch {
     left_out_logged: AtomicBool,
     /// Whether the identities past the cap were logged.
     capped_logged: AtomicBool,
+    /// Set when the manager is dropped: a handle kept past it records nothing again.
+    retired: AtomicBool,
 }
 
 impl IncomingCreditWatch {
@@ -727,12 +729,13 @@ impl IncomingCreditWatch {
             switch: Switch::default(),
             left_out_logged: AtomicBool::new(false),
             capped_logged: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
         })
     }
 
     /// Record the credit transfers to the wallets' identities. Off by default. Turning it on starts the
     /// watch's thread, which needs a multi-thread tokio runtime: call it from within one, or
-    /// it is refused, as it is once the manager shuts down. It records
+    /// it is refused, as it is once the manager shuts down or is dropped. It records
     /// nothing while the persister does not store incoming credits
     /// ([`stores_incoming_credits`](crate::changeset::PlatformWalletPersistence::stores_incoming_credits)).
     /// Turning it off drops the subscription and what was not durable yet, even when it is
@@ -770,8 +773,9 @@ impl IncomingCreditWatch {
                     )
                 })?;
             Arc::clone(self).start(handle);
-            // No thread: the manager is shutting down, or one could not be spawned.
-            if self.registry.is_closing()
+            // No thread: the manager is shutting down or gone, or one could not be spawned.
+            if self.retired.load(Ordering::SeqCst)
+                || self.registry.is_closing()
                 || !self.registry.is_running(WalletWorker::IncomingCreditWatch)
             {
                 return Err(PlatformWalletError::InvalidParameter(
@@ -784,9 +788,33 @@ impl IncomingCreditWatch {
     }
 
     /// Whether credits to the wallets' identities are recorded: never once the manager shuts
-    /// down.
+    /// down or is dropped, nor while the watch's thread is not running.
     pub fn records_incoming_credits(&self) -> bool {
-        Switch::is_on(self.switch.epoch()) && !self.registry.is_closing()
+        Switch::is_on(self.switch.epoch())
+            && !self.retired.load(Ordering::SeqCst)
+            && !self.registry.is_closing()
+            && self.registry.is_running(WalletWorker::IncomingCreditWatch)
+    }
+
+    /// Stop for good: the manager is being dropped.
+    pub(crate) fn retire(&self) {
+        // Before the cancel: a thread started after it must see this.
+        self.retired.store(true, Ordering::SeqCst);
+        self.registry.cancel(WalletWorker::IncomingCreditWatch);
+    }
+
+    /// Drop the seed of a generation no longer published, so it is not kept alive here.
+    #[allow(clippy::mutable_key_type)]
+    pub(crate) fn forget_generation(
+        &self,
+        wallet_id: WalletId,
+        generation: &Arc<WalletGeneration>,
+    ) {
+        let mut host = self.host_heights.lock().unwrap_or_else(|e| e.into_inner());
+        host.remove(&WalletKey {
+            wallet_id,
+            generation: Arc::clone(generation),
+        });
     }
 
     /// Take the resume heights the host keeps for `wallet`, as the load or its registration
@@ -813,6 +841,9 @@ impl IncomingCreditWatch {
         };
         let registry = Arc::clone(&self.registry);
         registry.start_thread(WalletWorker::IncomingCreditWatch, config, move |cancel| {
+            if self.retired.load(Ordering::SeqCst) {
+                return;
+            }
             handle.block_on(async {
                 let mut machine = self.machine.lock().await;
                 drive(&*self, &mut machine, &cancel, &self.switch).await;
@@ -842,11 +873,15 @@ impl Io for IncomingCreditWatch {
                 }
                 continue;
             }
-            let identities = held.entry(key.clone()).or_default();
             let manager = wallet.wallet_manager().read().await;
-            let Some(info) = manager.get_wallet_info(&key.wallet_id) else {
+            // The generation's own info, as in the store: not a replacement's under its id.
+            let Some(info) = manager
+                .get_wallet_info(&key.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &key.generation))
+            else {
                 continue;
             };
+            let identities = held.entry(key.clone()).or_default();
             // Only the identities the wallet owns: an observed one (looked up, not the
             // wallet's) is not watched. Each with its incarnation, read under the lock every
             // removal of an identity holds for writing.
@@ -936,7 +971,7 @@ impl Io for IncomingCreditWatch {
             .wallet_identity_ids(&key.wallet_id)
             .into_iter()
             .collect();
-        let absent: Vec<Identifier> = identities_in(changeset)
+        let absent: BTreeSet<Identifier> = identities_in(changeset)
             .into_iter()
             .filter(|identity| {
                 !owned.contains(identity)
@@ -961,6 +996,7 @@ impl Io for IncomingCreditWatch {
                 !is_own
             });
         }
+        let absent: Vec<Identifier> = absent.into_iter().collect();
         if written.is_empty() {
             return StoreAnswer {
                 durable: true,
