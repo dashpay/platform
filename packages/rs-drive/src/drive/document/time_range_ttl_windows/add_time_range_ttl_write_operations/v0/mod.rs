@@ -1,8 +1,8 @@
 use crate::drive::document::index_level_tree_types::index_level_tree_types_with_continuation_demotion;
 use crate::drive::document::time_range_ttl::entry_key_bucket_start;
 use crate::drive::document::time_range_ttl_windows::paths::{
-    time_range_ttl_grid_key, time_range_ttl_windows_path_vec, TimeRangeTtlWindowEntry,
-    MAX_TIME_RANGE_TTL_WINDOW_KEY_SIZE,
+    time_range_ttl_grid_key, time_range_ttl_windows_path, time_range_ttl_windows_path_vec,
+    TimeRangeTtlWindowEntry, MAX_TIME_RANGE_TTL_WINDOW_KEY_SIZE,
 };
 use crate::drive::system::misc_path_vec;
 use crate::drive::Drive;
@@ -11,6 +11,7 @@ use crate::error::fee::FeeError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::util::estimated_layers::EstimatedLayers;
+use crate::util::grove_operations::DirectQueryType;
 use dpp::data_contract::document_type::{IndexLevel, TimeRangeTransform};
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
@@ -20,7 +21,8 @@ use grovedb::batch::{GroveOp, KeyInfoPath, QualifiedGroveDbOp};
 use grovedb::EstimatedLayerCount::{ApproximateElements, EstimatedLevel};
 use grovedb::EstimatedLayerSizes::{AllItems, AllSubtrees};
 use grovedb::EstimatedSumTrees::{NoSumTrees, SomeSumTrees};
-use grovedb::{Element, EstimatedLayerInformation, TreeType};
+use grovedb::{Element, EstimatedLayerInformation, TransactionArg, TreeType};
+use std::collections::BTreeSet;
 
 /// The trees above an entry of the queue of windows: `Misc` and the queue.
 const QUEUE_ENTRY_PATH_LEVELS: u64 = 2;
@@ -77,13 +79,16 @@ impl Drive {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn add_time_range_ttl_write_operations_v0(
+        &self,
         contract_id: &[u8; 32],
         document_type_name: &str,
         grid_level_path: &[Vec<u8>],
         grid_level: &IndexLevel,
         transform: &TimeRangeTransform,
         grid_operations: &mut Vec<LowLevelDriveOperation>,
+        previous_batch_operations: &Option<&mut Vec<LowLevelDriveOperation>>,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        transaction: TransactionArg,
         batch_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
@@ -108,9 +113,13 @@ impl Drive {
                 .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
                     "the path of a grid's level ends with the level's key",
                 )))?;
+        let grid_depth = grid_level_path.len();
+        let estimating = estimated_costs_only_with_layer_info.is_some();
 
         let mut cleanup_fee: Credits = 0;
         let mut queue_entries: Vec<LowLevelDriveOperation> = vec![];
+        // The windows an applied write creates a tree in, by start.
+        let mut windows_written: BTreeSet<u64> = BTreeSet::new();
         for operation in grid_operations.iter() {
             let LowLevelDriveOperation::GroveOperation(operation) = operation else {
                 continue;
@@ -122,17 +131,33 @@ impl Drive {
             cleanup_fee = cleanup_fee
                 .checked_add(removal_cost(levels)?)
                 .ok_or_else(overflow)?;
-            if is_ranked_tree(&operation.path, grid_level_path.len(), grid_level)? {
+            if is_ranked_tree(&operation.path, grid_depth, grid_level)? {
                 cleanup_fee = cleanup_fee
                     .checked_add(schedule.cleanup_processing_cost_per_ranked_tree)
                     .ok_or_else(overflow)?;
             }
-            // A tree right under the grid's level is a window, unless its key is not a
-            // window's start (a document without the timestamp): such a tree never expires.
-            if levels != grid_level_path.len() as u64 {
+            // The window the tree is in: the tree itself right under the grid's level, else
+            // the segment of its path there. A key that is not a window's start (a document
+            // without the timestamp) names a tree that never expires.
+            let window_key = if levels == grid_depth as u64 {
+                operation.key.as_ref()
+            } else {
+                operation.path.iterator().nth(grid_depth)
+            };
+            if !estimating {
+                if let Some(start) = match window_key {
+                    Some(KeyInfo::KnownKey(window_key)) => entry_key_bucket_start(window_key),
+                    _ => None,
+                } {
+                    windows_written.insert(start);
+                }
                 continue;
             }
-            let queue_key = match &operation.key {
+            // An estimate reads nothing: every window it creates gets an entry.
+            if levels != grid_depth as u64 {
+                continue;
+            }
+            let queue_key = match window_key {
                 Some(KeyInfo::KnownKey(window_key)) => {
                     let Some(window_start) = entry_key_bucket_start(window_key) else {
                         continue;
@@ -147,8 +172,8 @@ impl Drive {
                         .to_key(),
                     )
                 }
-                // An estimate of a document known only by its size: a window of unknown
-                // start, so an entry of unknown time for this grid.
+                // A document known only by its size: a window of unknown start, so an entry
+                // of unknown time for this grid.
                 Some(KeyInfo::MaxKeySize { unique_id, .. }) => {
                     let mut unique_id = unique_id.clone();
                     unique_id.extend(time_range_ttl_grid_key(
@@ -163,24 +188,66 @@ impl Drive {
                 }
                 None => continue,
             };
-            // No value: the key says everything. No flags: nobody is refunded for it.
-            let entry = Element::Item(vec![], None);
             queue_entries.push(
-                match (&queue_key, estimated_costs_only_with_layer_info.is_some()) {
-                    (KeyInfo::KnownKey(key), false) => {
-                        LowLevelDriveOperation::insert_for_known_path_key_element(
-                            time_range_ttl_windows_path_vec(),
-                            key.clone(),
-                            entry,
-                        )
-                    }
-                    _ => LowLevelDriveOperation::insert_for_estimated_path_key_element(
-                        KeyInfoPath::from_known_owned_path(time_range_ttl_windows_path_vec()),
-                        queue_key,
-                        entry,
-                    ),
-                },
+                LowLevelDriveOperation::insert_for_estimated_path_key_element(
+                    KeyInfoPath::from_known_owned_path(time_range_ttl_windows_path_vec()),
+                    queue_key,
+                    Element::Item(vec![], None),
+                ),
             );
+            cleanup_fee = cleanup_fee
+                .checked_add(removal_cost(QUEUE_ENTRY_PATH_LEVELS)?)
+                .ok_or_else(overflow)?;
+        }
+
+        // An applied write: every window it creates a tree in needs an entry, once. A window
+        // a delete pruned and this write makes again kept its entry; a window made before
+        // protocol version 16 has none until a write adds to it.
+        let queue_path = KeyInfoPath::from_known_owned_path(time_range_ttl_windows_path_vec());
+        let queued_by = |operations: &[LowLevelDriveOperation], key: &[u8]| {
+            operations.iter().any(|operation| match operation {
+                LowLevelDriveOperation::GroveOperation(operation)
+                | LowLevelDriveOperation::EphemeralGroveOperation(operation, _) => {
+                    operation.path == queue_path
+                        && matches!(&operation.key, Some(KeyInfo::KnownKey(queued)) if queued == key)
+                }
+                _ => false,
+            })
+        };
+        for window_start in windows_written {
+            let queue_key = TimeRangeTtlWindowEntry {
+                expires_at_ms: window_start.saturating_add(ttl_ms),
+                contract_id: *contract_id,
+                document_type_name: document_type_name.to_string(),
+                grid_level_key: grid_level_key.clone(),
+            }
+            .to_key();
+            if queued_by(grid_operations, &queue_key)
+                || queued_by(&queue_entries, &queue_key)
+                || queued_by(batch_operations, &queue_key)
+                || previous_batch_operations
+                    .as_deref()
+                    .is_some_and(|operations| queued_by(operations, &queue_key))
+            {
+                continue;
+            }
+            // Billed with the write: a read the write's new trees make necessary.
+            if self.grove_has_raw(
+                (&time_range_ttl_windows_path()).into(),
+                &queue_key,
+                DirectQueryType::StatefulDirectQuery,
+                transaction,
+                batch_operations,
+                &platform_version.drive,
+            )? {
+                continue;
+            }
+            // No value: the key says everything. No flags: nobody is refunded for it.
+            queue_entries.push(LowLevelDriveOperation::insert_for_known_path_key_element(
+                time_range_ttl_windows_path_vec(),
+                queue_key,
+                Element::Item(vec![], None),
+            ));
             cleanup_fee = cleanup_fee
                 .checked_add(removal_cost(QUEUE_ENTRY_PATH_LEVELS)?)
                 .ok_or_else(overflow)?;

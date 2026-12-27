@@ -1271,8 +1271,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     taken from the index structure, and charge nobody for it. From this version:
 ///     - A write drops none (`min_time_range_ttl_drop_operations_per_write` is `None` in
 ///       `SYSTEM_LIMITS_V6`).
-///     - A write that creates a window adds an entry for it to a queue of windows under
-///       `Misc`, keyed by the time the window expires, and a write that creates a tree
+///     - A write that creates a tree in a window adds an entry for the window to a queue
+///       of windows under `Misc`, keyed by the time the window expires, unless the queue
+///       holds it already, and a write that creates a tree
 ///       under such an index, or a queue entry, pays what its removal will cost as
 ///       processing (`add_time_range_ttl_write_operations` `Some(0)`, `DRIVE_VERSION_V11`;
 ///       the `time_range_ttl` group of `FEE_VERSION5`: 500,000 credits, 50,000 for every
@@ -1289,7 +1290,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `create_initial_state_structure` 5 creates the queue, empty, and the first block of
 ///       this version inserts it through the same helper
 ///       (`Drive::insert_time_range_ttl_windows_tree`). A window created before this version
-///       has no entry: it goes when the next window a write creates under its grid expires.
+///       has no entry until a write adds a tree to it; it also goes when a later window of
+///       its grid expires. One of a grid no write reaches again stays.
 ///
 ///     No query can address an expired window at any of these versions, so what a client
 ///     reads does not change. What a write under such an index pays does.

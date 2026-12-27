@@ -1149,8 +1149,8 @@ where
         // under `Misc`. The same helper builds it at genesis
         // (`create_initial_state_structure_v5`), right after the archive fee pool as here,
         // so both node populations build the same `[Misc]` subtree. A window created before
-        // this block has no entry in it: it is removed with the next window of its grid
-        // that a write creates from here on and that expires.
+        // this block has no entry in it until a write adds a tree to it, and is also removed
+        // with a later window of its grid that expires.
         self.drive
             .insert_time_range_ttl_windows_tree(Some(transaction), platform_version)?;
 

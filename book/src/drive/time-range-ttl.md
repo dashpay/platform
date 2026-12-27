@@ -106,13 +106,17 @@ That single property pays off three times:
 
 ### From protocol version 16: after each block
 
-**Queue**: a write that creates a window (a bucket) under a TTL'd grid
-adds an entry to the queue of windows, `Misc / W`, in the same batch as the
-window. The key is the time the window expires (its start plus the `ttl`,
+**Queue**: a write that creates a tree in a window (a bucket) under a
+TTL'd grid, the window itself or one below it, adds an entry for the window
+to the queue of windows, `Misc / W`, in the same batch, unless the queue
+holds one already or an earlier write of the batch adds it. The check is
+one read, paid by the write, and only a write that creates a tree makes it. The key is the time the window expires (its start plus the `ttl`,
 a big endian `u64` of milliseconds), then the contract id, the document
 type name, a zero byte and the grid's level key; the value is empty. Keys
 sort by expiry time, so the oldest window is first whatever grid it belongs
-to. A write into windows that already exist adds nothing.
+to. A write into trees that already exist adds nothing. A delete that
+prunes a window leaves its entry, so a write that makes the window again
+before it expires pays for the trees and not for the entry again.
 
 **Trigger**: after a block's state transitions and its expired documents
 (`drain_expired_time_range_windows`, a block end event), Drive reads the
@@ -152,10 +156,16 @@ groups with a fifth or more to spare and windows of a few hundred about
 evenly; beyond that a removal costs more than was prepaid for it. The limit
 per block, not the price, is what bounds the work.
 
-**Windows created before protocol version 16** have no queue entry. They
-are removed when the next window a write creates under their grid expires,
-since a drain takes every expired bucket of the grid. A grid that is never
-written again after the upgrade keeps them.
+**Windows created before protocol version 16** have no queue entry. One
+gets an entry when a write adds a tree to it, which the write pays for with
+the tree. It is also removed when a later window of its grid expires, since
+a drain takes every expired bucket of the grid; that removal prepaid
+nothing, and the per-block limit bounds it. A grid that is never written
+again after the upgrade keeps them.
+
+**Order**: one queue serves every contract, oldest entry first. A large
+backlog in one grid delays the physical removal of other grids' windows,
+never what a query can read: an expired window is not queryable either way.
 
 ### Protocol versions 14 and 15: on write
 

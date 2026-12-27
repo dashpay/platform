@@ -460,7 +460,9 @@ impl Drive {
                         sub_level,
                         transform,
                         &mut ephemeral_local_operations,
+                        previous_batch_operations,
                         estimated_costs_only_with_layer_info,
+                        transaction,
                         batch_operations,
                         platform_version,
                     )?;

@@ -7,13 +7,17 @@ use crate::fees::op::LowLevelDriveOperation;
 use crate::util::estimated_layers::EstimatedLayers;
 use dpp::data_contract::document_type::{IndexLevel, TimeRangeTransform};
 use dpp::version::PlatformVersion;
+use grovedb::TransactionArg;
 
 impl Drive {
     /// Completes the operations a document write queued under one grid, a `timeRange` level
     /// that declares a `ttl`, for the removal of what they create once it expires:
     ///
-    /// - for every window the operations create, an entry in the queue of windows, keyed by
-    ///   the time the window expires, joins them;
+    /// - for every window the operations create a tree in, the window itself or one below
+    ///   it, an entry in the queue of windows, keyed by the time the window expires, joins
+    ///   them, unless the queue holds one already or an earlier operation of the batch
+    ///   writes it: a window a delete pruned and this write makes again keeps its entry,
+    ///   and a window made before protocol version 16 gets one once a write adds to it;
     /// - for every tree they create, and every queue entry, the processing its removal will
     ///   cost is prepaid (`FeeTimeRangeTtlVersion`: a cost per tree, one per tree on the
     ///   path to it, and one more when it is created in a ranked tree), as one fee result
@@ -33,9 +37,14 @@ impl Drive {
     /// - `transform`: the grid's transform, which gives its time to live.
     /// - `grid_operations`: the operations the write queued under the grid; gains the queue
     ///   entries.
+    /// - `previous_batch_operations`: the operations of earlier writes of the batch, which
+    ///   may write the queue entry of a window already.
     /// - `estimated_costs_only_with_layer_info`: the layers of an estimate; gains the queue's
-    ///   when the estimate creates a window.
-    /// - `batch_operations`: the operations of the write; gains the prepaid removal.
+    ///   when the estimate creates a window. An estimate reads nothing and queues an entry
+    ///   for every window it creates, the most a write can.
+    /// - `transaction`: the transaction the queue is read in.
+    /// - `batch_operations`: the operations of the write; gains the prepaid removal and the
+    ///   cost of reading the queue.
     /// - `platform_version`: selects the method version; `None` before protocol version 16,
     ///   where the call adds nothing.
     ///
@@ -50,7 +59,9 @@ impl Drive {
         grid_level: &IndexLevel,
         transform: &TimeRangeTransform,
         grid_operations: &mut Vec<LowLevelDriveOperation>,
+        previous_batch_operations: &Option<&mut Vec<LowLevelDriveOperation>>,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        transaction: TransactionArg,
         batch_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
@@ -64,14 +75,16 @@ impl Drive {
             // Protocol versions 14 and 15 remove expired windows inside the writes that
             // follow, keep no queue and charge nothing for it.
             None => Ok(()),
-            Some(0) => Self::add_time_range_ttl_write_operations_v0(
+            Some(0) => self.add_time_range_ttl_write_operations_v0(
                 contract_id,
                 document_type_name,
                 grid_level_path,
                 grid_level,
                 transform,
                 grid_operations,
+                previous_batch_operations,
                 estimated_costs_only_with_layer_info,
+                transaction,
                 batch_operations,
                 platform_version,
             ),

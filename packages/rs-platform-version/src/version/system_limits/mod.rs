@@ -696,8 +696,10 @@ pub struct SystemLimits {
     /// with a `ttl`, after the block's state transitions (`drain_expired_time_range_windows`
     /// v0, protocol version 16): each tree it drops counts 1, and so does each entry of
     /// the queue of windows it removes. What is left waits for the next block, oldest
-    /// first. Every tree and entry prepaid its removal when a write created it
-    /// (`FeeTimeRangeTtlVersion`), so the limit bounds a block's time, not unpaid work.
+    /// first. Every tree and entry created from protocol version 16 prepaid its removal
+    /// (`FeeTimeRangeTtlVersion`). A drain also takes the expired trees of its grid made
+    /// before that version, which prepaid nothing, so the limit bounds that unpaid work
+    /// too, and with it a block's time.
     ///
     /// `None` on protocol versions where the event does not run: those predating the `ttl`
     /// key, and 14 and 15, which remove expired windows inside writes.

@@ -559,7 +559,9 @@ impl Drive {
                                 current_index_level,
                                 transform,
                                 &mut ephemeral_local_operations,
+                                previous_batch_operations,
                                 &mut None,
+                                transaction,
                                 &mut batch_operations,
                                 platform_version,
                             )?;

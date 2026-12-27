@@ -348,6 +348,124 @@ fn should_prepay_the_removal_of_every_tree_and_queue_entry_a_write_creates() {
     );
 }
 
+/// What a write prepays in each window it creates, by kind of tree, for an index of
+/// `$createdAt` and one property under a grid at the top of a document type.
+struct WindowPrices {
+    window: Credits,
+    property: Credits,
+    group: Credits,
+    queue_entry: Credits,
+}
+
+fn window_prices(platform_version: &PlatformVersion) -> WindowPrices {
+    let schedule = &platform_version.fee_version.time_range_ttl;
+    let removal = |levels: u64| {
+        schedule.cleanup_processing_cost_per_tree
+            + levels * schedule.cleanup_processing_cost_per_tree_path_level
+    };
+    WindowPrices {
+        window: removal(5),
+        property: removal(6),
+        group: removal(7) + removal(8),
+        queue_entry: removal(2),
+    }
+}
+
+/// A delete of a window's only document prunes the window and leaves its queue entry, which
+/// a write making the window again keeps and does not pay for again.
+#[test]
+fn should_not_charge_again_for_the_queue_entry_of_a_window_made_again() {
+    let platform_version = PlatformVersion::latest();
+    let prices = window_prices(platform_version);
+    let contract = windowed_contract(57, 1, 1, platform_version);
+    let document_type = contract.document_type_for_name("post").expect("post");
+    let drive = drive_with_backlog(&contract, 1, platform_version);
+    let path = grid_path(&contract);
+    assert_eq!(
+        queued_windows(&drive, None, platform_version).len() as u64,
+        OVERLAP
+    );
+
+    let only = windowed_document(document_type, 1, FILLED_AT, "group000");
+    drive
+        .delete_document_for_contract(
+            only.id(),
+            &contract,
+            "post",
+            block_at(FILLED_AT),
+            true,
+            None,
+            platform_version,
+        )
+        .expect("the document is deleted");
+    assert_eq!(
+        count_trees_below(&drive, &path, None, platform_version),
+        0,
+        "the delete pruned the windows"
+    );
+    assert_eq!(
+        queued_windows(&drive, None, platform_version).len() as u64,
+        OVERLAP,
+        "and left their entries"
+    );
+
+    let again = windowed_document(document_type, 2, FILLED_AT, "group000");
+    assert_eq!(
+        prepaid_removal(&drive, &contract, &again, false, platform_version),
+        OVERLAP * (prices.window + prices.property + prices.group),
+        "the trees are paid for again, the entries are not"
+    );
+    create_document(&drive, &contract, &again, true, None, platform_version);
+    assert_eq!(
+        queued_windows(&drive, None, platform_version).len() as u64,
+        OVERLAP
+    );
+}
+
+/// A window made before protocol version 16 has no queue entry. A write that adds a tree
+/// to it pays for the entry and queues it, so what it paid for is removed.
+#[test]
+fn should_queue_a_window_made_before_protocol_version_16_once_a_write_adds_to_it() {
+    let before = PlatformVersion::get(15).expect("protocol version 15 exists");
+    let platform_version = PlatformVersion::latest();
+    let prices = window_prices(platform_version);
+    let limit = platform_version
+        .system_limits
+        .max_time_range_ttl_drops_per_block
+        .expect("the limit is set");
+    let contract = windowed_contract(58, 1, 1, before);
+    let document_type = contract.document_type_for_name("post").expect("post");
+    let drive = drive_with_backlog(&contract, 1, before);
+    drive
+        .insert_time_range_ttl_windows_tree(None, platform_version)
+        .expect("the queue is created");
+    let path = grid_path(&contract);
+
+    // A new group in the 24 windows protocol version 15 made.
+    let fresh = windowed_document(document_type, 2, FILLED_AT, "fresh");
+    assert_eq!(
+        prepaid_removal(&drive, &contract, &fresh, false, platform_version),
+        OVERLAP * (prices.group + prices.queue_entry)
+    );
+    create_document(&drive, &contract, &fresh, true, None, platform_version);
+    assert_eq!(
+        queued_windows(&drive, None, platform_version).len() as u64,
+        OVERLAP
+    );
+    // A document of a group the windows hold creates no tree and queues nothing more.
+    let known = windowed_document(document_type, 3, FILLED_AT, "group000");
+    assert_eq!(
+        prepaid_removal(&drive, &contract, &known, false, platform_version),
+        0
+    );
+
+    let drained = drive
+        .drain_due_time_range_windows(&block_at(LATER), limit, None, platform_version)
+        .expect("the run completes");
+    assert_eq!(drained.removed_entries as u64, OVERLAP);
+    assert_eq!(count_trees_below(&drive, &path, None, platform_version), 0);
+}
+
 #[test]
 fn should_estimate_at_least_what_a_write_creating_every_tree_pays() {
     let platform_version = PlatformVersion::latest();

@@ -1,8 +1,9 @@
 //! Removal of the expired windows of `timeRange` indexes with a `ttl`, after a block's state
 //! transitions (protocol version 16).
 //!
-//! A write that creates a window under such an index adds an entry to the queue of windows
-//! under `Misc`, keyed by the time the window expires and by its grid:
+//! A write that creates a tree in a window under such an index, the window itself or one
+//! below it, adds an entry for the window to the queue of windows under `Misc`, keyed by the
+//! time the window expires and by its grid, unless the queue holds it already:
 //!
 //! ```text
 //! Misc / W / <expires at, u64 big endian ms> ++ <contract id> ++ <document type name> ++ 0 ++ <grid level key>
