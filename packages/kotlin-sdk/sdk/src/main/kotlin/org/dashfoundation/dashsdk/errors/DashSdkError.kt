@@ -1580,6 +1580,9 @@ sealed class DashSdkError(
          * `ErrorPendingBatchStoreUnavailable` (native code 110).
          * The wallet has no durable batch store. Submission stops before signing.
          * On resolution the original submission may still execute.
+         * Every wallet of a manager has the store once
+         * `PlatformWalletManager.configureShielded` has run on that manager in
+         * this process, with no `bindShielded`.
          */
         class PendingBatchStoreUnavailable(message: String, cause: Throwable?) : PlatformWallet(message, cause)
 

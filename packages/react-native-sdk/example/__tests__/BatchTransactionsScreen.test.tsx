@@ -94,7 +94,7 @@ test('should say at the top that no batch executes today, and still pass a list 
   );
   expect(text('batch-limit-note')).toContain('10412');
   expect(text('batch-store-note')).toContain('configureShielded');
-  expect(text('batch-store-note')).toContain('bindShielded');
+  expect(text('batch-store-note')).toContain('No bindShielded is needed');
   const empty = batchRejection({
     code: 2,
     batchMayStillExecute: false,

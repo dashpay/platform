@@ -23,6 +23,8 @@ mod batch;
 mod test_versions;
 #[cfg(feature = "shielded")]
 pub(crate) use batch::is_pool_deposit;
+#[cfg(feature = "shielded")]
+pub(crate) use batch::ConfiguredBatchStore;
 pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
