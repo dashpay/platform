@@ -43,9 +43,11 @@ pub fn window_start_of_key(key: &[u8]) -> Option<TimestampMillis> {
 }
 
 /// The length of the queue key of a window of the grid at `grid_level_key` of the document
-/// type `document_type_name`: what [`TimeRangeTtlWindowEntry::to_key`] writes.
+/// type `document_type_name`: what [`TimeRangeTtlWindowEntry::to_key`] writes, the expiry
+/// time, then what [`time_range_ttl_grid_key`] writes. Counted without building the key; a
+/// test holds it to `to_key`.
 pub fn time_range_ttl_window_key_len(document_type_name: &str, grid_level_key: &[u8]) -> usize {
-    8 + time_range_ttl_grid_key(&[0; 32], document_type_name, grid_level_key).len()
+    8 + 32 + document_type_name.len() + 1 + grid_level_key.len()
 }
 
 /// The grid a queue entry names: one `timeRange` level of one document type.
