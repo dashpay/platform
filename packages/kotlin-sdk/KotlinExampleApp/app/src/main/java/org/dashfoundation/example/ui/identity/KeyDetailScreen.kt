@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -83,6 +84,8 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val allKeys = if (keysBase58.isNotEmpty()) keysBase58 else keysHex
     val key = allKeys.firstOrNull { it.keyId == keyId }
+    // For the confirm step, which reads the key again after it asked the wallet.
+    val latestKey by rememberUpdatedState(key)
 
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val wallet = rememberManagedWalletFor(identity?.walletId)
@@ -264,8 +267,8 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
                                     error = gate.reason
                                     return@launch
                                 }
-                                // The gate refuses no key that is disabled already.
-                                if (key?.disabledAt != null) {
+                                // The gate refuses no key that is gone or disabled already.
+                                if (latestKey.let { it == null || it.disabledAt != null }) {
                                     showDisableConfirm = false
                                     return@launch
                                 }
