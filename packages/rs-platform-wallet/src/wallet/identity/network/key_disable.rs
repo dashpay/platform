@@ -118,7 +118,7 @@ fn check_keys_can_be_disabled(
 }
 
 /// [`check_keys_can_be_disabled`] for an update about to be signed, or `None` when it may be. When
-/// the update disables a transfer key and another one remains, the emergency switches are read
+/// the update disables a key that another one has to stand in for, the emergency switches are read
 /// now, with a proof: the SDK knows of no stopped type until it has read them. A failed read is an
 /// error, so the update is not signed.
 pub(super) async fn key_disable_refusal_now(
@@ -139,12 +139,12 @@ pub(super) async fn key_disable_refusal_now(
         .err()
     };
     let refusal = check();
-    let disables_a_transfer_key = disable_public_keys
+    let needs_a_replacement = disable_public_keys
         .iter()
         .filter_map(|key_id| identity.public_keys().get(key_id))
-        .any(|key| kept_role(key) == Some(KeptRole::Transfer));
+        .any(|key| kept_role(key).is_some());
     if refusal.is_some()
-        || !disables_a_transfer_key
+        || !needs_a_replacement
         || sdk.network_protocol_version_now().await? < EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION
     {
         return Ok(refusal);

@@ -171,7 +171,9 @@ struct KeyDetailView: View {
         }
         .onAppear(perform: readAvailability)
         .task(id: KeyDisableGate.Inputs(keys: identity.identityPublicKeys, wallet: managedWallet)) {
-            disableGate = await askDisableGate()
+            let gate = await askDisableGate()
+            guard !Task.isCancelled else { return }
+            disableGate = gate
         }
         // The refresh this screen runs can change the key's row.
         .onChange(of: identity.keyAvailabilityInputs) { readAvailability() }
@@ -532,6 +534,8 @@ struct KeyDetailView: View {
             disableError = reason
             return
         }
+        // The gate refuses no key that is disabled already.
+        guard currentKey.disabledAt == nil else { return }
 
         guard let walletId = identity.wallet?.walletId else {
             disableError = "Identity has no wallet linkage; cannot sign the disable transition."

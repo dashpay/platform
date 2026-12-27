@@ -237,7 +237,8 @@ fn should_judge_a_stopped_key_but_never_count_it_as_remaining() {
     );
 }
 
-/// Transfer keys 3 and 4 of two types. `replacement_paused` is what the switches answer when
+/// Transfer keys 3 and 4 and MEDIUM keys 6 and 7, the second of each of the type the switches
+/// may stop, and the app key 8. `replacement_paused` is what the switches answer when
 /// read; `None` leaves the read without an answer.
 async fn refusal_now(
     network_version: u32,
@@ -265,28 +266,43 @@ async fn refusal_now(
     let identity = identity_with([
         auth(5, SecurityLevel::CRITICAL),
         of_type(transfer(4), KeyType::ML_DSA_65),
+        auth(6, SecurityLevel::MEDIUM),
+        of_type(auth(7, SecurityLevel::MEDIUM), KeyType::ML_DSA_65),
+        auth(8, SecurityLevel::HIGH).with_limits(Some(1), None),
     ]);
     key_disable_refusal_now(&sdk, &identity, &[], &[disable], PlatformVersion::latest()).await
 }
 
 #[tokio::test]
-async fn should_read_the_emergency_switches_before_a_transfer_key_is_disabled() {
+async fn should_read_the_emergency_switches_before_a_key_with_a_replacement_is_disabled() {
     let switches = EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
     assert_eq!(
         refusal_now(switches, Some(true), 3).await.unwrap(),
         Some(KeyDisableRefusal::LastTransferKey { key_id: 3 })
     );
-    assert_eq!(refusal_now(switches, Some(false), 3).await.unwrap(), None);
-    refusal_now(switches, None, 3)
-        .await
-        .expect_err("a failed read allows nothing");
+    assert_eq!(
+        refusal_now(switches, Some(true), 6).await.unwrap(),
+        Some(KeyDisableRefusal::LastAuthenticationKey {
+            key_id: 6,
+            security_level: SecurityLevel::MEDIUM,
+        })
+    );
+    for key_id in [3, 6] {
+        assert_eq!(
+            refusal_now(switches, Some(false), key_id).await.unwrap(),
+            None
+        );
+        refusal_now(switches, None, key_id)
+            .await
+            .expect_err("a failed read allows nothing");
+    }
 }
 
 /// The mock answers no read, so one would fail.
 #[tokio::test]
 async fn should_not_read_the_emergency_switches_when_no_answer_depends_on_them() {
     let switches = EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
-    assert_eq!(refusal_now(switches, None, 1).await.unwrap(), None);
+    assert_eq!(refusal_now(switches, None, 8).await.unwrap(), None);
     assert_eq!(refusal_now(switches - 1, None, 3).await.unwrap(), None);
 }
 

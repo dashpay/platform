@@ -264,6 +264,11 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
                                     error = gate.reason
                                     return@launch
                                 }
+                                // The gate refuses no key that is disabled already.
+                                if (key?.disabledAt != null) {
+                                    showDisableConfirm = false
+                                    return@launch
+                                }
                                 mgr.identityUpdates.disableKeys(
                                     walletHandle = w.handle,
                                     identityId = idBytes,
