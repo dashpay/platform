@@ -198,6 +198,21 @@ pub fn auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
     ]))
 }
 
+/// [`auto_accept_proof_expiry`] of bytes that have the form of a proof: its key type, the size of its
+/// signature and at least that many bytes. `None` for any others, the proof of a contact code for
+/// requests through a key exchange among them.
+///
+/// Every release signs exactly 70 bytes. [`verify_auto_accept_proof_with_pubkey`] takes bytes after the
+/// signature too, so they do not count against a proof here either.
+pub(crate) fn formed_auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
+    let formed = proof_bytes.len() >= 6 + usize::from(ECDSA_SIG_SIZE)
+        && proof_bytes[0] == KEY_TYPE_ECDSA
+        && proof_bytes[5] == ECDSA_SIG_SIZE;
+    formed
+        .then(|| auto_accept_proof_expiry(proof_bytes))
+        .flatten()
+}
+
 /// Verify an auto-accept proof against a known auto-accept **public** key.
 ///
 /// This is the seedless verify path: the owner (recipient) re-derives its own auto-accept public
