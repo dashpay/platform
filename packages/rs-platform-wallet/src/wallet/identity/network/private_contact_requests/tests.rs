@@ -11269,6 +11269,11 @@ async fn publish_contact_info_as(alice: Identity) {
         format!("{published:?}").contains("BroadcastStateTransitionRequest"),
         "expected the mock's refusal of the one broadcast, got {published:?}"
     );
+    assert_eq!(
+        published.unwrap_err().payment_delivery(),
+        crate::PaymentDelivery::MaybeSent,
+        "a signed save may have reached Platform"
+    );
 }
 
 /// The privateData plaintext of a stored contactInfo document listing `accepted_accounts`.
@@ -11502,6 +11507,77 @@ async fn should_store_a_watch_only_contact_info_save_locally() {
             false
         )
     );
+}
+
+/// Alice, whose identity `change` alters first, saves a note for Bob. Returns the refusal, once
+/// it is known that nothing was sealed and that the details Alice holds for Bob stayed as they
+/// were.
+async fn contact_info_save_refused_after(
+    change: impl FnOnce(&mut Identity),
+) -> PlatformWalletError {
+    let (_manager, alice_wallet) = alice_with_contact_info_for_bob(None).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    {
+        let iw = alice_wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        let managed = wm
+            .info_mut(&alice_wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .expect("alice");
+        change(&mut managed.identity);
+    }
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+
+    let refusal = alice_wallet
+        .test_dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &Identifier::from(BOB),
+            Some("Bob".to_string()),
+            None,
+            false,
+            &signer(ALICE_PHRASE, &alice),
+            &alice_crypto,
+        )
+        .await
+        .expect_err("the save is refused");
+
+    assert!(alice_crypto.sealed.lock().expect("sealed").is_empty());
+    assert_eq!(
+        bob_held_by(&alice_wallet).await,
+        (Some("Bobby".to_string()), None, true)
+    );
+    refusal
+}
+
+#[tokio::test]
+async fn should_report_a_contact_info_save_without_a_signing_key_as_not_sent() {
+    let refusal = contact_info_save_refused_after(|alice| {
+        alice.public_keys_mut().remove(&SIGNING_KEY_ID);
+    })
+    .await;
+
+    assert_matches!(
+        &refusal,
+        PlatformWalletError::NoUsableSigningKey { identity_id, .. }
+            if *identity_id == Identifier::from(ALICE)
+    );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+}
+
+#[tokio::test]
+async fn should_report_a_contact_info_save_without_an_encryption_key_as_not_sent() {
+    let refusal = contact_info_save_refused_after(|alice| {
+        alice.public_keys_mut().remove(&ENCRYPTION_KEY_ID);
+    })
+    .await;
+
+    assert!(
+        refusal.to_string().contains("encryption key"),
+        "{refusal:?}"
+    );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
 /// A save that started first and is still reading the stored document holds back a later
@@ -11850,14 +11926,14 @@ async fn should_refuse_a_contact_info_save_when_kept_accounts_exceed_the_private
     let (result, sealed, local) =
         save_contact_info_for_bob(Some(stored_contact_info(vec![1; 500]))).await;
 
+    let refusal = result.expect_err("the save is refused");
     assert!(
-        matches!(
-            &result,
-            Err(PlatformWalletError::InvalidIdentityData(message))
-                if message.contains("exceed the contract's 2048-byte cap")
-        ),
-        "{result:?}"
+        refusal
+            .to_string()
+            .contains("exceed the contract's 2048-byte cap"),
+        "{refusal:?}"
     );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert!(sealed.is_empty(), "nothing sealed");
     assert_eq!(local, (Some("Bobby".to_string()), None, true));
 }
