@@ -38,8 +38,8 @@ enum IncomingCreditStore {
     enum Scope {
         /// One identity of one wallet.
         case identity(Data, wallet: Data)
-        /// One identity, in every wallet.
-        case identityInEveryWallet(Data)
+        /// One identity, in every wallet but `except`.
+        case identityInEveryWallet(Data, except: [Data])
         /// Everything of one wallet.
         case wallet(Data)
     }
@@ -143,10 +143,10 @@ enum IncomingCreditStore {
             heights = #Predicate { $0.walletId == walletId && $0.identityId == identityId }
             rows = #Predicate { $0.walletId == walletId && $0.identityId == identityId }
             gaps = #Predicate { $0.walletId == walletId && $0.identityId == identityId }
-        case let .identityInEveryWallet(identityId):
-            heights = #Predicate { $0.identityId == identityId }
-            rows = #Predicate { $0.identityId == identityId }
-            gaps = #Predicate { $0.identityId == identityId }
+        case let .identityInEveryWallet(identityId, except: kept):
+            heights = #Predicate { $0.identityId == identityId && !kept.contains($0.walletId) }
+            rows = #Predicate { $0.identityId == identityId && !kept.contains($0.walletId) }
+            gaps = #Predicate { $0.identityId == identityId && !kept.contains($0.walletId) }
         case let .wallet(walletId):
             heights = #Predicate { $0.walletId == walletId }
             rows = #Predicate { $0.walletId == walletId }

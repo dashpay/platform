@@ -6429,13 +6429,21 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     }
 
     /// Delete `identityId`'s incoming credit rows, resume heights and gaps in every
-    /// wallet. Call only with recording off and after the identity was removed, as
+    /// wallet of this handler's network, stored or not: a removal by its manager says
+    /// nothing about another network's wallets. Call only with recording off and after the identity was removed, as
     /// `PlatformWalletManager.removeIdentityFromLiveWallets(identityId:)` does.
     func deleteIncomingCreditRecords(identityId: Data) throws {
         try onQueue {
             let context = ModelContext(modelContainer)
+            var otherNetworks: [Data] = []
+            if let networkRaw = network?.rawValue {
+                otherNetworks = try modelFetcher.fetch(
+                    FetchDescriptor<PersistentWallet>(), in: context
+                ).filter { $0.networkRaw != nil && $0.networkRaw != networkRaw }.map(\.walletId)
+            }
             try IncomingCreditStore.delete(
-                .identityInEveryWallet(identityId), in: context, fetcher: modelFetcher)
+                .identityInEveryWallet(identityId, except: otherNetworks),
+                in: context, fetcher: modelFetcher)
             try context.save()
         }
     }

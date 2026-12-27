@@ -230,6 +230,30 @@ final class IncomingCreditPersistenceTests: XCTestCase {
         try assertRecordCounts(2, 0, 0)
     }
 
+    func testShouldKeepAnotherNetworksRecordsOfARemovedIdentity() throws {
+        let context = ModelContext(container)
+        context.insert(PersistentWallet(walletId: otherWalletId, network: .mainnet))
+        try context.save()
+        for wallet in [walletId, otherWalletId] {
+            store(wallet, [credit(1)], heights: [Height(identityId: identityId, height: 9)])
+        }
+        try handler.deleteIncomingCreditRecords(identityId: identityId)
+        XCTAssertEqual(try fetch(PersistentIncomingCredit.self).map(\.walletId), [otherWalletId])
+        try assertRecordCounts(1, 1, 0)
+    }
+
+    func testShouldLoadTheStoredHeightsAfterARestart() throws {
+        store(walletId, heights: [Height(identityId: identityId, height: .max)])
+        handler = nil
+        container = nil
+        container = try DashModelContainer.create(
+            url: directory.appendingPathComponent("credits.store"))
+        handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        XCTAssertEqual(
+            handler.loadIncomingCreditResumeHeights(walletId: walletId),
+            [Height(identityId: identityId, height: .max)])
+    }
+
     @MainActor
     func testShouldDeleteRecordsOnRemovalAndLeaveRecordingAsItWas() async throws {
         SDK.initialize()

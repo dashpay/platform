@@ -11638,9 +11638,9 @@
           "host": "swift",
           "kind": "unit",
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/IncomingCreditPersistenceTests.swift",
-          "id": "testShouldCarryARoundAndItsHeightsAcrossTheCallbacks",
+          "id": "testShouldLoadTheStoredHeightsAfterARestart",
           "command": "swift test --package-path packages/swift-sdk --filter IncomingCreditPersistenceTests",
-          "covers_restart": false
+          "covers_restart": true
         },
         {
           "host": "swift",
