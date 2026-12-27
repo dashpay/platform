@@ -596,17 +596,17 @@ fn should_never_sign_a_contract_with_a_key_with_limits() {
                 .contains("Signing key 3 is unavailable"),
             "{unreachable}"
         );
+        let refusal = check_signing_key(
+            &budget(),
+            &KeyFilter(|_| true),
+            &[Purpose::AUTHENTICATION],
+            levels,
+            &WALLET_SIGNING_KEY_TYPES,
+            SigningScope::ContractWrite,
+        );
         assert_matches!(
-            check_signing_key(
-                &budget(),
-                &KeyFilter(|_| true),
-                &[Purpose::AUTHENTICATION],
-                levels,
-                &WALLET_SIGNING_KEY_TYPES,
-                SigningScope::ContractWrite,
-            ),
-            Err(dash_sdk::Error::Protocol(ProtocolError::ConsensusError(error)))
-                if error.to_string().contains("limits") || error.to_string().contains("budget")
+            refusal.as_ref().err().and_then(signature_refusal_of),
+            Some(SignatureError::PublicKeyWithLimitsCannotSignDataContractTransitionError(_))
         );
     }
 }

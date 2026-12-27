@@ -416,12 +416,73 @@ mod tests {
     #[cfg(feature = "mocks")]
     use crate::sdk::put_test_support::PutFixture;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::v0::IdentityV0;
+    use dpp::identity::KeyType;
     use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::{platform_value, Identifier};
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
     #[cfg(feature = "mocks")]
     use std::sync::atomic::Ordering;
+
+    /// A key Platform refuses for a contract write is never given: not beside a usable one of a
+    /// higher id, and not when it is the only one.
+    #[test]
+    fn should_give_only_a_key_that_can_sign_a_contract_write() {
+        let key = |id, change: &dyn Fn(&mut IdentityPublicKeyV0)| {
+            let mut key = IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::CRITICAL,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_SECP256K1,
+                read_only: false,
+                data: vec![2; 33].into(),
+                disabled_at: None,
+            };
+            change(&mut key);
+            IdentityPublicKey::from(key)
+        };
+        let pick = |keys: Vec<IdentityPublicKey>| {
+            let identity = Identity::V0(IdentityV0 {
+                id: Identifier::from([1; 32]),
+                public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+                balance: 0,
+                revision: 0,
+            });
+            contract_write_signing_key(&identity, &CONTRACT_UPDATE_SIGNING_LEVELS)
+                .map(|key| key.id())
+        };
+        let usable = || key(9, &|_| {});
+        let bounds = ContractBounds::SingleContract {
+            id: Identifier::from([3; 32]),
+        };
+        for (what, refused) in [
+            (
+                "bound",
+                key(1, &|key| key.contract_bounds = Some(bounds.clone())),
+            ),
+            ("disabled", key(1, &|key| key.disabled_at = Some(1))),
+            (
+                "no signing type",
+                key(1, &|key| key.key_type = KeyType::BIP13_SCRIPT_HASH),
+            ),
+            (
+                "another purpose",
+                key(1, &|key| key.purpose = Purpose::TRANSFER),
+            ),
+            (
+                "another level",
+                key(1, &|key| key.security_level = SecurityLevel::HIGH),
+            ),
+            ("a budget", key(1, &|_| {}).with_limits(Some(1_000), None)),
+        ] {
+            assert_eq!(pick(vec![refused.clone(), usable()]), Some(9), "{what}");
+            assert_eq!(pick(vec![refused]), None, "{what}");
+        }
+    }
 
     /// A contract with the private type `request` of `entry_size`-byte entries, whose largest
     /// payload is 8 + 69 = 77 bytes, so it needs 77 + 299 = 376; with `label`, an optional string
