@@ -1145,7 +1145,7 @@ where
         self.drive
             .insert_archive_fee_pool(Some(transaction), platform_version)?;
 
-        // The queue of the windows of `timeRange` indexes with a `ttl` (v16 note 54), empty,
+        // The queue of the windows of `timeRange` indexes with a `ttl` (v16 note 55), empty,
         // under `Misc`. The same helper builds it at genesis
         // (`create_initial_state_structure_v5`), right after the archive fee pool as here,
         // so both node populations build the same `[Misc]` subtree. A window created before
@@ -5587,7 +5587,7 @@ mod tests {
     }
 
     /// The queue of the windows of `timeRange` indexes with a `ttl` exists from protocol
-    /// version 16 (v16 note 54). A chain born at 16 builds it at genesis and a chain upgraded
+    /// version 16 (v16 note 55). A chain born at 16 builds it at genesis and a chain upgraded
     /// to 16 builds it on the first block of that version, both through
     /// `Drive::insert_time_range_ttl_windows_tree`, and the two must hold the same `[Misc]`
     /// subtree where the queue is.

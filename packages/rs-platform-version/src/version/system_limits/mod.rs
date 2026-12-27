@@ -882,6 +882,16 @@ pub struct SystemLimits {
     /// version 16; `None` in the earlier tables, where a budget is optional and has no
     /// maximum.
     pub max_temporary_classical_key_budget: Option<u64>,
+    /// Most bytes of text the platform writes into one document on arrival: the values of
+    /// the `generatedFrom` string properties a create, a replace or an indexOnly delete leaves
+    /// out, added up as UTF-8 bytes before any of them is written. A value counts as the
+    /// longer of itself and the text it is generated from, since generating it reads all of
+    /// that text, so this holds the work of generating as well. What a document sends is held
+    /// to the transition's size, and this holds what the platform adds to it. A value the
+    /// document sends itself is not counted. Read by `fill_generated_properties` 1, from
+    /// protocol version 16; `None` in the earlier tables, where generation 0 writes every
+    /// left-out value.
+    pub max_document_generated_bytes: Option<u32>,
 }
 
 #[cfg(test)]
@@ -1017,6 +1027,31 @@ mod tests {
                 selected.iter().all(|check| *check == bounded)
                     && has_limits.iter().all(|has_limit| *has_limit == bounded),
                 "protocol version {}: checks selected {selected:?}, limits set {has_limits:?}",
+                platform_version.protocol_version
+            );
+        }
+    }
+
+    /// The arrival fill of generation 1 reads the limit on what it writes, and a table that
+    /// selects it without the limit would fail every document write on a type with a generated
+    /// property with an internal error. They come together.
+    #[test]
+    fn should_set_the_generated_bytes_limit_wherever_the_limited_fill_is_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limited_fill = platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .methods
+                .fill_generated_properties
+                >= Some(1);
+            assert_eq!(
+                platform_version
+                    .system_limits
+                    .max_document_generated_bytes
+                    .is_some(),
+                limited_fill,
+                "protocol version {}",
                 platform_version.protocol_version
             );
         }
