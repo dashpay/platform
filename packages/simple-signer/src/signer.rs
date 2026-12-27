@@ -9,6 +9,9 @@ use dpp::dashcore::key::rand::SeedableRng;
 use dpp::dashcore::signer;
 use dpp::ed25519_dalek::Signer as BlsSigner;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::{
+    ecdsa_p384_private_key, ml_dsa_65_ecdsa_p384_private_key,
+};
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::platform_value::BinaryData;
@@ -277,11 +280,6 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
         let wrong_size = || ProtocolError::PrivateKeySizeError {
             got: private_key.len() as u32,
         };
-        // For a key type whose private key is not 32 bytes.
-        let wrong_size_for_its_type = || ProtocolError::PrivateKeyWrongSizeError {
-            expected: identity_public_key.key_type().private_key_size() as u32,
-            got: private_key.len() as u32,
-        };
         match identity_public_key.key_type() {
             KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => {
                 let signature =
@@ -335,16 +333,14 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             .map_err(|e| ProtocolError::Generic(e.to_string())),
             // The 48 byte scalar.
             KeyType::ECDSA_P384 => {
-                let private_key = ecdsa_p384::private_key_from_slice(private_key)
-                    .map_err(|_| wrong_size_for_its_type())?;
+                let private_key = ecdsa_p384_private_key(private_key)?;
                 ecdsa_p384::sign(data, private_key)
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
             }
             // The 32 byte seed, then the 48 byte scalar.
             KeyType::ML_DSA_65_ECDSA_P384 => {
-                let private_key = ml_dsa_65_ecdsa_p384::private_key_from_slice(private_key)
-                    .map_err(|_| wrong_size_for_its_type())?;
+                let private_key = ml_dsa_65_ecdsa_p384_private_key(private_key)?;
                 ml_dsa_65_ecdsa_p384::sign(data, private_key)
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
@@ -352,8 +348,7 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             // The same private key, and the public key in front of the signature: the identity
             // holds only its hash.
             KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
-                let private_key = ml_dsa_65_ecdsa_p384::private_key_from_slice(private_key)
-                    .map_err(|_| wrong_size_for_its_type())?;
+                let private_key = ml_dsa_65_ecdsa_p384_private_key(private_key)?;
                 ml_dsa_65_ecdsa_p384::sign_with_public_key(data, private_key)
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
