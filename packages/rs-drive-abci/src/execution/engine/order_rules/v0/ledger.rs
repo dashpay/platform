@@ -193,6 +193,22 @@ impl<'a> Ledger<'a> {
         Ok(())
     }
 
+    /// Whether something went wrong lately with whoever stands behind a transition.
+    pub(super) fn is_blamed(&mut self, transition: &StateTransition) -> Result<bool, Error> {
+        let claims = self.claims(transition)?;
+        Ok(self.is_one_blamed(transition, &claims))
+    }
+
+    fn is_one_blamed(&self, transition: &StateTransition, claims: &Claims) -> bool {
+        match claims.is_pooled {
+            true => {
+                let mut needed = claims.needed.iter();
+                needed.any(|one| self.blamed.contains(&one.to_buffer()))
+            }
+            false => signer(transition).is_some_and(|signer| self.blamed.contains(&signer)),
+        }
+    }
+
     /// Whether something that a transition can use only once is used.
     fn is_over(&self, transition: &StateTransition, claims: &Claims) -> Result<bool, Error> {
         let (drive, version) = (self.drive, self.platform_version);
@@ -312,14 +328,8 @@ impl<'a> Ledger<'a> {
         }
         // Nobody knows how many tokens a claim makes, or what those who went wrong got wrong.
         let is_unknown = |token| self.made.get(token).is_some_and(Option::is_none);
-        is_doubtful |= match claims.is_pooled {
-            true => {
-                let mut needed = claims.needed.iter();
-                claims.made.iter().any(|(token, _)| is_unknown(token))
-                    || needed.any(|one| self.blamed.contains(&one.to_buffer()))
-            }
-            false => signer(transition).is_some_and(|signer| self.blamed.contains(&signer)),
-        };
+        is_doubtful |= claims.is_pooled && claims.made.iter().any(|(token, _)| is_unknown(token));
+        is_doubtful |= self.is_one_blamed(transition, &claims);
         let can_pay = self.can_pay_for_a_refusal(bill)?;
         let owed = self.reserved(bill, can_pay);
         let booking = Booking { claims, owed };

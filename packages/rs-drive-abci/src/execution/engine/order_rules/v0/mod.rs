@@ -5,7 +5,7 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::engine::order_rules::bill::Bill;
 use crate::execution::engine::order_rules::{
-    BlockOrder, OrderChoice, OrderDraft, OrderPick, OrderSpace, Standing,
+    BlockOrder, OrderChoice, OrderDraft, OrderPick, OrderSpace, Party, Standing,
 };
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::platform_types::platform::Platform;
@@ -23,10 +23,16 @@ use drive::drive::system::block_schedule::BlockSchedule;
 use ledger::{signer, Ledger, Verdict};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 /// The part of what an order may cost, one of so many, that goes to transitions which nobody might
 /// pay for. A proposer who takes no more keeps an eighth of a block's time at stake.
 const DOUBTFUL_SHARE: u64 = 8;
+
+/// The part of what an order may cost, one of so many, up to which a transition that nobody might
+/// pay for finds a place kept free, one in each order. Payments, token actions and documents of up
+/// to 48 kB are below it; contracts and proofs are not.
+const KEPT_SHARE: u64 = 32;
 
 /// The part of an order, one of so many, that one signer gets while others wait. Nobody can tell for
 /// sure that somebody pays for a transition, so nobody may fill an order alone.
@@ -38,6 +44,9 @@ const MOST_TRIES: usize = 2;
 /// How many of the transitions that were left out a proposer looks at, the last ones first. Somebody
 /// else may have made them many, and the time for an order is short.
 const MOST_BLAMED: usize = 256;
+
+/// A transition that waits: its place there, what it costs, its bill, and the work of its draws.
+type Offer = (usize, StateTransition, u64, Option<Arc<Bill>>, u32);
 
 impl<C: CoreRPCLike> Platform<C> {
     pub(super) fn check_order_v0(
@@ -116,11 +125,12 @@ impl<C: CoreRPCLike> Platform<C> {
                 tolerate(ledger.blame(&transition))?;
             }
         }
+        // The bills go when a block has run, and the state tells from then on what is left. When that
+        // happens meanwhile, some who had to pay count as unknown for this order.
+        let last_run = self.committed_block_height_guard.load(Ordering::Relaxed);
+        let has_run = last_run.saturating_add(1) >= draft.height;
         for transaction in draft.earlier.open {
             let bill = self.bills.get(&hash_single(transaction));
-            // The bills go when a block has run, and the state tells from then on what is left.
-            let last_run = self.committed_block_height_guard.load(Ordering::Relaxed);
-            let has_run = last_run.saturating_add(1) >= draft.height;
             if let Some(transition) = decode(transaction, None, platform_version) {
                 tolerate(match has_run {
                     true => ledger.book_run(&transition),
@@ -138,7 +148,7 @@ impl<C: CoreRPCLike> Platform<C> {
         // It costs nothing to send more of these, so everybody takes turns: signers, and among those
         // the sponsors that they name. What nobody signed has one turn together.
         let mut doubted: BTreeMap<_, usize> = BTreeMap::new();
-        let mut rank = |transition: &StateTransition, bill: Option<&Bill>| {
+        let mut rank = |transition: &StateTransition, bill: Option<&Bill>, is_blamed: bool| {
             let mut count = |payer| {
                 let count = doubted.entry(payer).or_default();
                 *count += 1;
@@ -147,15 +157,36 @@ impl<C: CoreRPCLike> Platform<C> {
             let signer = signer(transition);
             let sponsor = bill.and_then(Bill::sponsor);
             (
+                is_blamed,
                 count((signer, None)),
                 sponsor.map_or(1, |sponsor| count((None, Some(sponsor)))),
             )
         };
+        // One of these has a place in each order, however many others pay for sure. It goes after
+        // those all the same.
+        let place = self.kept_place(
+            &draft,
+            &tries,
+            &mut ledger,
+            space,
+            &mut choices,
+            platform_version,
+        )?;
+        let (kept, room) = match &place {
+            Some((index, transition, own, bill, _)) => {
+                rank(transition, bill.as_deref(), false);
+                (Some(*index), limit - own)
+            }
+            None => (None, limit),
+        };
         for (index, waiting) in draft.waiting.iter().enumerate() {
             // Whatever nobody might pay for needs its time too.
             let is_late = !doubtful.is_empty() && space.is_late();
-            if cost >= limit || is_late || space.is_over() {
+            if cost >= room || is_late || space.is_over() {
                 break;
+            }
+            if kept == Some(index) {
+                continue;
             }
             let tries = tries.get(waiting.transaction).copied().unwrap_or_default();
             let transition = decode(waiting.transaction, Some(waiting.witness), platform_version);
@@ -179,7 +210,8 @@ impl<C: CoreRPCLike> Platform<C> {
             let bill = self.bills.get(&hash_single(waiting.transaction));
             // Nobody knows whether the room was missing or somebody who pays.
             if tries > 0 && draws > 0 {
-                let rank = rank(&transition, bill.as_deref());
+                let is_blamed = is_blamed(&mut ledger, &transition)?;
+                let rank = rank(&transition, bill.as_deref(), is_blamed);
                 doubtful.push((rank, (index, transition, own, bill, draws)));
                 continue;
             }
@@ -192,11 +224,12 @@ impl<C: CoreRPCLike> Platform<C> {
             match judge(&mut ledger, &transition, bill.as_deref())? {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
                 Verdict::Doubtful(_) => {
-                    let rank = rank(&transition, bill.as_deref());
+                    let is_blamed = is_blamed(&mut ledger, &transition)?;
+                    let rank = rank(&transition, bill.as_deref(), is_blamed);
                     doubtful.push((rank, (index, transition, own, bill, draws)));
                 }
                 Verdict::Funded(booking) => {
-                    if (cost == 0 || cost + own <= limit) && space.take(index) {
+                    if (cost == 0 || cost + own <= room) && space.take(index) {
                         ledger.enter(booking);
                         cost += own;
                         draw_work += draws;
@@ -209,15 +242,20 @@ impl<C: CoreRPCLike> Platform<C> {
             }
         }
         // What nobody might pay for never gets much. Whoever sent more than its share gets the rest.
-        let mut doubtful_cost = 0;
+        let share = limit / DOUBTFUL_SHARE;
+        let (mut doubtful_cost, mut has_others) = (0, false);
         doubtful.sort_by_key(|(rank, _)| *rank);
         let doubtful = doubtful.into_iter().map(|(_, rest)| (rest, true));
+        let doubtful = place.map(|rest| (rest, true)).into_iter().chain(doubtful);
         let crowded = crowded.into_iter().map(|rest| (rest, false));
         for ((index, transition, own, bill, draws), is_doubtful) in doubtful.chain(crowded) {
-            if space.is_over() {
+            let has_place = kept == Some(index);
+            if space.is_over() && !has_place {
                 break;
             }
-            let is_in_share = doubtful_cost == 0 || doubtful_cost + own <= limit / DOUBTFUL_SHARE;
+            // One that is larger than the share could never be ordered otherwise. It goes alone, or
+            // with the one that has the place.
+            let is_in_share = doubtful_cost + own <= share || own > share && !has_others;
             let is_drawn = draws == 0 || draw_work + draws <= draw_limit;
             let is_too_much = cost > 0 && cost + own > limit;
             if !is_drawn || is_too_much || is_doubtful && !is_in_share {
@@ -227,11 +265,14 @@ impl<C: CoreRPCLike> Platform<C> {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
                 Verdict::Doubtful(_) if !is_doubtful => {}
                 Verdict::Funded(booking) | Verdict::Doubtful(booking) => {
-                    if space.take(index) {
+                    if has_place || space.take(index) {
                         ledger.enter(booking);
                         cost += own;
                         draw_work += draws;
-                        doubtful_cost += if is_doubtful { own } else { 0 };
+                        if is_doubtful {
+                            doubtful_cost += own;
+                            has_others |= !has_place;
+                        }
                         choices[index] = OrderChoice::Taken;
                     }
                 }
@@ -241,6 +282,98 @@ impl<C: CoreRPCLike> Platform<C> {
         Ok(OrderPick {
             choices,
             chain_lock: chain_lock.filter(|lock| lock.block_height > draft.core_height),
+        })
+    }
+
+    /// Takes the place for a transition that nobody might pay for: the one that waited longest, or one
+    /// of somebody with whom nothing went wrong lately.
+    fn kept_place(
+        &self,
+        draft: &OrderDraft<'_>,
+        tries: &BTreeMap<&[u8], usize>,
+        ledger: &mut Ledger<'_>,
+        space: &mut dyn OrderSpace,
+        choices: &mut [OrderChoice],
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<Offer>, Error> {
+        // After a block that could not run, orders are short, and somebody has to pay for them.
+        if space.count_left() < DOUBTFUL_SHARE as usize {
+            return Ok(None);
+        }
+        let waiting = draft.waiting.iter().enumerate();
+        let mut blamed = None;
+        for (index, waiting) in waiting.filter(|(_, one)| one.may_have_place) {
+            if tries.contains_key(waiting.transaction) {
+                continue;
+            }
+            // The rest of the time is for those who pay.
+            if space.is_over() || space.is_quarter_over() {
+                break;
+            }
+            let transition = decode(waiting.transaction, Some(waiting.witness), platform_version);
+            let Some(transition) = transition else {
+                choices[index] = OrderChoice::Refused;
+                continue;
+            };
+            let is_blamed = is_blamed(ledger, &transition)?;
+            if is_blamed && blamed.is_some() {
+                continue;
+            }
+            let size = waiting.transaction.len() + waiting.witness.len();
+            let Some(own) = self.cost_in_place(&transition, size, platform_version)? else {
+                choices[index] = OrderChoice::Refused;
+                continue;
+            };
+            let bill = self.bills.get(&hash_single(waiting.transaction));
+            let is_sound = self.is_sound(&transition, platform_version);
+            let verdict = judge(ledger, &transition, bill.as_deref())?;
+            if !is_sound || matches!(verdict, Verdict::Refused) {
+                choices[index] = OrderChoice::Refused;
+                continue;
+            }
+            let offer = (index, transition, own, bill, 0);
+            if is_blamed {
+                blamed = Some(offer);
+            } else if space.take(index) {
+                return Ok(Some(offer));
+            }
+        }
+        Ok(blamed.filter(|offer| space.take(offer.0)))
+    }
+
+    /// What a transition costs, if it may have the place that each order keeps for one that nobody
+    /// might pay for.
+    fn cost_in_place(
+        &self,
+        transition: &StateTransition,
+        size: usize,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<u64>, Error> {
+        let costs = costs(platform_version)?;
+        let own = static_cost(transition, size, &costs);
+        let is_small = own <= u64::from(costs.limit) / KEPT_SHARE;
+        // Draws have a room of their own.
+        let fits = is_small && self.draw_work_of(transition, platform_version)? == 0;
+        Ok(fits.then_some(own))
+    }
+
+    pub(super) fn party_v0(
+        &self,
+        transaction: &[u8],
+        witness: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<Party, Error> {
+        let bill = self.bills.get(&hash_single(transaction));
+        let payer = bill.and_then(|bill| bill.payer());
+        let Some(transition) = decode(transaction, Some(witness), platform_version) else {
+            return Ok(Party::default());
+        };
+        let size = transaction.len() + witness.len();
+        let cost = self.cost_in_place(&transition, size, platform_version)?;
+        Ok(Party {
+            payer,
+            signer: signer(&transition),
+            may_have_place: cost.is_some(),
         })
     }
 
@@ -314,6 +447,12 @@ fn judge(
 ) -> Result<Verdict, Error> {
     let verdict = tolerate(ledger.judge(transition, bill))?;
     Ok(verdict.unwrap_or(Verdict::Refused))
+}
+
+/// Whether something went wrong lately with whoever stands behind a transition, or with itself.
+fn is_blamed(ledger: &mut Ledger<'_>, transition: &StateTransition) -> Result<bool, Error> {
+    let is_blamed = tolerate(ledger.is_blamed(transition))?;
+    Ok(is_blamed.unwrap_or(true))
 }
 
 /// Gives nothing for what a transition is at fault for, or one of them would end each proposer in

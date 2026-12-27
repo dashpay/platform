@@ -8,6 +8,7 @@ use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock};
 use dpp::tokens::calculate_token_id;
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy::ContractOwner;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 const RICH: Credits = 100_000_000_000;
@@ -450,6 +451,11 @@ async fn should_let_sponsors_take_turns() {
     for one in &offered {
         assert_eq!(tests::check(&game.platform, one, false), (0, i64::MIN));
     }
+    let parties = offered.iter().map(|one| game.platform.party(one, &[]));
+    let parties: Vec<_> = parties.map(Result::unwrap).collect();
+    let payers: BTreeSet<_> = parties.iter().map(|party| party.payer).collect();
+    let signers: BTreeSet<_> = parties.iter().map(|party| party.signer).collect();
+    assert_eq!((payers.len(), signers.len()), (2, 4));
     assert_eq!(choose(&game, 2, &offered, &[]), [0, 3]);
 }
 

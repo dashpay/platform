@@ -1206,6 +1206,9 @@ mod generated_from_random_tests {
         let card = CardFixture::card_data(None, None);
         let create = fixture.create_transition(card, 100).await;
         let create = [create.serialize_to_bytes().expect("expected bytes")];
+        assert_eq!(check(&fixture.platform, &create[0], false).0, 0);
+        let party = fixture.platform.party(&create[0], &[]).expect("a party");
+        assert!(!party.may_have_place, "draws have a room of their own");
         let left_out = [create[0].clone(), create[0].clone(), create[0].clone()];
         assert_eq!(picks(&fixture.platform, &create, &[], &left_out), [true]);
         // It only goes after its signer's others, which nobody holds it against.

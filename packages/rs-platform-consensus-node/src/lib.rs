@@ -64,7 +64,7 @@ pub use gossip::{
 };
 pub use host::Validator;
 pub use log::{describe_log, read_log, write_log, LogStore, Logged, MemoryLogs};
-pub use mempool::{Admission, Checker, Dropped, Mempool, MempoolSettings, WitnessError};
+pub use mempool::{Admission, Checker, Dropped, Mempool, MempoolSettings, Party, WitnessError};
 pub use news::News;
 pub use node::{Node, NodeError, Parts};
 pub use pair::{OrderPlaces, OrderValidator};

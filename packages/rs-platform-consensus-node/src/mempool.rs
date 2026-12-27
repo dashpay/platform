@@ -17,11 +17,21 @@ pub trait Checker: Send + Sync {
     /// Checks a transaction with its witness, again when `is_again` says so.
     fn check(&self, transaction: &Witnessed, is_again: bool) -> Result<ResponseCheckTx, String>;
 
-    /// Who stands behind a transaction of the lowest priority, if anybody. The room for these is shared
-    /// among them.
-    fn party(&self, _transaction: &[u8]) -> Option<Hash> {
-        None
+    /// Who stands behind a transaction of the lowest priority.
+    fn party(&self, _transaction: &Witnessed) -> Result<Party, String> {
+        Ok(Party::default())
     }
+}
+
+/// Who stands behind a transaction that nobody might pay for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Party {
+    /// Who is to pay. The room in the mempool for these transactions is shared among payers.
+    pub payer: Option<Hash>,
+    /// Who signed it. Those who did take turns.
+    pub signer: Option<Hash>,
+    /// Whether it may have the place that each order keeps for one of these.
+    pub may_have_place: bool,
 }
 
 /// The priority of transactions that nobody might pay for.
@@ -253,7 +263,7 @@ struct Waiting {
     priority: i64,
     gas: i64,
     sender: String,
-    party: Option<Hash>,
+    party: Party,
     /// The peers that have it.
     peers: BTreeSet<u64>,
     height: i64,
@@ -262,6 +272,9 @@ struct Waiting {
     refusals: u32,
     /// The height until which it comes after all others.
     behind_until: i64,
+    /// Its place among those of its priority: its number, or a later one once another one of the same
+    /// signer was ordered.
+    turn: u64,
 }
 
 impl Waiting {
@@ -403,20 +416,20 @@ impl State {
 
     /// Makes room among the transactions of the lowest priority. When these have their share of the
     /// mempool, whoever has the most of them makes way for those who have fewer.
-    fn make_room_behind(&mut self, party: Option<Hash>, settings: &MempoolSettings) -> bool {
-        let mut parties: HashMap<Option<Hash>, (usize, u64)> = HashMap::new();
+    fn make_room_behind(&mut self, payer: Option<Hash>, settings: &MempoolSettings) -> bool {
+        let mut payers: HashMap<Option<Hash>, (usize, u64)> = HashMap::new();
         let mut count = 0;
         for (number, waiting) in self.waiting.iter().filter(|(_, one)| one.is_last()) {
             count += 1;
-            let (own, last) = parties.entry(waiting.party).or_default();
+            let (own, last) = payers.entry(waiting.party.payer).or_default();
             *own += 1;
             *last = *number;
         }
         if count < (settings.max_transactions / BEHIND_SHARE).max(1) {
             return true;
         }
-        let own = parties.get(&party).map_or(0, |(own, _)| *own);
-        let most = parties
+        let own = payers.get(&payer).map_or(0, |(own, _)| *own);
+        let most = payers
             .into_values()
             .max()
             .filter(|(most, _)| *most > own + 1);
@@ -424,6 +437,19 @@ impl State {
             self.remove_and_forget(last);
         }
         most.is_some()
+    }
+
+    /// Puts what else these signed among the last ones behind all others that wait there now.
+    fn end_turns(&mut self, signers: &BTreeSet<Option<Hash>>) {
+        if signers.is_empty() {
+            return;
+        }
+        let turn = self.next;
+        self.next += 1;
+        let last = self.waiting.values_mut().filter(|one| one.is_last());
+        for waiting in last.filter(|one| signers.contains(&one.party.signer)) {
+            waiting.turn = turn;
+        }
     }
 
     /// Drops transactions of a lower priority until there is room. Drops none when that would
@@ -523,13 +549,13 @@ impl Mempool {
         answer: Result<ResponseCheckTx, String>,
         now: i64,
     ) -> Result<bool, Dropped> {
-        self.insert_of(None, offered, peer, answer, now)
+        self.insert_of(Party::default(), offered, peer, answer, now)
     }
 
     /// Does the same for one behind which somebody stands.
     pub(crate) fn insert_of(
         &self,
-        party: Option<Hash>,
+        party: Party,
         offered: Witnessed,
         peer: Option<u64>,
         answer: Result<ResponseCheckTx, String>,
@@ -574,8 +600,8 @@ impl Mempool {
             }
             return Err(error);
         }
-        let has_share =
-            answer.priority > AFTER_ALL_OTHERS || state.make_room_behind(party, &self.settings);
+        let has_share = answer.priority > AFTER_ALL_OTHERS
+            || state.make_room_behind(party.payer, &self.settings);
         if !has_share || !state.make_room(size, answer.priority, &self.settings) {
             state.forget(&hash);
             return Err(Dropped::Full {
@@ -606,6 +632,7 @@ impl Mempool {
                 since: now,
                 refusals: 0,
                 behind_until: 0,
+                turn: number,
             },
         );
         Ok(true)
@@ -634,8 +661,9 @@ impl Mempool {
         all.map(|waiting| waiting.offered.clone()).collect()
     }
 
-    /// Takes in what the application answered when it checked a transaction again.
-    pub fn checked_again(&self, transaction: &[u8], answer: ResponseCheckTx) {
+    /// Takes in what the application answered when it checked a transaction again, and who stands
+    /// behind it.
+    pub(crate) fn checked_again(&self, transaction: &[u8], party: Party, answer: ResponseCheckTx) {
         let hash = hash(transaction);
         let mut state = self.state();
         let Some(number) = state.by_hash.get(&hash).copied() else {
@@ -645,6 +673,7 @@ impl Mempool {
         if answer.code == 0 && has_room {
             if let Some(waiting) = state.waiting.get_mut(&number) {
                 waiting.priority = answer.priority;
+                waiting.party = party;
             }
             return;
         }
@@ -714,15 +743,20 @@ impl Mempool {
             waiting
                 .map(|(number, waiting)| {
                     let is_behind = waiting.behind_until > state.height;
-                    let order = (is_behind, Reverse(waiting.priority), *number);
-                    (order, waiting.offered.clone(), waiting.gas)
+                    let place = (waiting.turn, *number);
+                    let order = (is_behind, Reverse(waiting.priority), place);
+                    let candidate = Candidate {
+                        offered: waiting.offered.clone(),
+                        gas: waiting.gas,
+                        may_have_place: waiting.is_last() && waiting.party.may_have_place,
+                    };
+                    (order, candidate)
                 })
                 .collect()
         };
-        waiting.sort_unstable_by_key(|(order, _, _)| *order);
+        waiting.sort_unstable_by_key(|(order, _)| *order);
         let sorted = waiting.into_iter();
-        let candidates = sorted.map(|(_, offered, gas)| Candidate { offered, gas });
-        candidates.collect()
+        sorted.map(|(_, candidate)| candidate).collect()
     }
 
     /// The gas that a block has room for, or a negative number for any.
@@ -751,6 +785,7 @@ impl Mempool {
             }
             let number = state.next;
             state.next += 1;
+            waiting.turn = number;
             state.by_hash.insert(hash, number);
             if !waiting.sender.is_empty() {
                 state.by_sender.insert(waiting.sender.clone(), number);
@@ -828,14 +863,18 @@ impl Transactions for Mempool {
     fn ordered(&mut self, height: i64, transactions: &[Vec<u8>]) {
         let mut state = self.state();
         state.follow_height(height);
+        let mut signers = BTreeSet::new();
         for transaction in transactions {
             let hash = hash(transaction);
             // Whoever sends it again hears that it is known.
             state.remember(hash, self.settings.remembered);
             if let Some(number) = state.by_hash.get(&hash).copied() {
+                let waiting = state.waiting.get(&number).filter(|one| one.is_last());
+                signers.extend(waiting.map(|waiting| waiting.party.signer));
                 state.remove(number);
             }
         }
+        state.end_turns(&signers);
     }
 
     fn came_back(&mut self, transactions: Vec<Witnessed>) {
@@ -1011,6 +1050,55 @@ mod tests {
         assert_eq!(mempool.next_for(2, 1), None);
     }
 
+    /// An order has room for one of these at a time when others fill it.
+    #[test]
+    fn should_give_a_turn_to_each_of_those_who_may_not_pay() {
+        let mut mempool = Mempool::new(MempoolSettings::default(), 1);
+        // All of them name the same sponsor, whom that does not cost a turn.
+        let signed_by = |signer: u8| Party {
+            payer: Some([9; 32]),
+            signer: Some([signer; 32]),
+            may_have_place: true,
+        };
+        let add_of = |mempool: &Mempool, signer: u8, name: &str| {
+            let answer = ResponseCheckTx {
+                priority: AFTER_ALL_OTHERS,
+                sender: name.to_string(),
+                ..Default::default()
+            };
+            let offered = Witnessed::from(name.as_bytes().to_vec());
+            assert_eq!(mempool.admit(&offered, None), Admission::Check);
+            mempool.insert_of(signed_by(signer), offered, None, Ok(answer), 0)
+        };
+        for name in ["a1", "a2", "a3"] {
+            assert_eq!(add_of(&mempool, 1, name), Ok(true));
+        }
+        assert_eq!(add_of(&mempool, 2, "b1"), Ok(true));
+        assert!(add(&mempool, b"sure1", 0) && add(&mempool, b"sure2", 0));
+        let order = |mempool: &mut Mempool, height: i64, name: &str| {
+            mempool.ordered(height, &[name.as_bytes().to_vec()]);
+            let sorted = mempool.sorted().into_iter();
+            let names = sorted.map(|one| (one.offered.transaction.clone(), one.may_have_place));
+            let names = names.map(|(name, has)| (String::from_utf8(name).unwrap(), has));
+            let (last, sure): (Vec<_>, Vec<_>) = names.partition(|(_, has)| *has);
+            assert!(sure.iter().all(|(name, _)| name.starts_with("sure")));
+            last.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&mut mempool, 1, "sure1"), ["a1", "a2", "a3", "b1"]);
+        assert_eq!(order(&mut mempool, 2, "a1"), ["b1", "a2", "a3"]);
+        // Whoever came meanwhile waited longer than the next one of the first.
+        assert_eq!(add_of(&mempool, 3, "c1"), Ok(true));
+        assert_eq!(order(&mut mempool, 3, "b1"), ["a2", "a3", "c1"]);
+        assert_eq!(order(&mut mempool, 4, "a2"), ["c1", "a3"]);
+        // One that nobody might pay for only since the last block belongs to somebody too.
+        let doubtful = ResponseCheckTx {
+            priority: AFTER_ALL_OTHERS,
+            ..Default::default()
+        };
+        mempool.checked_again(b"sure2", signed_by(1), doubtful);
+        assert_eq!(order(&mut mempool, 5, "a3"), ["c1", "sure2"]);
+    }
+
     #[test]
     fn should_drop_what_no_longer_holds_or_is_too_old() {
         let mut mempool = mempool(MempoolSettings {
@@ -1020,7 +1108,7 @@ mod tests {
         });
         assert!(add(&mempool, b"a", 0));
         assert!(add(&mempool, b"b", 0));
-        mempool.checked_again(b"a", refusal().expect("an answer"));
+        mempool.checked_again(b"a", Party::default(), refusal().expect("an answer"));
         assert_eq!(list(&mempool), [b"b"]);
         mempool.decided(3, &[], &[]);
         mempool.expire(1000);
@@ -1142,7 +1230,7 @@ mod tests {
             gas_wanted: 11,
             ..answer(1).unwrap()
         };
-        mempool.checked_again(b"one", answer);
+        mempool.checked_again(b"one", Party::default(), answer);
         assert_eq!(mempool.size(), (0, 0));
     }
 
@@ -1175,7 +1263,7 @@ mod tests {
             ..MempoolSettings::default()
         };
         let mempool = Mempool::new(settings, 1);
-        let add_of = |party: u8, name: &str| {
+        let add_of = |payer: u8, name: &str| {
             let answer = ResponseCheckTx {
                 priority: AFTER_ALL_OTHERS,
                 sender: name.to_string(),
@@ -1183,7 +1271,11 @@ mod tests {
             };
             let offered = Witnessed::from(name.as_bytes().to_vec());
             assert_eq!(mempool.admit(&offered, None), Admission::Check);
-            mempool.insert_of(Some([party; 32]), offered, None, Ok(answer), 0) == Ok(true)
+            let party = Party {
+                payer: Some([payer; 32]),
+                ..Party::default()
+            };
+            mempool.insert_of(party, offered, None, Ok(answer), 0) == Ok(true)
         };
         let waiting = || -> Vec<_> {
             let names = list(&mempool).into_iter().map(String::from_utf8);

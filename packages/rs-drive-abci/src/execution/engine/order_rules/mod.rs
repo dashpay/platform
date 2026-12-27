@@ -4,6 +4,7 @@ mod v0;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
+use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::ChainLock;
 use dpp::prelude::TimestampMillis;
@@ -50,6 +51,9 @@ pub struct WaitingTransaction<'a> {
     pub transaction: &'a [u8],
     /// Its witness, or nothing.
     pub witness: &'a [u8],
+    /// Whether it may have the place that each order keeps for one that nobody might pay for, as far
+    /// as `check_tx` found. Of these the first ones have waited longest.
+    pub may_have_place: bool,
 }
 
 /// The room in a new order.
@@ -57,8 +61,14 @@ pub trait OrderSpace {
     /// Takes the room for one of the transactions that wait, if there is enough.
     fn take(&mut self, index: usize) -> bool;
 
+    /// How many transactions there is still room for.
+    fn count_left(&self) -> usize;
+
     /// Whether to look at no more transactions.
     fn is_over(&self) -> bool;
+
+    /// Whether a quarter of the time to look at them is over.
+    fn is_quarter_over(&self) -> bool;
 
     /// Whether most of the time to look at them is over.
     fn is_late(&self) -> bool;
@@ -82,6 +92,17 @@ pub enum Standing {
     /// nothing goes wrong, and its signer could not pay for a refusal. Such transactions make way for
     /// all others.
     Doubtful,
+}
+
+/// Who stands behind a transaction that nobody might pay for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Party {
+    /// Who is to pay: a sponsor, or else its signer.
+    pub payer: Option<[u8; 32]>,
+    /// Who signed it, if one identity did.
+    pub signer: Option<[u8; 32]>,
+    /// Whether it may have the place that each order keeps for one of these.
+    pub may_have_place: bool,
 }
 
 /// What becomes of a transaction that waits when a new order is made.
@@ -178,9 +199,20 @@ impl<C: CoreRPCLike> Platform<C> {
         }
     }
 
-    /// Who is to pay for a transaction that `check_tx` found valid: a sponsor, or else its signer.
-    pub fn payer(&self, transaction: &[u8]) -> Option<[u8; 32]> {
-        self.bills.get(&hash_single(transaction))?.payer()
+    /// Who stands behind a transaction that `check_tx` found valid, and that nobody might pay for.
+    ///
+    /// # Arguments
+    ///
+    /// * `transaction`: The transaction.
+    /// * `witness`: Its witness, or nothing.
+    pub fn party(&self, transaction: &[u8], witness: &[u8]) -> Result<Party, Error> {
+        let state = self.state.load();
+        let platform_version = state.current_platform_version()?;
+        match platform_version.drive_abci.methods.engine.order_rules {
+            None => Ok(Party::default()),
+            Some(0) => self.party_v0(transaction, witness, platform_version),
+            version => Err(unknown_version("party", version)),
+        }
     }
 }
 
@@ -203,7 +235,6 @@ fn unknown_version(method: &str, version: Option<u16>) -> Error {
 pub(crate) mod tests {
     use super::*;
     use crate::abci::check_tx;
-    use crate::platform_types::platform_state::PlatformStateV0Methods;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use dpp::block::block_info::BlockInfo;
     use dpp::fee::Credits;
@@ -219,7 +250,15 @@ pub(crate) mod tests {
             true
         }
 
+        fn count_left(&self) -> usize {
+            usize::MAX
+        }
+
         fn is_over(&self) -> bool {
+            false
+        }
+
+        fn is_quarter_over(&self) -> bool {
             false
         }
 
@@ -241,8 +280,16 @@ pub(crate) mod tests {
             has_room
         }
 
+        fn count_left(&self) -> usize {
+            self.count
+        }
+
         fn is_over(&self) -> bool {
-            false
+            self.count == 0
+        }
+
+        fn is_quarter_over(&self) -> bool {
+            self.is_late
         }
 
         fn is_late(&self) -> bool {
@@ -276,14 +323,43 @@ pub(crate) mod tests {
     pub(crate) fn choose_for<C: CoreRPCLike>(
         platform: &Platform<C>,
         height: u64,
-        mut room: Few,
+        room: Few,
         waiting: &[&[u8]],
         earlier: EarlierOrders<'_>,
     ) -> Vec<usize> {
-        let waiting = waiting.iter().map(|transaction| WaitingTransaction {
-            transaction,
-            witness: &[],
-        });
+        let waiting: Vec<_> = waiting.iter().map(|one| (*one, false)).collect();
+        choose_from(platform, height, room, &waiting, earlier)
+    }
+
+    /// The same where some may have the place for one that nobody might pay for.
+    pub(crate) fn choose_from<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        height: u64,
+        room: Few,
+        waiting: &[(&[u8], bool)],
+        earlier: EarlierOrders<'_>,
+    ) -> Vec<usize> {
+        let choices = choices_from(platform, height, room, waiting, earlier).into_iter();
+        let taken = choices.enumerate();
+        let taken = taken.filter(|(_, choice)| *choice == OrderChoice::Taken);
+        taken.map(|(index, _)| index).collect()
+    }
+
+    /// What becomes of each of these.
+    pub(crate) fn choices_from<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        height: u64,
+        mut room: Few,
+        waiting: &[(&[u8], bool)],
+        earlier: EarlierOrders<'_>,
+    ) -> Vec<OrderChoice> {
+        let waiting = waiting
+            .iter()
+            .map(|(transaction, may_have_place)| WaitingTransaction {
+                transaction,
+                witness: &[],
+                may_have_place: *may_have_place,
+            });
         let draft = OrderDraft {
             protocol_version: PlatformVersion::latest().protocol_version,
             height,
@@ -293,9 +369,7 @@ pub(crate) mod tests {
             earlier,
         };
         let picked = platform.pick_for_order(&platform.core_rpc, draft, &mut room);
-        let choices = picked.unwrap().choices.into_iter().enumerate();
-        let taken = choices.filter(|(_, choice)| *choice == OrderChoice::Taken);
-        taken.map(|(index, _)| index).collect()
+        picked.unwrap().choices
     }
 
     /// Which one of these goes into an order that has room for one.
@@ -410,6 +484,7 @@ pub(crate) mod tests {
         let waiting = offered.iter().map(|transaction| WaitingTransaction {
             transaction,
             witness: &[],
+            may_have_place: false,
         });
         let draft = OrderDraft {
             protocol_version: PlatformVersion::latest().protocol_version,

@@ -23,7 +23,7 @@ use tracing::{debug, warn};
 use crate::evidence::pending_evidence;
 use crate::gossip::Budget;
 use crate::inbox::Item;
-use crate::mempool::{Admission, Checker, Dropped, Mempool, WitnessError, AFTER_ALL_OTHERS};
+use crate::mempool::{Admission, Checker, Dropped, Mempool, Party, WitnessError, AFTER_ALL_OTHERS};
 use crate::pair::Route;
 
 /// The channel of addresses.
@@ -207,6 +207,19 @@ impl TransactionGate {
         checked.await.map_err(|error| error.to_string())?
     }
 
+    /// Who stands behind a transaction, if nobody might pay for it.
+    fn party(&self, offered: &Witnessed, answer: &Result<ResponseCheckTx, String>) -> Party {
+        let is_last = |answer: &ResponseCheckTx| answer.priority == AFTER_ALL_OTHERS;
+        if !answer.as_ref().is_ok_and(is_last) {
+            return Party::default();
+        }
+        let party = self.checker.party(offered);
+        party.unwrap_or_else(|error| {
+            warn!(%error, "cannot tell who stands behind a transaction");
+            Party::default()
+        })
+    }
+
     async fn check(
         &self,
         offered: Witnessed,
@@ -217,11 +230,7 @@ impl TransactionGate {
         let checked = spawn_blocking(move || {
             let _place = place;
             let answer = gate.checker.check(&offered, false);
-            let is_behind = answer
-                .as_ref()
-                .is_ok_and(|answer| answer.priority == AFTER_ALL_OTHERS);
-            let party = is_behind.then(|| gate.checker.party(&offered.transaction));
-            let party = party.flatten();
+            let party = gate.party(&offered, &answer);
             let is_in = gate
                 .mempool
                 .insert_of(party, offered, peer, answer.clone(), gate.now());
@@ -258,8 +267,13 @@ impl TransactionGate {
             let gate = self.clone();
             spawn_blocking(move || {
                 let _place = place;
-                match gate.checker.check(&offered, true) {
-                    Ok(answer) => gate.mempool.checked_again(&offered.transaction, answer),
+                let answer = gate.checker.check(&offered, true);
+                let party = gate.party(&offered, &answer);
+                match answer {
+                    Ok(answer) => {
+                        let transaction = &offered.transaction;
+                        gate.mempool.checked_again(transaction, party, answer);
+                    }
                     Err(error) => warn!(%error, "cannot check a transaction again"),
                 }
             });

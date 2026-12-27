@@ -13,6 +13,8 @@ pub struct Candidate {
     pub offered: Arc<Witnessed>,
     /// The gas it wants.
     pub gas: i64,
+    /// Whether it may have the place that each order keeps for one that nobody might pay for.
+    pub may_have_place: bool,
 }
 
 /// The room that is left in a new block, and the time to fill it.
@@ -96,14 +98,28 @@ impl Space {
         true
     }
 
+    /// How many transactions there is still room for.
+    pub fn count_left(&self) -> usize {
+        self.count
+    }
+
     /// Whether to look at no more transactions: something did not fit, or the time is over.
     pub fn is_over(&self) -> bool {
         self.is_full || self.until.is_some_and(|until| Instant::now() >= until)
     }
 
+    /// Whether a quarter of the time is over.
+    pub fn is_quarter_over(&self) -> bool {
+        self.has_left_at_most(self.time * 3 / 4)
+    }
+
     /// Whether four fifths of the time are over.
     pub fn is_late(&self) -> bool {
+        self.has_left_at_most(self.time / 5)
+    }
+
+    fn has_left_at_most(&self, time: Duration) -> bool {
         let left = |until: Instant| until.saturating_duration_since(Instant::now());
-        self.until.is_some_and(|until| left(until) <= self.time / 5)
+        self.until.is_some_and(|until| left(until) <= time)
     }
 }

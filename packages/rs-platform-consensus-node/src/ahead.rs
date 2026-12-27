@@ -442,6 +442,7 @@ fn fill_order(
                     witness: witnesses.next().unwrap_or_default(),
                 }),
                 gas: 0,
+                may_have_place: false,
             });
             let space = Space::new(max_bytes, -1, max_witness_bytes);
             (waiting.collect(), space)
@@ -781,7 +782,7 @@ mod tests {
 
     use super::*;
     use crate::database::{Database, MemoryDatabase, Write};
-    use crate::mempool::MempoolSettings;
+    use crate::mempool::{MempoolSettings, Party};
     use crate::store::{key, BlockMeta, LAST, META};
 
     /// Refuses whatever starts with an `x`.
@@ -853,7 +854,7 @@ mod tests {
         assert!(fill(Some(&mempool), 0).is_empty());
 
         // They are still found by their hash and their sender.
-        mempool.checked_again(b"x1", ResponseCheckTx::default());
+        mempool.checked_again(b"x1", Party::default(), ResponseCheckTx::default());
         assert!(mempool.discard(&Sha256::digest(b"x1").into()));
         assert_eq!(mempool.size(), (6, 8));
     }

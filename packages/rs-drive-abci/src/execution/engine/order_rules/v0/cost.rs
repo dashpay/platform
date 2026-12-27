@@ -47,6 +47,7 @@ fn address_signatures(transition: &StateTransition) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::super::KEPT_SHARE;
     use super::*;
     use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
     use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
@@ -74,6 +75,19 @@ mod tests {
         let create = DataContractCreateTransition::V0(create).into();
         assert!(static_cost(&create, 98 * 1024, &costs) > 69_000);
         assert!(static_cost(&create, 1024, &costs) < 25_000);
+    }
+
+    /// Of those that nobody might pay for, one finds a place in each order if it is this small.
+    #[test]
+    fn should_have_a_place_for_what_most_people_send() {
+        let costs = PlatformVersion::latest().consensus.ordering;
+        let costs = costs.expect("orders").costs;
+        let place = costs.limit / KEPT_SHARE as u32;
+        let document =
+            |kilobytes| costs.transition + costs.batch_member + kilobytes * costs.kilobyte;
+        assert!(document(48) <= place);
+        assert!(costs.transition + costs.contract > place);
+        assert!(costs.transition + costs.bundle > place);
     }
 
     #[test]

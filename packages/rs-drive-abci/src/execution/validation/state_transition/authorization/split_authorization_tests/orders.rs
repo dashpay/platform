@@ -4,10 +4,12 @@ use super::proposals::{finalize, prepare, process_at, ready};
 use super::*;
 use crate::abci::app::ConsensusAbciApplication;
 use crate::execution::engine::order_rules::tests::{
-    asked, check as check_transaction, choose, choose_for, cost, decoded, first_of, order_and_run,
-    pick, picks, standing, Few,
+    asked, check as check_transaction, choices_from, choose, choose_for, choose_from, cost,
+    decoded, first_of, order_and_run, pick, picks, standing, Few,
 };
-use crate::execution::engine::order_rules::{Bill, BlockOrder, EarlierOrders, Standing};
+use crate::execution::engine::order_rules::{
+    Bill, BlockOrder, EarlierOrders, OrderChoice, Party, Standing,
+};
 use crate::execution::validation::state_transition::check_tx_verification::cost_of_a_contract;
 use crate::execution::validation::state_transition::processor::v1::tests::{withdrawal, Sender};
 use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
@@ -53,6 +55,7 @@ use rand::SeedableRng;
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
@@ -514,7 +517,7 @@ async fn should_not_blame_a_signer_for_what_cannot_run_any_more() {
     // Another transition used its nonce.
     p.drive
         .merge_identity_nonce(
-            p.payer(&old).unwrap(),
+            p.party(&old, &[]).unwrap().payer.unwrap(),
             1,
             &BlockInfo::default(),
             true,
@@ -591,6 +594,208 @@ async fn should_look_at_doubtful_ones_when_most_of_the_time_is_over() {
         let choices = choose(&p, room, &waiting, EarlierOrders::default());
         assert_eq!(choices, [taken]);
     }
+}
+
+/// However many somebody pays for, one of the others gets in: the one that waited longest, unless
+/// something went wrong with its signer.
+#[tokio::test]
+async fn should_keep_a_place_for_a_small_transition_that_nobody_might_pay_for() {
+    let mut p = platform_with_lock();
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let rich = sender(&mut p, 45, dash_to_credits!(20.0));
+    let sure = payments_of(&rich, to, 1..10).await;
+    // These have hardly more than what is asked for.
+    let contract = new_contract(&rich).await;
+    let (of_a_contract, of_a_payment) = (asked(&p, &contract), asked(&p, &sure[0]));
+    let owner = sender(&mut p, 120, of_a_contract);
+    let mut doubtful = vec![new_contract(&owner).await];
+    let mut left_out = Vec::new();
+    let mut signers = vec![owner.identity.id()];
+    for seed in [75, 90] {
+        let poor = sender(&mut p, seed, 2 * of_a_payment);
+        let mut two = payments_of(&poor, to, 1..3).await;
+        left_out.extend(two.pop());
+        doubtful.extend(two);
+        signers.push(poor.identity.id());
+    }
+    for one in &sure {
+        assert_eq!(check_transaction(&p, one, false), (0, 0));
+    }
+    for one in doubtful.iter().chain(&left_out) {
+        assert_eq!(check_transaction(&p, one, false), (0, i64::MIN));
+    }
+    // A contract would take too much of an order.
+    let parties: Vec<_> = doubtful
+        .iter()
+        .map(|one| p.party(one, &[]).unwrap())
+        .collect();
+    let signers = signers.iter().map(|signer| Some(signer.to_buffer()));
+    let expected = signers.zip([false, true, true]);
+    let expected = expected.map(|(signer, may_have_place)| Party {
+        payer: signer,
+        signer,
+        may_have_place,
+    });
+    assert_eq!(parties, expected.collect::<Vec<_>>());
+
+    let [contract, one, other] = [0, 1, 2].map(|index| doubtful[index].as_slice());
+    let next = p.state.load().last_committed_block_height() + 1;
+    let choose = |count, last: &[(&[u8], bool)], left_out: &[Vec<u8>]| {
+        let waiting = sure.iter().map(|one| (one.as_slice(), false));
+        let waiting: Vec<_> = waiting.chain(last.iter().copied()).collect();
+        let room = Few {
+            count,
+            is_late: false,
+        };
+        let earlier = EarlierOrders {
+            open: &[],
+            left_out,
+        };
+        let taken = choose_from(&p, next, room, &waiting, earlier).into_iter();
+        let of_last = taken.filter_map(|index| index.checked_sub(sure.len()));
+        of_last.collect::<Vec<_>>()
+    };
+    let unknown = [(contract, false), (one, false), (other, false)];
+    let known = [(contract, true), (one, true), (other, true)];
+    assert_eq!(choose(8, &unknown, &[]), [] as [usize; 0]);
+    assert_eq!(choose(8, &known, &[]), [1]);
+    assert_eq!(choose(8, &known, &left_out[..1]), [2]);
+    assert_eq!(choose(8, &known, &left_out), [1], "both are to blame");
+    assert_eq!(choose(8, &known[1..2], &doubtful[1..2]), [] as [usize; 0]);
+    // Nobody looks for one in the time of those who pay.
+    let late = Few {
+        count: 8,
+        is_late: true,
+    };
+    let waiting: Vec<_> = sure.iter().map(|one| (one.as_slice(), false)).collect();
+    let waiting = [&waiting[..], &known].concat();
+    let taken = choose_from(&p, next, late, &waiting, EarlierOrders::default());
+    assert_eq!(taken, (0..8).collect::<Vec<_>>());
+    // Whoever pays has to keep a short order going.
+    assert_eq!(choose(7, &known, &[]), [] as [usize; 0]);
+
+    // With more room the contract goes too, though it is larger than their share. Then it is alone,
+    // or with the one that has the place.
+    assert_eq!(choose(12, &known, &[]), [0, 1]);
+    assert_eq!(choose(12, &unknown, &[]), [0]);
+    let small_first = [(one, false), (other, false), (contract, false)];
+    assert_eq!(choose(12, &small_first, &[]), [0, 1]);
+    // Its signer had its turn with that.
+    let second = left_out[0].as_slice();
+    let two_of_one = [(one, true), (second, true), (other, true)];
+    assert_eq!(choose(11, &two_of_one, &[]), [0, 2]);
+    // Without a place too, whoever is to blame comes last.
+    assert_eq!(choose(10, &small_first[..2], &left_out[..1]), [1]);
+}
+
+/// It would be looked at for the place again and again.
+#[tokio::test]
+async fn should_put_behind_all_what_cannot_have_the_place_as_it_cannot_run() {
+    let mut p = platform_with_lock();
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let rich = sender(&mut p, 45, dash_to_credits!(20.0));
+    let sure = payments_of(&rich, to, 1..10).await;
+    let of_a_payment = asked(&p, &sure[0]);
+    let poor = sender(&mut p, 75, of_a_payment + 1_000_000);
+    let open = payment(&poor, to, 1_000_000, 1).await.transaction;
+    let twin = payment(&poor, to, 2_000_000, 1).await.transaction;
+    for one in sure.iter().chain([&open, &twin]) {
+        assert_eq!(check_transaction(&p, one, false).0, 0);
+    }
+    let waiting = sure.iter().map(|one| (one.as_slice(), false));
+    let waiting: Vec<_> = waiting.chain([(twin.as_slice(), true)]).collect();
+    let earlier = EarlierOrders {
+        open: &[&open],
+        left_out: &[],
+    };
+    let room = Few {
+        count: 8,
+        is_late: false,
+    };
+    let next = p.state.load().last_committed_block_height() + 2;
+    let choices = choices_from(&p, next, room, &waiting, earlier);
+    assert_eq!(choices[8..], [OrderChoice::Later, OrderChoice::Refused]);
+}
+
+/// The place counts in what doubtful ones may cost together, and whoever pays leaves room for it.
+#[tokio::test]
+async fn should_count_the_kept_place_in_the_cost_of_an_order() {
+    let mut p = platform_with_lock();
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
+    let fitting = (costs.limit / (costs.transition + costs.kilobyte)) as usize;
+    let mut sure = Vec::new();
+    for seed in 0..10 {
+        let rich = sender(&mut p, 100 + 15 * seed, dash_to_credits!(5.0));
+        sure.extend(payments_of(&rich, to, 1..23).await);
+    }
+    assert!(sure.len() > fitting);
+    for one in &sure {
+        assert_eq!(check_transaction(&p, one, false), (0, 0));
+    }
+    let mut doubtful = Vec::new();
+    let of_a_payment = asked(&p, &sure[0]);
+    for seed in 0..fitting as u64 / 8 + 5 {
+        let poor = sender(&mut p, 1000 + 10 * seed, of_a_payment);
+        doubtful.extend(payments_of(&poor, to, 1..2).await);
+    }
+    for one in &doubtful {
+        assert_eq!(check_transaction(&p, one, false), (0, i64::MIN));
+    }
+    let next = p.state.load().last_committed_block_height() + 1;
+    let taken = |sure: &[Vec<u8>], has_place| {
+        let last = doubtful.iter().map(|one| (one.as_slice(), has_place));
+        let waiting = sure.iter().map(|one| (one.as_slice(), false));
+        let room = Few {
+            count: usize::MAX,
+            is_late: false,
+        };
+        let waiting: Vec<_> = waiting.chain(last).collect();
+        let taken = choose_from(&p, next, room, &waiting, EarlierOrders::default());
+        let of_sure = taken.iter().filter(|index| **index < sure.len()).count();
+        (of_sure, taken.len() - of_sure)
+    };
+    assert_eq!(taken(&sure, false), (fitting, 0));
+    assert_eq!(taken(&sure, true), (fitting - 1, 1));
+    for has_place in [false, true] {
+        assert_eq!(taken(&[], has_place), (0, fitting / 8));
+    }
+}
+
+/// A platform whose Dash Core knows a chain lock.
+fn platform_with_lock() -> Platform {
+    let mut p = platform();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    p
+}
+
+async fn payments_of(from: &Sender, to: Identifier, nonces: Range<IdentityNonce>) -> Vec<Vec<u8>> {
+    let mut payments = Vec::new();
+    for nonce in nonces {
+        payments.push(payment(from, to, 1_000_000, nonce).await.transaction);
+    }
+    payments
+}
+
+async fn new_contract(owner: &Sender) -> Vec<u8> {
+    let mut contract = many_types();
+    contract["$formatVersion"] = "1".into();
+    contract["id"] = json!(Identifier::from([1; 32]));
+    contract["ownerId"] = json!(owner.identity.id());
+    contract["version"] = 1.into();
+    let identity = owner.identity.clone().into_partial_identity_info();
+    let create = DataContractCreateTransition::new_from_data_contract(
+        DataContract::from_json(contract, false, VERSION).unwrap(),
+        1,
+        &identity,
+        owner.critical_key.id(),
+        &owner.signer,
+        VERSION,
+        None,
+    );
+    create.await.unwrap().serialize_to_bytes().unwrap()
 }
 
 #[tokio::test]

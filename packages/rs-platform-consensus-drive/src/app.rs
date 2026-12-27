@@ -31,8 +31,8 @@ use platform_consensus::proto::types::{ConsensusParams, CoreChainLock};
 use platform_consensus::proto::version::Consensus;
 use platform_consensus::Time;
 use platform_consensus_node::{
-    AppInfo, Application, Built, Candidate, Checker, Choice, Control, Earlier, OrderRules, Picked,
-    RunOrder, Space,
+    AppInfo, Application, Built, Candidate, Checker, Choice, Control, Earlier, OrderRules, Party,
+    Picked, RunOrder, Space,
 };
 use prost::Message;
 use prost_types::{Duration as ProtoDuration, Timestamp as ProtoTimestamp};
@@ -158,6 +158,14 @@ impl OrderSpace for Room<'_> {
         self.space.is_over()
     }
 
+    fn count_left(&self) -> usize {
+        self.space.count_left()
+    }
+
+    fn is_quarter_over(&self) -> bool {
+        self.space.is_quarter_over()
+    }
+
     fn is_late(&self) -> bool {
         self.space.is_late()
     }
@@ -188,6 +196,7 @@ impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
         let offered = waiting.iter().map(|one| WaitingTransaction {
             transaction: &one.offered.transaction,
             witness: &one.offered.witness,
+            may_have_place: one.may_have_place,
         });
         let offered: Vec<_> = offered.collect();
         let open = earlier.open.iter().map(Vec::as_slice);
@@ -289,8 +298,14 @@ impl<C: CoreRPCLike + Send + Sync + 'static> Checker for DriveChecker<C> {
         convert(&response.into_inner())
     }
 
-    fn party(&self, transaction: &[u8]) -> Option<[u8; 32]> {
-        self.platform.payer(transaction)
+    fn party(&self, offered: &Witnessed) -> Result<Party, String> {
+        let party = self.platform.party(&offered.transaction, &offered.witness);
+        let party = party.map_err(|error| error.to_string())?;
+        Ok(Party {
+            payer: party.payer,
+            signer: party.signer,
+            may_have_place: party.may_have_place,
+        })
     }
 }
 

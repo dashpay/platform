@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
-use crate::mempool::Checker;
+use crate::mempool::{Checker, Party};
 
 /// After so many deaths a node runs only the block without transactions, until enough others ran
 /// another one.
@@ -183,6 +183,10 @@ impl Checker for Guarded {
             );
         }
         self.checker.check(offered, is_again)
+    }
+
+    fn party(&self, offered: &Witnessed) -> Result<Party, String> {
+        self.checker.party(offered)
     }
 }
 
@@ -392,13 +396,23 @@ mod tests {
         };
         assert_eq!(quarantine.blocks(&needed), None, "others ran it");
 
+        const BY_SOMEBODY: Party = Party {
+            payer: Some([1; 32]),
+            signer: Some([2; 32]),
+            may_have_place: true,
+        };
         struct Good;
         impl Checker for Good {
             fn check(&self, _: &Witnessed, _: bool) -> Result<ResponseCheckTx, String> {
                 Ok(ResponseCheckTx::default())
             }
+
+            fn party(&self, _: &Witnessed) -> Result<Party, String> {
+                Ok(BY_SOMEBODY)
+            }
         }
         let checker = quarantine.guard(Arc::new(Good));
+        assert_eq!(checker.party(&Witnessed::from(vec![1])), Ok(BY_SOMEBODY));
         assert!(checker.check(&Witnessed::from(vec![1]), false).is_ok());
         assert!(checker.check(&Witnessed::from(vec![2]), false).is_err());
 
