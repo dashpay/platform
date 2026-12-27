@@ -254,7 +254,7 @@ async fn should_refuse_an_identity_shield_below_its_activation_version() {
     assert_nothing_armed_or_recorded(&store, id).await;
 }
 
-async fn expect_epoch_refresh(sdk: &mut dash_sdk::Sdk) {
+pub(in crate::wallet::shielded) async fn expect_epoch_refresh(sdk: &mut dash_sdk::Sdk) {
     use dash_sdk::platform::types::epoch::EpochQuery;
     use dash_sdk::platform::LimitQuery;
     use dash_sdk::query_types::ExtendedEpochInfos;

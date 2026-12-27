@@ -359,6 +359,28 @@ fn should_name_every_token_spend_and_its_token_pool_side() {
 #[test]
 fn should_not_name_a_batch_of_several_items() {
     let transition = batch(vec![batched_transfer(), batched_transfer()]);
-    assert_eq!(ShieldedDispatchKind::of(&transition), None);
-    assert_eq!(DispatchedTokenSpend::of(&transition, &[]), None);
+    assert_eq!(classify(&transition, &[]), None);
+}
+
+/// A spend the wallet itself cannot show is no refusal of the host's: the hook is not asked, and
+/// the error says the wallet failed.
+#[tokio::test]
+async fn should_not_report_a_spend_it_cannot_show_as_a_refusal_of_the_host() {
+    let hook = RecordingHook::new(true);
+    let failure = crate::wallet::shielded::operations::await_dispatch(
+        SpendDispatch::of_credit_spend(&hook),
+        SubwalletId::new([0x25; 32], 7),
+        None,
+        [0; 32],
+        &[],
+        &batch(vec![batched_transfer()]),
+    )
+    .await
+    .unwrap_err();
+    assert!(failure.never_delivered);
+    assert!(matches!(
+        failure.error,
+        PlatformWalletError::ShieldedBuildError(_)
+    ));
+    assert!(hook.shown().is_empty());
 }

@@ -316,7 +316,7 @@ pub(in crate::wallet::shielded) async fn await_dispatch(
     notes: &[ShieldedNote],
     state_transition: &StateTransition,
 ) -> Result<(), SpendFailure> {
-    let shown = activity_id
+    let payload = activity_id
         .ok_or_else(|| "no activity entry keys its record".to_owned())
         .and_then(|activity_id| {
             ShieldedDispatchPayload::of(
@@ -328,17 +328,18 @@ pub(in crate::wallet::shielded) async fn await_dispatch(
                 state_transition,
             )
         });
-    let answer = match shown {
-        Ok(payload) => hook
-            .dispatch(payload)
-            .await
-            .map_err(|refusal| refusal.reason),
-        Err(reason) => Err(format!(
-            "it could not be shown to the host's hook: {reason}"
-        )),
+    let answer = match payload {
+        Ok(payload) => hook.dispatch(payload).await.map_err(|refusal| {
+            PlatformWalletError::ShieldedDispatchRefused {
+                reason: refusal.reason,
+            }
+        }),
+        Err(reason) => Err(PlatformWalletError::ShieldedBuildError(format!(
+            "the spend could not be shown to the host's hook: {reason}"
+        ))),
     };
-    answer.map_err(|reason| SpendFailure {
-        error: PlatformWalletError::ShieldedDispatchRefused { reason },
+    answer.map_err(|error| SpendFailure {
+        error,
         never_delivered: true,
     })
 }
