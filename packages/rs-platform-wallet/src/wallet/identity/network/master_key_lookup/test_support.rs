@@ -1,17 +1,20 @@
 use super::super::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
-use super::seed_master_key_hashes;
 use crate::events::{EventHandler, PlatformEventHandler};
 use crate::test_support::signing::CapturingStore;
 use crate::{PlatformWallet, PlatformWalletManager};
-use dash_sdk::platform::identity_keys::derive_new_identity_keys;
-use dash_sdk::platform::types::identity::PublicKeyHash;
+use dash_sdk::platform::identity_keys::{
+    derive_new_identity_keys, master_key_hashes, rare_master_key_hashes,
+};
+use dash_sdk::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
 use dash_sdk::Sdk;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
+use dpp::util::hash::ripemd160_sha256;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::ExtendedPrivKey;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -25,7 +28,7 @@ pub(crate) async fn expect_index_lookups(
     identity_index: u32,
     registered: &[(KeyType, Identity)],
 ) {
-    for hash in seed_master_key_hashes(seed, network, identity_index).expect("derives") {
+    for hash in master_key_hashes(seed, network, identity_index).expect("derives") {
         let answer = registered
             .iter()
             .find(|(key_type, _)| *key_type == hash.key_type)
@@ -34,6 +37,131 @@ pub(crate) async fn expect_index_lookups(
             .expect_fetch(PublicKeyHash(hash.hash), answer)
             .await
             .expect("expect the lookup");
+    }
+    if registered.is_empty() {
+        expect_no_rare_identity(sdk, seed, network, identity_index).await;
+    }
+}
+
+/// Answers the lookups by the MASTER keys an index is looked up by last with no identity.
+pub(crate) async fn expect_no_rare_identity(
+    sdk: &mut Sdk,
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+) {
+    for asked in rare_master_key_hashes(seed, network, identity_index).expect("derives") {
+        if asked.key_type.is_unique_key_type() {
+            sdk.mock()
+                .expect_fetch(PublicKeyHash(asked.hash), None::<Identity>)
+                .await
+                .expect("expect the lookup");
+        } else {
+            expect_hash_only_holders(sdk, asked.hash, &[]).await;
+        }
+    }
+}
+
+/// Answers the lookups of `identity_index` by no identity, except the one by the hash of its
+/// secp256k1 MASTER key: `holders` name that hash.
+pub(crate) async fn expect_hash160_holders_at_index(
+    sdk: &mut Sdk,
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    holders: &[Identity],
+) {
+    expect_index_lookups(sdk, seed, network, identity_index, &[]).await;
+    let asked = rare_master_key_hashes(seed, network, identity_index)
+        .expect("derives")
+        .into_iter()
+        .find(|asked| asked.key_type == KeyType::ECDSA_HASH160)
+        .expect("a hash of the secp256k1 key");
+    sdk.mock()
+        .remove_fetch_expectation::<Identity, _>(NonUniquePublicKeyHashQuery {
+            key_hash: asked.hash,
+            after: None,
+        })
+        .await;
+    expect_hash_only_holders(sdk, asked.hash, holders).await;
+}
+
+/// An identity as older versions of Dash Evo Tool registered it: a MASTER and a HIGH key, each
+/// the hash of the secp256k1 key the seed gives at its id.
+pub(crate) fn hash160_identity(
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    id: u8,
+) -> Identity {
+    let master = ExtendedPrivKey::new_master(network, seed).expect("a master key");
+    let key = |key_id: u32, security_level: SecurityLevel| -> (u32, IdentityPublicKey) {
+        let derived = derive_ecdsa_identity_auth_keypair_from_master(
+            &master,
+            network,
+            identity_index,
+            key_id,
+        )
+        .expect("derives");
+        let key = IdentityPublicKeyV0 {
+            id: key_id,
+            purpose: Purpose::AUTHENTICATION,
+            security_level,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_HASH160,
+            read_only: false,
+            data: BinaryData::new(ripemd160_sha256(&derived.public_key).to_vec()),
+            disabled_at: None,
+        };
+        (key_id, key.into())
+    };
+    Identity::V0(IdentityV0 {
+        id: Identifier::from([id; 32]),
+        public_keys: [key(0, SecurityLevel::MASTER), key(1, SecurityLevel::HIGH)].into(),
+        balance: 1_000_000,
+        revision: 0,
+    })
+}
+
+/// [`hash160_identity`] registered by someone else, who added a CRITICAL key of their own.
+pub(crate) fn planted_hash160_identity(
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    id: u8,
+) -> Identity {
+    let mut planted = hash160_identity(seed, network, identity_index, id);
+    let foreign: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 2,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::CRITICAL,
+        contract_bounds: None,
+        key_type: KeyType::ECDSA_HASH160,
+        read_only: false,
+        data: BinaryData::new(vec![0x99; 20]),
+        disabled_at: None,
+    }
+    .into();
+    planted.public_keys_mut().insert(2, foreign);
+    planted
+}
+
+/// Answers the lookup by the hash-only key `key_hash` with `holders`, one to a query.
+pub(crate) async fn expect_hash_only_holders(
+    sdk: &mut Sdk,
+    key_hash: [u8; 20],
+    holders: &[Identity],
+) {
+    let mut after = None;
+    for answer in holders.iter().map(Some).chain([None]) {
+        sdk.mock()
+            .expect_fetch(
+                NonUniquePublicKeyHashQuery { key_hash, after },
+                answer.cloned(),
+            )
+            .await
+            .expect("expect the lookup");
+        after = answer.map(|identity| identity.id().to_buffer());
     }
 }
 
@@ -45,7 +173,7 @@ pub(crate) async fn expect_one_index_lookup(
     key_type: KeyType,
     answer: Option<Identity>,
 ) {
-    let hash = seed_master_key_hashes(seed, network, identity_index)
+    let hash = master_key_hashes(seed, network, identity_index)
         .expect("derives")
         .into_iter()
         .find(|hash| hash.key_type == key_type)

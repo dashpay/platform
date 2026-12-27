@@ -17,7 +17,8 @@ use crate::test_support::{fixtures, test_platform_wallet_manager_on, NoopTestPer
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::identity::network::key_admission::network_has_key_exchanges_at;
 use crate::wallet::identity::network::master_key_lookup::test_support::{
-    expect_index_lookups, post_quantum_identity,
+    expect_hash160_holders_at_index, expect_index_lookups, planted_hash160_identity,
+    post_quantum_identity,
 };
 use crate::wallet::identity::network::new_identity_keys::new_identity_funding_minimum;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
@@ -465,6 +466,25 @@ async fn should_skip_a_slot_an_identity_is_registered_at_on_platform() {
     let identity = wallet.identity();
     assert_eq!(provision(identity, false).await, 1);
     assert_eq!(identity.held_identity_slots(), vec![0, 1]);
+}
+
+/// A slot where someone else registered an identity naming the wallet's key is skipped too.
+#[tokio::test]
+async fn should_skip_a_slot_a_planted_identity_names_the_wallets_key_at() {
+    let network = dashcore::Network::Testnet;
+    let planted = planted_hash160_identity(&seed(), network, 0, 0xC2);
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(network)
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(latest()).unwrap();
+    expect_hash160_holders_at_index(&mut sdk, &seed(), network, 0, &[planted]).await;
+    expect_index_lookups(&mut sdk, &seed(), network, 1, &[]).await;
+    let (manager, wallet_id) =
+        test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    assert_eq!(provision(wallet.identity(), false).await, 1);
 }
 
 /// A slot Platform could not be asked about is not provisioned, and its hold ends.

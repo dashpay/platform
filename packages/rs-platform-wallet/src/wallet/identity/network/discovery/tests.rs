@@ -2,8 +2,9 @@ use super::{
     super::{
         identity_handle::{derive_identity_key_from_seed, derive_identity_private_key_from_seed},
         master_key_lookup::test_support::{
-            bip32_identity, expect_index_lookups, expect_one_index_lookup, forget_top_up_accounts,
-            post_quantum_identity, restored_wallet,
+            bip32_identity, expect_hash160_holders_at_index, expect_index_lookups,
+            expect_one_index_lookup, forget_top_up_accounts, hash160_identity,
+            planted_hash160_identity, post_quantum_identity, restored_wallet,
         },
     },
     breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally,
@@ -779,6 +780,72 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
             key_index: 0,
         })
     );
+}
+
+/// An identity of an older Dash Evo Tool is found and can sign with the keys the seed gives. One
+/// that names the wallet's key but holds a key of someone else is not taken, and its index counts
+/// as used: the scan goes on past it.
+#[tokio::test]
+async fn should_discover_an_identity_that_holds_hashes_of_the_seeds_keys() {
+    const SEED: [u8; 64] = [7; 64];
+    let network = Network::Testnet;
+    let own = hash160_identity(&SEED, network, 0, 0x01);
+    let planted = planted_hash160_identity(&SEED, network, 1, 0x02);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    for (index, holder) in [(0, &own), (1, &planted)] {
+        let holders = std::slice::from_ref(holder);
+        expect_hash160_holders_at_index(&mut sdk, &SEED, network, index, holders).await;
+    }
+    expect_index_lookups(&mut sdk, &SEED, network, 2, &[]).await;
+    let (wallet, store) = restored_wallet(sdk, &SEED, network).await;
+    let wallet_id = wallet.wallet_id();
+
+    let discovered = wallet
+        .identity()
+        .discover_from_seed(
+            IdentityDiscoveryOptions {
+                start_index: None,
+                gap_limit: 1,
+            },
+            &SEED,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        discovered
+            .iter()
+            .map(|found| found.id())
+            .collect::<Vec<_>>(),
+        vec![own.id()]
+    );
+    let loaded = wallet
+        .identity()
+        .load_identity_by_index_from_seed(1, &SEED)
+        .await;
+    assert_matches!(loaded, Err(PlatformWalletError::InvalidIdentityData(message))
+        if message.contains("names this wallet's master key"));
+    let wm = wallet.identity().core.wallet_manager.read().await;
+    let manager = &wm.info(&wallet_id).identity_manager;
+    assert_eq!(manager.identity_id_at_index(&wallet_id, 1), None);
+    let verdict = manager.identity_scan_state(&wallet_id).unwrap();
+    assert!(verdict.complete, "{verdict:?}");
+    assert_eq!((verdict.probed_from, verdict.probed_through), (0, 3));
+    drop(wm);
+    let derived_at: Vec<_> = store
+        .take()
+        .iter()
+        .filter_map(|changeset| changeset.identity_keys.as_ref())
+        .flat_map(|keys| keys.upserts.values())
+        .map(|row| row.derivation_indices)
+        .collect();
+    let at = |key_index| {
+        Some(IdentityKeyDerivationIndices {
+            identity_index: 0,
+            key_index,
+        })
+    };
+    assert_eq!(derived_at, vec![at(0), at(1)]);
 }
 
 #[tokio::test]

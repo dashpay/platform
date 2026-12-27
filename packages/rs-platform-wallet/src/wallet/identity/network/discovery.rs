@@ -3,7 +3,6 @@
 use crate::WalletResult;
 use std::collections::BTreeMap;
 
-use dash_sdk::platform::identity_keys::look_up_identity_index;
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
@@ -20,7 +19,7 @@ use crate::BlockTime;
 
 use super::identity_handle::{derive_identity_private_key_from_seed, master_key_from_seed};
 use super::master_key_lookup::{
-    identity_for_index, seed_master_key_hashes, warn_of_identities_left_out, IdentityForIndex,
+    identity_for_index, look_up_by_seed, warn_of_identities_left_out, IdentityForIndex,
     ResidentMasterKeys,
 };
 use super::*;
@@ -150,7 +149,7 @@ impl IdentityWallet {
     /// resident-wallet derive fails with `External signable wallet has no private key`. The caller
     /// resolves the wallet's mnemonic into `seed` on demand (see the FFI resolver path) and hands
     /// it in here; the hashes are the ones a key-resident wallet with the same seed is looked up by
-    /// (`master_key_lookup::seed_master_key_hashes`), so a rescan finds the same identities. A
+    /// (`master_key_lookup::look_up_by_seed`), so a rescan finds the same identities. A
     /// found key of the hardened tree or the P-384 tree gets its breadcrumb here too: both trees
     /// start from the seed.
     pub async fn discover_from_seed(
@@ -341,31 +340,26 @@ impl IdentityWallet {
                 // is only held to read the resident key material; the hashes
                 // are derived without it (an SLH-DSA key pair takes some
                 // ten milliseconds).
-                let hashes = match source {
+                let lookup = match source {
                     KeyHashSource::ResidentWallet => {
                         let resident = {
                             let state = self.core.ledger().read().await?;
                             ResidentMasterKeys::of(state.wallet(), network, identity_index)?
                         };
-                        resident.into_hashes(network, identity_index)?
+                        resident
+                            .look_up(&self.core.sdk, network, identity_index)
+                            .await?
                     }
                     KeyHashSource::Seed(seed) => {
-                        seed_master_key_hashes(seed, network, identity_index)?
+                        look_up_by_seed(&self.core.sdk, seed, network, identity_index).await?
                     }
                 };
 
-                let lookup = look_up_identity_index(&self.core.sdk, &hashes).await;
-                for (key_type, e) in &lookup.unanswered {
-                    tracing::warn!(
-                        "Failed to query identity at index {} by its {} master key: {}",
-                        identity_index,
-                        key_type,
-                        e
-                    );
-                }
-
                 if lookup.found.is_empty() {
                     match lookup.unanswered.into_iter().next() {
+                        // An identity names the wallet's key without being the wallet's:
+                        // the index is used, so it ends no search.
+                        None if !lookup.unverified.is_empty() => tally.record_sighting(),
                         None => tally.record_miss(),
                         Some((_, e)) => tally.record_failure(identity_index, e),
                     }

@@ -25,7 +25,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use dash_sdk::platform::identity_keys::look_up_identity_index;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -35,7 +34,7 @@ use crate::wallet::core::WalletGeneration;
 use crate::{PaymentDelivery, WalletResult};
 
 use super::identity_handle::IdentityWallet;
-use super::master_key_lookup::seed_master_key_hashes;
+use super::master_key_lookup::look_up_by_seed;
 use super::new_identity_keys::{
     append_classical_dashpay_keys, new_identity_keys_now, NewIdentityKey, NewIdentityKeys,
     PersistedNewIdentityKey,
@@ -180,7 +179,7 @@ impl IdentityWallet {
     ///
     /// The slot is the lowest identity index that no identity the wallet stores, no registration
     /// asset lock it tracks and has not consumed, and no other provisioning holds, and at which
-    /// Platform holds no identity (`look_up_identity_index`, one proved lookup per MASTER key type;
+    /// Platform holds no identity (`look_up_seed_identity_index`, one proved lookup per MASTER key type;
     /// a slot with an identity stays held and the next is taken). It is picked and held under one
     /// lock, so a concurrent call gets another. The keys are [`new_identity_keys_now`]'s at that
     /// slot: the SDK's post-quantum set where the network admits it (with the two keys for key
@@ -234,20 +233,25 @@ impl IdentityWallet {
     /// Whether Platform holds no identity registered at `identity_index` of the wallet whose
     /// BIP39 seed is `seed`, by the rule identity discovery finds identities by: one proved
     /// lookup for each MASTER key type an identity registered there may carry
-    /// (`look_up_identity_index`). Refused, as made before anything was dispatched, when a lookup
+    /// (`look_up_seed_identity_index`). Refused, as made before anything was dispatched, when a lookup
     /// went unanswered and none found an identity: the slot is then not known to be free.
     async fn slot_is_free_on_platform(
         &self,
         seed: &[u8; 64],
         identity_index: u32,
     ) -> WalletResult<bool> {
-        let hashes = seed_master_key_hashes(seed, self.core.sdk.network, identity_index)
+        let lookup = look_up_by_seed(&self.core.sdk, seed, self.core.sdk.network, identity_index)
+            .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        let lookup = look_up_identity_index(&self.core.sdk, &hashes).await;
-        if let Some(found) = lookup.found.first() {
+        let registered = lookup
+            .found
+            .first()
+            .map(|found| found.identity.id())
+            .or(lookup.unverified.first().copied());
+        if let Some(identity_id) = registered {
             tracing::info!(
                 identity_index,
-                identity_id = %found.identity.id(),
+                %identity_id,
                 "an identity is registered at the slot the wallet would provision; another slot \
                  is taken"
             );
