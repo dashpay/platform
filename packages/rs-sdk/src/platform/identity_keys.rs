@@ -1244,13 +1244,15 @@ mod derivation {
                     }
                 }
                 Ok((None, _)) => return (identities, None),
-                Err(error) => return (identities, Some(error)),
+                // Which of several holders comes first is known only once all are read
+                Err(error) => return (Vec::new(), Some(error)),
             }
         }
         let error = Error::Generic(format!(
             "more than {HASH_ONLY_MASTER_KEY_MAX_IDENTITIES} identities hold the {} key",
             asked.key_type
         ));
+        // Reading again would not end either, so those read are kept
         (identities, Some(error))
     }
 
@@ -1258,8 +1260,9 @@ mod derivation {
     /// at `now_ms`, the time of the block that proves it. A budget or contract bounds do not excuse
     /// a key: its holder chose them, and can spend what the wallet adds to the identity by buying
     /// from a contract of their own. Nor does `read_only`, which Platform does not enforce. Only a
-    /// disabled or expired key and one that encrypts or decrypts are left out; just the MASTER key,
-    /// which the seed gives, can extend an expiry.
+    /// disabled or expired key and one that encrypts or decrypts are left out. No
+    /// foreign key can come back later, or be added: that takes a MASTER or CRITICAL key, and the
+    /// seed gives them all.
     pub(super) fn gives_every_signing_key(
         seed: &[u8; 64],
         network: Network,
@@ -2560,8 +2563,8 @@ mod tests {
             );
         }
 
-        /// The mock answers no query after the first identity, so the reading ends early: what
-        /// was found is kept, and the type is reported as unanswered.
+        /// The mock answers no query after the first identity, so the reading ends early. Another
+        /// holder may come before it, so none is taken, and the type is reported as unanswered.
         #[tokio::test]
         async fn should_report_a_hash_whose_identities_were_not_all_read() {
             let own = hash160_identity(0x02, 5);
@@ -2575,7 +2578,7 @@ mod tests {
                 })
                 .await;
             let lookup = look_up_index_0(&sdk).await;
-            assert_eq!(found_ids(&lookup), vec![own.id()]);
+            assert!(lookup.found.is_empty() && !lookup.is_empty_index());
             assert_eq!(lookup.unanswered[0].0, KeyType::ECDSA_HASH160);
         }
 

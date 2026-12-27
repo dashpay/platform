@@ -362,7 +362,8 @@ impl WasmSdk {
     /// so one found by it is returned only when the seed gives every key that can sign for it; its
     /// index counts as used either way. Resolves to the identities found, in index order, each with
     /// its index. Identities registered at the same index with MASTER keys of different types are
-    /// all returned, under that index.
+    /// all returned, under that index, except one found only by the hash, which is not looked for
+    /// where another was found.
     ///
     /// Finding an identity is not having its keys: `identitySignerFromSeed` signs with the keys
     /// of the seed's own trees, and holds none for an identity registered with the BIP32
@@ -371,7 +372,7 @@ impl WasmSdk {
     /// Each index costs a key pair and a proved query for each of those key types, the
     /// queries sent together, for every index from `startIndex` to the end of the first run of
     /// `gapLimit` empty indices, and an index where these find nothing one query more for the
-    /// hash. The nodes answering learn the hash of each MASTER key asked
+    /// hash, and one for each identity that holds it. The nodes answering learn the hash of each MASTER key asked
     /// for, the empty indices included, so they can link the identities found in one search.
     #[wasm_bindgen(
         js_name = "findIdentitiesFromSeed",

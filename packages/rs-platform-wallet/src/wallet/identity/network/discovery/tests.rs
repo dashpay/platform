@@ -415,6 +415,19 @@ fn scan_that_never_reached_platform_is_not_trustworthy() {
     assert!(!tally.is_trustworthy());
 }
 
+/// An index used by someone else's identity goes on with the search, and does not make a scan
+/// that got no answer elsewhere one that found the wallet has no identity.
+#[test]
+fn should_not_trust_a_scan_for_an_index_someone_else_uses() {
+    let mut tally = ScanTally::default();
+    tally.record_miss();
+    tally.record_used_by_another();
+    assert_eq!(tally.consecutive_misses, 0);
+    assert!(tally.is_trustworthy());
+    tally.record_failure(2, probe_failure());
+    assert!(!tally.is_trustworthy());
+}
+
 #[test]
 fn a_scan_that_found_something_despite_a_failed_probe_is_trustworthy_but_incomplete() {
     let tally = run_scan(5, [Ok(Some(())), Err(()), Ok(None), Ok(None), Ok(None)]);

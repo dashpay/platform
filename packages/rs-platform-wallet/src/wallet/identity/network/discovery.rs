@@ -357,9 +357,7 @@ impl IdentityWallet {
 
                 if lookup.found.is_empty() {
                     match lookup.unanswered.into_iter().next() {
-                        // An identity names the wallet's key without being the wallet's:
-                        // the index is used, so it ends no search.
-                        None if !lookup.unverified.is_empty() => tally.record_sighting(),
+                        None if !lookup.unverified.is_empty() => tally.record_used_by_another(),
                         None => tally.record_miss(),
                         Some((_, e)) => tally.record_failure(identity_index, e),
                     }
@@ -613,6 +611,12 @@ impl ScanTally {
 
     fn record_sighting(&mut self) {
         self.identities_seen += 1;
+        self.consecutive_misses = 0;
+    }
+
+    /// An identity names the wallet's key at the index without being the wallet's. The index is
+    /// used, so it ends no search, but no identity of the wallet was seen.
+    fn record_used_by_another(&mut self) {
         self.consecutive_misses = 0;
     }
 
