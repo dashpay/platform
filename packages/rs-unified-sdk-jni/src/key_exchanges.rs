@@ -501,12 +501,17 @@ fn hand_back_sent_request(env: &mut JNIEnv, request: Handle, outcome: u8) -> jlo
     })
 }
 
-/// Send a first contact request through a key exchange to the owner of the
-/// scanned contact code `code`, paid from `account`'s shielded notes (bridges
+/// Send a first contact request through a key exchange to `recipientIdentityId`,
+/// the owner of the scanned contact code `code`, paid from `account`'s shielded
+/// notes (bridges
 /// `platform_wallet_manager_send_private_contact_request_v2_from_code`). Returns
 /// and fails as [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest`]
 /// does. Whether it carries a proof that it came from the code is
 /// `TokensNative.contactRequestHasContactCodeProof`.
+///
+/// `recipientIdentityId` is the identity the user was asked about. Where the
+/// code's username belongs to another one by now, it throws with code 86 and
+/// nothing was sent or paid.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -519,6 +524,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
     secret_store_handle: jlong,
     account: jint,
     sender_identity_id: JByteArray,
+    recipient_identity_id: JByteArray,
     code: JString,
 ) -> jlongArray {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -529,6 +535,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
             return ptr::null_mut();
         };
         let Some(sender) = read_id32(env, &sender_identity_id, "senderIdentityId") else {
+            return ptr::null_mut();
+        };
+        let Some(recipient) = read_id32(env, &recipient_identity_id, "recipientIdentityId") else {
             return ptr::null_mut();
         };
         // A null one is the C interface's to refuse
@@ -545,6 +554,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
                 secret_store_handle as *const KeyExchangeSecretStoreHandle,
                 account,
                 sender.as_ptr(),
+                recipient.as_ptr(),
                 code.as_ref().map_or(ptr::null(), |code| code.as_ptr()),
                 &mut request,
                 &mut outcome,
@@ -788,6 +798,7 @@ mod tests {
                 jlong,
                 jint,
                 JByteArray,
+                JByteArray,
                 JString,
             ) -> jlongArray =
                 Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestFromCode;
@@ -802,6 +813,7 @@ mod tests {
                 "Long",      // secret_store_handle
                 "Int",       // account
                 "ByteArray", // sender_identity_id
+                "ByteArray", // recipient_identity_id
                 "String",    // code
             ],
             "LongArray?",

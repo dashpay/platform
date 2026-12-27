@@ -940,6 +940,13 @@ pub enum PlatformWalletFFIResultCode {
     /// moved since the contact was saved. Nothing was sent. The user picks
     /// the recipient again; a tip to the name's new owner starts from the
     /// name, with no expected identity.
+    ///
+    /// Also a contact request sent from a scanned contact code
+    /// (`platform_wallet_manager_send_private_contact_request_v2_from_code`)
+    /// whose username resolves to another identity than the one the caller
+    /// named (`PlatformWalletError::ContactCodeRecipientMismatch`). Nothing
+    /// was sent, paid or recorded: ask the user again, about the identity the
+    /// name belongs to now.
     ErrorShieldedTipRecipientMismatch = 86,
 
     /// A local shielded balance read did not finish within its wait budget
@@ -2545,8 +2552,10 @@ impl PlatformWalletFFIResult {
                 PlatformWalletFFIResultCode::ErrorShieldedTipPending
             }
             // A shielded tip refused, nothing sent, because the name belongs
-            // to another identity than the contact it was started from.
-            PlatformWalletError::ShieldedTipRecipientMismatch { .. } => {
+            // to another identity than the contact it was started from, or a
+            // contact request from a scanned code for the same reason.
+            PlatformWalletError::ShieldedTipRecipientMismatch { .. }
+            | PlatformWalletError::ContactCodeRecipientMismatch { .. } => {
                 PlatformWalletFFIResultCode::ErrorShieldedTipRecipientMismatch
             }
             // A shielded tip refused, nothing sent: the name does not exist,

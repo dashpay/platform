@@ -972,12 +972,20 @@ unsafe fn send_contact_request_inner(
 }
 
 /// Send a first contact request through a key exchange from `sender_identity_id`
-/// to the owner of a scanned contact code, where the route says so
+/// to `recipient_identity_id`, the owner of a scanned contact code, where the
+/// route says so
 /// (`CONTACT_REQUEST_ROUTE_KEY_EXCHANGE`;
 /// `PlatformWallet::send_private_contact_request_v2_from_code`). It is paid for,
 /// answered and refused as
 /// [`platform_wallet_manager_send_private_contact_request_v2`] with
 /// `KEY_EXCHANGE_REQUEST_INTENT_FIRST`, whose parameters and outputs it shares.
+///
+/// `recipient_identity_id` is required: the identity the user was asked about,
+/// which is the one the code's username resolved to then. The username is looked
+/// up again here. Where it belongs to another identity by now, the call is refused
+/// with `ErrorShieldedTipRecipientMismatch` (86), `NotSent`, before anything is
+/// paid or recorded. This call has no other reason for that code. It says nothing
+/// of an earlier send to `recipient_identity_id`.
 ///
 /// `code` is the scanned text. One that cannot be read, or whose username
 /// resolves to no identity, is refused as `NotSent`. So is a request that has to
@@ -1002,6 +1010,7 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request_v2
     secret_store: *const KeyExchangeSecretStoreHandle,
     account: u32,
     sender_identity_id: *const u8,
+    recipient_identity_id: *const u8,
     code: *const c_char,
     out_request_handle: *mut Handle,
     out_outcome: *mut u8,
@@ -1014,6 +1023,7 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request_v2
             secret_store,
             account,
             sender_identity_id,
+            recipient_identity_id,
             code,
             out_request_handle,
             out_outcome,
@@ -1036,6 +1046,7 @@ unsafe fn send_contact_request_from_code_inner(
     secret_store: *const KeyExchangeSecretStoreHandle,
     account: u32,
     sender_identity_id: *const u8,
+    recipient_identity_id: *const u8,
     code: *const c_char,
     out_request_handle: *mut Handle,
     out_outcome: *mut u8,
@@ -1049,6 +1060,7 @@ unsafe fn send_contact_request_from_code_inner(
     check_ptr!(secret_store);
     check_ptr!(code);
     let sender = unwrap_result_or_return!(unsafe { read_identifier(sender_identity_id) });
+    let recipient = unwrap_result_or_return!(unsafe { read_identifier(recipient_identity_id) });
     let code = unwrap_result_or_return!(unsafe { CStr::from_ptr(code) }.to_str()).to_string();
     if let Err(result) = ensure_not_on_runtime("contact request send") {
         return result;
@@ -1076,6 +1088,7 @@ unsafe fn send_contact_request_from_code_inner(
                     payer.seed.as_ref(),
                     account,
                     &sender,
+                    &recipient,
                     &code,
                     &payer.crypto,
                     &prover,

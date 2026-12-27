@@ -1475,6 +1475,20 @@ pub enum PlatformWalletError {
         resolved: Identifier,
     },
 
+    /// A contact request was to be sent from a scanned contact code to `expected`, the identity its
+    /// user was asked about, and the code's username resolves to `resolved` instead. Nothing was
+    /// sent, paid or recorded. The user is asked again, about the identity the name belongs to now.
+    #[error(
+        "The username of this contact code now belongs to identity {resolved}, not to the expected \
+         identity {expected}; the contact request was not sent"
+    )]
+    ContactCodeRecipientMismatch {
+        /// The identity the caller expected the code's username to belong to.
+        expected: Identifier,
+        /// The identity the username resolves to.
+        resolved: Identifier,
+    },
+
     /// A shielded tip was reviewed or sent for `username`, and no DPNS name
     /// of that label exists. Nothing was sent. Not
     /// [`Self::DpnsNameNotFound`], which the name-trading lookups return.

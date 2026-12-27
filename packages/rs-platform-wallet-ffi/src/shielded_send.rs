@@ -1162,7 +1162,8 @@ fn spend_result_code(
         // (`platform_wallet_manager_send_key_exchange`): it keeps the code the
         // blanket conversion gives it, with its own class, rather than the
         // generic `ErrorWalletOperation` below.
-        Err(e @ PlatformWalletError::KeyExchangeNoShieldedFunds { .. })
+        Err(e @ PlatformWalletError::ContactCodeRecipientMismatch { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeNoShieldedFunds { .. })
         | Err(e @ PlatformWalletError::IdentityLookupFailed { .. })
         | Err(e @ PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. })
         | Err(e @ PlatformWalletError::KeyExchangeSigningKeyMissing { .. })

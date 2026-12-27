@@ -187,11 +187,16 @@ impl DashPayView<'_> {
 
     /// The identity a scanned `code` names, and the key it holds, for a request `sender` sends the
     /// way of `asked_for`. Signs and sends nothing.
+    ///
+    /// `expected` is the identity the caller means the code to name.
+    /// [`PlatformWalletError::ContactCodeRecipientMismatch`] where the code's username belongs to
+    /// another one, before anything is asked about that one.
     pub(crate) async fn read_scanned_code(
         &self,
         sender: &Identifier,
         code: &str,
         asked_for: ContactRequestRoute,
+        expected: Option<&Identifier>,
     ) -> WalletResult<(Identifier, ContactCodeKey)> {
         let (username, key) = read_contact_code(code)?;
         let recipient = self.resolve_name(&username).await?.ok_or_else(|| {
@@ -199,6 +204,12 @@ impl DashPayView<'_> {
                 "auto-accept QR username '{username}' did not resolve to an identity"
             ))
         })?;
+        if let Some(&expected) = expected.filter(|&expected| *expected != recipient) {
+            return Err(PlatformWalletError::ContactCodeRecipientMismatch {
+                expected,
+                resolved: recipient,
+            });
+        }
         let route = self.contact_request_route(sender, Some(&recipient)).await?;
         refuse_another_route(route, asked_for, sender, &recipient)?;
         Ok((recipient, key))
@@ -229,7 +240,12 @@ impl DashPayView<'_> {
         C: ContactCryptoProvider + Sync,
     {
         let (recipient_id, key) = self
-            .read_scanned_code(sender_identity_id, code, ContactRequestRoute::Classical)
+            .read_scanned_code(
+                sender_identity_id,
+                code,
+                ContactRequestRoute::Classical,
+                None,
+            )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         self.send_contact_request_with_external_signer(

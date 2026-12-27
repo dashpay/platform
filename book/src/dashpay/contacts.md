@@ -349,6 +349,10 @@ proof    = 0x80 || expiry (4 bytes, big endian) || 0x20
 The kind of key does not decide which kind of request is sent: the keys of the two identities and
 what went between them before do. Where the two kinds differ, the request is sent without a proof.
 
+A code names its owner by username. An app looks the name up, asks its user about that identity, and
+gives it to the send through a key exchange. The wallet looks the name up again there, and sends and
+pays nothing where it belongs to another identity by then.
+
 **What the recipient sees.** A wallet records each code of the second kind on the device before it
 shows it: which identity showed it, until when it is valid, and the code. A pending
 `privateContactRequestV2` whose proof verifies for a recorded code of the identity it is to is told

@@ -213,9 +213,13 @@ impl PlatformWallet {
             .await
     }
 
-    /// Sends a first contact request from `sender_id` to the identity a scanned contact `code`
-    /// names, as [`Self::send_private_contact_request_v2`] sends one, where
+    /// Sends a first contact request from `sender_id` to `recipient_id`, the identity a scanned
+    /// contact `code` names, as [`Self::send_private_contact_request_v2`] sends one, where
     /// [`IdentityWallet::contact_request_route`] says that it goes through a key exchange.
+    ///
+    /// `recipient_id` is who the user agreed to send to. The code holds a username, which is looked
+    /// up here again: where it belongs to another identity by now, the request is refused with
+    /// [`PlatformWalletError::ContactCodeRecipientMismatch`].
     ///
     /// The request carries a proof that it came from the code, where the code holds a key for requests
     /// through a key exchange. From a code for the older types it is sent without one. The request that
@@ -223,7 +227,8 @@ impl PlatformWallet {
     /// here too, with or without a proof as it was sent.
     ///
     /// Refused as `NotSent`, besides what that method refuses: a code that cannot be read or whose
-    /// username resolves to no identity, and a request that goes with one of the older types, which
+    /// username resolves to no identity or to another one than `recipient_id`, before anything is
+    /// paid or recorded, and a request that goes with one of the older types, which
     /// [`DashPayView::send_contact_request_from_qr`](crate::wallet::identity::DashPayView::send_contact_request_from_qr)
     /// sends.
     #[allow(clippy::too_many_arguments)]
@@ -233,6 +238,7 @@ impl PlatformWallet {
         seed: &[u8],
         account: u32,
         sender_id: &Identifier,
+        recipient_id: &Identifier,
         code: &str,
         crypto: &C,
         prover: P,
@@ -241,15 +247,16 @@ impl PlatformWallet {
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
     {
-        let (recipient_id, key) = self
+        let through_exchange = ContactRequestRoute::KeyExchange;
+        let (_, key) = self
             .identity()
             .dashpay()
-            .read_scanned_code(sender_id, code, ContactRequestRoute::KeyExchange)
+            .read_scanned_code(sender_id, code, through_exchange, Some(recipient_id))
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         let first = KeyExchangeRequestIntent::First;
         let request = self
-            .start_contact_request(coordinator, sender_id, &recipient_id, None, first)
+            .start_contact_request(coordinator, sender_id, recipient_id, None, first)
             .await?
             .with_code_key(key);
         Box::pin(self.pay_for_contact_request(coordinator, seed, account, request, crypto, prover))

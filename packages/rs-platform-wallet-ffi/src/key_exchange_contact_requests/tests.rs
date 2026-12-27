@@ -2,6 +2,7 @@
 //! read keeps and tracks.
 
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::ptr::{null, null_mut, NonNull};
 
 use dpp::prelude::Identifier;
@@ -640,7 +641,8 @@ mod paid {
         established_contact_get_incoming_request, established_contact_get_outgoing_request,
     };
     use crate::test_fixtures::{
-        contact_requests_with, message, mock_sdk, mock_sdk_with_dashpay, CountingResolver,
+        contact_requests_with, message, mock_sdk, mock_sdk_with_dashpay, mock_sdk_with_name,
+        CountingResolver,
     };
 
     #[test]
@@ -877,6 +879,7 @@ mod paid {
                 send.store,
                 0,
                 send.sender,
+                send.recipient,
                 code,
                 &mut request,
                 &mut outcome,
@@ -917,6 +920,14 @@ mod paid {
                     code,
                     Code::ErrorNullPointer,
                 ),
+                (
+                    Send {
+                        recipient: null(),
+                        ..send
+                    },
+                    code,
+                    Code::ErrorInvalidIdentifier,
+                ),
                 (send, null(), Code::ErrorNullPointer),
                 (send, c"\xff".as_ptr(), Code::ErrorUtf8Conversion),
                 (send, code, Code::ErrorInvalidHandle),
@@ -929,6 +940,47 @@ mod paid {
             let refused = send_from_code(send, c"https://example.org".as_ptr());
             assert!(message(&refused).contains("not a dash: URI"));
             refused_as_not_sent(refused);
+        });
+    }
+
+    /// The code's username belongs to another identity than the one the host's user agreed to: the
+    /// send says so by a code of its own, and names both. To the one it belongs to it goes on, here
+    /// until the network does not answer.
+    #[test]
+    fn should_refuse_a_send_from_a_code_whose_name_belongs_to_another_identity() {
+        let owner = [0x11; 32];
+        let key = [&[0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0x20][..], &[1; 32]].concat();
+        let code = format!("dash:?du=bob&dapk={}", bs58::encode(key).into_string());
+        let code = CString::new(code).expect("a code");
+        let sdk = runtime().block_on(mock_sdk_with_name("bob", owner));
+        with_wallet(sdk, |send, _| {
+            let refused = send_from_code(send, code.as_ptr());
+            for identity in [OTHER, owner] {
+                let identity = format!("{}", Identifier::from(identity));
+                assert!(
+                    message(&refused).contains(&identity),
+                    "{}",
+                    message(&refused)
+                );
+            }
+            assert_eq!(
+                refused_as_not_sent(refused),
+                PlatformWalletFFIResultCode::ErrorShieldedTipRecipientMismatch
+            );
+
+            let to_the_owner = Send {
+                recipient: owner.as_ptr(),
+                ..send
+            };
+            let result = send_from_code(to_the_owner, code.as_ptr());
+            assert_ne!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorShieldedTipRecipientMismatch
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
         });
     }
 

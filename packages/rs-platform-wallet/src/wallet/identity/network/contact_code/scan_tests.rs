@@ -97,7 +97,7 @@ async fn should_send_the_kind_the_route_names_from_either_kind_of_code() {
         sdk.mock_verified_protocol_version(15).unwrap();
         let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
         let (view, sender) = (wallet.test_dashpay(), Identifier::default());
-        let read = |asked_for| view.read_scanned_code(&sender, &code, asked_for);
+        let read = |asked_for| view.read_scanned_code(&sender, &code, asked_for, Some(&owner));
 
         let (recipient, key) = read(ContactRequestRoute::Classical).await.unwrap();
         assert_eq!(recipient, owner);
@@ -108,6 +108,33 @@ async fn should_send_the_kind_the_route_names_from_either_kind_of_code() {
         let refused = read(ContactRequestRoute::KeyExchange).await;
         assert_matches!(refused.err(), Some(PlatformWalletError::InvalidParameter(message))
             if message.contains("nothing was sent") && message.contains("older types"));
+    }
+}
+
+/// The username of a code belongs to another identity than the one the caller asked its user about.
+/// That is refused whichever way the request would go, before the route to the other one is asked.
+#[tokio::test]
+async fn should_refuse_a_code_whose_name_belongs_to_another_identity_than_expected() {
+    let (expected, owner) = (Identifier::from([0xBA; 32]), Identifier::from([0xBB; 32]));
+    for asked_for in [
+        ContactRequestRoute::Classical,
+        ContactRequestRoute::KeyExchange,
+    ] {
+        let sdk = mock_sdk_answering_dpns_domain_query(USERNAME, name_of(owner)).await;
+        sdk.mock_verified_protocol_version(15).unwrap();
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let (view, sender) = (wallet.test_dashpay(), Identifier::default());
+        let refused = view
+            .read_scanned_code(&sender, &contact_qr(), asked_for, Some(&expected))
+            .await;
+        let refused = refused.err().expect("refused").before_dispatch();
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(!refused.is_retryable());
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::ContactCodeRecipientMismatch { expected: e, resolved: r }
+                if (*e, *r) == (expected, owner)
+        );
     }
 }
 
