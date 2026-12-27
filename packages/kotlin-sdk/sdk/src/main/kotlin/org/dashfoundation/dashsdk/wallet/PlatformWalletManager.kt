@@ -4464,7 +4464,14 @@ class PlatformWalletManager(
      * either as a reason to read again after an unlock.
      *
      * Throws [DashSdkError.PlatformWallet.ProtocolVersionNotActive] below
-     * protocol version 16. What was tracked before an error stays tracked.
+     * protocol version 16, and
+     * [DashSdkError.PlatformWallet.SigningKeyUnavailable] when no recovery
+     * phrase of the wallet is stored on this device: the wallet knows the
+     * requests it sent by a key that comes from it, so reading again does not
+     * help. What was tracked before an error stays tracked, the requests
+     * received included. An identity whose request was not saved
+     * ([Dashpay.KeyExchangeContactSyncResult.unpersistedIdentityCount]) counts
+     * as not read.
      * Port of Swift's
      * `ManagedPlatformWallet.syncKeyExchangeContactRequests(secretStore:)`,
      * here on the manager so the key is only ever kept in the storage

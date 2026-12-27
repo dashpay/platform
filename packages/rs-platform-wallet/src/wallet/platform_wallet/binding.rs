@@ -238,7 +238,10 @@ impl PlatformWallet {
         match restore.restore_and_release(false).await {
             Ok(Some(_)) => None,
             Ok(None) => {
-                if restore.restored_from_this_store() || !restore.queue_deferred() {
+                // One that ran before may have left something held, such as an identity added since
+                let restored =
+                    restore.restored_from_this_store() && !self.private_payments_held().await;
+                if restored || !restore.queue_deferred() {
                     return None;
                 }
                 tracing::debug!(

@@ -99,9 +99,11 @@ final class AddressPoolBulkFetchTests: XCTestCase {
 
     private func seedCoreAddressRow(in container: ModelContainer, address: String) throws {
         let context = ModelContext(container)
-        context.insert(PersistentCoreAddress(
+        let row = PersistentCoreAddress(
             address: address, poolTypeTag: 0, addressIndex: 0, derivationPath: "m/0", isUsed: false,
-            walletId: walletId))
+            walletId: walletId)
+        context.insert(row)
+        row.account = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentAccount>()).first)
         try context.save()
     }
 

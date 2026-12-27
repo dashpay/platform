@@ -399,6 +399,13 @@ paths = ['''^packages/wasm-dpp2/tests/unit/mocks/MlKem/index\.(?:ts|js)$''']
 regexes = ['''^mlKem768EncapsulationKeyHex,\r?\n[ \t]+'03b01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8'$''']
 
 [[rules.allowlists]]
+description = "Contact code test key: a key blob of 32 bytes of 0x11"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest\.kt$''']
+regexes = ['''^key = "111Pb2N2pVA4Sx1kzBmXDkMG8baEwv3aGSFaLQAMaaqxqYFK3v"$''']
+
+[[rules.allowlists]]
 description = "The ML_KEM_768_ECDH_P384 key type name: an exact public identifier repeated across bindings and tests, so not path-scoped"
 regexTarget = "secret"
 regexes = ['''^ML_KEM_768_ECDH_P384$''']

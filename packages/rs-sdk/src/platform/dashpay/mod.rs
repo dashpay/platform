@@ -42,9 +42,9 @@ pub use private_contact_request_v2::{
     add_private_contact_request_v2_channels, private_contact_request_v2_bucket,
     private_contact_request_v2_buckets_to_read, private_contact_request_v2_reader,
     private_contact_request_v2_root_to_pay, seal_private_contact_request_v2, AddressRoot,
-    PrivateContactRequestV2, PrivateContactRequestV2Channels,
+    AddressRootNotPayable, PrivateContactRequestV2, PrivateContactRequestV2Channels,
     PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN,
-    PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+    PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME, ROOT_OUTPUTS_ARE_ACTIVE,
 };
 pub use profile::{PaymentAddressUpdate, ProfileFields};
 

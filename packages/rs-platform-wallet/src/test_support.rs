@@ -27,6 +27,8 @@ use dashcore::PublicKey as AddressPublicKey;
 #[cfg(test)]
 use dashcore::Txid;
 use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
+#[cfg(feature = "shielded")]
+use dpp::prelude::Identifier;
 #[cfg(all(test, feature = "shielded"))]
 use dpp::shielded::builder::OrchardProver;
 #[cfg(all(test, feature = "shielded"))]
@@ -47,6 +49,8 @@ use tokio::sync::RwLock;
 
 #[cfg(test)]
 use crate::wallet::identity::DashPayView;
+#[cfg(feature = "shielded")]
+use crate::wallet::identity::ManagedIdentity;
 #[cfg(test)]
 use dash_sdk::sdk::min_protocol_version;
 #[cfg(test)]
@@ -933,6 +937,15 @@ where
     target
 }
 
+/// Holds `contact` for a request through a key exchange from `identity`, as a send does while it
+/// pays for one, for a test outside the crate.
+#[cfg(feature = "shielded")]
+pub fn hold_for_key_exchange_request(identity: &mut ManagedIdentity, contact: Identifier) {
+    identity
+        .claim_key_exchange_request(contact, [0xe4; 32])
+        .expect("nothing else holds the contact");
+}
+
 #[cfg(test)]
 mod outbox_doubles_guard;
 pub mod persistence_conformance;
@@ -1407,6 +1420,7 @@ pub(crate) mod tracing_capture {
     #[derive(Clone, Default)]
     pub(crate) struct RecordedEvents {
         events: Arc<Mutex<Vec<(Level, String)>>>,
+        fields: Arc<Mutex<Vec<(&'static str, String)>>>,
         on_event: Option<EventHook>,
     }
 
@@ -1417,6 +1431,7 @@ pub(crate) mod tracing_capture {
         pub(crate) fn with_hook(hook: impl Fn(&str) + Send + Sync + 'static) -> Self {
             Self {
                 events: Arc::default(),
+                fields: Arc::default(),
                 on_event: Some(Arc::new(hook)),
             }
         }
@@ -1425,16 +1440,29 @@ pub(crate) mod tracing_capture {
             self.events.lock().expect("recorded events mutex").clone()
         }
 
+        /// What every event with a field `name` recorded gave it, as its `Debug` prints it.
+        pub(crate) fn values_of(&self, name: &str) -> Vec<String> {
+            let fields = self.fields.lock().expect("recorded fields mutex");
+            fields
+                .iter()
+                .filter(|(field, _)| *field == name)
+                .map(|(_, value)| value.clone())
+                .collect()
+        }
+
         fn record(&self, event: &tracing::Event<'_>) {
-            struct MessageVisitor(String);
-            impl Visit for MessageVisitor {
+            struct MessageVisitor<'a>(String, &'a Mutex<Vec<(&'static str, String)>>);
+            impl Visit for MessageVisitor<'_> {
                 fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
                     if field.name() == "message" {
                         self.0 = format!("{value:?}");
+                    } else {
+                        let mut fields = self.1.lock().expect("recorded fields mutex");
+                        fields.push((field.name(), format!("{value:?}")));
                     }
                 }
             }
-            let mut visitor = MessageVisitor(String::new());
+            let mut visitor = MessageVisitor(String::new(), &self.fields);
             event.record(&mut visitor);
             if let Some(hook) = &self.on_event {
                 hook(&visitor.0);
