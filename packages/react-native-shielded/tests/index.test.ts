@@ -114,6 +114,19 @@ describe('makeSynchronizer', () => {
     expect(nativeModule.initialize).toHaveBeenCalledWith('aa', 1, 'dev', 'devnet:mezcal', '10.0.0.1', 1443);
   });
 
+  it('should refuse to open another wallet than the one its calls go to', async () => {
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const config = {
+      mnemonicSeed: 'words', account: 0, defaultHost: '', defaultPort: 0,
+    };
+
+    await expect(synchronizer.initialize({ ...config, alias: 'other', network: 'testnet' }))
+      .rejects.toBeInstanceOf(DashShieldedError);
+    await expect(synchronizer.initialize({ ...config, alias: 'main', network: 'mainnet' }))
+      .rejects.toBeInstanceOf(DashShieldedError);
+    expect(nativeModule.initialize).not.toHaveBeenCalled();
+  });
+
   it('should refuse a config with neither mnemonic nor seed, without a native call', async () => {
     await expect(makeSynchronizer({
       network: 'testnet', account: 0, alias: 'main', defaultHost: '', defaultPort: 0,
@@ -175,6 +188,58 @@ describe('Synchronizer spends', () => {
 });
 
 describe('Synchronizer subscription', () => {
+  it('should go on, and deliver again, after a callback that throws', async () => {
+    nativeModule.poll.mockResolvedValue(SNAPSHOT);
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const listener = callbacks();
+    listener.onStatusChanged.mockImplementationOnce(() => { throw new Error('host bug'); });
+
+    synchronizer.subscribe(listener);
+    await settle();
+    expect(listener.onError).toHaveBeenCalledWith({
+      alias: 'main', level: 'error', message: 'The status callback failed: host bug',
+    });
+    expect(listener.onBalanceChanged).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(500);
+    await settle();
+
+    expect(listener.onStatusChanged).toHaveBeenCalledTimes(2);
+    expect(listener.onBalanceChanged).toHaveBeenCalledTimes(1);
+    synchronizer.unsubscribe();
+  });
+
+  it('should go on after an onError that throws', async () => {
+    nativeModule.poll.mockRejectedValueOnce(new Error('unknown alias')).mockResolvedValue(SNAPSHOT);
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const listener = callbacks();
+    listener.onError.mockImplementation(() => { throw new Error('host bug'); });
+
+    synchronizer.subscribe(listener);
+    await settle();
+    jest.advanceTimersByTime(2000);
+    await settle();
+
+    expect(listener.onStatusChanged).toHaveBeenCalledTimes(1);
+    synchronizer.unsubscribe();
+  });
+
+  it('should keep reporting a wallet that did not stop', async () => {
+    nativeModule.poll.mockResolvedValue(SNAPSHOT);
+    nativeModule.stop.mockRejectedValueOnce(new Error('a worker is still running'));
+    const synchronizer = new Synchronizer('main', 'testnet');
+    const listener = callbacks();
+
+    synchronizer.subscribe(listener);
+    await settle();
+    await expect(synchronizer.stop()).rejects.toMatchObject({ message: 'a worker is still running' });
+    nativeModule.poll.mockResolvedValue({ ...SNAPSHOT, status: 'SYNCED' });
+    jest.advanceTimersByTime(500);
+    await settle();
+
+    expect(listener.onStatusChanged).toHaveBeenLastCalledWith({ alias: 'main', name: 'SYNCED' });
+    synchronizer.unsubscribe();
+  });
+
   it('should report every part of the first poll once', async () => {
     nativeModule.poll.mockResolvedValue(SNAPSHOT);
     const synchronizer = new Synchronizer('main', 'testnet');

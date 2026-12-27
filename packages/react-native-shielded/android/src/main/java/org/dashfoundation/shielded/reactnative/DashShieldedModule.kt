@@ -40,12 +40,15 @@ class DashShieldedModule(
         super.invalidate()
     }
 
-    /** Wallet files go under the app's own files folder, which only the app can read. */
+    /**
+     * Wallet files go under the app's own folder that Android never backs up: the mnemonic restores
+     * the wallet, and a copy restored on another device would hold an old state of it.
+     */
     private fun ensureDocumentDirectory() {
         if (directoryReady) return
         synchronized(directoryLock) {
             if (directoryReady) return
-            val directory = File(reactContext.filesDir, "dash-shielded")
+            val directory = File(reactContext.noBackupFilesDir, "dash-shielded")
             directory.mkdirs()
             uniffi.dash.setDocumentDirectory(directory.absolutePath)
             directoryReady = true
@@ -53,26 +56,51 @@ class DashShieldedModule(
     }
 
     /**
-     * Runs [block] off the main thread and settles [promise] with its result.
-     * A failure rejects with the code of `src/errors.ts` that matches the
-     * library's own class of it.
+     * Runs [block], a call that moves no value, off the main thread and settles [promise] with its
+     * result.
      */
     private fun run(promise: Promise, block: () -> Any?) {
         scope.launch {
             try {
                 ensureDocumentDirectory()
                 promise.resolve(block())
-            } catch (error: DashException.NotSent) {
-                promise.reject(if (error.retryable) NOT_SENT_RETRYABLE else NOT_SENT, error.reason, error)
-            } catch (error: DashException.MaybeSent) {
-                promise.reject(MAYBE_SENT, error.reason, error)
-            } catch (error: DashException.Internal) {
-                promise.reject(SHIELDED_ERROR, error.reason, error)
             } catch (error: Throwable) {
-                // Not the library's own error: a refused argument, or the library failing to load.
-                promise.reject(SHIELDED_ERROR, error.message ?: error.toString(), error)
+                reject(promise, error, SHIELDED_ERROR)
             }
         }
+    }
+
+    /**
+     * Runs a call that spends. [prepare] reads the arguments, [call] is the library call and nothing
+     * else, and [result] turns its answer into what JS gets.
+     *
+     * The library classes its own failures. Any other one is classed by when it struck: before
+     * [call], as [unplaced]; from there on, as `MAYBE_SENT`, because the payment may be out, also
+     * when only its result could not be handed back.
+     */
+    private fun <A, T> spend(
+        promise: Promise,
+        unplaced: String,
+        prepare: () -> A,
+        call: (A) -> T,
+        result: (T) -> Any?,
+    ) {
+        scope.launch {
+            var otherwise = unplaced
+            try {
+                ensureDocumentDirectory()
+                val arguments = prepare()
+                otherwise = MAYBE_SENT
+                promise.resolve(result(call(arguments)))
+            } catch (error: Throwable) {
+                reject(promise, error, otherwise)
+            }
+        }
+    }
+
+    private fun reject(promise: Promise, error: Throwable, otherwise: String) {
+        val message = (error as? DashException)?.let(::reasonOf) ?: error.message ?: error.toString()
+        promise.reject(codeOf(error, otherwise), message, error)
     }
 
     override fun initialize(
@@ -137,20 +165,27 @@ class DashShieldedModule(
         }
     }
 
+    // Unplaced, a transfer is not known to be unsent: an earlier call with this proposal may have
+    // sent it, before the app was last started.
     override fun createTransfer(
         alias: String,
         proposalId: String,
         mnemonicSeed: String,
         promise: Promise,
-    ) = run(promise) {
-        val spend = uniffi.dash.createTransfer(alias, proposalId, mnemonicSeed)
-        Arguments.createMap().apply {
-            putString("txid", spend.txid)
-            putString("amountCredits", spend.amountCredits)
-            putString("feeCredits", spend.feeCredits)
-            putString("toAddress", spend.toAddress)
-        }
-    }
+    ) = spend(
+        promise,
+        unplaced = MAYBE_SENT,
+        prepare = {},
+        call = { uniffi.dash.createTransfer(alias, proposalId, mnemonicSeed) },
+        result = { spend ->
+            Arguments.createMap().apply {
+                putString("txid", spend.txid)
+                putString("amountCredits", spend.amountCredits)
+                putString("feeCredits", spend.feeCredits)
+                putString("toAddress", spend.toAddress)
+            }
+        },
+    )
 
     override fun unshield(
         alias: String,
@@ -158,9 +193,13 @@ class DashShieldedModule(
         amountCredits: String,
         mnemonicSeed: String,
         promise: Promise,
-    ) = run(promise) {
-        uniffi.dash.unshield(alias, toAddress, amountCredits, mnemonicSeed)
-    }
+    ) = spend(
+        promise,
+        unplaced = NOT_SENT,
+        prepare = {},
+        call = { uniffi.dash.unshield(alias, toAddress, amountCredits, mnemonicSeed) },
+        result = { it },
+    )
 
     override fun shieldedWithdraw(
         alias: String,
@@ -169,15 +208,13 @@ class DashShieldedModule(
         coreFeePerByte: Double,
         mnemonicSeed: String,
         promise: Promise,
-    ) = run(promise) {
-        uniffi.dash.shieldedWithdraw(
-            alias,
-            toCoreAddress,
-            amountCredits,
-            index(coreFeePerByte, "coreFeePerByte"),
-            mnemonicSeed,
-        )
-    }
+    ) = spend(
+        promise,
+        unplaced = NOT_SENT,
+        prepare = { index(coreFeePerByte, "coreFeePerByte") },
+        call = { rate -> uniffi.dash.shieldedWithdraw(alias, toCoreAddress, amountCredits, rate, mnemonicSeed) },
+        result = { it },
+    )
 
     override fun isValidAddress(address: String, network: String, promise: Promise) = run(promise) {
         uniffi.dash.isValidAddress(address, network)
@@ -241,6 +278,22 @@ class DashShieldedModule(
         const val NOT_SENT_RETRYABLE = "NOT_SENT_RETRYABLE"
         const val MAYBE_SENT = "MAYBE_SENT"
         const val SHIELDED_ERROR = "SHIELDED_ERROR"
+
+        /**
+         * The code of `src/errors.ts` for a failure: the library's own class of it, or [otherwise]
+         * when the library did not class it.
+         */
+        fun codeOf(error: Throwable, otherwise: String): String = when (error) {
+            is DashException.NotSent -> if (error.retryable) NOT_SENT_RETRYABLE else NOT_SENT
+            is DashException.MaybeSent -> MAYBE_SENT
+            else -> otherwise
+        }
+
+        private fun reasonOf(error: DashException): String = when (error) {
+            is DashException.Internal -> error.reason
+            is DashException.NotSent -> error.reason
+            is DashException.MaybeSent -> error.reason
+        }
 
         /**
          * A JS number as the unsigned 32-bit integer the library takes. A JS

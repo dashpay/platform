@@ -6,8 +6,8 @@
  * - `NOT_SENT`: nothing was sent, so trying again cannot pay twice.
  * - `MAYBE_SENT`: the spend may have been sent and may still execute. Wait
  *   for it to appear in the history, and do not send it a second time.
- * - `SHIELDED_ERROR`: any other failure, and every failure of a call that
- *   moves no value.
+ * - `SHIELDED_ERROR`: a failure of a call that moves no value, or of a call
+ *   that never reached the native module.
  */
 export type DashShieldedErrorCode = 'NOT_SENT' | 'MAYBE_SENT' | 'SHIELDED_ERROR';
 

@@ -85,7 +85,7 @@ and a host must act on it instead of guessing:
 |---|---|
 | `NOT_SENT` | Nothing was sent, so trying again cannot pay twice. |
 | `MAYBE_SENT` | The spend may have been sent and may still execute. Wait for it to appear in the history, and do not send it a second time. |
-| `SHIELDED_ERROR` | Any other failure, and every failure of a call that moves no value. |
+| `SHIELDED_ERROR` | A failure of a call that moves no value, or of a call that never reached the native module. |
 
 With `NOT_SENT`, `retryable` says whether the same call can still go through. A
 `createTransfer` that is not retryable needs a new proposal: usually the wallet's
@@ -129,7 +129,8 @@ Android also needs an NDK and `cargo-ndk`, iOS needs Xcode.
 
 A host app needs React Native 0.86 or newer with the new architecture.
 
-**Android.** `minSdkVersion` 28 or higher. Only `arm64-v8a` and `armeabi-v7a`
+**Android.** `minSdkVersion` 28 or higher. Wallet files are in the app's
+`noBackupFilesDir`, which Android leaves out of backups. Only `arm64-v8a` and `armeabi-v7a`
 are built, so on an x86_64 emulator every call rejects with `SHIELDED_ERROR`.
 The package ships its own R8 rules.
 

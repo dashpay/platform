@@ -34,7 +34,7 @@
     "test": "jest",
     "build:android": "scripts/build-android.sh",
     "build:ios": "scripts/build-ios.sh",
-    "prepack": "npm run build"
+    "prepack": "node scripts/check-native.mjs && npm run build"
   },
   "peerDependencies": {
     "react": "*",

@@ -126,7 +126,7 @@ export default [
     },
   },
   {
-    files: ['*.config.mjs', '*.config.cjs', 'react-native.config.js'],
+    files: ['scripts/**/*.mjs', '*.config.mjs', '*.config.cjs', 'react-native.config.js'],
     rules: {
       'import-x/no-extraneous-dependencies': ['error', { devDependencies: true }],
       'no-console': 'off',

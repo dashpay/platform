@@ -5,7 +5,7 @@
  */
 
 /** `devnet:<name>` opens a devnet through the node given as `defaultHost`. */
-export type Network = 'mainnet' | 'testnet' | 'regtest' | `devnet:${string}`;
+export type Network = 'mainnet' | 'testnet' | `devnet:${string}`;
 
 export interface ViewingKeySet {
   /** The full viewing key of the first shielded account, as hex. */
@@ -21,7 +21,7 @@ export interface InitializerConfig {
   account: number;
   /** Names the open wallet in every later call, and its folder on disk. */
   alias: string;
-  /** The one node of a devnet or of regtest. Mainnet and testnet use the SDK's own node list. */
+  /** The one node of a devnet. Mainnet and testnet use the SDK's own node list. */
   defaultHost: string;
   defaultPort: number;
 }

@@ -132,7 +132,9 @@ public final class DashShieldedImpl: NSObject, Sendable {
              proposalId: try Self.string(proposalId, "proposalId"),
              mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"))
         }
-        Self.run(arguments, resolve, reject) {
+        // Unplaced, a transfer is not known to be unsent: an earlier call with this proposal may
+        // have sent it, before the app was last started.
+        Self.run(arguments, resolve, reject, unplaced: "MAYBE_SENT", unclassed: "MAYBE_SENT") {
             let spend = try DashShieldedReactNative.createTransfer(
                 alias: $0.alias, proposalId: $0.proposalId, mnemonicSeed: $0.mnemonicSeed
             )
@@ -156,7 +158,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
              amountCredits: try Self.string(amountCredits, "amountCredits"),
              mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"))
         }
-        Self.run(arguments, resolve, reject) {
+        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") {
             try DashShieldedReactNative.unshield(
                 alias: $0.alias,
                 toAddress: $0.toAddress,
@@ -178,7 +180,7 @@ public final class DashShieldedImpl: NSObject, Sendable {
              coreFeePerByte: try Self.index(coreFeePerByte, "coreFeePerByte"),
              mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"))
         }
-        Self.run(arguments, resolve, reject) {
+        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") {
             try DashShieldedReactNative.shieldedWithdraw(
                 alias: $0.alias,
                 toCoreAddress: $0.toCoreAddress,
@@ -256,6 +258,10 @@ public final class DashShieldedImpl: NSObject, Sendable {
     /// library's own class of it. Arguments that did not convert reject
     /// without any library call.
     ///
+    /// A failure the library did not class is classed by when it struck: before the library call
+    /// with the code `unplaced`, from there on with `unclassed`. For a call that spends the second
+    /// is `MAYBE_SENT`: the payment may be out, also when only its result was not handed back.
+    ///
     /// A thread of its own, not a dispatch queue: a library call blocks until
     /// it returns, a sync or a proof for seconds, and a blocked thread of the
     /// dispatch pool is one the rest of the app cannot use. The library does
@@ -264,23 +270,26 @@ public final class DashShieldedImpl: NSObject, Sendable {
         _ arguments: Result<Arguments, Error>,
         _ resolve: @escaping DashShieldedResolve,
         _ reject: @escaping DashShieldedReject,
+        unplaced: String = "SHIELDED_ERROR",
+        unclassed: String = "SHIELDED_ERROR",
         _ body: @escaping @Sendable (Arguments) throws -> Any?
     ) {
         let thread = Thread {
             autoreleasepool {
+                var code = unplaced
                 do {
                     let arguments = try arguments.get()
                     try documentDirectory.ensure()
+                    code = unclassed
                     resolve(try body(arguments))
                 } catch DashError.NotSent(let reason, let retryable) {
                     reject(retryable ? "NOT_SENT_RETRYABLE" : "NOT_SENT", reason, nil)
                 } catch DashError.MaybeSent(let reason) {
                     reject("MAYBE_SENT", reason, nil)
                 } catch DashError.Internal(let reason) {
-                    reject("SHIELDED_ERROR", reason, nil)
+                    reject(code, reason, nil)
                 } catch {
-                    // Not the library's own error: a refused argument, or the wallet folder.
-                    reject("SHIELDED_ERROR", error.localizedDescription, nil)
+                    reject(code, error.localizedDescription, nil)
                 }
             }
         }
