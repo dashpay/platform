@@ -9,8 +9,10 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
+import org.dashfoundation.dashsdk.ffi.AppTransitionNative
 import org.dashfoundation.dashsdk.ffi.BatchNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
+import org.dashfoundation.dashsdk.ffi.ContractSaveNative
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
 import org.dashfoundation.dashsdk.ffi.CreditsNative
 import org.dashfoundation.dashsdk.ffi.DashSDKException
@@ -22,6 +24,7 @@ import org.dashfoundation.dashsdk.ffi.HandbackNative
 import org.dashfoundation.dashsdk.ffi.IdentityKeyLimitsNative
 import org.dashfoundation.dashsdk.ffi.IdentityTokenSyncNative
 import org.dashfoundation.dashsdk.ffi.IdentityNative
+import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
 import org.dashfoundation.dashsdk.ffi.IdentityWithdrawalsNative
@@ -29,8 +32,10 @@ import org.dashfoundation.dashsdk.ffi.ManagerSnapshotsNative
 import org.dashfoundation.dashsdk.ffi.MasternodeVoteNative
 import org.dashfoundation.dashsdk.ffi.MasternodeVotingKeyNative
 import org.dashfoundation.dashsdk.ffi.MnemonicNative
+import org.dashfoundation.dashsdk.ffi.NativeKeyExchangeSecretStoreBridge
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
+import org.dashfoundation.dashsdk.ffi.TrackedMasternodeData
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.PlatformInfoNative
 import org.dashfoundation.dashsdk.ffi.QueriesNative
@@ -42,6 +47,7 @@ import org.dashfoundation.dashsdk.ffi.WalletDpnsNative
 import org.dashfoundation.dashsdk.ffi.TokenGroupQueriesNative
 import org.dashfoundation.dashsdk.ffi.TokenHistoryNative
 import org.dashfoundation.dashsdk.ffi.TokenPriceTiersNative
+import org.dashfoundation.dashsdk.ffi.TokensNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.ffi.WalletUtilitiesNative
 import org.dashfoundation.dashsdk.identity.IdentityPubkey
@@ -53,6 +59,7 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
+import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -124,7 +131,7 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         val error = arrayOfNulls<String>(1)
         val sdk = assertThrows(DashSDKException::class.java) {
-            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, error)
+            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, true, error)
         }
         assertEquals(1, sdk.code)
         val short = assertThrows(DashSDKException::class.java) {
@@ -233,6 +240,9 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         assertThrows(DashSDKException::class.java) { PlatformInfoNative.protocolVersionInfo(0L) }
         assertThrows(DashSDKException::class.java) { PlatformInfoNative.platformStatus(0L) }
+        assertThrows(DashSDKException::class.java) {
+            PlatformInfoNative.finalizedEpochInfos(0L, null, 0, true)
+        }
     }
 
     /**
@@ -385,6 +395,7 @@ class FfiSmokeTest {
         assertEquals("the output: unreadable", failure.message)
         assertEquals(PaymentDelivery.MAYBE_SENT, failure.paymentDelivery)
         assertFalse(failure.retryable)
+        assertFalse("a handback failure carries no consensus code", failure.platformRefusal)
     }
 
     /**
@@ -399,6 +410,7 @@ class FfiSmokeTest {
         assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 4, handback.native?.code)
         assertEquals(PaymentDelivery.MAYBE_SENT, handback.delivery)
         assertFalse(handback.isRetryable)
+        assertFalse(handback.isPlatformRefusal)
         // One slot per `PlatformWalletFFIPaymentDelivery` class, at its
         // discriminant (None 0 … Unknown 4).
         assertEquals(5, DashSdkError.preparedFallbackSlots)
@@ -412,6 +424,7 @@ class FfiSmokeTest {
         assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, unclassified.native?.code)
         assertNull(unclassified.delivery)
         assertFalse(unclassified.isRetryable)
+        assertFalse(unclassified.isPlatformRefusal)
         assertNull(DashSdkError.preparedFallback(DashSDKException(3, "network")))
     }
 
@@ -563,17 +576,17 @@ class FfiSmokeTest {
     fun identityPrivateKeySignerKeyTypeSymbolBindsAndNamesTheSigningKeyTypes() {
         NativeLoader.ensureLoaded()
         // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
-        // ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (from its 80-byte seed and
-        // scalar) and ML_DSA_44.
-        for (keyType in listOf(0, 2, 5, 8, 9, 11, 12)) {
+        // ML_DSA_65_HASH256, ECDSA_P384 (from its 48-byte scalar),
+        // ML_DSA_65_ECDSA_P384 (from its 80-byte seed and scalar) and
+        // ML_DSA_44.
+        for (keyType in listOf(0, 2, 5, 8, 9, 10, 11, 12)) {
             assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
-        // ML_KEM_1024, ECDSA_P384 (Rust does not sign it from a stored
-        // private key yet), ML_KEM_768_ECDH_P384 (which signs nothing, as an
+        // ML_KEM_1024, ML_KEM_768_ECDH_P384 (which signs nothing, as an
         // ML-KEM key), a number that names no key type, the platform-address
         // tag, and values outside a byte.
-        for (keyType in listOf(1, 3, 4, 6, 7, 10, 13, 200, 0xFF, 256, -1)) {
+        for (keyType in listOf(1, 3, 4, 6, 7, 13, 200, 0xFF, 256, -1)) {
             assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
     }
@@ -620,6 +633,7 @@ class FfiSmokeTest {
         val signature = try {
             SignerNative.signWithMnemonicAndPathInto(
                 mnemonicUtf8 = mnemonicUtf8,
+                passphraseUtf8 = null,
                 derivationPath = "m/9'/5'/3'/0/0",
                 network = Network.TESTNET.ffiValue,
                 data = "jni signer smoke".toByteArray(Charsets.UTF_8),
@@ -747,7 +761,27 @@ class FfiSmokeTest {
     }
 
     /**
-     * The three `IdentityKeyLimitsNative` exports bind with their descriptors and their
+     * The `ContractSaveNative` export binds and its arguments arrive in order: the plan
+     * compares the fetched version with the stored one, and refuses another network's row
+     * and an answer older than the version asked for.
+     */
+    @Test
+    fun contractSaveSymbolBindsAndPlansASave() {
+        NativeLoader.ensureLoaded()
+        val id = "1".repeat(32) // 32 zero bytes
+        fun plan(hasStored: Boolean, stored: Long, sameNetwork: Boolean, minimum: Long): String =
+            ContractSaveNative.planContractSave(
+                "{\"id\":\"$id\",\"version\":2}", ByteArray(32), hasStored, stored, sameNetwork, minimum,
+            )
+        assertTrue(plan(false, 0, false, 2).contains("\"change\":\"added\""))
+        assertTrue(plan(true, 1, true, 0).contains("\"change\":\"updated\""))
+        assertTrue(plan(true, 3, true, 0).contains("\"change\":\"keptNewer\""))
+        assertThrows(DashSDKException::class.java) { plan(true, 1, false, 0) }
+        assertThrows(DashSDKException::class.java) { plan(false, 0, true, 3) }
+    }
+
+    /**
+     * The four `IdentityKeyLimitsNative` exports bind with their descriptors and their
      * arguments arrive in order, without touching the network: an identity id that is not
      * 32 bytes, a 0 signer handle and a reviewed preview of the wrong shape are refused in
      * the JNI layer (code 1); a well-formed call on a wallet handle Rust does not know
@@ -784,8 +818,34 @@ class FfiSmokeTest {
             IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(unknownWallet, id, 2, LongArray(6), 1L)
         })
 
-        assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33)) })
-        assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id) })
+        assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33), 0L) })
+        assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id, 0L) })
+
+        assertEquals(1, code { IdentityKeyLimitsNative.latestKeyExpiry(1L, ByteArray(31), 2) })
+        assertEquals(1000 + 98, code { IdentityKeyLimitsNative.latestKeyExpiry(unknownWallet, id, 2) })
+    }
+
+    /**
+     * The three `AppTransitionNative` externals bind with their descriptors and their arguments
+     * arrive in order, without touching the network or a signer: a 0 signer handle is a null
+     * pointer (3, shifted by the platform-wallet offset), and a wallet handle Rust does not
+     * know is `NotFound` (98, shifted), answered before the bytes are read.
+     */
+    @Test
+    fun appTransitionSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val bytes = byteArrayOf(1, 2, 3)
+        val hash = ByteArray(32) { 7 }
+
+        assertEquals(1000 + 3, code { AppTransitionNative.review(0L, bytes, 0L) })
+        assertEquals(1000 + 98, code { AppTransitionNative.review(0L, bytes, 1L) })
+
+        assertEquals(1000 + 3, code { AppTransitionNative.sign(0L, bytes, 2, hash, 0L) })
+        assertEquals(1000 + 98, code { AppTransitionNative.sign(0L, bytes, 2, hash, 1L) })
+
+        assertEquals(1000 + 98, code { AppTransitionNative.submit(0L, bytes, false) })
+        assertEquals(1000 + 98, code { AppTransitionNative.submit(0L, bytes, true) })
     }
 
     /**
@@ -805,6 +865,9 @@ class FfiSmokeTest {
         var asked = false
         val resolver = MnemonicNative.createResolver(
             object : NativeMnemonicBridge() {
+                // A wallet without a BIP-39 passphrase.
+                override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
                 override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
                     asked = true
                     return RESOLVE_NOT_FOUND
@@ -819,6 +882,228 @@ class FfiSmokeTest {
         } finally {
             MnemonicNative.destroyResolver(resolver)
         }
+    }
+
+    /**
+     * The `KeyExchangesNative` exports bind and their arguments arrive in
+     * order, without touching the network. The JNI layer refuses an id of
+     * another length and a negative account (1). Rust refuses a null resolver
+     * and a null store (3, shifted by the platform-wallet offset), and handles
+     * it does not know before it asks either: a wallet, an identity or a
+     * request is `NotFound` (98, shifted), a manager `InvalidHandle` (1,
+     * shifted). The send and the accept exist only in a library built with
+     * shielded support.
+     */
+    @Test
+    fun keyExchangeSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknownWallet = Long.MAX_VALUE
+        var asked = false
+        val resolver = MnemonicNative.createResolver(
+            object : NativeMnemonicBridge() {
+                override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return RESOLVE_NOT_FOUND
+                }
+
+                override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return RESOLVE_OTHER
+                }
+            },
+        )
+        val store = KeyExchangesNative.createSecretStore(
+            object : NativeKeyExchangeSecretStoreBridge() {
+                override fun readWrappingKey(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return STORE_NOT_FOUND
+                }
+
+                override fun writeWrappingKey(walletId: ByteArray, key: ByteArray): Int {
+                    asked = true
+                    return STORE_FAILED
+                }
+            },
+        )
+        try {
+            assertNotEquals(0L, store)
+            assertEquals(1000 + 3, code { KeyExchangesNative.syncContactRequests(unknownWallet, 0L, store) })
+            assertEquals(1000 + 3, code { KeyExchangesNative.syncContactRequests(unknownWallet, resolver, 0L) })
+            assertEquals(1000 + 98, code { KeyExchangesNative.syncContactRequests(unknownWallet, resolver, store) })
+            assertEquals(1000 + 98, code { KeyExchangesNative.forgetWrappingKey(unknownWallet) })
+            val id = ByteArray(32)
+            val shortId = ByteArray(31)
+            fun route(identity: ByteArray, contact: ByteArray?) =
+                code { KeyExchangesNative.contactRequestRoute(unknownWallet, identity, contact) }
+            assertEquals(1, route(shortId, id))
+            assertEquals(1, route(id, shortId))
+            assertEquals(1000 + 98, route(id, id))
+            assertEquals("no contact yet is no error", 1000 + 98, route(id, null))
+            fun pending(contact: ByteArray) =
+                code { KeyExchangesNative.managedIdentityContactRequestPending(unknownWallet, contact) }
+            assertEquals(1, pending(shortId))
+            assertEquals(1000 + 98, pending(id))
+            if (Sdk.hasShielded()) {
+                assertKeyExchangePaymentsRejectInvalidInput(resolver, store)
+                fun latest(wallet: ByteArray = id, identity: ByteArray = id, contact: ByteArray = id) =
+                    code { KeyExchangesNative.latestContactRequests(Long.MAX_VALUE, wallet, identity, contact) }
+                assertEquals(1, latest(wallet = shortId))
+                assertEquals(1, latest(identity = shortId))
+                assertEquals(1, latest(contact = shortId))
+                assertEquals("a manager Rust does not know", 1000 + 1, latest())
+            }
+            assertFalse("neither is asked for an unknown handle", asked)
+        } finally {
+            KeyExchangesNative.destroySecretStore(store)
+            KeyExchangesNative.destroySecretStore(0L)
+            MnemonicNative.destroyResolver(resolver)
+        }
+    }
+
+    /**
+     * A lookup on an identity snapshot Rust does not know is `ErrorInvalidHandle`
+     * (1, shifted by the platform-wallet offset), apart from "there is none",
+     * which is 0 with no exception.
+     */
+    @Test
+    fun incomingContactRequestLookupTellsAStaleSnapshot() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknown = Long.MAX_VALUE
+        assertEquals(1, code { TokensNative.getIncomingContactRequest(unknown, ByteArray(31)) })
+        assertEquals(1000 + 1, code { TokensNative.getIncomingContactRequest(unknown, ByteArray(32)) })
+    }
+
+    /** The report of a public read: an unknown wallet means that no read ran, never an empty report. */
+    @Test
+    fun contactRequestSyncReportSymbolBindsAndRejectsAnUnknownWallet() {
+        NativeLoader.ensureLoaded()
+        val refusal = assertThrows(DashSDKException::class.java) {
+            TokensNative.syncContactRequestsReporting(Long.MAX_VALUE)
+        }
+        assertEquals(1000 + 98, refusal.code)
+    }
+
+    /**
+     * The wallet reads a scanned code: a code its own encoder makes names its
+     * username. One without a key, or whose key was cut, is refused, with nothing
+     * of the key in the message.
+     */
+    @Test
+    fun contactCodeIsReadByTheWallet() {
+        // A made-up key: 32 bytes of 0x11.
+        val key = "111Pb2N2pVA4Sx1kzBmXDkMG8baEwv3aGSFaLQAMaaqxqYFK3v"
+        assertEquals("bobspizza", Dashpay.contactCodeUsername("dash:?du=bobspizza&dapk=$key"))
+        for (other in listOf("", "bobspizza", "dash:?du=bobspizza", "dash:?du=bobspizza&dapk=${key.take(20)}")) {
+            val refusal = assertThrows(other, DashSdkError.PlatformWallet::class.java) {
+                Dashpay.contactCodeUsername(other)
+            }
+            assertFalse(refusal.message, refusal.message.orEmpty().contains(key.take(20)))
+        }
+    }
+
+    /** The two payments of [keyExchangeSymbolsBindAndRejectInvalidInput], on a manager Rust does not know. */
+    private fun assertKeyExchangePaymentsRejectInvalidInput(resolver: Long, store: Long) {
+        val unknown = Long.MAX_VALUE
+        val id = ByteArray(32)
+        val shortId = ByteArray(31)
+        fun failure(block: () -> Unit) = assertThrows(DashSDKException::class.java) { block() }
+        fun send(
+            walletId: ByteArray = id,
+            resolverHandle: Long = resolver,
+            storeHandle: Long = store,
+            account: Int = 0,
+            sender: ByteArray = id,
+            recipient: ByteArray = id,
+            intent: Int = 0,
+            label: String? = null,
+        ) = failure {
+            KeyExchangesNative.sendContactRequest(
+                unknown, walletId, resolverHandle, storeHandle, account, sender, recipient, intent, label,
+            )
+        }
+        assertEquals(1, send(walletId = shortId).code)
+        assertEquals(1, send(account = -1).code)
+        assertEquals(1, send(sender = shortId).code)
+        assertEquals(1, send(recipient = shortId).code)
+        assertEquals(1, send(intent = -1).code)
+        assertEquals(1, send(intent = 256).code)
+        val refused = listOf(
+            send(resolverHandle = 0L) to 3,
+            send(storeHandle = 0L) to 3,
+            send(intent = 2) to 2,
+            send(intent = 1, label = "Main") to 1,
+        )
+        for ((failure, code) in refused) {
+            assertEquals(1000 + code, failure.code)
+            assertEquals("refused before any payment", PaymentDelivery.NOT_SENT, failure.paymentDelivery)
+        }
+
+        fun accept(
+            walletId: ByteArray = id,
+            resolverHandle: Long = resolver,
+            storeHandle: Long = store,
+            account: Int = 0,
+        ) = failure {
+            KeyExchangesNative.acceptContactRequest(
+                unknown, walletId, resolverHandle, storeHandle, account, unknown,
+            )
+        }
+        assertEquals(1, accept(walletId = shortId).code)
+        assertEquals(1, accept(account = -1).code)
+        assertEquals(1000 + 3, accept(resolverHandle = 0L).code)
+        assertEquals(1000 + 3, accept(storeHandle = 0L).code)
+        assertEquals("the request's handle is read first", 1000 + 98, accept().code)
+        assertEquals(PaymentDelivery.NOT_SENT, accept().paymentDelivery)
+    }
+
+    /**
+     * `IdentityNative.provisionNewIdentity` binds with its descriptor `(JJZ)[B`
+     * and its arguments arrive in order, without touching the network: a null
+     * resolver handle is refused by
+     * `platform_wallet_provision_new_identity_with_private_keys` (3, shifted
+     * by the platform-wallet offset), and a wallet handle Rust does not know
+     * with a live resolver is `NotFound` (98, shifted), with either value of
+     * the pair flag, answered before the resolver or the network is asked.
+     * `IdentityNative.releaseProvisionedIdentitySlot` binds with `(JI)Z`.
+     */
+    @Test
+    fun provisionNewIdentitySymbolBindsAndRejectsInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknownWallet = Long.MAX_VALUE
+        var asked = false
+        val resolver = MnemonicNative.createResolver(
+            object : NativeMnemonicBridge() {
+                // A wallet without a BIP-39 passphrase.
+                override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
+                override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return RESOLVE_NOT_FOUND
+                }
+            },
+        )
+        try {
+            for (withClassicalDashPayKeys in listOf(true, false)) {
+                assertEquals(
+                    1000 + 3,
+                    code { IdentityNative.provisionNewIdentity(unknownWallet, 0L, withClassicalDashPayKeys) },
+                )
+                assertEquals(
+                    1000 + 98,
+                    code { IdentityNative.provisionNewIdentity(unknownWallet, resolver, withClassicalDashPayKeys) },
+                )
+            }
+            assertFalse("the resolver is not asked for an unknown wallet", asked)
+        } finally {
+            MnemonicNative.destroyResolver(resolver)
+        }
+        // `releaseProvisionedIdentitySlot` binds with `(JI)Z`: a negative slot
+        // is refused in the JNI layer (1), an unknown wallet by the export (98).
+        assertEquals(1, code { IdentityNative.releaseProvisionedIdentitySlot(unknownWallet, -1) })
+        assertEquals(1000 + 98, code { IdentityNative.releaseProvisionedIdentitySlot(unknownWallet, 0) })
     }
 
     /**
@@ -859,6 +1144,29 @@ class FfiSmokeTest {
         assertEquals(
             1000 + 98,
             refusal { IdentityNative.identityNeedsKeyExchangeKeys(unknownWallet, identityId) }.code,
+        )
+    }
+
+    /**
+     * `IdentityNative.classicalDashPayKeys` binds with its descriptor
+     * `(JJ[B)[B` and `IdentityNative.identityNeedsClassicalDashPayKeys` with
+     * `(J[B)Z`, refusing the same input with the same codes as the pair in
+     * [keyExchangeKeySymbolsBindAndRejectInvalidInput].
+     */
+    @Test
+    fun classicalDashPayKeySymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun refusal(block: () -> Unit): DashSDKException = assertThrows(DashSDKException::class.java) { block() }
+        val unknownWallet = Long.MAX_VALUE
+        val shortId = ByteArray(31)
+        val identityId = ByteArray(32) { 1 }
+
+        assertEquals(1, refusal { IdentityNative.classicalDashPayKeys(unknownWallet, 0L, shortId) }.code)
+        assertEquals(1, refusal { IdentityNative.identityNeedsClassicalDashPayKeys(unknownWallet, shortId) }.code)
+        assertEquals(1000 + 3, refusal { IdentityNative.classicalDashPayKeys(unknownWallet, 0L, identityId) }.code)
+        assertEquals(
+            1000 + 98,
+            refusal { IdentityNative.identityNeedsClassicalDashPayKeys(unknownWallet, identityId) }.code,
         )
     }
 
@@ -925,6 +1233,24 @@ class FfiSmokeTest {
     }
 
     /**
+     * `DashpayNative.invitationAmountCheck` and `invitationClaimStatusForThisWallet` bind
+     * with their descriptors: an unknown wallet handle is `NotFound` (98), and
+     * a malformed link is refused before the wallet is looked up, so neither
+     * reaches the network.
+     */
+    @Test
+    fun invitationClaimChecksBindAndRejectBadArguments() {
+        NativeLoader.ensureLoaded()
+        val unknown = assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationAmountCheck(Long.MAX_VALUE, 300_000L)
+        }
+        assertEquals(1000 + 98, unknown.code)
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationClaimStatusForThisWallet(Long.MAX_VALUE, "https://not-an-invite")
+        }
+    }
+
+    /**
      * The live-wallet identity removal binds, and an unknown manager handle
      * throws the mapped [DashSDKException] instead of crashing. The removal
      * itself is covered by the platform-wallet and platform-wallet-ffi tests.
@@ -952,13 +1278,34 @@ class FfiSmokeTest {
             WalletManagerNative.syncFaultDetected(0L)
         }
         // A platform-wallet failure is built through the
-        // `(ILjava/lang/String;IIIZ[B)V` constructor `throw_pwffi_result`
+        // `(ILjava/lang/String;IIIZ[BZLjava/lang/String;)V` constructor `throw_pwffi_result`
         // names; had the descriptor not resolved, the JNI would have fallen
         // back to a plain RuntimeException. An invalid handle has no wallet
-        // error behind it, so it carries no class and no retry.
+        // error behind it, so it carries no class, no retry and no refusal
+        // marker.
         assertNull(thrown.paymentDelivery)
         assertNull(thrown.heldAssetLock)
         assertFalse(thrown.retryable)
+        assertFalse(thrown.platformRefusal)
+    }
+
+    /**
+     * The two vote queries that page without an offset bind with their descriptors, and reach
+     * the C functions, which refuse a null SDK handle before any network call.
+     */
+    @Test
+    fun voteQuerySymbolsBindAndRejectANullSdk() {
+        NativeLoader.ensureLoaded()
+        val id = "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF"
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.contestedResourceIdentityVotes(0L, id, 5, null, true)
+        }
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.contestedResourceIdentityVotes(0L, id, 5, id, false)
+        }
+        assertThrows(DashSDKException::class.java) {
+            QueriesNative.votingVotePollsByEndDate(0L, 0L, true, 0L, true, 5, true)
+        }
     }
 
     /**
@@ -1156,11 +1503,14 @@ class FfiSmokeTest {
         assertEquals(1000 + 2, refusal.code)
         assertTrue(refusal.message?.contains(emoji) == true)
 
-        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, shortId, "alice", null) })
-        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, "ali\u0000ce", null) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, shortId, null, 0, "alice", null) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "ali\u0000ce", null) })
+        // A payer of the wrong size or a negative account is refused at the boundary.
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, shortId, 0, "alice", null) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, -1, "alice", null) })
         assertEquals(1, code { FundingNative.shieldedIdentityBalance(1L, id, shortId) })
         // A contact identity of the wrong size is refused at the boundary too.
-        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, "alice", shortId) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "alice", shortId) })
         assertEquals(1, code {
             FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, shortId, 1L, null)
         })
@@ -1186,13 +1536,40 @@ class FfiSmokeTest {
         // Valid arguments on an unknown manager reach Rust, which refuses
         // them before any lookup, proof or resolver call. The send is given
         // a null resolver, which Rust refuses first.
-        assertTrue(code { FundingNative.reviewShieldedTip(unknownManager, id, "alice", id) } >= 1000)
+        assertTrue(code { FundingNative.reviewShieldedTip(unknownManager, id, id, 0, "alice", id) } >= 1000)
         assertTrue(code { FundingNative.shieldedIdentityBalance(unknownManager, id, id) } >= 1000)
         assertTrue(code {
             FundingNative.sendShieldedTip(
                 unknownManager, id, 0L, id, 0, "alice", id, address, id, 1L, "thanks",
             )
         } >= 1000)
+    }
+
+    /**
+     * The shielded memo text export binds with the descriptor `FundingNative`
+     * declares, through the loaded library: the stored memo bytes reach Rust
+     * as they are, its text comes back as a Java string and no text as null.
+     * The rule itself is tested in Rust.
+     */
+    @Test
+    fun shieldedMemoTextSymbolBindsAndReadsTheMemo() {
+        NativeLoader.ensureLoaded()
+        // The export exists only in a build with shielded support.
+        assumeTrue("the native library has no shielded support", Sdk.hasShielded())
+        // A 36-byte memo of `kind` (4 bytes, little-endian) and `text`, zero-padded.
+        fun memo(kind: Int, text: String): ByteArray = ByteArray(36).also {
+            it[0] = kind.toByte()
+            text.toByteArray(Charsets.UTF_8).copyInto(it, destinationOffset = 4)
+        }
+
+        assertEquals("qa-ios-a", FundingNative.shieldedMemoText(memo(1, "qa-ios-a")))
+        // A supplementary character crosses intact.
+        assertEquals("thanks 🍕", FundingNative.shieldedMemoText(memo(1, "thanks 🍕")))
+        assertEquals("INV-2026-0042", FundingNative.shieldedMemoText(memo(2, "INV-2026-0042")))
+        assertNull(FundingNative.shieldedMemoText(ByteArray(0)))
+        assertNull(FundingNative.shieldedMemoText(ByteArray(36)))
+        assertNull(FundingNative.shieldedMemoText(memo(1, "qa").copyOf(35)))
+        assertNull(FundingNative.shieldedMemoText(memo(9, "qa")))
     }
 
     /**
@@ -1400,6 +1777,88 @@ class FfiSmokeTest {
     }
 
     /**
+     * The Platform-address recipients need every override they depend on, as
+     * the identity recipients do, and atomic rounds besides: the row and its
+     * recipients arrive in separate callbacks, and a store that kept one
+     * without the other would reload someone else's payment as an owned
+     * funding.
+     */
+    @Test
+    fun assetLockPlatformAddressRecipientsCapabilityNeedsEveryOverrideAndAtomicRounds() {
+        NativeLoader.ensureLoaded()
+        val bit = NativePersistenceBridge.CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
+        fun effective(bridge: NativePersistenceBridge): Boolean =
+            WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
+
+        assertTrue("every override", effective(PlatformAddressRecipientsBridge.Full()))
+        assertFalse("no recipient store", effective(PlatformAddressRecipientsBridge.WithoutStore()))
+        assertFalse("no recipient load", effective(PlatformAddressRecipientsBridge.WithoutLoad()))
+        assertFalse("no asset lock upsert", effective(PlatformAddressRecipientsBridge.WithoutUpsert()))
+        assertFalse(
+            "no atomic rounds",
+            effective(object : PlatformAddressRecipientsBridge.Full() {
+                override fun persistenceCapabilitiesBits(): Long = bit or TRACKED_ASSET_LOCKS or WALLET_RESTORE
+            }),
+        )
+        assertFalse(
+            "every override, not declared",
+            effective(object : PlatformAddressRecipientsBridge.Full() {
+                override fun persistenceCapabilitiesBits(): Long =
+                    ATOMIC_CHANGESETS or TRACKED_ASSET_LOCKS or WALLET_RESTORE
+            }),
+        )
+
+        val db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
+        try {
+            val handlerBits = WalletManagerNative.nativeEffectivePersistenceCapabilityBits(
+                PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined),
+            )
+            assertEquals("the Room handler attests it", bit, handlerBits and bit)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
+     * Tracked masternodes are attested as kept across a restart only for a
+     * bridge that stores and loads the set and declares the capability. JNI
+     * wires the three slots only for a bridge that overrides both callbacks:
+     * one that inherits either no-op would acknowledge a set it never kept,
+     * so it must not have the capability, and tracking then ends with the
+     * process. The Room handler has it.
+     */
+    @Test
+    fun trackedMasternodeCapabilityNeedsBothOverrides() {
+        NativeLoader.ensureLoaded()
+        val bit = NativePersistenceBridge.CAPABILITY_TRACKED_MASTERNODES
+        fun effective(bridge: NativePersistenceBridge): Boolean =
+            WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
+
+        assertTrue("both overrides", effective(TrackedMasternodesBridge.Full()))
+        assertFalse("no store", effective(TrackedMasternodesBridge.WithoutStore()))
+        assertFalse("no load", effective(TrackedMasternodesBridge.WithoutLoad()))
+        assertFalse(
+            "both overrides, not declared",
+            effective(object : TrackedMasternodesBridge.Full() {
+                override fun persistenceCapabilitiesBits(): Long = 0L
+            }),
+        )
+
+        val db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
+        try {
+            val handler = PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined)
+            val handlerBits = WalletManagerNative.nativeEffectivePersistenceCapabilityBits(handler)
+            assertEquals("the Room handler attests it", bit, handlerBits and bit)
+            assertNull(
+                "every bridge method resolves",
+                WalletManagerNative.nativeVerifyPersistenceBridgeDescriptors(handler),
+            )
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
      * Rust↔Kotlin persistence-descriptor lockstep. The trampolines resolve
      * each bridge method by (name, descriptor) only when its slot first
      * fires — for the invitation upsert that would be mid-way through a
@@ -1411,7 +1870,8 @@ class FfiSmokeTest {
      * `DashpayNative` declares. The pure conversions answer without a
      * wallet: stored Core bytes render as a testnet address that converts
      * back to the same bytes, the same address is refused on mainnet and in
-     * the Platform field, and bytes that are not an address render as null.
+     * the Platform field, stored Platform bytes of either length render as
+     * their bech32m text, and bytes that are not an address render as null.
      * The support read and the profile write reach their C functions, which
      * refuse an unknown wallet and a null signer.
      */
@@ -1434,6 +1894,18 @@ class FfiSmokeTest {
         assertThrows(DashSDKException::class.java) {
             DashpayNative.paymentAddressFromString(0, "not an address", Network.TESTNET.ffiValue)
         }
+        // The strings of `PlatformAddressTextBindingTest`: an address of either length.
+        for ((address, storage) in listOf(
+            "tdash1kqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zy6dv7vl" to byteArrayOf(0x00) + ByteArray(20) { 0x11 },
+            "tdash1qqenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenx2m592q" to
+                byteArrayOf(0x02) + ByteArray(32) { 0x33 },
+        )) {
+            assertEquals(
+                address,
+                DashPayPaymentAddresses.string(DashPayPaymentAddressKind.PLATFORM, storage, Network.TESTNET),
+            )
+        }
+        assertNull(DashpayNative.paymentAddressToString(1, byteArrayOf(9, 1), Network.TESTNET.ffiValue))
         assertNull(DashpayNative.paymentAddressToString(0, ByteArray(21) { 0x02 }, Network.TESTNET.ffiValue))
         assertNull(DashpayNative.paymentAddressToString(2, ByteArray(0), Network.TESTNET.ffiValue))
         assertThrows(DashSDKException::class.java) {
@@ -1942,5 +2414,137 @@ private abstract class IdentityRecipientBridge : NativePersistenceBridge() {
 
         override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
             null
+    }
+}
+
+/**
+ * Bridges declaring the Platform-address recipients with some of the
+ * overrides they depend on, for
+ * [FfiSmokeTest.assetLockPlatformAddressRecipientsCapabilityNeedsEveryOverrideAndAtomicRounds].
+ * Each concrete class declares exactly the overrides its name says.
+ */
+private abstract class PlatformAddressRecipientsBridge : NativePersistenceBridge() {
+    override fun persistenceCapabilitiesVersion(): Int = 1
+
+    override fun persistenceCapabilitiesBits(): Long =
+        CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS or ATOMIC_CHANGESETS or
+            TRACKED_ASSET_LOCKS or WALLET_RESTORE
+
+    open class Full : PlatformAddressRecipientsBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onPersistAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            recipients: ByteArray,
+        ): Int = 0
+
+        override fun onLoadAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+        ): ByteArray? = null
+    }
+
+    class WithoutStore : PlatformAddressRecipientsBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onLoadAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+        ): ByteArray? = null
+    }
+
+    class WithoutLoad : PlatformAddressRecipientsBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onPersistAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            recipients: ByteArray,
+        ): Int = 0
+    }
+
+    class WithoutUpsert : PlatformAddressRecipientsBridge() {
+        override fun onPersistAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            recipients: ByteArray,
+        ): Int = 0
+
+        override fun onLoadAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+        ): ByteArray? = null
+    }
+}
+
+/**
+ * Bridges that declare the tracked-masternode capability with or without the
+ * overrides it depends on, for
+ * [FfiSmokeTest.trackedMasternodeCapabilityNeedsBothOverrides]. Each concrete
+ * class declares exactly the overrides its name says.
+ */
+private abstract class TrackedMasternodesBridge : NativePersistenceBridge() {
+    override fun persistenceCapabilitiesVersion(): Int = 1
+
+    override fun persistenceCapabilitiesBits(): Long = CAPABILITY_TRACKED_MASTERNODES
+
+    open class Full : TrackedMasternodesBridge() {
+        override fun onPersistTrackedMasternodes(
+            network: String,
+            proTxHashes: ByteArray,
+            labels: Array<String?>,
+            addedAts: LongArray,
+            snapshots: Array<String>,
+        ): Int = 0
+
+        override fun onLoadTrackedMasternodes(network: String): Array<TrackedMasternodeData> = emptyArray()
+    }
+
+    class WithoutStore : TrackedMasternodesBridge() {
+        override fun onLoadTrackedMasternodes(network: String): Array<TrackedMasternodeData> = emptyArray()
+    }
+
+    class WithoutLoad : TrackedMasternodesBridge() {
+        override fun onPersistTrackedMasternodes(
+            network: String,
+            proTxHashes: ByteArray,
+            labels: Array<String?>,
+            addedAts: LongArray,
+            snapshots: Array<String>,
+        ): Int = 0
     }
 }

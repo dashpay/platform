@@ -26,7 +26,7 @@ pub mod unshield;
 use dpp::shielded::SerializedAction;
 
 /// One note from an Orchard action: the per-action fields that travel together.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShieldedActionNote {
     /// Nullifier (needed for Rho derivation in trial decryption)
     pub nullifier: [u8; 32],

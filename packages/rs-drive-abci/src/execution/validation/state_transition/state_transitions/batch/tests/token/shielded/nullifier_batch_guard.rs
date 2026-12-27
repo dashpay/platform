@@ -2,6 +2,7 @@
 //! spend note's client-tree anchor is inserted explicitly. Every spend carries a real
 //! Validator-verified proof. Production batches remain capped at one.
 
+use dpp::serialization::Signable;
 use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use super::token_shielded_pool_tests::{
     assert_tokens_conserved, assert_tokens_conserved_at_protocol_version, build_shield_bundle,
@@ -719,13 +720,16 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
         &[StateTransitionExecutionResult::SuccessfulExecution {
             estimated_fees: Some(FeeResult {
                 storage_fee: 40_230_000,
-                processing_fee: 102_814_620,
+                // From protocol version 16 the identity signature also pays for hashing the
+                // transition's signable bytes, 129 blocks with the bundle it signs (+645_100,
+                // here and in the fee charged).
+                processing_fee: 103_459_720,
                 archive_fee: 56_403_000,
                 ..Default::default()
             }),
             fee_result: FeeResult {
                 storage_fee: 28_674_000,
-                processing_fee: 89_569_580,
+                processing_fee: 90_214_680,
                 archive_fee: 56_403_000,
                 ..Default::default()
             },
@@ -758,7 +762,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "5fe4822f90c8feb4ff6e167f496c9ec22c19ebc33d5d9a4773f2719a2df3eb48"
+        "8e5b044fd09490ca11f7394dbd537a13ee38213238dd3dcd15cb84810799a03c"
     );
     assert_eq!(
         pool.platform
@@ -1806,8 +1810,9 @@ async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_an
     // changed.
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
-        3_870_440,
-        92_739_560,
+        // With the hash of the signable bytes (+15_100, and +650_100 with the bundle)
+        3_885_540,
+        93_389_660,
     )
     .await;
 }
@@ -1896,6 +1901,13 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
             )
             .unwrap()
             .unwrap();
+        // From protocol version 16 the identity signature also pays for hashing the
+        // transition's signable bytes, in the estimate and in the fee charged.
+        let signed_bytes_hash_fee = if protocol_version >= 16 {
+            100 + 5_000 * (transition.signable_bytes().unwrap().len() as u64 / 64)
+        } else {
+            0
+        };
         assert_eq!(transition.relies_on_gas_sponsor_to_pay(&signing_identity, 0, version).unwrap(), !shielded,
         "the current admission floor permits sponsored state-check routing only for the transparent payment");
         let state = pool.platform.state.load();
@@ -1968,7 +1980,7 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
             &[StateTransitionExecutionResult::SuccessfulExecution {
                 estimated_fees: Some(FeeResult {
                     storage_fee: estimated_storage,
-                    processing_fee: estimated_processing,
+                    processing_fee: estimated_processing + signed_bytes_hash_fee,
                     archive_fee: raw.len() as u64
                         * version.fee_version.archive.transaction_credit_per_byte,
                     ..Default::default()
@@ -2242,6 +2254,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", bar: None", "")
         // The editor a revision records, which no write on a type without permissions records
         .replace(", editor_id: None", "")
+        // The token of another contract a cost is paid in, which no case here pays
+        .replace(", external_token_payment: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
@@ -2329,42 +2343,55 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // The validation hashes are independent of that charge.
         // The three paid refusals also include `item_index: None` in the
         // formatted result. A single entry has no failed batch item.
+        // From protocol version 16 the identity signature of a batch pays for hashing its
+        // signable bytes. The charge is added where the signature is checked, which the
+        // validation hashes do not cover: it changes the fees and the balances, and so
+        // every settled hash, and no validation hash.
+        // DashPay v4 no longer closing `contactRequest` and `privateContactRequest` to new
+        // ones (no `creationRestrictionMode` in either definition), in the contract genesis
+        // stores, moved every root again, and so every settled hash, and no validation hash.
+        // The key exchange contract's entries of 1,371 bytes (a P-384 signature and no
+        // padding, for 5,120), in the contract genesis stores, moved every root again, and
+        // so every settled hash, and no validation hash.
+        // The keyword search contract v2, the contract a chain born at protocol version 16
+        // stores at genesis, moved every root again, and so every settled hash, and no
+        // validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "80f9892cac8e8017a2626bf606f7779819bd97fa416a960888beddde691071c0",
+                "3908ea35836709907f64d7a853ad588a78ce26ce1e2f4a45bb33895b85870f90",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "d35c7bae909e604dd0180e453ae10212860d68e74ee37fe24ac2de0b23fd3f07",
+                "96e209a20c2718a8f54bcf3e987ec83cfff9af3acc7c484831df7c7bd52dd711",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "f0a722563869a0cab02e409044b0e11eefc23ca3d305f86c7f375f8737f113ff",
+                "64e9abc822c40e3292ff11d8ded7438ee777dab684c0e6f2a3db2e0a7e38d607",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "a0b244338e1acd98e6262cf9ecad6453971d6d9a571ff7117d160c0ab2ce7a7f",
+                "ca8ca8cb97b1c513c4bdb492bb34d75ee8e977c9594ada9d758bc76a2344845f",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "d63872eb9a444474e20b65cc25b243c19374b4c430a49795881eef0235348ad7",
+                "03fbe7115e770ed298738377e7096ebf5e47d641718ac0917678cf0d75b74f14",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "84129f26807b886485df0d759dbbfd3d4be9d6f291106575b657f61ab784a313",
+                "5bf7a37c57ad651141dbcabdf13bdb88ccf8de3b14085ba449384ca8fb17ab9c",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "79525dd0c2813dc1d4a102c9e02ccf6e8f88a1c3118d84d9463655a72cfa616c",
+                "b4b3a1b97db6aed6fe3dc2b946a152a9793b292fded0042b5c4915608c386781",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "3e4325d8f8d63400434e698f1c4baee830c3cad2849b440a96fc6eb49d8a3fb7",
+                "62fa268ac255562c693f0f5c7b6648c2c9fb93e3a0162a1ab69d689184fd5a9c",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "765a28e52a963cd6843cc0ce64b2ac4364979fe7559e82e3f3a5238e6838fde7",
+                "56ea5c32234a5b2e00fe49682d8cee4726a179b41721c09495cc1afc967c977e",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

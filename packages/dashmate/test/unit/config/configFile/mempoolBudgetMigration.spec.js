@@ -148,10 +148,10 @@ describe('Tenderdash mempool budget', () => {
         withoutMempool: { platform: { drive: { tenderdash: {} } } },
       });
 
-      expect(migrated.configs.withoutPlatform).to.deep.equal({});
-      expect(migrated.configs.withoutMempool).to.deep.equal({
-        platform: { drive: { tenderdash: {} } },
-      });
+      // Only the Platform options are compared: a later entry seeds options of
+      // its own into every config.
+      expect(migrated.configs.withoutPlatform).to.not.have.property('platform');
+      expect(migrated.configs.withoutMempool.platform).to.deep.equal({ drive: { tenderdash: {} } });
     });
 
     it('should not run again on a migrated config', () => {

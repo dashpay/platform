@@ -39,6 +39,12 @@ class AppState(
      * load no native code.
      */
     private val devnetQuorumBaseUrl: (String) -> String = Sdk::devnetQuorumBaseUrl,
+    /**
+     * Loads the contracts stored for an SDK's network into it. Run on every
+     * SDK before it is published, and again once it knows the network's
+     * protocol version. Reports a failure itself and does not throw one.
+     */
+    private val loadStoredContracts: suspend (Sdk) -> Unit = {},
 ) {
     private val _sdk = MutableStateFlow<Sdk?>(null)
     val sdk: StateFlow<Sdk?> = _sdk.asStateFlow()
@@ -79,6 +85,15 @@ class AppState(
     /** Comma-separated `host:port` SPV peers — iOS `localCorePeers` key. */
     private val _localCorePeers = MutableStateFlow("")
     val localCorePeers: StateFlow<String> = _localCorePeers.asStateFlow()
+
+    /**
+     * The "Stream platform addresses" preference of the Sync tab. Off by
+     * default. The wallet manager's setting starts off on every manager Rust
+     * builds, so `AppContainer` applies this one to each manager it
+     * activates and whenever it changes.
+     */
+    private val _streamPlatformAddresses = MutableStateFlow(false)
+    val streamPlatformAddresses: StateFlow<Boolean> = _streamPlatformAddresses.asStateFlow()
 
     /**
      * The devnet's name (`dashd -devnet=<name>`) — iOS `platformDevnetName`
@@ -201,6 +216,7 @@ class AppState(
         _useDockerSetup.value = prefs[KEY_DOCKER] ?: false
         _useLocalhostCore.value = prefs[KEY_USE_LOCAL_CORE] ?: false
         _localCorePeers.value = prefs[KEY_LOCAL_CORE_PEERS] ?: ""
+        _streamPlatformAddresses.value = prefs[KEY_STREAM_PLATFORM_ADDRESSES] ?: false
         _devnetName.value = prefs[KEY_DEVNET_NAME] ?: ""
         _devnetQuorumUrl.value = prefs[KEY_DEVNET_QUORUM_URL] ?: ""
         savedAppliedDevnet = prefs[KEY_APPLIED_DEVNET_QUORUM_URL]
@@ -265,6 +281,15 @@ class AppState(
                 ),
                 Sdk.ContextProviderKind.ADAPTIVE,
             )
+            // Before any screen can use this SDK (Swift `AppState.makeSdk`),
+            // on a network switch or a devnet rebuild as on the launch. It
+            // needs no network and no known protocol version.
+            try {
+                loadStoredContracts(newSdk)
+            } catch (e: Exception) {
+                newSdk.closeSuspending()
+                throw e
+            }
             // Apply the picked mode before anything can verify a proof with
             // this SDK (Swift `AppState.makeSdk`): built in Auto and switched
             // later, it would take trusted keys in between. A pick still
@@ -327,6 +352,13 @@ class AppState(
                 val version = newSdk.system.refreshProtocolVersion()
                 // Drop a stale result if the SDK was swapped again
                 // while the refresh was in flight.
+                if (version != null && _sdk.value === newSdk) {
+                    // They were loaded at the version the SDK starts with,
+                    // which can miss what only the network's version knows of
+                    // a contract. Before the version is published: a screen
+                    // that waits for it then finds them as it reads them.
+                    loadStoredContracts(newSdk)
+                }
                 if (version != null && _sdk.value === newSdk) {
                     _platformProtocolVersion.value = version
                 }
@@ -515,6 +547,12 @@ class AppState(
     fun setLocalCorePeers(peers: String) {
         _localCorePeers.value = peers
         savePreference { it[KEY_LOCAL_CORE_PEERS] = peers }
+    }
+
+    /** Save the "Stream platform addresses" preference; `AppContainer` applies it. */
+    fun setStreamPlatformAddresses(enabled: Boolean) {
+        _streamPlatformAddresses.value = enabled
+        savePreference { it[KEY_STREAM_PLATFORM_ADDRESSES] = enabled }
     }
 
     fun setDevnetName(name: String) {
@@ -724,5 +762,8 @@ class AppState(
         // counterpart: iOS rebuilds from the fields on launch).
         private val KEY_APPLIED_DEVNET_NAME = stringPreferencesKey("appliedDevnetName")
         private val KEY_APPLIED_DEVNET_QUORUM_URL = stringPreferencesKey("appliedDevnetQuorumURL")
+
+        // The Sync tab's "Stream platform addresses" toggle.
+        private val KEY_STREAM_PLATFORM_ADDRESSES = booleanPreferencesKey("streamPlatformAddresses")
     }
 }

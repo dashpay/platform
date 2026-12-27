@@ -12,15 +12,23 @@ use std::sync::Barrier;
 use std::thread;
 
 use dpp::address_funds::PlatformAddress;
+use dpp::dashcore::{OutPoint, Txid};
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::identity::state_transition::asset_lock_proof::AssetLockProof;
+use dpp::prelude::{Identifier, UserFeeIncrease};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
+use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
+use dpp::version::PlatformVersion;
 
 use super::kind::{Attribution, OperationKind, Probe};
+use super::policy::MAX_ATTEMPTS;
 use super::record::{
     Attempt, CannotLandReason, DispatchState, Gate, IntentKey, LandedBy, NewOperation, OperationId,
-    OperationState, PendingOperation,
+    OperationState, OperationSummary, PendingOperation,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::wallet::platform_wallet::WalletId;
@@ -37,6 +45,7 @@ pub fn probe(attribution: Attribution) -> OperationKind {
     OperationKind::Probe(Probe {
         attribution,
         stores: false,
+        further_attempts: false,
     })
 }
 
@@ -46,7 +55,88 @@ pub fn storing_probe(attribution: Attribution) -> OperationKind {
     OperationKind::Probe(Probe {
         attribution,
         stores: true,
+        further_attempts: false,
     })
+}
+
+/// A probe kind that takes a further attempt after its dispatch, whose
+/// handler answers `attribution` and stores nothing.
+pub fn further_probe(attribution: Attribution) -> OperationKind {
+    OperationKind::Probe(Probe {
+        attribution,
+        stores: false,
+        further_attempts: true,
+    })
+}
+
+/// The asset lock outpoint numbered `n`.
+pub fn out_point(n: u8) -> OutPoint {
+    OutPoint::new(Txid::from_byte_array([n; 32]), u32::from(n))
+}
+
+/// The gate on the asset lock outpoint numbered `n`.
+pub fn out_point_gate(n: u8) -> Gate {
+    Gate::AssetLockOutPoint(out_point(n))
+}
+
+/// A transition that spends the asset lock outpoint numbered `n`. Each
+/// `user_fee_increase` gives other bytes over the same outpoint, as a
+/// transition signed again does.
+pub fn asset_lock_transition(n: u8, user_fee_increase: UserFeeIncrease) -> StateTransition {
+    IdentityTopUpTransition::V0(IdentityTopUpTransitionV0 {
+        asset_lock_proof: AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 1,
+            out_point: out_point(n),
+        }),
+        identity_id: Identifier::from([7; 32]),
+        user_fee_increase,
+        signature: Default::default(),
+    })
+    .into()
+}
+
+/// The attempt [`asset_lock_transition`] is recorded as.
+pub fn asset_lock_attempt(n: u8, user_fee_increase: UserFeeIncrease) -> Attempt {
+    let bytes = asset_lock_transition(n, user_fee_increase)
+        .serialize_to_bytes()
+        .expect("serialize");
+    Attempt {
+        hash: hash_single(&bytes),
+        witness: None,
+        bytes,
+        protocol_version: PlatformVersion::latest().protocol_version,
+        dispatch: DispatchState::NotYet,
+    }
+}
+
+/// Record an operation of `wallet_id` with `kind` that holds the asset lock
+/// outpoint numbered `n`, and bring it to [`OperationState::Dispatched`]
+/// with one attempt that spends the outpoint.
+pub fn dispatched_on_asset_lock(
+    store: &dyn OutboxStore,
+    wallet_id: WalletId,
+    kind: OperationKind,
+    n: u8,
+) -> OperationId {
+    let id = inserted(
+        store,
+        NewOperation {
+            kind,
+            ..operation(wallet_id, "intent", &[out_point_gate(n)])
+        },
+    );
+    store
+        .record_attempt(id, asset_lock_attempt(n, 0))
+        .expect("record attempt");
+    store
+        .claim_dispatch(id, CREATED_AT + 1)
+        .expect("claim dispatch");
+    id
+}
+
+/// Whether the store refused the change as one the record does not allow.
+fn not_allowed(result: Result<(), OutboxStoreError>) -> bool {
+    matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
 }
 
 /// The gate on the Platform address numbered `n`.
@@ -292,6 +382,13 @@ pub fn should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes(store: &
     // Nothing of it was kept, and the right pair is still accepted.
     assert!(stored(store, id).attempts.is_empty());
     store.record_attempt(id, attempt()).expect("attempt");
+
+    // Before its first dispatch it holds one attempt: the send that stored
+    // it claims the dispatch of the latest one.
+    assert!(not_allowed(
+        store.record_attempt(id, asset_lock_attempt(1, 0))
+    ));
+    assert_eq!(stored(store, id).attempts, [attempt()]);
 }
 
 pub fn should_refuse_an_attempt_that_is_already_dispatched(store: &dyn OutboxStore) {
@@ -357,6 +454,11 @@ pub fn should_refuse_a_change_the_state_of_an_operation_does_not_allow(store: &d
     assert!(not_allowed(store.record_attempt(id, attempt())));
     assert!(not_allowed(store.mark_applied(id, CREATED_AT)));
     assert!(not_allowed(store.set_outcome(id, OperationState::Recorded)));
+    // Abandoned is not an outcome: only `abandon` gives up, and it closes.
+    assert!(not_allowed(
+        store.set_outcome(id, OperationState::Abandoned)
+    ));
+    assert_eq!(stored(store, id).state, OperationState::Dispatched);
     store.set_outcome(id, LANDED).expect("set outcome");
     // The same outcome again changes nothing; another one is refused, and so
     // is withdrawing what is known to have landed.
@@ -456,6 +558,465 @@ pub fn should_list_the_open_operations_of_a_wallet_oldest_first(store: &dyn Outb
     assert_eq!(open, vec![earlier, later]);
 }
 
+pub fn should_close_an_abandoned_operation_and_release_what_it_held(store: &dyn OutboxStore) {
+    let id = dispatched(store, WALLET, probe(Attribution::Unknown));
+    let at = CREATED_AT + 500;
+
+    store.abandon(WALLET, id, at).expect("abandoned");
+
+    let record = stored(store, id);
+    assert_eq!(record.state, OperationState::Abandoned);
+    assert_eq!(record.closed_at, Some(at));
+    assert!(!record.is_open() && !record.applied);
+    // Its bytes are kept: they may still be what executed.
+    assert_eq!(record.attempts.len(), 1);
+    assert!(store.open_operations(WALLET).expect("open").is_empty());
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+    assert!(matches!(
+        store
+            .insert(operation(WALLET, "intent", &[gate(1)]))
+            .expect("insert"),
+        InsertOutcome::Inserted(_)
+    ));
+    // Nothing more becomes of it.
+    let not_allowed = |result: Result<(), OutboxStoreError>| {
+        matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
+    };
+    assert!(not_allowed(store.abandon(WALLET, id, at + 1)));
+    assert!(not_allowed(store.set_outcome(id, LANDED)));
+    assert!(not_allowed(store.mark_applied(id, at + 1)));
+    assert!(not_allowed(store.note_rebroadcast(id, at + 1)));
+    let after = stored(store, id);
+    assert_eq!(after.state, OperationState::Abandoned);
+    assert_eq!(after.closed_at, Some(at));
+}
+
+pub fn should_abandon_only_a_dispatched_operation_of_the_wallet_named(store: &dyn OutboxStore) {
+    let recorded = inserted(store, operation(WALLET, "signing", &[gate(2)]));
+    let decided = dispatched(store, WALLET, probe(Attribution::Unknown));
+    store.set_outcome(decided, LANDED).expect("outcome");
+    let others = inserted(store, operation(OTHER_WALLET, "theirs", &[gate(3)]));
+    store.record_attempt(others, attempt()).expect("attempt");
+    store.claim_dispatch(others, CREATED_AT + 1).expect("claim");
+
+    assert!(matches!(
+        store.abandon(WALLET, recorded, CREATED_AT + 9),
+        Err(OutboxStoreError::NotAllowed { .. })
+    ));
+    assert!(matches!(
+        store.abandon(WALLET, decided, CREATED_AT + 9),
+        Err(OutboxStoreError::NotAllowed { .. })
+    ));
+    assert!(matches!(
+        store.abandon(WALLET, others, CREATED_AT + 9),
+        Err(OutboxStoreError::NotFound(_))
+    ));
+    assert_eq!(stored(store, recorded).state, OperationState::Recorded);
+    assert_eq!(stored(store, decided).state, LANDED);
+    assert_eq!(stored(store, others).state, OperationState::Dispatched);
+}
+
+pub fn should_list_every_operation_of_a_wallet_open_or_closed(store: &dyn OutboxStore) {
+    let closed = dispatched(store, WALLET, probe(Attribution::Unknown));
+    store.set_outcome(closed, LANDED).expect("outcome");
+    store
+        .mark_applied(closed, CREATED_AT + 60)
+        .expect("applied");
+    let open = inserted(
+        store,
+        NewOperation {
+            created_at: CREATED_AT + 100,
+            ..operation(WALLET, "later", &[gate(2)])
+        },
+    );
+    inserted(store, operation(OTHER_WALLET, "theirs", &[]));
+
+    let all = store.summaries(WALLET).expect("listed");
+
+    assert_eq!(
+        all.iter().map(|summary| summary.id).collect::<Vec<_>>(),
+        [closed, open]
+    );
+    assert_eq!(all[0], OperationSummary::of(&stored(store, closed)));
+    assert_eq!(all[1], OperationSummary::of(&stored(store, open)));
+    assert!(!all[0].open && all[0].applied && all[0].readable);
+    assert_eq!(all[0].state, Some(LANDED));
+    assert_eq!(all[0].closed_at, Some(CREATED_AT + 60));
+    assert!(all[1].open && !all[1].applied);
+    assert_eq!(all[1].state, Some(OperationState::Recorded));
+}
+
+pub fn should_hold_an_asset_lock_outpoint_gate_until_the_operation_is_closed(
+    store: &dyn OutboxStore,
+) {
+    let id = dispatched_on_asset_lock(store, WALLET, probe(Attribution::Unknown), 1);
+    assert_eq!(stored(store, id).gates, vec![out_point_gate(1)]);
+
+    // A second operation on the same outpoint is refused, by name.
+    assert_eq!(
+        store
+            .insert(operation(WALLET, "another intent", &[out_point_gate(1)]))
+            .expect("insert"),
+        InsertOutcome::GateHeld {
+            gate: out_point_gate(1),
+            by: id
+        }
+    );
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[out_point_gate(2), out_point_gate(1)])
+            .expect("holder"),
+        Some((out_point_gate(1), id))
+    );
+    // Another output of the same transaction is another resource, and so is
+    // the same outpoint for another wallet.
+    let same_transaction = Gate::AssetLockOutPoint(OutPoint::new(out_point(1).txid, 0));
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[same_transaction])
+            .expect("holder"),
+        None
+    );
+    assert_eq!(
+        store
+            .gate_holder(OTHER_WALLET, &[out_point_gate(1)])
+            .expect("holder"),
+        None
+    );
+
+    store.set_outcome(id, LANDED).expect("outcome");
+    store.mark_applied(id, CREATED_AT + 5).expect("closed");
+
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[out_point_gate(1)])
+            .expect("holder"),
+        None
+    );
+    inserted(
+        store,
+        operation(WALLET, "another intent", &[out_point_gate(1)]),
+    );
+}
+
+pub fn should_accept_a_further_attempt_on_a_dispatched_operation_that_allows_it(
+    store: &dyn OutboxStore,
+) {
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .note_rebroadcast(id, CREATED_AT + 9)
+        .expect("rebroadcast");
+
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+
+    let record = stored(store, id);
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(
+        record.attempts,
+        vec![
+            Attempt {
+                dispatch: DispatchState::MaybeSent,
+                ..asset_lock_attempt(1, 0)
+            },
+            asset_lock_attempt(1, 1),
+        ]
+    );
+    // The sends counted so far were of the earlier bytes.
+    assert_eq!(record.rebroadcasts, 0);
+    assert_eq!(record.gates, vec![out_point_gate(1)]);
+
+    // What is noted of a delivery is noted of the latest attempt.
+    store
+        .note_delivery(id, DispatchState::Admitted)
+        .expect("noted");
+    let record = stored(store, id);
+    assert_eq!(record.attempts[0].dispatch, DispatchState::MaybeSent);
+    assert_eq!(record.attempts[1].dispatch, DispatchState::Admitted);
+}
+
+pub fn should_refuse_a_further_attempt_on_a_kind_that_does_not_allow_it(store: &dyn OutboxStore) {
+    let id = dispatched_on_asset_lock(store, WALLET, probe(Attribution::Unknown), 1);
+
+    assert!(not_allowed(
+        store.record_attempt(id, asset_lock_attempt(1, 1))
+    ));
+
+    assert_eq!(stored(store, id).attempts.len(), 1);
+}
+
+pub fn should_refuse_an_attempt_that_spends_another_outpoint_than_the_operation_holds(
+    store: &dyn OutboxStore,
+) {
+    let id = inserted(
+        store,
+        NewOperation {
+            kind: further_probe(Attribution::Unknown),
+            ..operation(WALLET, "intent", &[out_point_gate(1)])
+        },
+    );
+    // The first attempt too: a later one is only safe beside it when both
+    // spend the outpoint the operation holds.
+    assert!(not_allowed(
+        store.record_attempt(id, asset_lock_attempt(2, 0))
+    ));
+    assert!(not_allowed(store.record_attempt(id, attempt())));
+    store
+        .record_attempt(id, asset_lock_attempt(1, 0))
+        .expect("the first attempt");
+    store.claim_dispatch(id, CREATED_AT + 1).expect("claimed");
+
+    assert!(not_allowed(
+        store.record_attempt(id, asset_lock_attempt(2, 1))
+    ));
+    assert!(not_allowed(store.record_attempt(id, attempt())));
+    assert_eq!(stored(store, id).attempts.len(), 1);
+
+    // An operation that holds no outpoint, or more than one, takes none.
+    for (intent, gates) in [
+        ("no outpoint", vec![gate(1)]),
+        ("two outpoints", vec![out_point_gate(3), out_point_gate(4)]),
+    ] {
+        let id = inserted(
+            store,
+            NewOperation {
+                kind: further_probe(Attribution::Unknown),
+                ..operation(WALLET, intent, &gates)
+            },
+        );
+        assert!(
+            not_allowed(store.record_attempt(id, asset_lock_attempt(3, 0))),
+            "{intent}"
+        );
+    }
+}
+
+pub fn should_refuse_an_attempt_whose_bytes_are_already_recorded(store: &dyn OutboxStore) {
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+
+    for fee in [0, 1] {
+        assert!(not_allowed(
+            store.record_attempt(id, asset_lock_attempt(1, fee))
+        ));
+    }
+
+    assert_eq!(stored(store, id).attempts.len(), 2);
+}
+
+pub fn should_refuse_a_further_attempt_past_the_attempt_limit(store: &dyn OutboxStore) {
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    for fee in 1..MAX_ATTEMPTS {
+        let fee = UserFeeIncrease::try_from(fee).expect("a fee increase");
+        store
+            .record_attempt(id, asset_lock_attempt(1, fee))
+            .expect("a further attempt");
+    }
+
+    let one_more = UserFeeIncrease::try_from(MAX_ATTEMPTS).expect("a fee increase");
+    assert!(not_allowed(
+        store.record_attempt(id, asset_lock_attempt(1, one_more))
+    ));
+
+    let record = stored(store, id);
+    assert_eq!(record.attempts.len(), MAX_ATTEMPTS);
+    assert_eq!(record.state, OperationState::Dispatched);
+}
+
+pub fn should_not_withdraw_a_dispatched_operation_that_took_a_further_attempt(
+    store: &dyn OutboxStore,
+) {
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+
+    // What the first send does when none of its own dispatches was sent:
+    // it knows nothing of the other attempt's.
+    assert!(not_allowed(store.withdraw(id)));
+
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[out_point_gate(1)])
+            .expect("holder"),
+        Some((out_point_gate(1), id))
+    );
+}
+
+pub fn should_mark_a_further_attempt_that_was_never_sent_as_possibly_sent_once_it_is_rebroadcast(
+    store: &dyn OutboxStore,
+) {
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+    assert_eq!(
+        stored(store, id).attempts[1].dispatch,
+        DispatchState::NotYet
+    );
+
+    store
+        .note_rebroadcast(id, CREATED_AT + 9)
+        .expect("rebroadcast");
+
+    let record = stored(store, id);
+    assert_eq!(record.attempts[1].dispatch, DispatchState::MaybeSent);
+    assert_eq!(record.rebroadcasts, 1);
+}
+
+/// A dispatched operation on the asset lock outpoint numbered 1 that was
+/// signed twice over it.
+fn dispatched_twice(store: &dyn OutboxStore) -> OperationId {
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+    id
+}
+
+const ATTEMPT_FAILED_PAID: OperationState = OperationState::AttemptFailedPaid {
+    height: 30,
+    code: 1_005,
+};
+
+pub fn should_keep_an_operation_open_when_one_of_its_attempts_failed_paid(store: &dyn OutboxStore) {
+    let id = dispatched_twice(store);
+
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("a paid failure of one attempt");
+    // The same failure again changes nothing, and another one does not
+    // replace it.
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("the same failure");
+    assert!(not_allowed(store.set_outcome(
+        id,
+        OperationState::AttemptFailedPaid {
+            height: 31,
+            code: 1_005,
+        }
+    )));
+
+    let record = stored(store, id);
+    assert_eq!(record.state, ATTEMPT_FAILED_PAID);
+    assert!(record.is_open() && !record.applied);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(store.open_operations(WALLET).expect("open"), [record]);
+    let summaries = store.summaries(WALLET).expect("listed");
+    assert_eq!(summaries, [OperationSummary::of(&stored(store, id))]);
+    assert_eq!(
+        store
+            .insert(operation(WALLET, "intent", &[]))
+            .expect("insert"),
+        InsertOutcome::IntentHeld { by: id }
+    );
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[out_point_gate(1)])
+            .expect("holder"),
+        Some((out_point_gate(1), id))
+    );
+}
+
+pub fn should_take_no_further_attempt_and_no_send_once_an_attempt_failed_paid(
+    store: &dyn OutboxStore,
+) {
+    let id = dispatched_twice(store);
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("a paid failure of one attempt");
+    let before = stored(store, id);
+
+    assert!(not_allowed(
+        store.record_attempt(id, asset_lock_attempt(1, 2))
+    ));
+    assert!(not_allowed(store.claim_dispatch(id, CREATED_AT + 9)));
+    assert!(not_allowed(store.note_rebroadcast(id, CREATED_AT + 9)));
+    // It is not closed without an outcome, and not taken for unsent.
+    assert!(not_allowed(store.mark_applied(id, CREATED_AT + 9)));
+    assert!(not_allowed(store.withdraw(id)));
+    assert!(not_allowed(
+        store.set_outcome(id, OperationState::Dispatched)
+    ));
+    assert_eq!(stored(store, id), before);
+
+    // A send that was under way still notes what it proved.
+    store
+        .note_delivery(id, DispatchState::Admitted)
+        .expect("noted");
+    let after = stored(store, id);
+    assert_eq!(after.attempts[1].dispatch, DispatchState::Admitted);
+    assert_eq!(after.state, ATTEMPT_FAILED_PAID);
+}
+
+pub fn should_take_each_outcome_after_one_attempt_failed_paid(store: &dyn OutboxStore) {
+    for outcome in [
+        LANDED,
+        OperationState::FailedPaid {
+            height: 30,
+            code: 1_005,
+        },
+        OperationState::CannotLand {
+            reason: CannotLandReason::EffectAbsent,
+        },
+        OperationState::Unattributed {
+            consumed_by_height: 70,
+        },
+    ] {
+        let id = dispatched_twice(store);
+        store
+            .set_outcome(id, ATTEMPT_FAILED_PAID)
+            .expect("a paid failure of one attempt");
+
+        store.set_outcome(id, outcome).expect("an outcome");
+
+        assert_eq!(stored(store, id).state, outcome);
+        // Decided: the failure of one attempt says nothing more.
+        assert!(not_allowed(store.set_outcome(id, ATTEMPT_FAILED_PAID)));
+        store.mark_applied(id, CREATED_AT + 9).expect("closed");
+        assert_eq!(
+            store
+                .gate_holder(WALLET, &[out_point_gate(1)])
+                .expect("holder"),
+            None
+        );
+    }
+}
+
+pub fn should_give_up_on_an_operation_one_of_whose_attempts_failed_paid(store: &dyn OutboxStore) {
+    let id = dispatched_twice(store);
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("a paid failure of one attempt");
+
+    store
+        .abandon(WALLET, id, CREATED_AT + 9)
+        .expect("abandoned");
+
+    let record = stored(store, id);
+    assert_eq!(record.state, OperationState::Abandoned);
+    assert_eq!(record.closed_at, Some(CREATED_AT + 9));
+    // Its outpoint can be signed over again, under the same intent.
+    dispatched_twice(store);
+}
+
+pub fn should_refuse_a_paid_failure_of_one_attempt_when_there_is_no_other(store: &dyn OutboxStore) {
+    let recorded = inserted(store, operation(WALLET, "recorded", &[]));
+    assert!(not_allowed(
+        store.set_outcome(recorded, ATTEMPT_FAILED_PAID)
+    ));
+    assert_eq!(stored(store, recorded).state, OperationState::Recorded);
+
+    // The failure of the only attempt is the outcome of the operation.
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    assert!(not_allowed(store.set_outcome(id, ATTEMPT_FAILED_PAID)));
+    assert_eq!(stored(store, id).state, OperationState::Dispatched);
+}
+
 /// One `#[test]` per test of the contract, each run through `$with_store`:
 /// a function that builds an empty store and calls the test it is given
 /// with it.
@@ -485,6 +1046,22 @@ macro_rules! outbox_store_contract_tests {
             should_answer_not_found_for_a_write_to_a_purged_operation,
             should_purge_one_wallets_operations_and_leave_another_wallets,
             should_list_the_open_operations_of_a_wallet_oldest_first,
+            should_close_an_abandoned_operation_and_release_what_it_held,
+            should_abandon_only_a_dispatched_operation_of_the_wallet_named,
+            should_list_every_operation_of_a_wallet_open_or_closed,
+            should_hold_an_asset_lock_outpoint_gate_until_the_operation_is_closed,
+            should_accept_a_further_attempt_on_a_dispatched_operation_that_allows_it,
+            should_refuse_a_further_attempt_on_a_kind_that_does_not_allow_it,
+            should_refuse_an_attempt_that_spends_another_outpoint_than_the_operation_holds,
+            should_refuse_an_attempt_whose_bytes_are_already_recorded,
+            should_refuse_a_further_attempt_past_the_attempt_limit,
+            should_not_withdraw_a_dispatched_operation_that_took_a_further_attempt,
+            should_mark_a_further_attempt_that_was_never_sent_as_possibly_sent_once_it_is_rebroadcast,
+            should_keep_an_operation_open_when_one_of_its_attempts_failed_paid,
+            should_take_no_further_attempt_and_no_send_once_an_attempt_failed_paid,
+            should_take_each_outcome_after_one_attempt_failed_paid,
+            should_give_up_on_an_operation_one_of_whose_attempts_failed_paid,
+            should_refuse_a_paid_failure_of_one_attempt_when_there_is_no_other,
         );
     };
     (@each $with_store:path; $($test:ident,)*) => {

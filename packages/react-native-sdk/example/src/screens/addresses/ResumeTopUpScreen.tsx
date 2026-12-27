@@ -1,7 +1,7 @@
 /**
  * Resume an address top-up from its tracked asset lock: the stored outpoint
- * (`<display-order txid>:<vout>`) becomes the wire-order txid and output
- * index the SDKs take, as the reference apps' `parseOutPoint` does, and the
+ * (`<display-order txid>:<vout>`) becomes the txid and output index the
+ * resume calls take, as the reference apps' `parseOutPoint` does, and the
  * recipient receives what the lock holds after the fee.
  */
 import React, { useState } from 'react';
@@ -15,6 +15,7 @@ import { Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { StartSpv } from '../sync/StartSpv';
 import { Field, outPointOf, SPV_FIRST, storageBytesOf } from './common';
 
 export function ResumeTopUpScreen({ params }: ScreenProps) {
@@ -35,6 +36,7 @@ export function ResumeTopUpScreen({ params }: ScreenProps) {
   return (
     <>
       <Section title="Before you resume" note={SPV_FIRST} testID="resumeFundPlatformAddresses-spv" />
+      <StartSpv name="resumeFundPlatformAddresses" managerId={managerId} />
 
       <Section title="Tracked lock" testID="resumeFundPlatformAddresses-form">
         <TextField
@@ -44,7 +46,7 @@ export function ResumeTopUpScreen({ params }: ScreenProps) {
           onChangeText={setOutPointHex}
         />
         <Field
-          label="outPointTxid (wire order) and outPointVout"
+          label="outPointTxid and outPointVout"
           value={outPoint === null ? 'not an outpoint' : `${outPoint.txid} ${outPoint.vout}`}
           testID="resumeFundPlatformAddresses-outPoint"
         />

@@ -313,6 +313,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn should_accept_signatures_from_exactly_the_key_types_dpp_says_sign_state_transitions() {
+        let signing_key_types = KeyType::all_key_types()
+            .into_iter()
+            .filter(KeyType::signs_state_transitions)
+            .collect::<HashSet<_>>();
+        assert_eq!(signing_key_types, *SUPPORTED_KEY_TYPES);
+    }
+
     mod convert_to_consensus_signature_error_tests {
         use super::*;
 

@@ -389,10 +389,12 @@ export function registerDpnsName(
 /**
  * The DPNS names the SDK has stored for an identity that still owns them, in
  * no particular order; empty when none are stored. A local read: the SDK
- * stores names when it registers one, refreshes the identity or syncs the
- * marketplace, and with {@link syncDpnsNames}. Both stores are shared by the
- * managers of every network; each SDK's query returns only the rows of the
- * manager's network.
+ * stores names when it registers one that joins no contest, refreshes the
+ * identity or syncs the marketplace, and with {@link syncDpnsNames}. A
+ * contested name is listed once the identity has won it and its names are
+ * synced; until then {@link contestedDpnsNames} lists it. Both stores are
+ * shared by the managers of every network; each SDK's query returns only the
+ * rows of the manager's network.
  * iOS: the identity's `PersistentDPNSName` rows (`PersistentDPNSName.predicate(identityId:network:)`).
  * Android: `DashDatabase.dpnsNameDao().observeByIdentity(identityId, networkRaw)`, its current value.
  */

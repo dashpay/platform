@@ -4,10 +4,11 @@
 //! identity the batch names.
 
 use crate::platform::documents::transitions::{
-    DocumentDeleteTransitionBuilder, DocumentEraseTransitionBuilder,
-    DocumentReplaceTransitionBuilder, DocumentSetPriceTransitionBuilder,
-    DocumentTransferTransitionBuilder,
+    DocumentCreateTransitionBuilder, DocumentDeleteTransitionBuilder,
+    DocumentEraseTransitionBuilder, DocumentReplaceTransitionBuilder,
+    DocumentSetPriceTransitionBuilder, DocumentTransferTransitionBuilder,
 };
+use crate::platform::transition::batch::{BatchBuilder, BatchError, BatchItem, DocumentAction};
 use crate::platform::transition::put_document::prepare_document_state_transition;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::transfer_document::prepare_transfer_state_transition;
@@ -21,7 +22,7 @@ use dpp::data_contract::document_type::action_fees::agreement::DocumentActionFee
 use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::DataContract;
-use dpp::document::{DocumentV0Getters, DocumentV0Setters};
+use dpp::document::{DocumentV0Getters, DocumentV0Setters, INITIAL_REVISION};
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -228,13 +229,138 @@ async fn should_reserve_the_signers_nonce_for_each_action_on_anothers_document()
     }
 }
 
+/// Only its owner signs a create, on a type with permissions too, so every path that creates a
+/// document refuses options naming another signer, before a nonce is reserved: the mock SDK holds
+/// none, so a path reading one first would fail with the mock's error instead. A document put at
+/// its first revision is a create, whatever its caller meant.
+#[tokio::test]
+async fn should_refuse_a_create_naming_another_signer_before_reserving_a_nonce() {
+    let version = PlatformVersion::latest();
+    let sdk = SdkBuilder::new_mock()
+        .with_version(version)
+        .build()
+        .expect("a mock SDK");
+    let contract = permission_contract(version);
+    let document_type = contract
+        .document_type_cloned_for_name(DOCUMENT_TYPE)
+        .expect("the domain document type");
+    let mut document = document_type
+        .random_document(Some(1), version)
+        .expect("a random domain");
+    document.set_revision(Some(INITIAL_REVISION));
+    let key =
+        IdentityPublicKey::random_ecdsa_critical_level_authentication_key(1, Some(1), version)
+            .expect("an authentication key")
+            .0;
+    let signer = CountingSigner::default();
+    let options = StateTransitionCreationOptions {
+        signer_identity_id: Some(EDITOR),
+        ..Default::default()
+    };
+    let settings = PutSettings {
+        state_transition_creation_options: Some(options),
+        ..Default::default()
+    };
+    let entropy = [7; 32];
+    let builder = || {
+        DocumentCreateTransitionBuilder::new(
+            contract.clone(),
+            DOCUMENT_TYPE.to_string(),
+            document.clone(),
+            entropy,
+        )
+    };
+
+    let refused = [
+        (
+            "put of a first revision",
+            prepare_document_state_transition(
+                &document,
+                &sdk,
+                document_type.clone(),
+                Some(entropy),
+                key.clone(),
+                None,
+                &signer,
+                Some(settings),
+            )
+            .await,
+        ),
+        (
+            "create builder",
+            builder()
+                .with_state_transition_creation_options(options)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        (
+            "create builder with settings",
+            builder()
+                .with_settings(settings)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        // These setters give the builder options of its own, which name no signer
+        (
+            "create builder with settings and a fee agreement",
+            builder()
+                .with_settings(settings)
+                .with_action_fee_agreement(
+                    DocumentActionFeeAgreementV0 {
+                        owner: 1,
+                        moderators: 0,
+                        fee_multiplier: None,
+                    }
+                    .into(),
+                )
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        (
+            "create builder with settings and a contest fund",
+            builder()
+                .with_contest_fund(1)
+                .with_settings(settings)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+    ];
+    for (built, transition) in refused {
+        assert!(
+            matches!(
+                transition,
+                Err(Error::Protocol(dpp::ProtocolError::NotSupported(_)))
+            ),
+            "{built}: expected the owner-only refusal, got {transition:?}"
+        );
+    }
+
+    let batch = BatchBuilder::new(document.owner_id(), u64::MAX)
+        .with_item(BatchItem::Document {
+            action: DocumentAction::Create { entropy },
+            document: Box::new(document.clone()),
+            document_type: document_type.as_ref(),
+            payment: None,
+            options,
+        })
+        .build(&sdk, &key, &signer, None)
+        .await
+        .err();
+    assert!(
+        matches!(&batch, Some(BatchError::Sdk(error))
+            if matches!(error.as_ref(), Error::Protocol(dpp::ProtocolError::NotSupported(_)))),
+        "batch create: expected the owner-only refusal, got {batch:?}"
+    );
+}
+
 /// Before protocol version 16 no builder signs as another identity, and it refuses before the
 /// signer's nonce is reserved: the mock SDK holds no nonce, so a builder reading one first would
-/// fail with the mock's error instead.
+/// fail with the mock's error instead. An erase, whose continuation any identity may send there,
+/// is signed by naming the submitter as its owner.
 #[tokio::test]
 async fn should_refuse_to_sign_as_another_identity_before_reserving_a_nonce_at_protocol_15() {
     let version = PlatformVersion::get(15).expect("protocol version 15");
-    let sdk = SdkBuilder::new_mock()
+    let mut sdk = SdkBuilder::new_mock()
         .with_version(version)
         .build()
         .expect("a mock SDK");
@@ -257,21 +383,47 @@ async fn should_refuse_to_sign_as_another_identity_before_reserving_a_nonce_at_p
         signer_identity_id: Some(EDITOR),
         ..Default::default()
     };
-    let refused = DocumentReplaceTransitionBuilder::new(
-        contract.clone(),
-        DOCUMENT_TYPE.to_string(),
-        document,
-    )
-    .with_state_transition_creation_options(options)
-    .sign(&sdk, &key, &signer, version)
-    .await;
-    assert!(
-        matches!(
-            refused,
-            Err(Error::Protocol(dpp::ProtocolError::NotSupported(_)))
-        ),
-        "expected the version refusal, got {refused:?}"
-    );
+    let erase = |owner_id| {
+        DocumentEraseTransitionBuilder::new(
+            contract.clone(),
+            DOCUMENT_TYPE.to_string(),
+            document.id(),
+            owner_id,
+        )
+    };
+    let refused = [
+        DocumentReplaceTransitionBuilder::new(
+            contract.clone(),
+            DOCUMENT_TYPE.to_string(),
+            document.clone(),
+        )
+        .with_state_transition_creation_options(options)
+        .sign(&sdk, &key, &signer, version)
+        .await,
+        erase(document.owner_id())
+            .with_state_transition_creation_options(options)
+            .sign(&sdk, &key, &signer, version)
+            .await,
+    ];
+    for refused in refused {
+        assert!(
+            matches!(
+                refused,
+                Err(Error::Protocol(dpp::ProtocolError::NotSupported(_)))
+            ),
+            "expected the version refusal, got {refused:?}"
+        );
+    }
+
+    sdk.mock()
+        .expect_fetch(
+            (EDITOR, contract.id()),
+            Some(IdentityContractNonceFetcher(7)),
+        )
+        .await
+        .expect("expects the editor's identity contract nonce read");
+    let continuation = erase(EDITOR).sign(&sdk, &key, &signer, version).await;
+    assert_eq!(signed_as("erase continuation", continuation), EDITOR);
 }
 
 /// A fee agreement added with the builder's setter keeps the signer the put settings name: the

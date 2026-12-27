@@ -199,7 +199,6 @@ describe('VotingFacade', () => {
         endTimeMs: 1706745600000, // 2024-02-01 00:00:00 UTC
         endTimeIncluded: false,
         limit: 100,
-        offset: 0,
         orderAscending: true,
       };
 
@@ -215,7 +214,6 @@ describe('VotingFacade', () => {
         startTimeMs: 1704067200000,
         endTimeMs: 1706745600000,
         limit: 50,
-        offset: 10,
         orderAscending: false,
       };
 

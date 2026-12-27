@@ -1,5 +1,6 @@
 use super::*;
 use dpp::identity::KeyType;
+use key_wallet::Seed;
 use key_wallet::{wallet::initialization::WalletAccountCreationOptions, Mnemonic};
 
 const WALLET: WalletId = [7; 32];
@@ -36,8 +37,8 @@ fn book_of(count: u8) -> P2pqkhAddressBook {
 #[test]
 fn should_derive_the_first_addresses_of_a_wallet_that_holds_its_seed() {
     let seed = Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("");
-    let wallet = Wallet::from_seed_bytes(
-        *seed,
+    let wallet = Wallet::from_seed(
+        Seed::new(*seed),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

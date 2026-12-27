@@ -819,6 +819,43 @@ describe('getPlatformScopeFactory', () => {
       expect(scope).to.deep.equal(expectedScope);
     });
 
+    describe('platform is disabled', () => {
+      let debug;
+
+      beforeEach(() => {
+        debug = process.env.DEBUG;
+        config.get.withArgs('platform.enable').returns(false);
+      });
+
+      afterEach(() => {
+        if (debug === undefined) {
+          delete process.env.DEBUG;
+        } else {
+          process.env.DEBUG = debug;
+        }
+      });
+
+      [undefined, '1'].forEach((value) => {
+        it(`should not query Core or Docker ${value ? 'with' : 'without'} DEBUG`, async function it() {
+          this.sinon.stub(console, 'error');
+          if (value) {
+            process.env.DEBUG = value;
+          } else {
+            delete process.env.DEBUG;
+          }
+
+          const scope = await getPlatformScope(config);
+
+          expect(scope.coreIsSynced).to.equal(null);
+          expect(scope.drive.serviceStatus).to.equal(null);
+          expect(mockRpcClient.mnsync).to.not.have.been.called();
+          expect(mockDetermineDockerStatus).to.not.have.been.called();
+          expect(mockDockerCompose.isServiceRunning).to.not.have.been.called();
+          expect(mockDockerCompose.execCommand).to.not.have.been.called();
+        });
+      });
+    });
+
     it('should have error service status in case FetchError to tenderdash', async () => {
       mockRpcClient.mnsync.returns({ result: { IsSynced: true } });
       mockRpcClient.getBlockchainInfo.returns({

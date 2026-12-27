@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dash QA"
+  short_description: "Claim Dash Platform tests and record verified results on chain"
+  default_prompt: "Use $dash-qa to find remaining tests, claim a device pass, and record verified results on the QA contract."

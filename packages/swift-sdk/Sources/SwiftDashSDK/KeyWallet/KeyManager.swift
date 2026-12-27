@@ -162,11 +162,12 @@ public enum RawKeySigner {
 ///
 /// Example:
 /// ```swift
+/// let signer = KeychainSigner(modelContainer: container, network: network)
 /// let key = keyManager.findSigningKey(
 ///     for: identity,
-///     purpose: .transfer
+///     purpose: .transfer,
+///     signer: signer.handle
 /// )!
-/// let signer = KeychainSigner(modelContainer: container, network: network)
 /// try await sdk.someOp(..., keyId: key.id, signer: signer.handle)
 /// _ = signer  // keepalive — see KeychainSigner lifetime contract
 /// ```
@@ -315,64 +316,59 @@ public final class KeyManager: Sendable {
     return keychainManager.hasPrivateKey(identityId: identity.id, keyIndex: Int32(keyIndex))
   }
 
-  /// Pick a public key on `identity` that has signable private
-  /// material on the device, WITHOUT extracting the private-key
-  /// bytes, for callers that only need the `keyId` (because the
-  /// actual signing happens via `KeychainSigner`'s callback, not via
-  /// raw bytes pulled out here). Candidates are ranked as
-  /// `rankSigningCandidates` ranks them, then checked with the
-  /// dual-scheme keychain presence check, discarding the bytes once
-  /// they're confirmed to exist.
+  /// Pick a public key on `identity` that `signer` can sign with, CRITICAL
+  /// keys first when `preferCritical`.
   ///
-  /// A candidate whose key type Rust does not sign with a stored
-  /// private key (`IdentityPrivateKeySigner.signsKeyType`, the
-  /// predicate `KeychainSigner` refuses such a key with, for example
-  /// a BLS or ML-KEM key) is skipped before its private key is
-  /// looked up, so no private key bytes are read for a key the
-  /// signer would refuse.
+  /// Asks the signer that will sign (`dash_sdk_signer_can_sign`), so the key
+  /// picked is one it holds. Do not look for a stored private key instead: a
+  /// `KeychainSigner` also signs with a key it derives from the wallet's
+  /// recovery phrase, which is how it holds the keys of a restored identity.
   ///
-  /// Returns `nil` when no candidate has private material the
-  /// signer trampoline could later resolve. Surface that as a
-  /// "no suitable key found" error at the call site so the user
-  /// gets the same shape of feedback the legacy bytes-out path
-  /// produced.
-  ///
-  /// TODO(KeychainSigner v2): once every signer call site has
-  /// migrated off the bytes-out path, replace the second
-  /// `retrieveIdentityPrivateKey` call with a non-extracting
-  /// existence check so the bytes never enter Swift memory at
-  /// all during selection.
+  /// - Parameter signer: the signer's handle, such as `KeychainSigner.handle`;
+  ///   the signer must outlive the call.
+  /// - Returns: `nil` when `signer` can sign with no matching key.
   @MainActor
   public func findSigningKey(
     for identity: DPPIdentity,
     purpose: KeyPurpose? = nil,
     minimumSecurityLevel: SecurityLevel? = nil,
-    preferCritical: Bool = true
+    preferCritical: Bool = true,
+    signer: OpaquePointer
   ) -> IdentityPublicKey? {
-    let candidates = rankKeys(
+    rankKeys(
       for: identity,
       purpose: purpose,
       minimumSecurityLevel: minimumSecurityLevel,
       preferCritical: preferCritical
-    )
-    for candidate in candidates where IdentityPrivateKeySigner.signsKeyType(candidate.keyType.rawValue) {
-      if (try? getPrivateKey(for: identity, keyIndex: candidate.id)) != nil {
-        return candidate
-      }
-      let publicKeyHex = candidate.data.toHexString()
-      if keychainManager.retrieveIdentityPrivateKey(publicKeyHex: publicKeyHex) != nil {
-        return candidate
-      }
+    ).first { signerCanSign(signer, $0) }
+  }
+
+  /// Pick an AUTHENTICATION key that `signer` can sign with and whose level may
+  /// sign a document of a type that requires `requirement`, CRITICAL keys
+  /// first. Rust says which levels may (`dash_sdk_document_signing_level_allowed`):
+  /// not every stronger one, since a MASTER key signs no such document.
+  @MainActor
+  func findDocumentSigningKey(
+    for identity: DPPIdentity,
+    requirement: SecurityLevel,
+    signer: OpaquePointer
+  ) -> IdentityPublicKey? {
+    rankKeys(
+      for: identity,
+      purpose: .authentication,
+      minimumSecurityLevel: nil,
+      preferCritical: true
+    ).first {
+      dash_sdk_document_signing_level_allowed(requirement.rawValue, $0.securityLevel.rawValue)
+        && signerCanSign(signer, $0)
     }
-    return nil
   }
 
   /// Return every key on `identity` matching the same filters as
   /// `findKey`, ordered the way `findKey` would prefer one — critical
   /// keys first when `preferCritical`, then everything else, with
-  /// disabled keys filtered out. Used by `findKeyWithPrivateKey` so
-  /// it can iterate through candidates instead of bailing on the
-  /// first one whose private material isn't on the device.
+  /// disabled keys filtered out. Used by `findSigningKey` so it can
+  /// go past a candidate the signer does not hold.
   private func rankKeys(
     for identity: DPPIdentity,
     purpose: KeyPurpose?,
@@ -398,27 +394,6 @@ public final class KeyManager: Sendable {
       return critical + rest
     }
     return bySecurity
-  }
-
-  /// Public ranking entry point. Returns the same purpose/security-ordered
-  /// candidate list `findSigningKey` walks, but WITHOUT any private-material
-  /// availability check — pure key-selection *policy*. Callers that want to
-  /// delegate the availability decision to a specific signer (rather than to
-  /// `KeychainManager.shared`) rank candidates here and then ask that signer
-  /// directly. This is a read-only filter over `identity.publicKeys`; it does
-  /// not touch the Keychain, so it stays out of the `@MainActor` Keychain path.
-  public func rankSigningCandidates(
-    for identity: DPPIdentity,
-    purpose: KeyPurpose? = nil,
-    minimumSecurityLevel: SecurityLevel? = nil,
-    preferCritical: Bool = true
-  ) -> [IdentityPublicKey] {
-    rankKeys(
-      for: identity,
-      purpose: purpose,
-      minimumSecurityLevel: minimumSecurityLevel,
-      preferCritical: preferCritical
-    )
   }
 
   // MARK: - Signer Creation

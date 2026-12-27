@@ -15,6 +15,7 @@
 use super::chained_query_e2e_tests::{removal_of, remove_post, with_moderated_posts};
 use super::index_only_e2e_tests::assert_live_root_hash;
 use crate::drive::contract::moderation::types::ContractDocumentRemovalEntry;
+use crate::drive::document::query::QueryDocumentsOutcomeV0Methods;
 use crate::error::proof::ProofError;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
@@ -28,12 +29,17 @@ use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use crate::util::storage_flags::StorageFlags;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::block_info::BlockInfo;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use dpp::data_contract::accessors::v1::DataContractV1Setters;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
+use dpp::data_contract::DataContractFactory;
+use dpp::data_contracts::SystemDataContract;
 use dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
+use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::{platform_value, Identifier, Value};
 use dpp::prelude::DataContract;
+use dpp::system_data_contracts::load_system_data_contract;
 use dpp::tests::json_document::json_document_to_contract;
 use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
@@ -599,7 +605,7 @@ fn should_reject_conflicting_document_directions_even_when_the_page_is_empty() {
                 assert!(result
                     .unwrap_err()
                     .to_string()
-                    .contains("must match the page's direction"));
+                    .contains("must be ascending"));
             }
         }
     }
@@ -1414,6 +1420,189 @@ fn should_check_count_and_document_descents_against_the_actual_bound_values() {
         vec![POST_D]
     );
     assert_eq!(verified.sub_results, materialized.sub_results);
+}
+
+/// What a composite page's direction is, for the page of a feed ordered newest
+/// first. The direction is the one its proof walks the page's outermost index
+/// level in, not the page's `orderBy`: with equality clauses only, that level is
+/// the last equality's, which is walked ascending, and a range clause (the cursor
+/// of the next page) makes it the range's own, walked as ordered. The merged proof
+/// is built in that direction, so changing it for a protocol version that serves
+/// composite queries breaks proofs between releases; this pins it, with what it
+/// means for a lookup and a sibling.
+#[test]
+fn should_walk_a_page_with_only_equalities_ascending_whatever_its_order_by() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+    let next_page = || timeline_page(&feed, "dash", 10);
+    let first_page = || {
+        let mut page = next_page();
+        page.internal_clauses.range_clause = None;
+        page
+    };
+    let order = |field: &str, ascending: bool| OrderClause {
+        field: field.into(),
+        ascending,
+    };
+    let lookup = |ascending: Option<bool>| {
+        let mut lookup = bound(
+            &feed,
+            "repost",
+            SubQueryKind::Documents,
+            BindingSource::Page,
+            "$id",
+            "postId",
+            Some(1),
+        );
+        lookup.order_by = ascending
+            .map(|ascending| order("postId", ascending))
+            .into_iter()
+            .collect();
+        lookup
+    };
+    // Owner 1's reposts, of which there is one: post B's.
+    let sibling = |ascending: bool| DriveSubQuery {
+        contract: &feed,
+        document_type: feed.document_type_for_name("repost").expect("repost"),
+        kind: SubQueryKind::Documents,
+        where_clauses: vec![WhereClause {
+            field: "$ownerId".into(),
+            operator: WhereOperator::Equal,
+            value: Value::Identifier(OWNER_1),
+        }],
+        order_by: vec![order("$ownerId", true), order("postId", ascending)],
+        limit: Some(5),
+        binding: None,
+    };
+    let verified = |query: &DriveDocumentQuery| {
+        let (proof, _) = drive.query_composite_documents_with_proof(query, pv)?;
+        let (_, result) = query.verify_composite_documents_proof(&proof, pv)?;
+        assert_eq!(
+            ids(&result.page_documents),
+            vec![POST_C, POST_B, POST_A],
+            "both pages are newest first"
+        );
+        Ok::<_, Error>(result)
+    };
+    let refusal = |query: DriveDocumentQuery| {
+        let Err(Error::Query(error)) = verified(&query) else {
+            panic!("the ordering is refused");
+        };
+        error.to_string()
+    };
+
+    for (page, ascending, reposted) in [(first_page(), true, POST_A), (next_page(), false, POST_B)]
+    {
+        assert_eq!(
+            page.construct_path_query(None, pv)
+                .expect("the page lowers")
+                .query
+                .query
+                .left_to_right,
+            ascending
+        );
+        // A lookup left unordered walks as one ordered in the direction, which
+        // decides the rows its limit keeps.
+        for order_by in [None, Some(ascending)] {
+            let result = verified(&page.clone().with_sub_queries(vec![lookup(order_by)]))
+                .expect("a lookup in the page's direction verifies");
+            assert_eq!(
+                post_ids_of(&result.sub_results[0], "postId"),
+                vec![reposted]
+            );
+        }
+        // The other direction is refused, naming the one to use.
+        let expected = if ascending {
+            "must be ascending"
+        } else {
+            "must be descending"
+        };
+        let message = refusal(
+            page.clone()
+                .with_sub_queries(vec![lookup(Some(!ascending))]),
+        );
+        assert!(message.contains(expected), "{message}");
+
+        // A sibling is held to its own outermost level too, so with equality
+        // clauses only it fits the first page alone, however it is ordered.
+        for sibling_ascending in [true, false] {
+            let query = page
+                .clone()
+                .with_sub_queries(vec![sibling(sibling_ascending)]);
+            if ascending {
+                let result = verified(&query).expect("the sibling verifies");
+                assert_eq!(post_ids_of(&result.sub_results[0], "postId"), vec![POST_B]);
+            } else {
+                let message = refusal(query);
+                assert!(message.contains(expected), "{message}");
+            }
+        }
+        // A range clause on its ordering property makes it follow its `orderBy`.
+        let mut ranged = sibling(ascending);
+        ranged.where_clauses.push(WhereClause {
+            field: "postId".into(),
+            operator: WhereOperator::GreaterThan,
+            value: Value::Identifier([0; 32]),
+        });
+        let result = verified(&page.with_sub_queries(vec![ranged]))
+            .expect("a sibling ranged on its ordering verifies");
+        assert_eq!(post_ids_of(&result.sub_results[0], "postId"), vec![POST_B]);
+    }
+}
+
+/// The exception to the rule above: the page of an indexOnly type whose equalities fix the
+/// index's prefix is rooted at the terminal level, so it follows the terminal's ordering.
+#[test]
+fn should_walk_an_index_only_page_with_only_equalities_as_its_terminal_is_ordered() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+    for (ascending, liked, reposted) in [
+        (true, vec![POST_A, POST_B], POST_A),
+        (false, vec![POST_B, POST_A], POST_B),
+    ] {
+        // The posts owner 1 likes, in the order of their ids, with one repost of them.
+        let mut page = page_by_hashtag(&feed, "dash", Some(10));
+        page.document_type = feed.document_type_for_name("like").expect("like");
+        page.internal_clauses = InternalClauses::extract_from_clauses(
+            vec![WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(OWNER_1),
+            }],
+            pv,
+        )
+        .expect("likes of an owner");
+        page.order_by.insert(
+            "postId".into(),
+            OrderClause {
+                field: "postId".into(),
+                ascending,
+            },
+        );
+        let query = page.with_sub_queries(vec![bound(
+            &feed,
+            "repost",
+            SubQueryKind::Documents,
+            BindingSource::Page,
+            "postId",
+            "postId",
+            Some(1),
+        )]);
+        let (proof, _) = drive
+            .query_composite_documents_with_proof(&query, pv)
+            .expect("proves");
+        let (_, result) = query
+            .verify_composite_documents_proof(&proof, pv)
+            .expect("verifies");
+        let page = SubQueryResult::Documents(result.page_documents);
+        assert_eq!(post_ids_of(&page, "postId"), liked);
+        assert_eq!(
+            post_ids_of(&result.sub_results[0], "postId"),
+            vec![reposted]
+        );
+    }
 }
 
 /// A minimal request never conflicts with the page's direction: a
@@ -3026,4 +3215,251 @@ fn should_enforce_proportional_decode_and_clone_budgets_on_composite_joins() {
         ),
         "expected ProofError::DecodedValueBudgetExceeded with matching root, got: {excessive_error:?}"
     );
+}
+
+/// Two contracts with the search entries a page of cards refers to, one card for each, and the
+/// first contract updated to list neither its keyword nor its description. Returns the drive,
+/// the contract of the cards, the search contract and the two entries the cards refer to.
+fn setup_cards_of_search_entries(
+    entry_type: &str,
+    kind: &str,
+    pv: &'static PlatformVersion,
+) -> (
+    crate::drive::Drive,
+    DataContract,
+    DataContract,
+    Vec<Identifier>,
+) {
+    let drive = setup_drive_with_initial_state_structure(Some(pv));
+    let search = load_system_data_contract(SystemDataContract::KeywordSearch, pv)
+        .expect("load the keyword search contract");
+    let apply = |contract: &DataContract| {
+        drive
+            .apply_contract(
+                contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                pv,
+            )
+            .expect("expected to apply the contract");
+    };
+    apply(&search);
+    let contract_of = |owner: [u8; 32], schemas: Value| {
+        DataContractFactory::new(pv.protocol_version)
+            .expect("the contract factory")
+            .create_with_value_config(Identifier::from(owner), 1, schemas, None, None)
+            .expect("the contract is built")
+            .data_contract_owned()
+    };
+    let note = platform_value!({
+        "note": {
+            "type": "object",
+            "properties": { "text": { "type": "string", "position": 0, "maxLength": 20 } },
+            "additionalProperties": false
+        }
+    });
+    let mut listed: Vec<DataContract> = [(OWNER_1, "alpha"), (OWNER_2, "bravo")]
+        .into_iter()
+        .map(|(owner, keyword)| {
+            let mut contract = contract_of(owner, note.clone());
+            contract.set_keywords(vec![keyword.to_string(), format!("{keyword}2")]);
+            contract.set_description(Some(format!("about {keyword}")));
+            apply(&contract);
+            contract
+        })
+        .collect();
+    let cards = contract_of(
+        OWNER_3,
+        platform_value!({
+            "card": {
+                "type": "object",
+                "indices": [
+                    { "name": "byTopic", "properties": [{ "topic": "asc" }] }
+                ],
+                "properties": {
+                    "topic": { "type": "string", "position": 0, "maxLength": 20 },
+                    "entryId": {
+                        "type": "array",
+                        "byteArray": true,
+                        "minItems": 32,
+                        "maxItems": 32,
+                        "contentMediaType": "application/x.dash.dpp.identifier",
+                        "position": 1,
+                        "refersTo": {
+                            "type": kind,
+                            "contractId": search.id().to_string(Encoding::Base58),
+                            "documentType": entry_type
+                        }
+                    }
+                },
+                "required": ["topic", "entryId"],
+                "additionalProperties": false
+            }
+        }),
+    );
+    apply(&cards);
+
+    let entries = |contract: &DataContract| {
+        let mut query = DriveDocumentQuery::all_items_query(
+            &search,
+            search.document_type_for_name(entry_type).expect("doctype"),
+            None,
+        );
+        query.internal_clauses.equal_clauses.insert(
+            "contractId".to_string(),
+            WhereClause {
+                field: "contractId".to_string(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(contract.id().to_buffer()),
+            },
+        );
+        drive
+            .query_documents(query, None, false, None, Some(pv.protocol_version))
+            .expect("the entries are read")
+            .documents_owned()
+    };
+    let referred: Vec<Identifier> = listed
+        .iter()
+        .map(|contract| entries(contract).first().expect("an entry").id())
+        .collect();
+    for (seed, entry) in (1..).zip(&referred) {
+        let mut card = cards
+            .document_type_for_name("card")
+            .expect("doctype exists")
+            .random_document(Some(seed), pv)
+            .expect("random document");
+        card.set_properties(BTreeMap::from([
+            ("topic".to_string(), Value::Text("dash".to_string())),
+            ("entryId".to_string(), Value::Identifier(entry.to_buffer())),
+        ]));
+        drive
+            .add_document_for_contract(
+                DocumentAndContractInfo {
+                    owned_document_info: OwnedDocumentInfo {
+                        document_info: DocumentRefInfo((&card, None)),
+                        owner_id: None,
+                    },
+                    contract: &cards,
+                    document_type: cards.document_type_for_name("card").expect("doctype"),
+                },
+                false,
+                BlockInfo::default(),
+                true,
+                None,
+                pv,
+            )
+            .expect("insert the card");
+    }
+
+    // What the first contract still lists is not what its card refers to. Through protocol
+    // version 15 only a keyword another one replaces is deleted
+    let kept: Vec<String> = if pv.protocol_version < 16 {
+        vec!["other".to_string()]
+    } else {
+        vec![]
+    };
+    listed[0].set_keywords(kept);
+    listed[0].set_description(None);
+    listed[0].increment_version();
+    apply(&listed[0]);
+    assert!(!entries(&listed[0])
+        .iter()
+        .any(|entry| entry.id() == referred[0]));
+    (drive, cards, search, referred)
+}
+
+fn cards_with_their_entries<'a>(
+    cards: &'a DataContract,
+    search: &'a DataContract,
+    entry_type: &str,
+    pv: &PlatformVersion,
+) -> DriveDocumentQuery<'a> {
+    DriveDocumentQuery {
+        contract: cards,
+        document_type: cards.document_type_for_name("card").expect("card"),
+        internal_clauses: InternalClauses::extract_from_clauses(
+            vec![WhereClause {
+                field: "topic".to_string(),
+                operator: WhereOperator::Equal,
+                value: Value::Text("dash".to_string()),
+            }],
+            pv,
+        )
+        .expect("clauses extract"),
+        offset: None,
+        limit: Some(10),
+        order_by: Default::default(),
+        start_at: None,
+        start_at_included: false,
+        block_time_ms: None,
+        resolved_time_ranges: vec![],
+        sub_queries: vec![],
+    }
+    .with_sub_queries(vec![bound(
+        search,
+        entry_type,
+        SubQueryKind::Documents,
+        BindingSource::Page,
+        "entryId",
+        "$id",
+        None,
+    )])
+}
+
+/// A search entry leaves state when its contract stops listing it. From protocol version 16 a
+/// reference to one is a `deletableDocument` reference, so a page joined with the entries it
+/// refers to keeps every row and leaves the removed entry out, proven absent.
+#[test]
+fn should_leave_a_removed_search_entry_out_of_a_join() {
+    let pv = PlatformVersion::get(16).expect("protocol version 16");
+    for entry_type in ["contractKeywords", "shortDescription", "fullDescription"] {
+        let (drive, cards, search, referred) =
+            setup_cards_of_search_entries(entry_type, "deletableDocument", pv);
+        let query = cards_with_their_entries(&cards, &search, entry_type, pv);
+
+        let materialized = drive
+            .query_composite_documents(&query, None, None, pv)
+            .expect("the join answers without a proof")
+            .result;
+        let (proof, _) = drive
+            .query_composite_documents_with_proof(&query, pv)
+            .expect("the join is proved");
+        let (_root, verified) = query
+            .verify_composite_documents_proof(&proof, pv)
+            .expect("the proof verifies");
+
+        for result in [&materialized, &verified] {
+            assert_eq!(result.page_documents.len(), 2, "{entry_type}");
+            assert_eq!(
+                ids(result.sub_results[0].documents()),
+                vec![referred[1].to_buffer()],
+                "{entry_type}"
+            );
+            assert_eq!(
+                result.sub_result_missing_ids,
+                vec![vec![referred[0]]],
+                "{entry_type}"
+            );
+        }
+        assert_eq!(verified.sub_results, materialized.sub_results);
+    }
+}
+
+/// What the references of protocol version 15 come to: a dropped keyword leaves a
+/// `permanentDocument` reference pointing at nothing, and the join of the whole page fails.
+#[test]
+fn should_fail_the_join_of_a_dropped_keyword_before_version_16() {
+    let pv = PlatformVersion::get(15).expect("protocol version 15");
+    let (drive, cards, search, _) =
+        setup_cards_of_search_entries("contractKeywords", "permanentDocument", pv);
+    let query = cards_with_their_entries(&cards, &search, "contractKeywords", pv);
+
+    let refused = drive.query_composite_documents(&query, None, None, pv);
+    assert!(matches!(refused, Err(Error::Proof(_))), "got {refused:?}");
+    let (proof, _) = drive
+        .query_composite_documents_with_proof(&query, pv)
+        .expect("the proof itself generates");
+    assert!(query.verify_composite_documents_proof(&proof, pv).is_err());
 }

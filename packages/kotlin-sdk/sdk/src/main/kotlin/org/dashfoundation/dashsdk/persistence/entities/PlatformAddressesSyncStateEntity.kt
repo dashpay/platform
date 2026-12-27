@@ -7,19 +7,19 @@ import java.util.Date
 
 /**
  * Port of `PersistentPlatformAddressesSyncState.swift` — BLAST
- * incremental-sync watermark, one row per network.
+ * incremental-sync watermark, one row per wallet.
  *
- * Swift `@Attribute(.unique)` on `walletId` → primary key. NOTE: despite
- * the name, the stored value is a network-scoped pseudo key, not a real
- * wallet id (kept as `walletId` for schema compatibility per the Swift
- * doc) — hence deliberately NO foreign key to `wallets`.
+ * Swift `@Attribute(.unique)` on `walletId` → primary key. A row an earlier
+ * version wrote holds a key naming the network instead of a wallet, and is
+ * dropped the next time a wallet of that network stores its own — hence
+ * deliberately NO foreign key to `wallets`.
  */
 @Entity(
     tableName = "platform_addresses_sync_states",
     indices = [Index(value = ["networkRaw"])],
 )
 data class PlatformAddressesSyncStateEntity(
-    /** Stable 32-byte scope key (network-scoped pseudo wallet id). */
+    /** The wallet this checkpoint belongs to. */
     @PrimaryKey val walletId: ByteArray,
     /** `Network.rawValue`; Swift `UInt32` → [Int]. */
     val networkRaw: Int,

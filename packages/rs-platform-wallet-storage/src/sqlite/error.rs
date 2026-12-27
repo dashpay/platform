@@ -214,6 +214,15 @@ pub enum WalletStorageError {
         source: dashcore::address::Error,
     },
 
+    /// A stored `asset_locks.platform_address_recipients` record did not
+    /// decode. Carries the decoder's reason (unknown format, truncation,
+    /// ordering, …) so a failed restore can be told apart.
+    #[error("stored asset-lock Platform-address recipients are malformed")]
+    PlatformAddressRecipientsDecode {
+        #[source]
+        source: platform_wallet::changeset::PlatformAddressRecipientsDecodeError,
+    },
+
     /// The CLI's `backup` subcommand refuses to overwrite an existing
     /// destination file.
     #[error("backup destination already exists: {}", path.display())]
@@ -510,9 +519,8 @@ pub enum WalletStorageError {
 
     /// A second [`SqlitePersister`](crate::SqlitePersister) `open()` on a
     /// path already open in THIS process. Each handle has its own
-    /// `Mutex<Connection>` and write buffer, so buffered writes on one are
-    /// invisible to the other — silent state divergence. Refused until the
-    /// first persister drops.
+    /// `Mutex<Connection>`, so nothing would order the writes of one with
+    /// those of the other. Refused until the first persister drops.
     #[error("a SqlitePersister is already open on {} in this process", path.display())]
     AlreadyOpen { path: PathBuf },
 
@@ -523,21 +531,6 @@ pub enum WalletStorageError {
         field: &'static str,
         value: u64,
         target: SafeCastTarget,
-    },
-
-    /// Flush failed transiently (e.g. `SQLITE_BUSY` / `SQLITE_LOCKED`) for
-    /// `wallet_id`. The buffered changeset is restored, so the next
-    /// `flush(wallet_id)` retries it merged with anything stored in
-    /// between. Use **exponential backoff** — tight-looping turns lock
-    /// contention into a CPU spin that starves the lock holder.
-    #[error(
-        "FlushRetryable: flush failed transiently for wallet {}; buffer preserved for retry",
-        hex::encode(wallet_id)
-    )]
-    FlushRetryable {
-        wallet_id: [u8; 32],
-        #[source]
-        source: rusqlite::Error,
     },
 
     /// Rehydration's discovery probes don't mirror the real account's
@@ -700,6 +693,15 @@ pub enum WalletStorageError {
     /// database file itself.
     #[error("database path is a symlink: {}", path.display())]
     DatabasePathIsSymlink { path: PathBuf },
+
+    /// The engine failed while it committed a transaction, after it may have
+    /// written the commit to the write-ahead log. This session does not see
+    /// the transaction; a restart may ([`Self::from_commit`]).
+    #[error("the commit failed, and a restart may still find the transaction: {source}")]
+    CommitUnsettled {
+        #[source]
+        source: rusqlite::Error,
+    },
 }
 
 impl From<WalletStorageError> for PersistenceError {
@@ -722,6 +724,20 @@ impl WalletStorageError {
         Self::BlobDecode { reason }
     }
 
+    /// The error of a failed `COMMIT`. An I/O or memory failure there can come
+    /// after the commit frame was written (a sync that fails, a log index that
+    /// cannot grow), so it says nothing about what a restart finds. A busy or
+    /// full database fails before that frame.
+    pub(crate) fn from_commit(source: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode;
+        match source.sqlite_error_code() {
+            Some(ErrorCode::SystemIoFailure | ErrorCode::OutOfMemory) => {
+                Self::CommitUnsettled { source }
+            }
+            _ => Self::Sqlite(source),
+        }
+    }
+
     /// `true` when the failure is safe to retry — the caller should
     /// preserve in-flight state and call again. Transient codes are the
     /// recoverable environmental ones: `DatabaseBusy`/`DatabaseLocked`
@@ -741,7 +757,6 @@ impl WalletStorageError {
                     | ErrorCode::SystemIoFailure
                     | ErrorCode::OutOfMemory
             ),
-            Self::FlushRetryable { .. } => true,
             // Every other rusqlite variant — non-`SqliteFailure` (e.g.
             // `ToSqlConversionFailure`, `InvalidColumnIndex`) — is a
             // logic bug, not a contention failure.
@@ -769,6 +784,7 @@ impl WalletStorageError {
             | Self::HashDecode { .. }
             | Self::ConsensusCodec { .. }
             | Self::AddressDecode { .. }
+            | Self::PlatformAddressRecipientsDecode { .. }
             | Self::BackupDestinationExists { .. }
             | Self::ForeignKeysNotEnforced
             | Self::JournalModeNotApplied { .. }
@@ -811,13 +827,16 @@ impl WalletStorageError {
             | Self::UnownedIdentityHasRegistrationIndex { .. }
             | Self::EmptyUtxoScript { .. }
             | Self::EmptyPoolAddressScript { .. }
-            | Self::DatabasePathIsSymlink { .. } => false,
+            | Self::DatabasePathIsSymlink { .. }
+            | Self::CommitUnsettled { .. } => false,
         }
     }
 
     /// Trait-boundary classification for [`PersistenceError::Backend`]:
     ///
     /// - [`PersistenceErrorKind::Transient`] — [`Self::is_transient`] true; caller MAY retry.
+    /// - [`PersistenceErrorKind::Unsettled`] — [`Self::CommitUnsettled`]; caller MAY retry, and a
+    ///   restart may find the write.
     /// - [`PersistenceErrorKind::Constraint`] — SQL constraint/FK/CHECK violation; caller bug.
     /// - [`PersistenceErrorKind::Fatal`] — everything else.
     ///
@@ -829,6 +848,7 @@ impl WalletStorageError {
             return PersistenceErrorKind::Transient;
         }
         match self {
+            Self::CommitUnsettled { .. } => PersistenceErrorKind::Unsettled,
             Self::Sqlite(rusqlite::Error::SqliteFailure(e, _))
                 if matches!(e.code, ErrorCode::ConstraintViolation) =>
             {
@@ -861,7 +881,6 @@ impl WalletStorageError {
             // still have to be named for exhaustiveness. The list is long; that
             // is the cost of the guarantee.
             Self::Sqlite(_)
-            | Self::FlushRetryable { .. }
             | Self::Io(_)
             | Self::Migration(_)
             | Self::IntegrityCheckFailed { .. }
@@ -885,6 +904,7 @@ impl WalletStorageError {
             | Self::HashDecode { .. }
             | Self::ConsensusCodec { .. }
             | Self::AddressDecode { .. }
+            | Self::PlatformAddressRecipientsDecode { .. }
             | Self::BackupDestinationExists { .. }
             | Self::ForeignKeysNotEnforced
             | Self::JournalModeNotApplied { .. }
@@ -941,7 +961,7 @@ impl WalletStorageError {
                 _ => "sqlite_other",
             },
             Self::Sqlite(_) => "sqlite_other",
-            Self::FlushRetryable { .. } => "flush_retryable",
+            Self::CommitUnsettled { .. } => "sqlite_commit_unsettled",
             Self::Io(_) => "io",
             Self::Migration(_) => "migration",
             Self::IntegrityCheckFailed { .. } => "integrity_check_failed",
@@ -965,6 +985,7 @@ impl WalletStorageError {
             Self::HashDecode { .. } => "hash_decode",
             Self::ConsensusCodec { .. } => "consensus_codec",
             Self::AddressDecode { .. } => "address_decode",
+            Self::PlatformAddressRecipientsDecode { .. } => "platform_address_recipients_decode",
             Self::WalletRehydrationFailed { .. } => "wallet_rehydration_failed",
             Self::BackupDestinationExists { .. } => "backup_destination_exists",
             Self::ForeignKeysNotEnforced => "foreign_keys_not_enforced",
@@ -1051,6 +1072,38 @@ impl From<dashcore::address::Error> for WalletStorageError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a commit that failed before its frame was written may be called
+    /// transient: callers take that for proof that nothing is stored.
+    #[test]
+    fn should_not_call_a_commit_transient_that_a_restart_may_find() {
+        use rusqlite::ErrorCode;
+
+        for (code, extended_code, settled) in [
+            (ErrorCode::DatabaseBusy, rusqlite::ffi::SQLITE_BUSY, true),
+            (ErrorCode::DiskFull, rusqlite::ffi::SQLITE_FULL, true),
+            (
+                ErrorCode::SystemIoFailure,
+                rusqlite::ffi::SQLITE_IOERR_FSYNC,
+                false,
+            ),
+            (ErrorCode::OutOfMemory, rusqlite::ffi::SQLITE_NOMEM, false),
+        ] {
+            let error = WalletStorageError::from_commit(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code,
+                    extended_code,
+                },
+                None,
+            ));
+            let kind = if settled {
+                PersistenceErrorKind::Transient
+            } else {
+                PersistenceErrorKind::Unsettled
+            };
+            assert_eq!(error.persistence_kind(), kind, "{code:?}");
+        }
+    }
 
     /// Invariant: `MissingAccount` must hex-encode `wallet_id` like every
     /// other wallet-id-bearing variant, not `Debug`-print it as thirty-two

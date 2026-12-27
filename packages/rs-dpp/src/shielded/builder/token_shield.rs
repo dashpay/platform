@@ -117,7 +117,7 @@ pub async fn build_token_shield_transition<S: Signer<IdentityPublicKey>, P: Orch
 /// Builds the split form of a `TokenShield` batch transition: the transaction and its witness.
 /// The bundle, the outputs and the checks are those of [`build_token_shield_transition`]. The
 /// bundle signs the split sighash of its slot, which binds through the signed part the token,
-/// the owner, the nonce and the amount; the identity key signs the signed part. The split form
+/// the owner, the nonce and the amount; the identity key signs its slot message. The split form
 /// must be available at `platform_version`; that is checked before proving.
 #[allow(clippy::too_many_arguments)]
 pub async fn build_split_token_shield_transition<S: Signer<IdentityPublicKey>, P: OrchardProver>(

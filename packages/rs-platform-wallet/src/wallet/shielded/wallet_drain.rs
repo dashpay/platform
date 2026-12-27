@@ -22,6 +22,7 @@ use crate::wallet::PlatformWallet;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
 use super::fund_from_asset_lock::shield_from_asset_lock_num_actions;
+use super::operations::learn_network_version;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalletDrainPreviewStatus {
@@ -68,11 +69,15 @@ impl PlatformWallet {
             .await
     }
 
+    /// What a drain of the whole transparent balance into the shielded pool would lock and give,
+    /// reserving and sending nothing. Its fees are those of the network's protocol version, which
+    /// it learns first when no proved answer has shown it ([`learn_network_version`]).
     pub async fn shielded_wallet_drain_preview(
         &self,
         account_index: u32,
         dummy_outputs: usize,
     ) -> WalletResult<WalletDrainPreview> {
+        learn_network_version(&self.core().sdk).await;
         let platform_version = self.core().sdk.version();
         let pool_fee_credits = Self::lock_floor_fee(
             shield_from_asset_lock_num_actions(dummy_outputs),
@@ -80,13 +85,8 @@ impl PlatformWallet {
             platform_version,
         )?;
         let (candidates, height) = {
-            let manager = self.wallet_manager().read().await;
-            let (wallet, info) =
-                manager
-                    .get_wallet_and_info(&self.wallet_id())
-                    .ok_or_else(|| {
-                        PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id()))
-                    })?;
+            let state = self.ledger().read().await?;
+            let (wallet, info) = state.wallet_and_info();
             let height = info.core_wallet.last_processed_height();
             let accounts = &info.core_wallet.accounts;
             let funding = resolved_funding_accounts(

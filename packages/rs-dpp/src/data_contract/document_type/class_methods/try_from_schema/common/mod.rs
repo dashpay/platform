@@ -72,7 +72,9 @@ use crate::data_contract::document_type::DocumentTypeRef;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::MAX_DOCUMENT_TYPE_NAME_LENGTH;
 use crate::data_contract::document_type::{property_names, ContestedPatterns, DocumentType};
-use crate::data_contract::document_type::{PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS};
+use crate::data_contract::document_type::{
+    PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS, PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1,
+};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -4186,10 +4188,21 @@ pub(super) fn declares_private_document(
         .parse_private_document
     {
         None => Ok(false),
-        // Generation 1 extends only the declaration inside `private`.
-        Some(0 | 1) => match definition {
-            Some(definition) => typed_keywords::declares_private_document_v0(definition, name),
-            None => declares_private_document_v0(schema, name),
+        // Generation 0 (protocol version 15, shipped) is unchanged: the keyword list it holds a
+        // private type to became an argument, and it passes the list it always read.
+        Some(0) => match definition {
+            Some(definition) => typed_keywords::declares_private_document(
+                definition,
+                name,
+                &PRIVATE_DOCUMENT_TYPE_KEYWORDS,
+            ),
+            None => declares_private_document_v0(schema, name, &PRIVATE_DOCUMENT_TYPE_KEYWORDS),
+        },
+        // Generation 1 extends the declaration inside `private` (buckets), and lets a private
+        // type close itself to new entries (`creationRestrictionMode` 2).
+        Some(1) => match definition {
+            Some(definition) => typed_keywords::declares_private_document_v1(definition, name),
+            None => declares_private_document_v1(schema, name),
         },
         Some(version) => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::parse_private_document".to_string(),
@@ -4199,7 +4212,44 @@ pub(super) fn declares_private_document(
     }
 }
 
-fn declares_private_document_v0(schema: &Value, name: &str) -> Result<bool, ProtocolError> {
+/// Generation 1 (protocol version 16): as generation 0, and a private type may also declare
+/// `creationRestrictionMode`, as 0 (anyone appends, the default) or 2 (nobody does: the type
+/// stays in the contract so that the entries its stores hold can still be read, and takes no
+/// new one). 1 is refused: it lets the contract owner alone create, and nobody appends a
+/// private entry as an identity.
+fn declares_private_document_v1(schema: &Value, name: &str) -> Result<bool, ProtocolError> {
+    if !declares_private_document_v0(schema, name, &PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1)? {
+        return Ok(false);
+    }
+    let owner_only = schema
+        .to_map()
+        .ok()
+        .and_then(|schema_map| {
+            Value::get_optional_from_map(schema_map, property_names::CREATION_RESTRICTION_MODE)
+        })
+        .and_then(|mode| mode.to_integer::<u64>().ok())
+        == Some(CreationRestrictionMode::OwnerOnly as u64);
+    if owner_only {
+        return Err(private_owner_only_creation_error(name));
+    }
+    Ok(true)
+}
+
+/// The refusal of a private type whose `creationRestrictionMode` is 1.
+pub(super) fn private_owner_only_creation_error(name: &str) -> ProtocolError {
+    consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(format!(
+        "private document type \"{name}\" declares `{}` 1: only the contract owner would \
+             create its documents, and nobody appends a private entry as an identity; declare 0 \
+             (anyone appends) or 2 (nobody does)",
+        property_names::CREATION_RESTRICTION_MODE,
+    )))
+}
+
+fn declares_private_document_v0(
+    schema: &Value,
+    name: &str,
+    keywords: &[&str],
+) -> Result<bool, ProtocolError> {
     // A schema that is not an object carries no keyword: the core parser refuses it
     let Ok(schema_map) = schema.to_map() else {
         return Ok(false);
@@ -4223,11 +4273,11 @@ fn declares_private_document_v0(schema: &Value, name: &str) -> Result<bool, Prot
                  keeping its last would see different types"
             )));
         }
-        if !PRIVATE_DOCUMENT_TYPE_KEYWORDS.contains(&keyword) {
+        if !keywords.contains(&keyword) {
             return Err(structure_error(format!(
                 "declares `{keyword}`: the chain never reads a private entry, so it could keep \
                  no promise about one; a private type declares only {}",
-                PRIVATE_DOCUMENT_TYPE_KEYWORDS.join(", "),
+                keywords.join(", "),
             )));
         }
     }

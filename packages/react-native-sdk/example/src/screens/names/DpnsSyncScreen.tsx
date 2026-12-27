@@ -6,7 +6,6 @@
  * by itself: press start.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
 import {
   dpnsLastSyncUnixSeconds,
   dpnsSyncNow,
@@ -20,6 +19,7 @@ import { Action } from '../../components/Action';
 import { TextField } from '../../components/fields';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 function unixSecondsText(seconds: string): string {
   if (!/^\d+$/.test(seconds) || seconds === '0') {
@@ -68,9 +68,9 @@ export function DpnsSyncScreen() {
         onSuccess={value => setLastSync(typeof value === 'string' ? value : undefined)}
       >
         {lastSync === undefined ? null : (
-          <Text testID="dpnsSync-last-sync" style={{ color: palette.text }}>
+          <IdText testID="dpnsSync-last-sync" style={{ color: palette.text }}>
             {unixSecondsText(lastSync)}
-          </Text>
+          </IdText>
         )}
       </Action>
     </>

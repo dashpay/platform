@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -57,9 +58,18 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            1 => self.create_key_tree_with_keys_operations_v1(
+                identity_id,
+                keys,
+                register_all_keys_as_non_unique,
+                epoch,
+                estimated_costs_only_with_layer_info,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "create_key_tree_with_keys_operations".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

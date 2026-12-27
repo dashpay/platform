@@ -60,13 +60,25 @@ struct AddContactView: View {
     /// wallet's shielded balance, so nothing on chain names either side.
     @State private var sendPrivately = false
 
-    @State private var isSending = false
-    @State private var errorMessage: String?
+    /// How Rust says the resolved recipient is reached. Read when they are
+    /// picked, for the form to show, and again right before a send.
+    @State private var routeState: ContactRequestRouteState = .loading
 
-    /// Set when a private send or reply may have gone through (its result
-    /// could not be confirmed): the view only offers to close, never to
-    /// submit again, as `SendTransactionView` does for an unconfirmed spend.
-    @State private var unconfirmedNotice: String?
+    /// A send or accept of this sheet runs.
+    @State private var isSending = false
+
+    /// What is being sent now, by this sheet or by another screen.
+    @ObservedObject private var activity = ContactRequestActivity.shared
+
+    /// Why nothing was sent, or found.
+    @State private var failure: AddContactError?
+
+    /// Set when nothing is left to submit: a private send or reply may have
+    /// gone through (its result could not be confirmed) or is paid for and not
+    /// read back yet, or the contact has the request already. The view only
+    /// offers to close, never to submit again, as `SendTransactionView` does
+    /// for an unconfirmed spend.
+    @State private var closingNotice: ContactRequestClosingNotice?
 
     /// Whether the wallet holds the pair with the resolved recipient for a
     /// private request, as a send decides it (in flight, paid and not yet
@@ -78,6 +90,10 @@ struct AddContactView: View {
     /// request. Read from the wallet, so reopening this sheet keeps it. A
     /// failed read keeps Send off until a read succeeds.
     @State private var recipientPending = PrivateRepliesPendingSnapshot()
+
+    /// What the wallet says of the latest requests between the two, read with it.
+    @State private var latest = LatestRequestsRead()
+    @State private var latestReads = 0
 
     /// Why the shielded store could not be opened, as last read with the
     /// pending state; nil when it is open.
@@ -126,27 +142,49 @@ struct AddContactView: View {
         }
     }
 
-    private var canSend: Bool {
-        resolvedRecipient != nil
-            && resolvedRecipient != identity.identityId
-            && !isSending
-            && unconfirmedNotice == nil
-            && resolvedRecipient.map(recipientPending.allowsSubmission(to:)) == true
+    /// The name the recipient was picked by, `nil` in ID mode: a result picked
+    /// before the mode was changed names another identity than the pasted id.
+    private var resolvedName: String? {
+        mode == .dpns ? selectedResult?.fullName : nil
     }
 
-    /// Whether the footer shows the recipient's pending state: the wallet's
-    /// private payments are being restored, a request to them awaits its
-    /// outcome, a private request to them is pending, or the wallet could
-    /// not be read.
-    private var recipientBlocked: Bool {
-        guard let recipient = resolvedRecipient else { return false }
-        return recipientPending.isRestoringPrivatePayments
-            || recipientPending.isAwaitingOutcome(recipient)
-            || recipientPending.isPending(recipient) || recipientPending.isUnavailable
+    private var canSend: Bool {
+        guard let route = routeState.route, route.missingKeys == nil else { return false }
+        return resolvedRecipient != nil
+            && resolvedRecipient != identity.identityId
+            && !isSending
+            && closingNotice == nil
+            && resolvedRecipient.map { offers(to: $0).submit } == true
+    }
+
+    private func pair(_ recipient: Identifier) -> ContactRequestPair {
+        ContactRequestPair(identityId: identity.identityId, contactId: recipient)
+    }
+
+    private func isRunning(to recipient: Identifier) -> Bool { activity.isRunning(pair(recipient)) }
+
+    /// Whether the wallet has a request of ours to them through a key exchange.
+    /// Nil while it is asked, and when it could not say.
+    private func isSentThroughKeyExchange(to recipient: Identifier) -> Bool? {
+        latest.current(of: pair(recipient), activity)?.isSentThroughKeyExchange
+    }
+
+    private func offers(to recipient: Identifier) -> ContactRequestOffers {
+        activity.offers(
+            pair(recipient), holds: recipientPending,
+            sentThroughKeyExchange: isSentThroughKeyExchange(to: recipient))
+    }
+
+    private func notice(for recipient: Identifier) -> EarlierRequestNotice? {
+        activity.notice(
+            of: pair(recipient), holds: recipientPending,
+            sentThroughKeyExchange: isSentThroughKeyExchange(to: recipient))
     }
 
     var body: some View {
-        NavigationStack {
+        // Reads the wallet, so once for each time it is drawn
+        let notes = self.notes
+        return NavigationStack {
             VStack(spacing: 0) {
                 Picker("Search by", selection: $mode) {
                     Text("Username (DPNS)").tag(Mode.dpns)
@@ -154,35 +192,61 @@ struct AddContactView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding()
+                .disabled(isSending)
                 .accessibilityIdentifier("dashpay.addContact.mode")
 
                 Form {
-                    switch mode {
-                    case .dpns:
-                        dpnsSections
-                    case .identityId:
-                        idSections
-                    }
+                    // Fixed while it sends: what the form says is about the
+                    // contact it sends to.
+                    Group {
+                        switch mode {
+                        case .dpns:
+                            dpnsSections
+                        case .identityId:
+                            idSections
+                        }
 
-                    if let recipient = resolvedRecipient {
-                        previewSection(recipient: recipient)
-                        accountLabelSection
-                        sendPrivatelySection
-                        sendSection
-                    }
-
-                    if let errorMessage {
-                        Section {
-                            Text(errorMessage)
-                                .font(.caption)
-                                .foregroundColor(.red)
-                                .accessibilityIdentifier("dashpay.addContact.error")
+                        if let recipient = resolvedRecipient {
+                            previewSection(recipient: recipient)
+                            accountLabelSection
+                            // The choice between the older two kinds. A request
+                            // through a key exchange is private anyway.
+                            if routeState.route == .classical {
+                                sendPrivatelySection
+                            }
                         }
                     }
+                    .disabled(isSending)
+
+                    // Above the button: under it they are out of view after a tap.
+                    AddContactNoteSections(
+                        notes: notes, isSyncing: isSyncingPrivate, isChecking: isCheckingPublic,
+                        onSync: syncPrivateRequests, onCheck: checkPublicRequest,
+                        onRetry: resolvedRecipient.flatMap { recipient in
+                            offersRetry(to: recipient) ? { retryHeldRequest(to: recipient) } : nil
+                        })
+                    if let recipient = resolvedRecipient {
+                        sendSection(recipient: recipient)
+                    }
                 }
+                .bringsWaitIntoView(notes)
+            }
+            .onChange(of: notes) { old, new in
+                guard new.hasArrived(since: old) else { return }
+                failure = nil
+                if case .failed = routeState { Task { await loadRoute() } }
             }
             .navigationTitle("Add Contact")
+            // What came of one contact is not said of the next
+            .onChange(of: resolvedRecipient) { _, _ in failure = nil }
             .task(id: resolvedRecipient) { reloadRecipientPending() }
+            .readsLatestRequests(
+                of: resolvedRecipient.map(pair), walletId: identity.wallet?.walletId, reads: latestReads, into: $latest)
+            .task(id: resolvedRecipient) { await loadRoute() }
+            // One that another screen started ends here
+            .onChange(of: activity.running) { _, _ in reloadRecipientPending() }
+            // A request that is being sent must not lose its outcome
+            .interactiveDismissDisabled(isSending)
             // While the wallet's private payments stay unrestored, refresh
             // again after a pause: a restoration the wallet deferred behind a
             // busy store completes later and changes nothing this view
@@ -219,7 +283,7 @@ struct AddContactView: View {
                 isPresented: $showCollisionAlert,
                 presenting: collisionRecipient
             ) { recipient in
-                Button(CollisionAccept.of(sendPrivately: sendPrivately).buttonTitle) {
+                Button(collisionAccept.buttonTitle) {
                     acceptIncoming(from: recipient)
                 }
                 .accessibilityIdentifier("dashpay.addContact.collision.accept")
@@ -228,17 +292,17 @@ struct AddContactView: View {
                 }
                 .accessibilityIdentifier("dashpay.addContact.collision.continue")
             } message: { _ in
-                Text(CollisionAccept.of(sendPrivately: sendPrivately).message)
+                Text(collisionAccept.message)
             }
             .alert(
-                "Submitted",
-                isPresented: .constant(unconfirmedNotice != nil)
+                closingNotice?.title ?? "",
+                isPresented: .constant(closingNotice != nil)
             ) {
                 Button("Done") { dismiss() }
                     .accessibilityIdentifier("dashpay.addContact.submitted.done")
             } message: {
-                if let unconfirmedNotice {
-                    Text(unconfirmedNotice)
+                if let closingNotice {
+                    Text(closingNotice.message)
                 }
             }
         }
@@ -298,7 +362,7 @@ struct AddContactView: View {
                 ForEach(results) { result in
                     Button {
                         selectedResult = result
-                        errorMessage = nil
+                        failure = nil
                     } label: {
                         HStack(spacing: 10) {
                             DashPayAvatarView(
@@ -353,23 +417,25 @@ struct AddContactView: View {
             searchState = .idle
             return
         }
+        // At once: the results of the text before must not be picked for this one.
+        searchState = .searching
         searchTask = Task { @MainActor in
             try? await Task.sleep(for: searchDebounce)
             guard !Task.isCancelled else { return }
             guard let wallet = try? requireWallet() else {
                 searchState = .idle
-                errorMessage = "No wallet available for this identity"
+                failure = .init(text: "No wallet available for this identity")
                 return
             }
-            searchState = .searching
             do {
                 let results = try await wallet.searchDpnsNames(prefix: trimmed, limit: 10)
                 guard !Task.isCancelled else { return }
                 searchState = results.isEmpty ? .notFound : .found(results)
+                failure = failure?.afterRead()
             } catch {
                 guard !Task.isCancelled else { return }
                 searchState = .idle
-                errorMessage = "Search failed: \(error.localizedDescription)"
+                failure = .init(text: "Search failed: \(error.localizedDescription)", isOfRead: true)
             }
         }
     }
@@ -458,14 +524,38 @@ struct AddContactView: View {
         }
     }
 
-    private var sendSection: some View {
+    private var collisionAccept: CollisionAccept {
+        .of(route: routeState.route, sendPrivately: sendPrivately)
+    }
+
+    private var notes: AddContactNotes {
+        guard let recipient = resolvedRecipient else {
+            return AddContactNotes(wait: nil, hasEarlierRequest: false, notice: nil, error: failure)
+        }
+        return AddContactNotes(
+            wait: recipientPending.wait(
+                of: recipient, isSubmitting: isRunning(to: recipient), refusal: inFlightText(for: recipient),
+                shieldedStoreFailure: shieldedStoreFailure),
+            hasEarlierRequest: activity.earlierRequest(
+                to: pair(recipient), holds: recipientPending,
+                sentThroughKeyExchange: isSentThroughKeyExchange(to: recipient)) != nil,
+            notice: notice(for: recipient),
+            error: failure)
+    }
+
+    private func inFlightText(for recipient: Identifier) -> String? {
+        guard case .inFlight(let text)? = notice(for: recipient) else { return nil }
+        return text
+    }
+
+    private func sendSection(recipient: Identifier) -> some View {
         Section {
             Button {
                 attemptSend()
             } label: {
                 HStack {
                     Spacer()
-                    if isSending {
+                    if isSending || isRunning(to: recipient) {
                         ProgressView()
                     } else {
                         Label("Send Request", systemImage: "paperplane")
@@ -476,49 +566,17 @@ struct AddContactView: View {
             .disabled(!canSend)
             .accessibilityIdentifier("dashpay.addContact.send")
         } footer: {
-            if let recipient = resolvedRecipient, recipientBlocked {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(ContactRequestSubmissionOutcome.rowMessage(
-                        pending: recipientPending.isPending(recipient),
-                        awaitingOutcome: recipientPending.isAwaitingOutcome(recipient),
-                        restoring: recipientPending.isRestoringPrivatePayments,
-                        restoreFailure: recipientPending.restoreFailure,
-                        shieldedStoreFailure: shieldedStoreFailure,
-                        unavailable: recipientPending.isUnavailable,
-                        error: nil
-                    ) ?? "")
-                    .accessibilityIdentifier("dashpay.addContact.pending")
-                    // A DashPay sync settles a public request awaiting its
-                    // outcome, and a private sync a pending private request;
-                    // neither restores private payments, so neither is offered
-                    // for that.
-                    if recipientPending.isRestoringPrivatePayments {
-                        EmptyView()
-                    } else if recipientPending.isAwaitingOutcome(recipient) {
-                        Button {
-                            checkPublicRequest()
-                        } label: {
-                            if isCheckingPublic {
-                                ProgressView()
-                            } else {
-                                Text("Check again")
-                            }
-                        }
-                        .disabled(isCheckingPublic)
-                        .accessibilityIdentifier("dashpay.addContact.checkPublic")
-                    } else {
-                        Button {
-                            syncPrivateRequests()
-                        } label: {
-                            if isSyncingPrivate {
-                                ProgressView()
-                            } else {
-                                Text("Sync private requests")
-                            }
-                        }
-                        .disabled(isSyncingPrivate)
-                        .accessibilityIdentifier("dashpay.addContact.syncPrivate")
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                if recipient != identity.identityId {
+                    ContactRequestRouteNote(
+                        state: routeState,
+                        identifierPrefix: "dashpay.addContact.route",
+                        onRetry: { Task { await loadRoute() } }
+                    )
+                }
+                if let running = activity.runningNote(of: pair(recipient), canLeave: !isSending) {
+                    Text(running)
+                        .accessibilityIdentifier("dashpay.addContact.running")
                 }
             }
         }
@@ -531,6 +589,7 @@ struct AddContactView: View {
     /// request or for a public request awaiting its outcome, and keep
     /// refreshing on a timer while the payments stay unrestored.
     private func reloadRecipientPending() {
+        latestReads += 1
         let contactIds = resolvedRecipient.map { [$0] } ?? []
         let wallet = try? requireWallet()
         let identityId = identity.identityId
@@ -553,7 +612,42 @@ struct AddContactView: View {
         }
     }
 
-    /// Read the private store, which settles a pending private request, then
+    /// How the recipient is reached, for the form (`contactRequestRoute`).
+    private func loadRoute() async {
+        guard let recipient = resolvedRecipient, recipient != identity.identityId else { return }
+        routeState = .loading
+        let state: ContactRequestRouteState
+        do {
+            state = .loaded(try await contactRequestRoute(
+                wallet: requireWallet(), identityId: identity.identityId, contactId: recipient))
+        } catch {
+            state = .failed(ContactReadError.text(ofRead: error))
+        }
+        show(state, for: recipient)
+        if state.route != nil { failure = failure?.afterRead() }
+        // The read before the route may have ended the recipient's hold
+        reloadRecipientPending()
+    }
+
+    /// Show `state`, read for `recipient`, while they are still the one picked.
+    private func show(_ state: ContactRequestRouteState, for recipient: Identifier) {
+        if recipient == resolvedRecipient { routeState = state }
+    }
+
+    /// Asks for the route again right before a send or accept that the user
+    /// decided on seeing `shown`. Returns whether it still holds; otherwise the
+    /// form shows the new one, and nothing is sent.
+    private func confirmRoute(
+        _ shown: ContactRequestRoute, to recipient: Identifier, wallet: ManagedPlatformWallet
+    ) async throws -> Bool {
+        let now = try await contactRequestRoute(
+            wallet: wallet, identityId: identity.identityId, contactId: recipient)
+        show(.loaded(now), for: recipient)
+        if now != shown { failure = .init(text: ContactRequestRoute.changedMessage) }
+        return now == shown
+    }
+
+    /// Read the private stores, which settles a pending private request, then
     /// re-read the recipient's pending state: Send comes back once nothing
     /// is pending, for the user to try again.
     private func syncPrivateRequests() {
@@ -561,11 +655,14 @@ struct AddContactView: View {
         Task { @MainActor in
             defer { isSyncingPrivate = false }
             if let wallet = try? requireWallet() {
-                if let notice = await syncPrivateContactRequests(wallet) {
-                    errorMessage = notice
-                }
+                let start = activity.moment
+                failure = await syncAllPrivateContactRequests(wallet).map { .init(text: $0, isOfRead: true) }
+                if failure == nil { activity.endRefusals(of: identity.identityId, readAt: start) }
+                if let recipient = resolvedRecipient { activity.noteCheck(of: pair(recipient), readAt: start) }
             }
             reloadRecipientPending()
+            // What kept the route from being read is over
+            if failure == nil, case .failed = routeState { await loadRoute() }
         }
     }
 
@@ -590,7 +687,7 @@ struct AddContactView: View {
             contactId: recipient,
             alias: nil,
             profileDisplayName: profile?.displayName,
-            dpnsLabel: selectedResult?.fullName
+            dpnsLabel: resolvedName
         )
     }
 
@@ -621,13 +718,71 @@ struct AddContactView: View {
     /// double-requesting.
     private func attemptSend() {
         guard let recipient = resolvedRecipient else { return }
-        errorMessage = nil
+        Keyboard.close()
+        failure = nil
 
-        if hasPendingIncomingRequest(from: recipient) {
+        switch FirstRequestStep.after(theirRequestWaits: { try hasPendingIncomingRequest(from: recipient) }) {
+        case .askFirst:
             collisionRecipient = recipient
             showCollisionAlert = true
-        } else {
+        case .send:
             send(to: recipient)
+        case .stop(let message):
+            failure = .init(text: message, isOfRead: true)
+        }
+    }
+
+    /// A first request with the label in the form, or a reply.
+    private func submission(
+        _ kind: ContactRequestActivity.Submission.Kind,
+        _ way: ContactRequestActivity.Submission.Way,
+        to recipient: Identifier
+    ) -> ContactRequestActivity.Submission {
+        let name = dashPayKnownContactName(
+            alias: nil, profileDisplayName: cachedProfile(recipient)?.displayName, dpnsLabel: resolvedName)
+        let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .init(
+            kind: kind, way: way, contactName: name ?? shortIdentityId(recipient),
+            accountLabel: kind == .request && !label.isEmpty ? label : nil)
+    }
+
+    /// Marks that a send or accept starts; false while another one to them runs.
+    private func begin(_ submission: ContactRequestActivity.Submission, to recipient: Identifier) -> Bool {
+        guard activity.begin(pair(recipient), .sending(submission)) else { return false }
+        isSending = true
+        failure = nil
+        return true
+    }
+
+    private func end(to recipient: Identifier) {
+        isSending = false
+        activity.end(pair(recipient))
+    }
+
+    /// Ends a send or accept that went through. The holds are read once more:
+    /// the last read was made while it ran, and its text would show while the
+    /// sheet closes.
+    private func closeAfterSubmitting() {
+        reloadRecipientPending()
+        kickDashPaySync(walletManager)
+        dismiss()
+    }
+
+    /// Whether the wallet may be asked again about the first request, or the
+    /// reply, that `recipient` is held for or that may be paid for.
+    private func offersRetry(to recipient: Identifier) -> Bool {
+        routeState.route == .keyExchange && closingNotice == nil && !isSending
+            && offers(to: recipient).retry
+    }
+
+    /// The request that `recipient` is held for once more, as it went out and not
+    /// as the form or their own request would have it now: the wallet decides
+    /// whether anything is sent (`HeldRequestRetryButton`).
+    private func retryHeldRequest(to recipient: Identifier) {
+        guard offersRetry(to: recipient), let held = activity.heldSubmission(of: pair(recipient)) else { return }
+        switch held.kind {
+        case .request: send(to: recipient, repeating: held)
+        case .reply: acceptIncoming(from: recipient, repeating: held)
         }
     }
 
@@ -635,7 +790,7 @@ struct AddContactView: View {
     /// outgoing row for the same contact (an established pair has
     /// both, and re-requesting an established contact is pointless
     /// but harmless — no alert for that).
-    private func hasPendingIncomingRequest(from recipient: Identifier) -> Bool {
+    private func hasPendingIncomingRequest(from recipient: Identifier) throws -> Bool {
         let ownerId = identity.identityId
         let contactId = recipient
         let descriptor = FetchDescriptor<PersistentDashpayContactRequest>(
@@ -643,57 +798,87 @@ struct AddContactView: View {
                 $0.ownerIdentityId == ownerId && $0.contactIdentityId == contactId
             }
         )
-        guard let rows = try? modelContext.fetch(descriptor), !rows.isEmpty else {
-            return false
-        }
+        let rows = try modelContext.fetch(descriptor)
         return rows.contains { !$0.isOutgoing } && !rows.contains { $0.isOutgoing }
     }
 
-    private func send(to recipient: Identifier) {
-        isSending = true
-        errorMessage = nil
+    /// `held` for a contact that is held already: its mark alone would not tell
+    /// the user what the wallet answered.
+    private func send(to recipient: Identifier, repeating held: ContactRequestActivity.Submission? = nil) {
+        // Fixed at the tap: the form can change while the route is read again.
+        let sendPrivately = self.sendPrivately
+        guard let route = routeState.route else { return }
+        let submission = held ?? submission(
+            .request, route == .keyExchange || sendPrivately ? .privately : .publicly, to: recipient)
+        guard begin(submission, to: recipient) else { return }
+        let label = submission.accountLabel
+        let username = resolvedName
         Task { @MainActor in
-            defer { isSending = false }
+            defer { end(to: recipient) }
+            // The route the send takes, once it is one
+            var sendingOn: ContactRequestRoute?
             do {
                 let wallet = try requireWallet()
-                let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-                // Both sends sign with the same identity signer.
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                if sendPrivately {
-                    _ = try await walletManager.sendPrivateContactRequest(
-                        walletId: wallet.walletId,
-                        resolver: MnemonicResolver(),
-                        senderIdentityId: identity.identityId,
-                        recipientIdentityId: recipient,
-                        accountLabel: label.isEmpty ? nil : label,
-                        signer: signer
+                guard try await confirmRoute(route, to: recipient, wallet: wallet) else { return }
+                sendingOn = route
+                switch route {
+                case .classical:
+                    // Both older sends sign with the same identity signer.
+                    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+                    if sendPrivately {
+                        _ = try await walletManager.sendPrivateContactRequest(
+                            walletId: wallet.walletId,
+                            resolver: MnemonicResolver(),
+                            senderIdentityId: identity.identityId,
+                            recipientIdentityId: recipient,
+                            accountLabel: label,
+                            signer: signer
+                        )
+                    } else {
+                        _ = try await wallet.sendContactRequest(
+                            senderIdentityId: identity.identityId,
+                            recipientIdentityId: recipient,
+                            accountLabel: label,
+                            signer: signer
+                        )
+                    }
+                case .keyExchange:
+                    // Adding a contact is a first request: one already sent
+                    // is found and not paid for again.
+                    let sent = try await walletManager.sendContactRequestThroughKeyExchange(
+                        wallet: wallet,
+                        from: identity.identityId,
+                        to: recipient,
+                        intent: .first,
+                        accountLabel: label
                     )
-                } else {
-                    _ = try await wallet.sendContactRequest(
-                        senderIdentityId: identity.identityId,
-                        recipientIdentityId: recipient,
-                        accountLabel: label.isEmpty ? nil : label,
-                        signer: signer
-                    )
+                    if case .alreadySent = sent {
+                        // For the name: a restored wallet knows the request,
+                        // not how the contact was found
+                        onSent(recipient, username)
+                        closingNotice = held.map(ContactRequestClosingNotice.sent) ?? .alreadySent
+                        return
+                    }
+                case .keyExchangeKeysMissing, .classicalKeysMissing:
+                    return
                 }
-                onSent(recipient, mode == .dpns ? selectedResult?.fullName : nil)
-                kickDashPaySync(walletManager)
-                dismiss()
+                onSent(recipient, username)
+                closeAfterSubmitting()
             } catch {
-                let outcome = ContactRequestSubmissionOutcome.of(error)
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 recipientPending.recordOutcome(outcome, for: recipient)
+                closingNotice = .after(outcome, error: error)
                 switch outcome {
-                case .mayHaveGoneThrough:
+                case .mayHaveGoneThrough, .paidNotReadBack:
                     // Pending, not failed: the next sync settles it.
-                    onSent(recipient, mode == .dpns ? selectedResult?.fullName : nil)
+                    onSent(recipient, username)
                     kickDashPaySync(walletManager)
-                    unconfirmedNotice = ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
                 case .publicRequestUnconfirmed:
                     // Nothing was signed: an earlier public request to the
                     // recipient awaits its outcome. The footer shows it being
                     // checked, with the DashPay sync, never a retry.
                     kickDashPaySync(walletManager)
-                case .privateRequestPending:
+                case .privateRequestPending, .keyExchangePending:
                     // Nothing was sent: the wallet holds the pair. The footer
                     // shows it as pending, with the private sync, until the
                     // per-contact read says it is free.
@@ -702,14 +887,17 @@ struct AddContactView: View {
                     // Nothing was sent: the footer shows the wallet setting up
                     // its private payments until its readiness says restored.
                     break
-                case .privateStoreNotRead:
-                    // Nothing was sent and nothing is pending: Send stays on,
-                    // and sending again continues the read.
-                    errorMessage = ContactRequestSubmissionOutcome.privateStoreNotReadMessage
-                case .failed(let message):
-                    errorMessage = message
+                case .privateStoreNotRead, .failed:
+                    // Send stays on. After a read that did not finish, sending
+                    // again continues it.
+                    failure = .init(text: outcome.text(for: error), isOfRead: outcome.isFailedRead(error))
                 }
                 reloadRecipientPending()
+                activity.keepRefusal(
+                    outcome, error: error, of: pair(recipient), holds: recipientPending, isRetry: held != nil)
+                if held != nil, outcome.mark == .failed {
+                    failure = .init(text: outcome.text(for: error), isOfRead: outcome.isFailedRead(error))
+                }
             }
         }
     }
@@ -717,23 +905,38 @@ struct AddContactView: View {
     /// Collision-alert "Accept" path: resolve the live incoming
     /// `ContactRequest` and accept it — establishing the contact
     /// directly instead of sending a redundant request.
-    private func acceptIncoming(from recipient: Identifier) {
+    private func acceptIncoming(from recipient: Identifier, repeating held: ContactRequestActivity.Submission? = nil) {
         // A private request to this contact may be pending in the wallet.
-        guard recipientPending.allowsSubmission(to: recipient) else { return }
+        guard held != nil || offers(to: recipient).submit, let route = routeState.route,
+              begin(held ?? submission(.reply, collisionAccept.way, to: recipient), to: recipient) else { return }
         // "Send privately" is the user's choice of a private request, so it
         // holds for the accept too (`CollisionAccept`).
         let accept = CollisionAccept.of(sendPrivately: sendPrivately)
-        isSending = true
-        errorMessage = nil
         Task { @MainActor in
-            defer { isSending = false }
+            defer { end(to: recipient) }
+            // The route the accept takes, once it is one
+            var acceptingOn: ContactRequestRoute?
             do {
                 let wallet = try requireWallet()
-                let managed = try wallet.managedIdentity(identityId: identity.identityId)
-                guard let request = try managed.getIncomingContactRequest(
-                    senderId: recipient
-                ) else {
-                    errorMessage = "Their request isn't in local state — pull to refresh and accept it from Requests."
+                guard try await confirmRoute(route, to: recipient, wallet: wallet) else { return }
+                let request: ContactRequest
+                switch try requestToAccept(
+                    wallet: wallet, identityId: identity.identityId, senderId: recipient) {
+                case .waiting(let waiting):
+                    request = waiting
+                case .answered:
+                    activity.settle(pair(recipient))
+                    closingNotice = held.map(ContactRequestClosingNotice.sent) ?? .alreadySent
+                    return
+                case .missing:
+                    failure = .init(text: "Their request isn't in local state — pull to refresh and accept it from Requests.")
+                    return
+                }
+                acceptingOn = route
+                if route == .keyExchange {
+                    try await walletManager.acceptThroughKeyExchange(
+                        wallet: wallet, request: request, of: pair(recipient))
+                    closeAfterSubmitting()
                     return
                 }
                 let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
@@ -757,30 +960,34 @@ struct AddContactView: View {
                         signer: signer
                     )
                 }
-                kickDashPaySync(walletManager)
-                dismiss()
+                closeAfterSubmitting()
             } catch {
-                let outcome = ContactRequestSubmissionOutcome.of(error)
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: acceptingOn)
                 recipientPending.recordOutcome(outcome, for: recipient)
+                closingNotice = .after(outcome, error: error)
                 switch outcome {
-                case .mayHaveGoneThrough:
+                case .mayHaveGoneThrough, .paidNotReadBack:
                     kickDashPaySync(walletManager)
-                    unconfirmedNotice = ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
                 case .publicRequestUnconfirmed:
                     // Nothing was signed: the footer shows the pair being
                     // checked, with the DashPay sync, never a retry.
                     kickDashPaySync(walletManager)
-                case .privateRequestPending:
+                case .privateRequestPending, .keyExchangePending:
                     // Nothing was sent: the footer offers the private sync.
                     break
                 case .privatePaymentsNotRestored:
                     break
-                case .privateStoreNotRead:
-                    errorMessage = ContactRequestSubmissionOutcome.privateStoreNotReadMessage
-                case .failed(let message):
-                    errorMessage = "Accept failed: \(message)"
+                case .privateStoreNotRead, .failed:
+                    failure = .init(
+                        text: outcome.textOfAccept(for: error, wasCalled: acceptingOn != nil),
+                        isOfRead: outcome.isFailedRead(error))
                 }
                 reloadRecipientPending()
+                activity.keepRefusal(
+                    outcome, error: error, of: pair(recipient), holds: recipientPending, isRetry: held != nil)
+                if held != nil, outcome.mark == .failed {
+                    failure = .init(text: outcome.text(for: error), isOfRead: outcome.isFailedRead(error))
+                }
             }
         }
     }

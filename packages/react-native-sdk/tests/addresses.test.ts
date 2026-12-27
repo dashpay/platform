@@ -4,6 +4,8 @@
  * argument object or array to native. The forwarding of every call is in
  * `cases/addresses.ts`.
  */
+import { readFileSync } from 'fs';
+import * as path from 'path';
 import type {
   NativeAddressBranchState,
   NativeAddressCompactedBlockRange,
@@ -140,5 +142,44 @@ describe('addresses arguments', () => {
 
     await expect(failure).rejects.toBeInstanceOf(api.DashSdkError);
     await expect(failure).rejects.toMatchObject({ domain: 'bridge', retryable: false, message });
+  });
+});
+
+describe('native spends from the wallet\'s Platform addresses', () => {
+  const ROOT = path.join(__dirname, '..');
+  const kotlin = (module: string) => readFileSync(path.join(
+    ROOT,
+    `android/src/main/java/org/dashfoundation/dashsdk/reactnative/${module}Module.kt`,
+  ), 'utf8');
+  const swift = (module: string) => readFileSync(path.join(ROOT, `ios/${module}Impl.swift`), 'utf8');
+
+  /**
+   * The source of one method, from its declaration to the next one, without
+   * comment lines: the next method's documentation names an SDK call too.
+   */
+  const body = (source: string, declaration: string, method: string) => {
+    const [, rest] = source.split(new RegExp(`${declaration} ${method}\\(`));
+    return (rest ?? '').split(new RegExp(declaration))[0].replace(/^\s*(\/\*|\*|\/\/).*$/gm, '');
+  };
+
+  // Each SDK also has a call of nearly the same name that spends from P2PKH
+  // addresses alone. From protocol version 16 no such address can receive
+  // credits, so with that call the wallet's credits cannot be moved. The
+  // native modules run on a device only, hence the check of their source.
+  it.each([
+    ['DashSdkAddresses', 'transferPlatformCreditsToDestinations', 'transferWithP2pqkh', 'transferWithP2pqkh'],
+    ['DashSdkAddresses', 'preflightPlatformWithdrawal', 'preflightWithdrawalWithP2pqkh', 'preflightWithdrawalWithP2pqkh'],
+    ['DashSdkAddresses', 'preflightPlatformWithdrawalAmount', 'preflightWithdrawalWithP2pqkh', 'preflightWithdrawalWithP2pqkh'],
+    ['DashSdkAddresses', 'preflightPlatformWithdrawalReason', 'preflightWithdrawalWithP2pqkh', null],
+    ['DashSdkAddresses', 'withdrawPlatformCredits', 'withdrawWithP2pqkh', 'withdrawWithP2pqkh'],
+    ['DashSdkAddresses', 'withdrawPlatformCreditsAmount', 'withdrawWithP2pqkh', 'withdrawWithP2pqkh'],
+    ['DashSdkIdentities', 'registerIdentityFromAddresses', 'registerFromAccountAddresses', 'registerIdentityFromAccountAddresses'],
+    ['DashSdkIdentities', 'topUpIdentityFromAccountAddresses', 'topUpIdentityFromAccountAddresses', 'topUpIdentityFromAccountAddresses'],
+    ['DashSdk', 'shieldFromPlatformAddress', 'shieldedShieldWithP2pqkh', 'shieldedShieldWithP2pqkh'],
+  ])('should have %s.%s count the post-quantum addresses, through %s on Android and %s on iOS', (module, method, onAndroid, onIOS) => {
+    expect(body(kotlin(module), 'override fun', method)).toContain(`.${onAndroid}(`);
+    if (onIOS !== null) {
+      expect(body(swift(module), 'public func', method)).toContain(`.${onIOS}(`);
+    }
   });
 });

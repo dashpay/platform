@@ -8,6 +8,7 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Action } from '../src/components/Action';
+import { textContent } from '../jest/textContent';
 
 function textOf(
   renderer: ReactTestRenderer.ReactTestRenderer,
@@ -17,8 +18,7 @@ function textOf(
     candidate =>
       candidate.props.testID === testID && typeof candidate.type === 'string',
   );
-  const children = ([] as unknown[]).concat(node.props.children);
-  return children.filter(child => typeof child === 'string').join('');
+  return textContent(node);
 }
 
 test('a press that settles after clearEpoch changed, before any render, shows nothing and skips onSuccess', async () => {

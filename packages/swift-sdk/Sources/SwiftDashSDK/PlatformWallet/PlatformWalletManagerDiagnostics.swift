@@ -168,6 +168,10 @@ extension PlatformWalletManager {
         /// `recoveredFromChain` lock, which is assigned the same way. Rust
         /// decides it; this only carries it.
         public let identityRecipientUnassigned: Bool
+        /// Whether the lock is an external Platform-address funding that
+        /// recorded the addresses it pays; see
+        /// `ManagedAssetLockManager.TrackedAssetLock.hasPlatformAddressRecipients`.
+        public let hasPlatformAddressRecipients: Bool
     }
 
     /// The asset locks the wallet `walletId` tracks in memory, as Rust lists
@@ -217,7 +221,8 @@ extension PlatformWalletManager {
                 identityRecipient: entry.has_identity_recipient
                     ? withUnsafeBytes(of: &entry.identity_recipient) { Data($0) }
                     : nil,
-                identityRecipientUnassigned: entry.identity_recipient_unassigned
+                identityRecipientUnassigned: entry.identity_recipient_unassigned,
+                hasPlatformAddressRecipients: entry.has_platform_address_recipients
             )
         }
     }

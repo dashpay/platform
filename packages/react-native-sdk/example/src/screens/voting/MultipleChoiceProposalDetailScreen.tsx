@@ -8,6 +8,7 @@
 import React, { useState } from 'react';
 import {
   castMultipleChoiceProposalVote,
+  castMultipleChoiceProposalVoteWithWaitResult,
   editMultipleChoiceProposal,
   enterMultipleChoiceProposalChoice,
   fetchMultipleChoiceProposal,
@@ -311,6 +312,19 @@ export function MultipleChoiceProposalDetailScreen({ params }: ScreenProps) {
           onChangeText={setChoiceId}
         />
       </Action>
+
+      <Action
+        call="castMultipleChoiceProposalVoteWithWaitResult"
+        note="The same vote with the answer and the voter above, returning what the SDK verified of its wait: the receipt, the proof's guarantee and the state before the block. It is a vote of its own: press one of the two."
+        run={() =>
+          castMultipleChoiceProposalVoteWithWaitResult(
+            managerId,
+            proposalId,
+            voteChoice(),
+            voterArg(voter),
+          )
+        }
+      />
     </>
   );
 }

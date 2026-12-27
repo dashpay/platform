@@ -68,10 +68,19 @@ impl<C> Platform<C> {
 
             GetContractGroupsForContractResponseV0 {
                 result: Some(get_contract_groups_for_contract_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let memberships = check_validation_result_with_data!(self
@@ -88,7 +97,11 @@ impl<C> Platform<C> {
                         memberships_to_proto(memberships),
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

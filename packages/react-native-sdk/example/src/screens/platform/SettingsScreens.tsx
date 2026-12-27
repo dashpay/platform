@@ -5,7 +5,7 @@
  * Native's `Share` (the Swift app shares its log files the same way).
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Platform, Share, StyleSheet, Text, View } from 'react-native';
+import { Platform, Share, StyleSheet, View } from 'react-native';
 import {
   addListener,
   getSdkStatus,
@@ -25,6 +25,7 @@ import { failureText, toJsonText } from '../../format';
 import { monospace, usePalette } from '../../theme';
 import { useSession } from '../../session';
 import { Fields } from './parts';
+import { IdText } from '../../components/identified';
 
 const QUORUM_MODES = ['auto', 'spv', 'trusted'] as const satisfies readonly QuorumMode[];
 
@@ -183,19 +184,19 @@ export function LogExportScreen() {
           onPress={share}
         />
       </View>
-      <Text
+      <IdText
         testID="eventLogExport-status"
         style={[styles.status, { color: palette.muted }]}
       >
         {`${recording ? 'recording' : 'stopped'}: ${recorded.length} events`}
-      </Text>
-      <Text
+      </IdText>
+      <IdText
         testID="eventLogExport-output"
         selectable
         style={[styles.status, { color: palette.text }]}
       >
         {outcome}
-      </Text>
+      </IdText>
     </Section>
   );
 }

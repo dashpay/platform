@@ -8,9 +8,12 @@
     "tier",
     "category",
     "testCase",
-    "testRun"
+    "testRun",
+    "testSession"
   ],
-  "schemaSha": "57efa372cce6e2af",
+  "schemaSha": "6f87576fb3a3307e",
   "planCommit": "b17d927206",
-  "registeredAt": "2026-11-23T14:46:12.322Z"
+  "registeredAt": "2026-11-23T14:46:12.322Z",
+  "version": 2,
+  "updatedAt": "2026-12-24T15:00:10.934Z"
 }

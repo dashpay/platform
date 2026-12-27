@@ -160,7 +160,8 @@ pub type RetrievedValues<K, I> = IndexMap<K, I>;
 
 /// History of a data contract.
 ///
-/// Contains a map of data contract revisions to data contracts.
+/// Each version of the contract keyed by the time it was stored, in
+/// milliseconds since the Unix epoch, oldest first.
 pub type DataContractHistory = RetrievedValues<u64, DataContract>;
 pub use drive::query::document_history_drive_query::{
     DocumentHistoryEntry, DocumentHistoryLifecycle, DocumentHistoryLifecycleTimes,

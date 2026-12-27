@@ -4,7 +4,7 @@
 //! typically requiring group authorization for critical interventions.
 
 use crate::platform::tokens::builders::emergency_action::TokenEmergencyActionTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::{Error, Sdk};
 use dpp::data_contract::group::GroupSumPower;
 use dpp::document::Document;
@@ -54,6 +54,24 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<EmergencyActionResult, Error> {
+        self.token_emergency_action_with_wait_result(
+            emergency_action_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::token_emergency_action`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn token_emergency_action_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        emergency_action_transition_builder: TokenEmergencyActionTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<EmergencyActionResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = emergency_action_transition_builder.settings;
@@ -62,29 +80,31 @@ impl Sdk {
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let proof_result = state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedTokenActionWithDocument(document) => {
-                Ok(EmergencyActionResult::Document(document))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(
-                group_power,
-                document,
-            ) => Ok(EmergencyActionResult::GroupActionWithDocument(
-                group_power,
-                document,
-            )),
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedTokenActionWithDocument or VerifiedTokenGroupActionWithDocument for emergency action transition"
-                        .to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+        state_transition
+            .broadcast_and_wait_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedTokenActionWithDocument(document) => {
+                    Ok(EmergencyActionResult::Document(document))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(
+                    group_power,
+                    document,
+                ) => Ok(EmergencyActionResult::GroupActionWithDocument(
+                    group_power,
+                    document,
+                )),
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedTokenActionWithDocument or VerifiedTokenGroupActionWithDocument for emergency action transition"
+                            .to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }

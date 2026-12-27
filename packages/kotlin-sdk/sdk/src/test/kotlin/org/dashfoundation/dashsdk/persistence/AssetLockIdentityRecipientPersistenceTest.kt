@@ -230,7 +230,7 @@ class AssetLockIdentityRecipientPersistenceTest {
      */
     @Test
     fun shouldRefuseAnAssignmentToATerminalLock() = runTest {
-        for (terminal in listOf(4, 6)) {
+        for (terminal in listOf(4, 6, 7)) {
             val op = outpoint(20 + terminal)
             round { upsert(op, status = terminal) }
 
@@ -279,7 +279,7 @@ class AssetLockIdentityRecipientPersistenceTest {
      */
     @Test
     fun shouldKeepTheRecipientOfAConsumedLockAgainstAStaleSnapshot() = runTest {
-        for (terminal in listOf(4, 6)) {
+        for (terminal in listOf(4, 6, 7)) {
             val op = outpoint(30 + terminal)
             storeLockWithRecipient(op, status = terminal)
 

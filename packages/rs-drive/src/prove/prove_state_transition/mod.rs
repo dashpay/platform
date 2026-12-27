@@ -52,6 +52,12 @@ impl Drive {
     /// amount of work whatever the state holds. Each version of the prover answers for what it
     /// proves, so a version that changes a kind's query says here whether it is still bounded.
     ///
+    /// A batch of several items is declared where the version's merged prover
+    /// (`prove_batch_state_transition`) proves it: its keys are then at most
+    /// `max_batch_proof_keys`, counted before a contract is looked up, and its proof at most
+    /// `max_batch_proof_bytes`. At a version without that prover, or one that takes a single
+    /// item per batch, no proof is made of such a batch and the answer is `false`.
+    ///
     /// Only the kinds a caller relies on are declared: `false` does not mean a kind's proof
     /// is unbounded.
     pub fn state_transition_proof_has_fixed_keys(
@@ -65,10 +71,12 @@ impl Drive {
                 Self::state_transition_proof_has_fixed_keys_v0(state_transition)
                     && !Self::state_transition_proves_identity_keys(state_transition),
             ),
-            // Version 2 names the keys of those too
-            2 => Ok(Self::state_transition_proof_has_fixed_keys_v0(
-                state_transition,
-            )),
+            // Version 2 names the keys of those too. It is the version the tables with a
+            // merged prover select, so it also declares the batch that prover proves
+            2 => Ok(
+                Self::state_transition_proof_has_fixed_keys_v0(state_transition)
+                    || Self::state_transition_is_proved_merged(state_transition, platform_version)?,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "state_transition_proof_has_fixed_keys".to_string(),
                 known_versions: vec![0, 1, 2],

@@ -49,6 +49,8 @@ use crate::identity_registration::IdentityFundingInputFFI;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
+mod account_addresses;
+pub use account_addresses::*;
 #[cfg(test)]
 mod external_identity_tests;
 #[cfg(test)]

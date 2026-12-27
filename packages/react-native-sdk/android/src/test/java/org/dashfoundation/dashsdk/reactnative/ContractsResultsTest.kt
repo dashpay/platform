@@ -13,6 +13,9 @@ import org.dashfoundation.dashsdk.moderation.ContractModerationList
 import org.dashfoundation.dashsdk.moderation.ContractModerationReason
 import org.dashfoundation.dashsdk.moderation.ContractModerationStatus
 import org.dashfoundation.dashsdk.moderation.ContractWarning
+import org.dashfoundation.dashsdk.persistence.DataContractSaveChange
+import org.dashfoundation.dashsdk.persistence.SavedDataContract
+import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.queries.ContractWithSerialization
 import org.dashfoundation.dashsdk.queries.DocumentLifecycle
 import org.dashfoundation.dashsdk.queries.DocumentLifecycleState
@@ -54,6 +57,21 @@ class ContractsResultsTest {
         assertEquals(
             mapOf("json" to "{}", "serialization" to null),
             ContractsResults.withSerialization(ContractWithSerialization("{}", null)),
+        )
+    }
+
+    @Test
+    fun `should write a saved contract's id as hex and its change by the name Rust gives it`() {
+        val row = DataContractEntity(
+            id = ByteArray(32) { 0xAB.toByte() }, name = "coin Token Contract", serializedContract = ByteArray(0),
+            version = 3, networkRaw = 1,
+        )
+        assertEquals(
+            mapOf(
+                "contractId" to "ab".repeat(32), "name" to "coin Token Contract", "version" to 3,
+                "change" to "keptNewer",
+            ),
+            ContractsResults.saved(SavedDataContract(row, DataContractSaveChange.KEPT_NEWER)),
         )
     }
 

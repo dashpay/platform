@@ -8,7 +8,9 @@ use platform_serialization_derive::{
 use thiserror::Error;
 
 /// A `PrivateDocumentCreateFromShieldedPool` carries no entry, or more entries than
-/// `SystemLimits::max_private_document_entries_per_transition` (protocol version 15).
+/// `SystemLimits::max_private_document_entries_per_transition` (protocol version 15). For a
+/// transition of version 1 (protocol version 16), which may append to several stores: one of
+/// its targets carries no entry, or its targets carry more than that together.
 #[derive(
     Error,
     Debug,

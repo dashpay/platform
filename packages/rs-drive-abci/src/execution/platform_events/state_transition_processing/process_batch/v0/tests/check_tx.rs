@@ -352,39 +352,134 @@ async fn should_keep_protocol_version_16_at_cap_one_inert() {
     }
 }
 
+/// Protocol version 15 selects generation 0 of both dispatchers, which knows neither the
+/// envelope nor a batch of several items: its decoder refuses the first, its count check the
+/// second.
+#[tokio::test]
+async fn should_answer_envelopes_and_multi_item_batches_at_protocol_version_15_as_shipped() {
+    let f = Fixture::new();
+    let v = PlatformVersion::get(15).unwrap();
+    assert_eq!(v.drive_abci.methods.engine.check_tx, 0);
+    let processing = &v.drive_abci.methods.state_transition_processing;
+    assert_eq!(processing.process_raw_state_transitions, 0);
+
+    let envelope = |st| async {
+        RawStateTransition::split(&sign(st, &f.signer, &f.key).await, None, &version()).unwrap()
+    };
+    let single = envelope(f.transfer(1, 2).await).await;
+    let several = envelope(f.pair(f.transfer(1, 2).await, f.transfer(2, 3).await).await).await;
+    for pair in [&single, &several] {
+        let witness = pair.witness.as_deref().unwrap();
+        for level in [FirstTimeCheck, Recheck] {
+            let result = check(&f.platform, &pair.transaction, witness, level, v).unwrap();
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::SerializedObjectParsingError(_)
+                    )]
+                ),
+                "{level:?} {result:?}"
+            );
+            let data = result.data.unwrap();
+            // The bytes never became a transition, so nothing is known of it.
+            assert_eq!(data.state_transition_name, None);
+            assert!(data.unique_identifiers.is_empty());
+            assert_eq!(data.item_index, None);
+        }
+        let witnesses = [witness.to_vec()];
+        for phase in [
+            BatchPhase::PrepareProposal(&witnesses),
+            BatchPhase::ProcessProposal(&witnesses),
+            BatchPhase::ProcessProposalWithoutWitnesses,
+        ] {
+            let tx = f.platform.drive.grove.start_transaction();
+            let before = f.root(&tx);
+            let txs = std::slice::from_ref(&pair.transaction);
+            let results = f.run(txs, &tx, phase, v).unwrap();
+            assert!(
+                matches!(
+                    results.as_slice(),
+                    [Outcome::UnpaidConsensusError(ConsensusError::BasicError(
+                        BasicError::SerializedObjectParsingError(_)
+                    ))]
+                ),
+                "{results:?}"
+            );
+            assert_eq!(f.root(&tx), before);
+        }
+    }
+
+    let batch = f.batch([1, 2], 2).await;
+    let result = check(&f.platform, &batch, &[], FirstTimeCheck, v).unwrap();
+    assert!(
+        matches!(
+            result.errors.as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::MaxDocumentsTransitionsExceededError(error)
+            )] if error.max_transitions() == 1
+        ),
+        "{result:?}"
+    );
+    let data = result.data.unwrap();
+    assert_eq!(data.unique_identifiers.len(), 2);
+    assert_eq!(data.item_index, None);
+    assert_eq!(data.fee_result, None);
+
+    // Neither a proposer nor a validator stops at a refused batch. Generation 1 with batches
+    // enabled stops a validator there.
+    let txs = [batch.clone(), batch];
+    for proposer in [true, false] {
+        let tx = f.platform.drive.grove.start_transaction();
+        let before = f.root(&tx);
+        let results = f.run(&txs, &tx, proposer.into(), v).unwrap();
+        assert_eq!(results.len(), 2);
+        for result in &results {
+            assert!(
+                matches!(
+                    result,
+                    Outcome::UnpaidConsensusError(ConsensusError::BasicError(
+                        BasicError::MaxDocumentsTransitionsExceededError(error)
+                    )) if error.max_transitions() == 1
+                ),
+                "{results:?}"
+            );
+        }
+        assert_eq!(f.root(&tx), before);
+        assert_eq!(REWINDS.get(), 0);
+    }
+}
+
 #[tokio::test]
 async fn should_skip_the_ordinary_decoder_only_for_eligible_split_batches() {
     let f = Fixture::new();
-    let mut v = version();
+    let v = version();
     let st = f.pair(f.transfer(1, 2).await, f.transfer(2, 3).await).await;
     let legacy = st.serialize_to_bytes().unwrap();
     let pair = RawStateTransition::split(&sign(st, &f.signer, &f.key).await, None, &v).unwrap();
-    for engine in [0, 1] {
-        v.drive_abci.methods.engine.check_tx = engine;
-        for level in [FirstTimeCheck, Recheck] {
-            let mut broken = v.clone();
-            // Any ordinary decode, even one whose result is discarded, fails here.
-            broken
-                .drive_abci
-                .methods
-                .state_transition_processing
-                .decode_raw_state_transitions = 99;
-            assert!(matches!(
-                check(&f.platform, &legacy, &[], level, &broken),
-                Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                    received: 99,
-                    ..
-                }))
-            ));
-            for (tx, witness, version) in [
-                (&legacy, &[][..], &v),
-                (&pair.transaction, pair.witness.as_deref().unwrap(), &broken),
-            ] {
-                ITEM_HEIGHTS.take();
-                let result = check(&f.platform, tx, witness, level, version).unwrap();
-                assert!(result.is_valid(), "{engine} {level:?} {result:?}");
-                assert_eq!(ITEM_HEIGHTS.take().len(), 2);
-            }
+    for level in [FirstTimeCheck, Recheck] {
+        let mut broken = v.clone();
+        // Any ordinary decode, even one whose result is discarded, fails here.
+        broken
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .decode_raw_state_transitions = 99;
+        assert!(matches!(
+            check(&f.platform, &legacy, &[], level, &broken),
+            Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                received: 99,
+                ..
+            }))
+        ));
+        for (tx, witness, version) in [
+            (&legacy, &[][..], &v),
+            (&pair.transaction, pair.witness.as_deref().unwrap(), &broken),
+        ] {
+            ITEM_HEIGHTS.take();
+            let result = check(&f.platform, tx, witness, level, version).unwrap();
+            assert!(result.is_valid(), "{level:?} {result:?}");
+            assert_eq!(ITEM_HEIGHTS.take().len(), 2);
         }
     }
 }

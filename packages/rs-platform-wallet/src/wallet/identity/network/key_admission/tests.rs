@@ -63,6 +63,53 @@ fn should_refuse_a_key_type_that_does_not_exist_yet_at_the_networks_version() {
 }
 
 #[test]
+fn should_name_each_refusal_of_a_new_identitys_keys_by_its_own_error() {
+    use dpp::consensus::basic::UnsupportedProtocolVersionError;
+
+    let refusal = |error| identity_create_keys_refusal(error);
+
+    let not_active = refusal(IdentityCreateKeysError::NotActive {
+        active_from: 16,
+        network: 15,
+    });
+    assert_matches!(
+        not_active.dispatched_source(),
+        PlatformWalletError::NewIdentityKeysRefused(message) if message.contains("active from")
+    );
+    let refused = refusal(IdentityCreateKeysError::Refused {
+        network: 16,
+        error: Box::new(UnsupportedProtocolVersionError::new(1, 16).into()),
+    });
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::NewIdentityKeysRefused(message) if message.contains("would refuse")
+    );
+    // A check that failed is no verdict on the keys.
+    let failed = refusal(IdentityCreateKeysError::Check(Box::new(
+        dpp::ProtocolError::Generic("tables".into()),
+    )));
+    assert_matches!(
+        failed.dispatched_source(),
+        PlatformWalletError::InvalidIdentityData(message) if message.contains("could not check")
+    );
+    let unknown = refusal(IdentityCreateKeysError::UnknownProtocolVersion {
+        network: 99,
+        latest_supported: 16,
+    });
+    assert_matches!(
+        unknown.dispatched_source(),
+        PlatformWalletError::NetworkProtocolVersionUnsupported { network: 99, .. }
+    );
+    let unproved = refusal(IdentityCreateKeysError::NetworkVersion(Box::new(
+        dash_sdk::Error::Generic("offline".into()),
+    )));
+    assert_matches!(unproved.dispatched_source(), PlatformWalletError::Sdk(_));
+    for error in [not_active, refused, failed, unknown, unproved] {
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[test]
 fn should_refuse_a_network_version_this_build_does_not_know() {
     let refused = refuse_keys_the_network_refuses(u32::MAX, [&secp256k1_master()]);
     assert_matches!(
@@ -418,4 +465,79 @@ async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
         "{refused:?}"
     );
     assert_refused_before_dispatch(refused);
+}
+
+#[tokio::test]
+async fn should_check_temporary_bounds_before_funding_registration() {
+    let version = PlatformVersion::latest();
+    let sdk = sdk_at(version.protocol_version, Some(version.protocol_version));
+    let now = 1_800_000_000_000;
+    let latest = now
+        + version
+            .system_limits
+            .max_temporary_classical_key_lifetime_ms
+            .unwrap();
+    sdk.mock_verified_block_time(now).unwrap();
+    let master = ml_dsa_65_master();
+    let session = key(
+        1,
+        KeyType::ECDSA_SECP256K1,
+        SecurityLevel::HIGH,
+        secp256k1_point(1),
+    );
+    let valid = session.clone().with_limits(Some(100), Some(latest));
+    refuse_keys_the_network_refuses_now(&sdk, [&master, &valid])
+        .await
+        .unwrap();
+    let refusal = |reason: &str| {
+        format!(
+            "Platform at protocol version {} would refuse these identity keys: key 1 {reason}",
+            version.protocol_version
+        )
+    };
+    for (expiry, date) in [
+        (now, "2027-01-15 08:00:00"),
+        (now - 1, "2027-01-15 07:59:59"),
+    ] {
+        let expired = session.clone().with_limits(Some(100), Some(expiry));
+        let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &expired])
+            .await
+            .unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_matches!(error.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
+        if *message == refusal(&format!(
+            "expires at {date} UTC, which is not later than 2027-01-15 08:00:00 UTC, the time \
+             of the last proved block"
+        )));
+    }
+    let most = version
+        .system_limits
+        .max_temporary_classical_key_budget
+        .unwrap();
+    for (budget, carried) in [
+        (Some(most + 1), "not 10.00000000001 DASH"),
+        (None, "and it has none"),
+    ] {
+        let unbounded = session.clone().with_limits(budget, Some(latest));
+        let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &unbounded])
+            .await
+            .unwrap_err();
+        assert_matches!(error.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
+        if *message == refusal(&format!(
+            "is a temporary key and must carry a total budget of at most 10 DASH, {carried}"
+        )));
+    }
+    let late = session.with_limits(Some(100), Some(latest + 1));
+    let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &late])
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_matches!(error.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
+    if *message == refusal(
+        "is a temporary key and must expire at 2027-01-29 08:00:00.000 UTC at the latest, not \
+         2027-01-29 08:00:00.001 UTC"
+    ));
+    refuse_keys_the_network_refuses_now(&sdk_at(15, Some(15)), [&secp256k1_master(), &late])
+        .await
+        .unwrap();
 }

@@ -1,7 +1,8 @@
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType};
+use dash_sdk::dpp::block::epoch::EpochIndex;
 use dash_sdk::dpp::dashcore::ProTxHash;
-use dash_sdk::platform::FetchMany;
+use dash_sdk::platform::{FetchMany, LimitQuery, QueryStartInfo};
 use dash_sdk::query_types::ProposerBlockCountByRange;
 use std::ffi::{c_char, c_void, CStr, CString};
 
@@ -9,7 +10,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 ///
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance
-/// * `epoch` - Epoch number (optional, 0 for current epoch)
+/// * `epoch` - Epoch index; 0 is the first epoch. There is no value for "the current epoch":
+///   take its index from `dash_sdk_system_get_current_epoch`
 /// * `limit` - Maximum number of results per page (0 ⇒ Drive's default page size); carried in the request so the proof verifies
 /// * `start_after` - Start after this pro_tx_hash (hex-encoded, optional)
 /// * `start_at` - Start at this pro_tx_hash (hex-encoded, optional)
@@ -91,6 +93,9 @@ fn get_evonodes_proposed_epoch_blocks_by_range(
     let wrapper = unsafe { &*(sdk_handle as *const crate::sdk::SDKWrapper) };
     let sdk = wrapper.sdk.clone();
 
+    let epoch = EpochIndex::try_from(epoch)
+        .map_err(|_| format!("Epoch must be in 0..={}, got {epoch}", EpochIndex::MAX))?;
+
     rt.block_on(async move {
         let start_after_hash = if start_after.is_null() {
             None
@@ -124,17 +129,18 @@ fn get_evonodes_proposed_epoch_blocks_by_range(
             Some(ProTxHash::from(hash_bytes))
         };
 
-        // Create a query with the epoch and range parameters
-        // The limit MUST travel in the request: Drive builds the proof for the
-        // limit it applied (its default when none is given), and the verifier
-        // re-derives the query shape from the request — a request without a
-        // limit therefore fails proof verification ("Proof is missing data for
-        // query range"). `0` means "Drive's default page".
-        let query = EvonodesProposedEpochBlocksByRangeQuery {
-            epoch: if epoch > 0 { Some(epoch) } else { None },
-            limit: if limit > 0 { Some(limit) } else { None },
-            start_after: start_after_hash,
-            start_at: start_at_hash,
+        // The limit must travel in the request: the proof covers the page Drive applied, and
+        // the verifier derives that page from the request. `0` means Drive's default page.
+        let start = start_after_hash
+            .map(|hash| (hash, false))
+            .or(start_at_hash.map(|hash| (hash, true)));
+        let query = LimitQuery {
+            query: Some(epoch),
+            limit: (limit != 0).then_some(limit),
+            start_info: start.map(|(hash, start_included)| QueryStartInfo {
+                start_key: AsRef::<[u8]>::as_ref(&hash).to_vec(),
+                start_included,
+            }),
         };
 
         match ProposerBlockCountByRange::fetch_many(&sdk, query).await {
@@ -165,64 +171,12 @@ fn get_evonodes_proposed_epoch_blocks_by_range(
     })
 }
 
-// Helper struct for the query
-#[derive(Debug, Clone)]
-struct EvonodesProposedEpochBlocksByRangeQuery {
-    pub epoch: Option<u32>,
-    pub limit: Option<u32>,
-    pub start_after: Option<ProTxHash>,
-    pub start_at: Option<ProTxHash>,
-}
-
-impl
-    dash_sdk::platform::Query<
-        dash_sdk::dapi_grpc::platform::v0::GetEvonodesProposedEpochBlocksByRangeRequest,
-    > for EvonodesProposedEpochBlocksByRangeQuery
-{
-    fn query(
-        &self,
-        settings: &dash_sdk::platform::QuerySettings<'_>,
-    ) -> Result<
-        dash_sdk::dapi_grpc::platform::v0::GetEvonodesProposedEpochBlocksByRangeRequest,
-        dash_sdk::Error,
-    > {
-        use dash_sdk::dapi_grpc::platform::v0::{
-            get_evonodes_proposed_epoch_blocks_by_range_request::{
-                get_evonodes_proposed_epoch_blocks_by_range_request_v0::Start,
-                GetEvonodesProposedEpochBlocksByRangeRequestV0, Version,
-            },
-        };
-
-        let start = if let Some(start_after) = self.start_after.as_ref() {
-            Some(Start::StartAfter(
-                AsRef::<[u8]>::as_ref(start_after).to_vec(),
-            ))
-        } else {
-            self.start_at
-                .as_ref()
-                .map(|start_at| Start::StartAt(AsRef::<[u8]>::as_ref(start_at).to_vec()))
-        };
-
-        let request =
-            dash_sdk::dapi_grpc::platform::v0::GetEvonodesProposedEpochBlocksByRangeRequest {
-                version: Some(Version::V0(
-                    GetEvonodesProposedEpochBlocksByRangeRequestV0 {
-                        epoch: self.epoch,
-                        limit: self.limit,
-                        start,
-                        prove: settings.prove,
-                    },
-                )),
-            };
-
-        Ok(request)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdk::SDKWrapper;
     use crate::test_utils::test_utils::create_mock_sdk_handle;
+    use dash_sdk::query_types::ProposerBlockCounts;
 
     #[test]
     fn test_get_evonodes_proposed_epoch_blocks_by_range_null_handle() {
@@ -252,5 +206,48 @@ mod tests {
             // Result depends on mock implementation
             crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
         }
+    }
+
+    #[test]
+    fn should_ask_for_epoch_zero_as_the_first_epoch() {
+        let node = ProTxHash::from([0xab; 32]);
+        let mut wrapper = Box::new(SDKWrapper::new_mock());
+        tokio::runtime::Runtime::new()
+            .expect("create setup runtime")
+            .block_on(async {
+                wrapper
+                    .sdk
+                    .mock()
+                    .expect_fetch_many::<_, ProposerBlockCountByRange, _, _>(
+                        LimitQuery {
+                            query: Some(0),
+                            limit: Some(5),
+                            start_info: Some(QueryStartInfo {
+                                start_key: vec![0xaa; 32],
+                                start_included: false,
+                            }),
+                        },
+                        Some(ProposerBlockCounts::from_iter([(
+                            node,
+                            Some(ProposerBlockCountByRange(7)),
+                        )])),
+                    )
+                    .await
+                    .expect("register the counts of epoch 0");
+            });
+        let handle = Box::into_raw(wrapper) as *mut SDKHandle;
+        let after = CString::new("aa".repeat(32)).expect("no NUL");
+        let json = get_evonodes_proposed_epoch_blocks_by_range(
+            handle,
+            0,
+            5,
+            after.as_ptr(),
+            std::ptr::null(),
+        );
+        crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
+        assert_eq!(
+            json.expect("answered").expect("some counts"),
+            format!(r#"[{{"pro_tx_hash":"{}","count":7}}]"#, "ab".repeat(32))
+        );
     }
 }

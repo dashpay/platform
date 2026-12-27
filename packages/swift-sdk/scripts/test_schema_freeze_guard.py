@@ -12,6 +12,7 @@ to GitHub: the API is a recording stand-in.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -331,6 +332,15 @@ class EventTests(Repository):
         for base in ("--upload-pack=x", "a..b", "a b"):
             with self.subTest(base), self.assertRaisesRegex(SystemExit, "invalid base branch"):
                 guard.fetch(self.root, base, [])
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_should_run_for_every_path_the_guard_compares(self):
+        path = os.path.join(gen.repo_root(None), ".github/workflows/swift-sdk-schema-freeze-guard.yml")
+        with open(path, encoding="utf-8") as file:
+            trigger = file.read().split("workflow_dispatch:")[0]
+        filters = re.findall(r"^    paths:\n((?:      - .*\n)+)", trigger, re.M)
+        self.assertEqual(filters, [f"      - '{guard.SDK_PREFIX}**'\n"])
 
 
 class StatusTests(unittest.TestCase):

@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedTipRecipient
 import org.dashfoundation.dashsdk.wallet.ShieldedTipRecipientChange
@@ -25,6 +26,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import org.dashfoundation.example.testing.spendUnconfirmed
 import org.dashfoundation.example.testing.broadcastUnconfirmed
+import org.dashfoundation.example.testing.nativeWalletError
 
 /**
  * How KotlinExampleApp reports a shielded tip to a DashPay username, and
@@ -93,11 +95,24 @@ class ShieldedTipPresentationTest {
     }
 
     @Test
+    fun `should show the wallet's own message for a missing name, a missing address and a changed recipient`() {
+        for (code in listOf(95, 96, 97)) {
+            val refused = nativeWalletError(code, "the wallet's reason", PaymentDelivery.NOT_SENT)
+            assertEquals(
+                "code $code",
+                ShieldedPaymentOutcome.Failed("the wallet's reason"),
+                ShieldedTipMessages.outcome(refused),
+            )
+            assertEquals("code $code", "the wallet's reason", ShieldedTipMessages.reviewError(refused))
+        }
+    }
+
+    @Test
     fun `should show the wallet's own message for any other refusal`() {
         assertEquals(
-            ShieldedPaymentOutcome.Failed("recipient changed since the review"),
+            ShieldedPaymentOutcome.Failed("shielded accounts are not bound"),
             ShieldedTipMessages.outcome(
-                DashSdkError.PlatformWallet.WalletOperation("recipient changed since the review"),
+                DashSdkError.PlatformWallet.WalletOperation("shielded accounts are not bound"),
             ),
         )
         assertNull(ShieldedTipMessages.refusal(DashSdkError.PlatformWallet.WalletOperation("x")))
@@ -163,16 +178,35 @@ class ShieldedTipPresentationTest {
             assertFalse(text, text.contains("last tip"))
         }
         assertTrue(texts[2].contains("Previously"))
-        assertTrue(ShieldedTipMessages.RECIPIENT_CHANGED.contains("last confirmed"))
+        // The previous recipient can be one an earlier tip only may have paid.
+        assertTrue(texts[2].contains("possibly paid"))
+        assertTrue(ShieldedTipMessages.RECIPIENT_CHANGED.contains("last confirmed, or may have paid"))
+    }
+
+    @Test
+    fun `should warn of a tip that may have been paid and of a changed recipient only`() {
+        val maybePaid = ShieldedTipRecipientChange.MaybePaid(recipient)
+        assertTrue(ShieldedTipMessages.changeText(maybePaid).contains("may already have been paid"))
+        assertTrue(ShieldedTipMessages.changeIsWarning(maybePaid))
+        assertTrue(ShieldedTipMessages.changeIsWarning(ShieldedTipRecipientChange.Changed(recipient)))
+        assertFalse(ShieldedTipMessages.changeIsWarning(ShieldedTipRecipientChange.New))
+        assertFalse(ShieldedTipMessages.changeIsWarning(ShieldedTipRecipientChange.Unchanged))
     }
 
     private fun reviewed(unresolved: Boolean, change: ShieldedTipRecipientChange = ShieldedTipRecipientChange.Unchanged) =
-        ReviewedShieldedTip("alice", 5, ShieldedTipReview(recipient, change, unresolved))
+        ReviewedShieldedTip("alice", 5, ShieldedTipSourceChoice.IDENTITY, ShieldedTipReview(recipient, change, unresolved))
 
     @Test
     fun `should drop a review whose draft was edited while the wallet looked it up`() {
-        val started = ShieldedTipDraft("alice", "1")
-        for (now in listOf(ShieldedTipDraft("alicia", "1"), ShieldedTipDraft("alice", "2"))) {
+        val identity = ShieldedTipSourceChoice.IDENTITY
+        val started = ShieldedTipDraft("alice", "1", identity)
+        val edits = listOf(
+            ShieldedTipDraft("alicia", "1", identity),
+            ShieldedTipDraft("alice", "2", identity),
+            // Another payer: the review was read for the payer it started with.
+            ShieldedTipDraft("alice", "1", ShieldedTipSourceChoice.MAIN_ACCOUNT),
+        )
+        for (now in edits) {
             for (recheck in listOf(false, true)) {
                 assertEquals(ShieldedTipReviewStep.Discard, shieldedTipReviewStep(started, now, recheck, reviewed(false)))
                 assertEquals(
@@ -185,7 +219,7 @@ class ShieldedTipPresentationTest {
 
     @Test
     fun `should not turn a cleared hold into an enabled send`() {
-        val draft = ShieldedTipDraft("alice", "1")
+        val draft = ShieldedTipDraft("alice", "1", ShieldedTipSourceChoice.IDENTITY)
         assertEquals(ShieldedTipReviewStep.HoldEnded, shieldedTipReviewStep(draft, draft, true, reviewed(false)))
         val stillHeld = reviewed(true)
         assertEquals(ShieldedTipReviewStep.Show(stillHeld), shieldedTipReviewStep(draft, draft, true, stillHeld))
@@ -197,7 +231,7 @@ class ShieldedTipPresentationTest {
 
     @Test
     fun `should show a first review, asking first when the recipient changed`() {
-        val draft = ShieldedTipDraft("alice", "1")
+        val draft = ShieldedTipDraft("alice", "1", ShieldedTipSourceChoice.IDENTITY)
         val plain = reviewed(false)
         assertEquals(ShieldedTipReviewStep.Show(plain), shieldedTipReviewStep(draft, draft, false, plain))
         val changed = reviewed(false, ShieldedTipRecipientChange.Changed(recipient))

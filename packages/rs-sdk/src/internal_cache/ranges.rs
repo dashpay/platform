@@ -72,9 +72,9 @@ impl Window {
 /// The reservation windows, and the pinned batches already settled on each window: a
 /// settlement returns a batch's nonces once, so settling it again, or pinning it again from a
 /// record not yet removed, returns and holds nothing. Lock order: the persisted-batch reading
-/// lock, then the singleton entries, then windows, then settled or the registered
-/// persisted-batch sources. No lock is taken under the last two, and no std lock is held
-/// across an await.
+/// lock, then the singleton entries, then windows, then settled, the registered
+/// persisted-batch sources or the identity nonces asked back. No lock is taken under the last
+/// three, and no std lock is held across an await.
 #[derive(Default)]
 pub(super) struct Reservations(
     Mutex<BTreeMap<IdentityContractPair, Window>>,

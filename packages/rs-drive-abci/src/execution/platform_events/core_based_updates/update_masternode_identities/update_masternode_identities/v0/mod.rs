@@ -1,6 +1,7 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -142,7 +143,11 @@ where
                         state_diff
                             .operator_payout_address
                             .as_ref()
-                            .map(|payout| payout_hash(payout.as_ref())),
+                            // Inert for every protocol version selecting this generation: arm 0 of
+                            // the update_operator_identity dispatcher takes the 20 bytes back out.
+                            .map(|payout| {
+                                payout_hash(payout.as_ref()).map(MasternodePayout::P2pkh)
+                            }),
                         state_diff.platform_node_id,
                         platform_state,
                         transaction,

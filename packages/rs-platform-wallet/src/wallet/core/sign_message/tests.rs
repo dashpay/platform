@@ -25,12 +25,18 @@ fn core_wallet(
     wallet_id: WalletId,
 ) -> CoreWallet<AlwaysRejectedBroadcaster> {
     let sdk = fixtures::mock_sdk();
+    let generation = wallet_manager
+        .try_read()
+        .expect("test wallet manager unlocked during setup")
+        .get_wallet_info(&wallet_id)
+        .map(|info| Arc::clone(&info.generation))
+        .unwrap_or_else(|| Arc::new(WalletGeneration::new()));
     CoreWallet::new(
         sdk,
         wallet_manager,
         wallet_id,
         Arc::new(AlwaysRejectedBroadcaster),
-        Arc::new(WalletGeneration::new()),
+        generation,
     )
 }
 

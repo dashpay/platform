@@ -65,7 +65,7 @@ The check reads the transition (or, for a transfer or purchase, the stored docum
 
 ## Rules at registration
 
-- The keyword is allowed only on an identifier property or on the identifier `items` of a typed array. On any other property, the typed array itself included, the meta-schema refuses it (`JsonSchemaError`, 10101).
+- The keyword is allowed only on an identifier property or on the identifier `items` of a typed array. On any other property, the typed array itself included, it is refused: by the meta-schema with full validation in the SDK (`JsonSchemaError`, 10101), by a node with `InvalidContractStructure` (10231).
 - The value must be `"$ownerId"` or name a property of the same document type. No other system property is accepted.
 - A named property must exist, must itself be an identifier (an identifier that carries `refersTo` counts), must not be an object, and must not be the declaring property.
 

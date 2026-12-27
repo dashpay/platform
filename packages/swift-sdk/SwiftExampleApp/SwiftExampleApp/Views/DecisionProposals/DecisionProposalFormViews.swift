@@ -35,12 +35,13 @@ struct CreateDecisionProposalView: View {
     /// The wallet's message after a create whose outcome is unknown. Once
     /// set, the form stays held for the rest of this sheet's life, so a
     /// second paid create is not offered.
-    @State private var unconfirmedMessage: String?
+    /// Shown after a create that may have landed: what that means, and the error's detail.
+    @State private var unconfirmed: (note: String, detail: String)?
 
     /// Inputs and the submit button are locked while a create is in flight
     /// and after one ended unconfirmed.
     private var isLocked: Bool {
-        isSubmitting || unconfirmedMessage != nil
+        isSubmitting || unconfirmed != nil
     }
 
     /// Identities on the active network held by a loaded wallet, so a
@@ -64,8 +65,8 @@ struct CreateDecisionProposalView: View {
                 if let createdProposalId {
                     successSection(proposalId: createdProposalId)
                 } else {
-                    if let unconfirmedMessage {
-                        unconfirmedSection(message: unconfirmedMessage)
+                    if let unconfirmed {
+                        unconfirmedSection(note: unconfirmed.note, message: unconfirmed.detail)
                     }
                     ownerSection
                     questionSection
@@ -184,9 +185,9 @@ struct CreateDecisionProposalView: View {
         }
     }
 
-    private func unconfirmedSection(message: String) -> some View {
+    private func unconfirmedSection(note: String, message: String) -> some View {
         Section("May have been sent, not confirmed") {
-            Text("The create may have gone through, with the decision proposal fund paid. Do not create it again. The proposal can take a while to appear under Mine, and it not being listed there does not mean the create failed, so it is no reason to try again.")
+            Text(note)
             Text(message)
                 .font(.caption)
                 .foregroundColor(.secondary)
@@ -275,12 +276,17 @@ struct CreateDecisionProposalView: View {
                 createdProposalId = proposalIdBase58
                 onCreated(proposalIdBase58)
             } catch let error where PaymentFailure.holdsSubmission(after: error) {
-                let detail = error.localizedDescription
                 // The create may have landed; the wallet does not retry it.
                 // Hold the form so the fund is not paid a second time.
-                unconfirmedMessage = detail
+                unconfirmed = (
+                    note: PlatformRefusalText.maybeSentNote(
+                        "The create may have gone through, with the decision proposal fund paid. Do not create it again. The proposal can take a while to appear under Mine, and it not being listed there does not mean the create failed, so it is no reason to try again.",
+                        for: error
+                    ),
+                    detail: PlatformRefusalText.detail(for: error)
+                )
             } catch {
-                submitError = error.localizedDescription
+                submitError = PlatformRefusalText.describe(error)
             }
             isSubmitting = false
         }
@@ -442,7 +448,7 @@ struct EditDecisionProposalView: View {
                 dismiss()
             } catch {
                 let reloadNote = await reloadAfterFailure()
-                submitError = [error.localizedDescription, reloadNote]
+                submitError = [PlatformRefusalText.describe(error), reloadNote]
                     .compactMap { $0 }
                     .joined(separator: "\n\n")
                 isSubmitting = false

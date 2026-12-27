@@ -44,6 +44,11 @@ internal object TransactionsNative {
      *   `u64 totalBudget` (bit 0) and `u64 expiresAt` (bit 1). May be empty.
      * @param disablePublicKeyIds key ids to disable; may be empty. At least
      *   one of add / disable must be non-empty.
+     * @param externalKeyIds ids of the added keys the wallet does not derive
+     *   at their slot, stored without derivation coordinates; may be empty.
+     * @param mnemonicResolverHandle lets Rust read the wallet's seed, after
+     *   Platform accepted, to check an added post-quantum key against its
+     *   slot and store it with the slot's coordinates; 0 for none.
      */
     external fun updateIdentity(
         walletHandle: Long,
@@ -51,6 +56,8 @@ internal object TransactionsNative {
         addPubkeysBlob: ByteArray,
         disablePublicKeyIds: IntArray,
         signerHandle: Long,
+        externalKeyIds: IntArray,
+        mnemonicResolverHandle: Long,
     )
 
     /**
@@ -260,7 +267,8 @@ internal object TransactionsNative {
         voterProTxHash: ByteArray,
         votingPrivateKey: ByteArray,
         networkOrd: Int,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Cast a masternode contested-resource vote signed by [signerHandle] and
@@ -290,5 +298,6 @@ internal object TransactionsNative {
         voterProTxHash: ByteArray,
         votingAddress: ByteArray,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

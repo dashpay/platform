@@ -1,6 +1,7 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -299,7 +300,9 @@ where
                     pub_key_operator_change
                         .expect("expected a pub key operator")
                         .clone(),
-                    new_payout_address,
+                    // Inert for every protocol version selecting this generation: generation 0 of
+                    // the key builder takes the 20 bytes back out.
+                    new_payout_address.map(MasternodePayout::P2pkh),
                     new_platform_node_id,
                     platform_version,
                 )?);

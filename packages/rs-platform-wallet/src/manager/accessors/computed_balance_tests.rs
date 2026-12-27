@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::prelude::*;
 use crate::test_support::{NoopTestEventHandler as NoopEventHandler, NoopTestPersister};
+use crate::wallet::core::account_balance::computed_core_balance;
 use tokio::sync::RwLock;
 
 fn folded_buckets(rows: &[AccountBalanceRow]) -> (u64, u64, u64, u64) {

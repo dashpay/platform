@@ -586,7 +586,8 @@ pub fn identity_key_slot_from_derivation_path(
 
 /// Signs `data` for the identity key of `key_type` whose data is `public_key_data`, with the key
 /// the wallet whose BIP39 seed is `seed` derives at `path`, in the scheme of the key's type: a 65
-/// byte ECDSA signature, or an ML-DSA-44, ML-DSA-65, ML-DSA-65-HASH256 or SLH-DSA-SHA2-128s one.
+/// byte ECDSA signature, a 96 byte ECDSA P-384 one, or an ML-DSA-44, ML-DSA-65,
+/// ML-DSA-65-HASH256, SLH-DSA-SHA2-128s or composite ML-DSA-65 and P-384 one.
 pub fn sign_with_identity_key_at_path_from_seed(
     seed: &[u8; 64],
     network: Network,
@@ -642,9 +643,14 @@ pub(crate) struct IdentityOperations {
     pub(crate) durable_cursors: DurableCursors,
     pub(crate) document_erase_gate: super::DocumentEraseGate,
     pub(crate) dpns_operation_gate: super::dpns_marketplace::DpnsOperationGate,
+    /// Runs one contact-profile sweep at a time for this wallet, so an earlier sweep's answers
+    /// never land after a later sweep's.
+    pub(crate) contact_profile_sync_turn: tokio::sync::Mutex<()>,
     pub(crate) dpns_sync_progress:
         StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>,
     pub(crate) attached_batch_store: Arc<super::AttachedBatchStore>,
+    /// The identity slots this wallet's provisioning holds in this process.
+    pub(crate) identity_slots: Arc<super::identity_provisioning::IdentitySlotHolds>,
     #[cfg(feature = "shielded")]
     pub(crate) contact_shielded_addresses: ContactShieldedAddresses,
 }
@@ -682,8 +688,10 @@ impl IdentityWallet {
                 durable_cursors,
                 document_erase_gate: Default::default(),
                 dpns_operation_gate: Default::default(),
+                contact_profile_sync_turn: Default::default(),
                 dpns_sync_progress: Default::default(),
                 attached_batch_store: Default::default(),
+                identity_slots: Default::default(),
                 #[cfg(feature = "shielded")]
                 contact_shielded_addresses,
             }),
@@ -692,47 +700,6 @@ impl IdentityWallet {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// This handle's wallet in `wm`, the wallet manager under its write lock, while it is still
-    /// this handle's generation: refused, as not found, once the wallet was removed, or re-created
-    /// under its id, since the handle was taken. Work that ran without the wallet's lifecycle gate
-    /// (network reads, host key resolution) applies its results through this, so a replacement
-    /// never receives a stale handle's state: the check and the write are under the one lock a
-    /// removal takes.
-    pub(crate) fn current_wallet_info_mut<'w>(
-        &self,
-        wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> WalletResult<&'w mut PlatformWalletInfo> {
-        self.core
-            .registered_info_mut(wm)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
-    }
-
-    pub(crate) fn current_wallet_and_info<'w>(
-        &self,
-        wm: &'w WalletManager<PlatformWalletInfo>,
-    ) -> Option<(&'w Wallet, &'w PlatformWalletInfo)> {
-        wm.get_wallet_and_info(&self.core.wallet_id)
-            .filter(|(_, info)| self.core.owns(info))
-    }
-
-    pub(crate) fn current_wallet_info<'w>(
-        &self,
-        wm: &'w WalletManager<PlatformWalletInfo>,
-    ) -> WalletResult<&'w PlatformWalletInfo> {
-        self.core
-            .registered_info(wm)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
-    }
-
-    pub(crate) fn current_wallet_and_info_mut<'w>(
-        &self,
-        wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> WalletResult<(&'w mut Wallet, &'w mut PlatformWalletInfo)> {
-        wm.get_wallet_mut_and_info_mut(&self.core.wallet_id)
-            .filter(|(_, info)| self.core.owns(info))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
-    }
-
     /// Build the DIP-9 identity authentication derivation path.
     ///
     /// Path format: `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_id'`
@@ -822,21 +789,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub async fn wallet_manager_read(
         &self,
     ) -> tokio::sync::RwLockReadGuard<'_, WalletManager<PlatformWalletInfo>> {
-        self.core.wallet_manager.read().await
+        self.core.ledger().registry().read().await
     }
 
     /// Get a write-lock handle to the shared [`WalletManager`].
     pub async fn wallet_manager_write(
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>> {
-        self.core.wallet_manager.write().await
+        self.core.ledger().registry().write().await
     }
 
     /// Try to acquire a write-lock on the shared [`WalletManager`] without blocking.
     pub fn try_wallet_manager_write(
         &self,
     ) -> Option<tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>>> {
-        self.core.wallet_manager.try_write().ok()
+        self.core.ledger().registry().try_write().ok()
     }
 
     /// The wallet ID for this identity wallet's underlying key material.

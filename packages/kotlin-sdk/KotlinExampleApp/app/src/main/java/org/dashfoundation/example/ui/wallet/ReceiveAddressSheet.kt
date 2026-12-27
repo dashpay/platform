@@ -57,9 +57,14 @@ import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.credits.OwnRecipientActions
+import org.dashfoundation.example.ui.credits.OwnRecipientAsking
+import org.dashfoundation.example.ui.credits.rememberOwnRecipient
 import org.dashfoundation.example.util.DashAddress
+import org.dashfoundation.example.util.PlatformReceiveAddress
 import org.dashfoundation.example.util.generateQrBitmap
 import org.dashfoundation.example.util.toHex
+import org.dashfoundation.example.util.truncateMiddle
 
 /** Which receive-address family the sheet is showing. */
 private enum class ReceiveTab(val label: String) {
@@ -94,6 +99,11 @@ private data class ReceiveAddr(
  * (`ShieldedService.swift:268` → `DashAddress.encodeOrchard`). Null until
  * the wallet's shielded sub-wallet is bound; only offered on a shielded
  * build ([Sdk.hasShielded]).
+ *
+ * The **Platform** tab asks Rust which of the wallet's own addresses a payer
+ * should use ([rememberOwnRecipient]): from protocol version 16 the lowest
+ * unused post-quantum address, with the P2PKH one shown as no longer
+ * credited, and the P2PKH address below it. No version is compared here.
  *
  * "Never used" approximates iOS's `addr.txos.isEmpty` with `!isUsed` — the
  * persisted flag Rust maintains for the same pool rows.
@@ -141,6 +151,8 @@ fun ReceiveAddressSheet(
                 rows.filter { !it.isUsed }.minByOrNull { it.addressIndex }
             }
     }.collectAsStateWithLifecycle(initialValue = null)
+    val ownRecipient = rememberOwnRecipient(walletId, enabled = tab == ReceiveTab.PLATFORM)
+    val platformReceive = PlatformReceiveAddress.of(ownRecipient.recipient, platformAddress)
 
     // Shielded: the wallet's default Orchard address for ZIP-32 account 0,
     // bech32m-encoded for display (← ShieldedService.addressesByAccount[0] /
@@ -167,8 +179,14 @@ fun ReceiveAddressSheet(
         ReceiveTab.CORE -> coreAddress?.let {
             ReceiveAddr(it.address, it.derivationPath, it.publicKey)
         }
-        ReceiveTab.PLATFORM -> platformAddress?.let {
-            ReceiveAddr(it.address, it.derivationPath, it.publicKey)
+        ReceiveTab.PLATFORM -> when (platformReceive) {
+            // No path here: the Post-Quantum Addresses screen lists where
+            // each address is derived.
+            is PlatformReceiveAddress.PostQuantum ->
+                ReceiveAddr(platformReceive.address, derivationPath = null, publicKey = null)
+            is PlatformReceiveAddress.Classical ->
+                platformReceive.row.let { ReceiveAddr(it.address, it.derivationPath, it.publicKey) }
+            PlatformReceiveAddress.Asking, is PlatformReceiveAddress.Unavailable -> null
         }
         // No HD derivation path / pubkey to show — mirrors iOS's nil
         // path/pubkey on the shielded tab.
@@ -210,21 +228,24 @@ fun ReceiveAddressSheet(
                 }
             }
 
-            if (current == null) {
+            if (tab == ReceiveTab.PLATFORM && platformReceive == PlatformReceiveAddress.Asking) {
+                OwnRecipientAsking("receive.platform")
+            } else if (current == null) {
                 Text(
                     when (tab) {
                         ReceiveTab.CORE ->
                             "No unused receive address available yet — sync the wallet to extend the pool."
                         ReceiveTab.PLATFORM ->
-                            "No Platform receive address available yet — create a wallet with Platform address persistence."
+                            (platformReceive as? PlatformReceiveAddress.Unavailable)?.notice.orEmpty()
                         ReceiveTab.SHIELDED ->
                             "Shielded address not available yet — bind the shielded wallet on the Sync tab first."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(vertical = 24.dp),
+                    modifier = Modifier.padding(vertical = 24.dp).testTag("receive.unavailableNotice"),
                 )
+                if (tab == ReceiveTab.PLATFORM) OwnRecipientActions(ownRecipient, "receive.platform")
             } else {
                 val qr = remember(current.address) { generateQrBitmap(current.address) }
                 qr?.let {
@@ -239,7 +260,12 @@ fun ReceiveAddressSheet(
                 }
 
                 Text(
-                    "Your ${tab.label} Address",
+                    "Your ${tab.label} Address" +
+                        if (tab == ReceiveTab.PLATFORM && platformReceive is PlatformReceiveAddress.PostQuantum) {
+                            " (post-quantum)"
+                        } else {
+                            ""
+                        },
                     style = MaterialTheme.typography.labelMedium,
                 )
                 Text(
@@ -259,6 +285,23 @@ fun ReceiveAddressSheet(
                             publicKey.toHex().take(20) + "…",
                         )
                     }
+                }
+
+                val retired = (platformReceive as? PlatformReceiveAddress.PostQuantum)?.retired
+                if (tab == ReceiveTab.PLATFORM && retired != null) {
+                    Text(
+                        "Old address: the network no longer credits it. What it holds can still be spent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        truncateMiddle(retired, 14, 8),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("receive.platform.retiredAddress"),
+                    )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -331,7 +374,7 @@ fun ReceiveAddressSheet(
     }
 }
 
-private fun copyToClipboard(context: Context, text: String) {
+internal fun copyToClipboard(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText("Dash address", text))
 }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::prelude::*;
 use crate::test_support::NoopTestPersister;
+use key_wallet::Seed;
 
 use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
@@ -225,8 +226,8 @@ pub(crate) fn seed(phrase: &str) -> [u8; 64] {
 }
 
 pub(crate) fn identity_secret_key(phrase: &str, key_id: KeyID) -> SecretKey {
-    let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-        seed(phrase),
+    let wallet = key_wallet::wallet::Wallet::from_seed(
+        Seed::new(seed(phrase)),
         Network::Testnet,
         WalletAccountCreationOptions::None,
     )

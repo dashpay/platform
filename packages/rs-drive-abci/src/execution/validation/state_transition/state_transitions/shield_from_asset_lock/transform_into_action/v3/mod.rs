@@ -1,15 +1,17 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::execution_operation::signature_verification_operation::SignatureVerificationOperation;
-use crate::execution::types::execution_operation::{ValidationOperation, SHA256_BLOCK_SIZE};
+use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation, SHA256_BLOCK_SIZE};
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::common::asset_lock::proof::validate::AssetLockProofValidation;
 use crate::execution::validation::state_transition::common::asset_lock::transaction::fetch_asset_lock_transaction_output_sync::fetch_asset_lock_transaction_output_sync;
+use crate::execution::validation::state_transition::authorization::{
+    ExecutionInput, StateTransitionAuthorization, TransitionForm,
+};
 use crate::execution::validation::state_transition::state_transitions::shielded_common::{
-    read_pool_total_balance, reconstruct_and_verify_bundle, validate_nullifiers,
-    FLAGS_OUTPUTS_ONLY,
+    read_pool_total_balance, validate_nullifiers,
 };
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
@@ -20,31 +22,69 @@ use dpp::asset_lock::reduced_asset_lock_value::{AssetLockValue, AssetLockValueGe
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointNotEnoughBalanceError;
 use dpp::consensus::basic::state_transition::ShieldedImplicitFeeCapExceededError;
-use dpp::consensus::signature::{BasicECDSAError, SignatureError};
-use dpp::consensus::state::state_error::StateError;
-use dpp::util::ecdsa::verify_hash_signature;
-use dpp::dashcore::{ScriptBuf, Txid};
+use dpp::dashcore::{ ScriptBuf, Txid};
 use dpp::fee::Credits;
-use dpp::shielded::{compute_minimum_shielded_fee, shield_from_asset_lock_extra_sighash_data};
+use dpp::serialization::Signable;
+use dpp::shielded::compute_minimum_shielded_fee;
 use dpp::identity::state_transition::AssetLockProved;
 use dpp::identity::KeyType;
 use dpp::platform_value::{Bytes32, Bytes36};
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::signable_bytes_hasher::SignableBytesHasher;
-use dpp::state_transition::{StateTransitionEstimatedFeeValidation, StateTransitionSingleSigned};
+use dpp::state_transition::{StateTransition, StateTransitionEstimatedFeeValidation};
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::shielded::shield_from_asset_lock::ShieldFromAssetLockTransitionAction;
 use drive::state_transition_action::system::partially_use_asset_lock_action::PartiallyUseAssetLockActionV0;
 use drive::state_transition_action::system::partially_use_asset_lock_action::PartiallyUseAssetLockAction;
 use drive::state_transition_action::StateTransitionAction;
 
-pub(in crate::execution::validation::state_transition::state_transitions::shield_from_asset_lock) trait ShieldFromAssetLockStateTransitionTransformIntoActionValidationV3
-{
-    fn transform_into_action_v3<C: CoreRPCLike>(
+/// Both forms reserve the archive fee from the asset lock before routing the surplus.
+/// The authorization step verifies the asset lock signature and the shielded bundle.
+///
+/// Execution reads the asset lock, charges the hashing of the signable bytes and the
+/// verification of the signature, checks the funding floor, the fee cap and the nullifiers, in
+/// generation 1's order and with its errors. Where generation 1 verified the asset lock
+/// signature it asks the authorization step, whose refusal is returned as it is, without a fee.
+/// Only a failed legacy bundle consumes the asset lock with a penalty. The legacy signature
+/// covers the whole witness. A split signature covers the signed part, so the bundle must
+/// authorize before the asset lock can be consumed.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::execution::validation::state_transition::state_transitions::shield_from_asset_lock) fn transform_into_action_v3<
+    C: CoreRPCLike,
+>(
+    execution_input: &ExecutionInput,
+    authorization: &dyn StateTransitionAuthorization,
+    platform: &PlatformRef<C>,
+    validation_mode: ValidationMode,
+    execution_context: &mut StateTransitionExecutionContext,
+    check_tx_proof_verifier: Option<&CheckTxProofVerifier>,
+    tx: TransactionArg,
+) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    let StateTransition::ShieldFromAssetLock(transition) = execution_input.state_transition()
+    else {
+        return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "only a shield from asset lock is transformed by its transform",
+        )));
+    };
+    transition.transform_execution_input_into_action_v3(
+        execution_input,
+        authorization,
+        platform,
+        validation_mode,
+        execution_context,
+        check_tx_proof_verifier,
+        tx,
+    )
+}
+
+trait ShieldFromAssetLockStateTransitionTransformIntoActionValidationV3 {
+    #[allow(clippy::too_many_arguments)]
+    fn transform_execution_input_into_action_v3<C: CoreRPCLike>(
         &self,
+        execution_input: &ExecutionInput,
+        authorization: &dyn StateTransitionAuthorization,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         check_tx_proof_verifier: Option<&CheckTxProofVerifier>,
@@ -55,22 +95,11 @@ pub(in crate::execution::validation::state_transition::state_transitions::shield
 impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV3
     for ShieldFromAssetLockTransition
 {
-    /// Version 0's checks plus two additions. The bundle's sighash binds its kind tag and the
-    /// asset lock it is funded from, so proved bytes cannot be re-wrapped around an asset lock of
-    /// someone else's (Step 9). And every nullifier the bundle reveals is checked and recorded
-    /// (Step 8b): each action of an outputs-only bundle still reveals a nullifier, that of a dummy
-    /// spend, which becomes the new note's `rho`, and the action's operations record it, so a
-    /// nullifier repeated inside the bundle or already recorded by an earlier spend or shield is
-    /// refused with `NullifierAlreadySpentError`.
-    ///
-    /// The nullifier check runs after the asset lock, its signature, the funding floor and the fee
-    /// cap have passed, so a re-broadcast of an executed transition still reports its consumed
-    /// asset lock, and before the Orchard proof, so the refusal costs no proof verification. Like
-    /// the fee cap refusal it is unpaid: the asset lock stays unconsumed.
-    fn transform_into_action_v3<C: CoreRPCLike>(
+    fn transform_execution_input_into_action_v3<C: CoreRPCLike>(
         &self,
+        execution_input: &ExecutionInput,
+        authorization: &dyn StateTransitionAuthorization,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         check_tx_proof_verifier: Option<&CheckTxProofVerifier>,
@@ -121,9 +150,19 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV3
             ExecutionError::Overflow("shield_amount + pool_fee overflow in shield_from_asset_lock"),
         ))?;
 
-        let signable_bytes_len = signable_bytes.len();
+        // Split hashing fees include the witness commitment, but the replay tag excludes it.
+        let signable_bytes_len = match execution_input.form() {
+            TransitionForm::Legacy => execution_input.state_transition().signable_bytes()?.len(),
+            TransitionForm::Split => execution_input.split_transaction_len()?,
+        };
 
-        let mut signable_bytes_hasher = SignableBytesHasher::Bytes(signable_bytes);
+        let signable_bytes_hash =
+            execution_input
+                .signable_bytes_hash()
+                .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "the execution input of a shield from asset lock holds the hash of its signable bytes",
+                )))?;
+        let mut signable_bytes_hasher = SignableBytesHasher::PreHashed(signable_bytes_hash);
 
         // Step 4: Validate asset lock proof
         let asset_lock_proof_validation = if validation_mode != ValidationMode::NoValidation {
@@ -219,25 +258,27 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV3
                     ))
                 })?;
 
-            let block_count =
-                (signable_bytes_len / SHA256_BLOCK_SIZE as usize).min(u16::MAX as usize) as u16;
+            let block_count = match execution_input.form() {
+                TransitionForm::Legacy => {
+                    (signable_bytes_len / SHA256_BLOCK_SIZE as usize).min(u16::MAX as usize) as u16
+                }
+                TransitionForm::Split => sha256_block_count(signable_bytes_len, platform_version)?,
+            };
 
             execution_context.add_operation(ValidationOperation::DoubleSha256(block_count));
             execution_context.add_operation(ValidationOperation::SignatureVerification(
                 SignatureVerificationOperation::new(KeyType::ECDSA_HASH160),
             ));
 
-            // `verify_hash_signature` 0 at protocol versions 14 and earlier is the
-            // `dashcore::signer::verify_hash_signature` call this site made before; 1 also
-            // refuses a high-S signature and a header naming an uncompressed key.
-            if let Err(e) = verify_hash_signature(
+            let authorization_result = authorization.authorize_asset_lock_signature(
+                self.into(),
                 signable_bytes_hasher.hash_bytes().as_slice(),
-                self.signature().as_slice(),
                 public_key_hash,
                 platform_version,
-            )? {
-                return Ok(ConsensusValidationResult::new_with_error(
-                    SignatureError::BasicECDSAError(BasicECDSAError::new(e.to_string())).into(),
+            )?;
+            if !authorization_result.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(
+                    authorization_result.errors,
                 ));
             }
         }
@@ -335,8 +376,7 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV3
         // CheckTx admits the expensive proof only after the asset lock, its
         // signature, funding, fee cap, current pool state and nullifiers have
         // all passed.
-        // Proposal and block processing pass `None` and retain the existing
-        // penalty action when proof verification fails.
+        // Proposal and block processing pass `None`.
         let _check_tx_permit = match check_tx_proof_verifier {
             Some(verifier) => Some(verifier.try_acquire(num_actions).ok_or(Error::Execution(
                 ExecutionError::CheckTxProofVerificationBusy,
@@ -344,40 +384,20 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV3
             None => None,
         };
 
-        // Step 9: Verify Orchard ZK proof via reconstruct_and_verify_bundle()
-        // The asset lock signature authenticates this transition, but the bundle itself carries
-        // no anchor and says nothing about who proved it, so anybody could re-wrap the proved
-        // bytes around an asset lock of their own. The sighash therefore binds the kind and the
-        // funding asset lock, whose outpoint structure validation has already established.
-        let extra_sighash_data = shield_from_asset_lock_extra_sighash_data(
-            AssetLockProved::asset_lock_proof(self),
-            platform_version,
-        )?;
-        let (actions, anchor, proof, binding_signature) = match self {
-            ShieldFromAssetLockTransition::V0(v0) => (
-                &v0.actions,
-                &v0.anchor,
-                v0.proof.as_slice(),
-                &v0.binding_signature,
-            ),
-            ShieldFromAssetLockTransition::V1(v1) => (
-                &v1.actions,
-                &v1.anchor,
-                v1.proof.as_slice(),
-                &v1.binding_signature,
-            ),
-        };
-
-        if let Err(e) = reconstruct_and_verify_bundle(
-            actions,
-            FLAGS_OUTPUTS_ONLY,
-            -(shield_amount as i64),
-            anchor,
-            proof,
-            binding_signature,
-            &extra_sighash_data,
-        ) {
-            // Step 10: ZK proof failed -- consume asset lock with penalty (PartiallyUseAssetLockAction)
+        // Step 9: Verify the bundle after all unpaid funding and nullifier checks.
+        // A split failure leaves the lock untouched. Only legacy failures pay a penalty.
+        let bundle_result = authorization
+            .authorize_shielded_bundles(execution_input.state_transition(), platform_version)?;
+        if !bundle_result.is_valid() {
+            match execution_input.form() {
+                TransitionForm::Split => {
+                    return Ok(ConsensusValidationResult::new_with_errors(
+                        bundle_result.errors,
+                    ));
+                }
+                TransitionForm::Legacy => {}
+            }
+            // Step 10: A failed legacy bundle consumes the asset lock with a penalty.
             let penalty = platform_version
                 .drive_abci
                 .validation_and_processing
@@ -422,7 +442,7 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV3
 
             return Ok(ConsensusValidationResult::new_with_data_and_errors(
                 StateTransitionAction::PartiallyUseAssetLockAction(partially_use_action),
-                vec![StateError::InvalidShieldedProofError(e).into()],
+                bundle_result.errors,
             ));
         }
 

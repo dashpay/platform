@@ -87,6 +87,13 @@ class PlatformMasternode(
     /** User label of a tracked masternode. */
     val label: String?,
 ) {
+    /**
+     * [proTxHash] as hex in display order (the bytes reversed), as explorers
+     * and dashmate print it; the masternode's Platform identity id is these
+     * bytes. Port of Swift's `proTxHashHex`.
+     */
+    val proTxHashHex: String get() = proTxHash.reversedArray().joinToString("") { "%02x".format(it) }
+
     private fun fields(): List<Any?> = listOf(
         proTxHash.toList(), hasRegistration, registrationHeight, orderIndex, typeIndex,
         isEvonode, revoked, revocationReason, status, txCount, collateralTxid?.toList(),
@@ -156,6 +163,9 @@ internal object MasternodeCodec {
         return (0 until rows.length()).map { decode(rows.getJSONObject(it)) }
     }
 
+    /** One record, as the tracked masternode calls return it. */
+    fun decodeOne(json: String): PlatformMasternode = decode(JSONObject(json))
+
     fun decodeWithdrawalKeys(json: String): MasternodeWithdrawalKeys {
         val value = JSONObject(json)
         return MasternodeWithdrawalKeys(
@@ -200,11 +210,11 @@ internal object MasternodeCodec {
         label = row.optStringOrNull("label"),
     )
 
-    private fun JSONObject.optStringOrNull(key: String): String? = if (isNull(key)) null else getString(key)
+    fun JSONObject.optStringOrNull(key: String): String? = if (isNull(key)) null else getString(key)
 
-    private fun JSONObject.optLongOrNull(key: String): Long? = if (isNull(key)) null else getLong(key)
+    fun JSONObject.optLongOrNull(key: String): Long? = if (isNull(key)) null else getLong(key)
 
-    private fun String.hexBytes(): ByteArray {
+    fun String.hexBytes(): ByteArray {
         require(length % 2 == 0) { "odd-length hex" }
         return ByteArray(length / 2) { substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
@@ -297,13 +307,14 @@ suspend fun PlatformWalletManager.masternodeWithdraw(
 }
 
 /**
- * The proTxHash (32 bytes, wire order) of every masternode on the current
- * masternode list whose voting key hash is [votingKeyId] (hash160 of the
+ * The proTxHash (32 bytes, wire order) of every masternode on the accepted
+ * local masternode list whose voting key hash is [votingKeyId] (hash160 of the
  * voting public key, 20 bytes). Port of Swift's `masternodeProTxHashes`.
  *
- * An empty list means either that no masternode votes with this key or
- * that the list is not available yet (SPV not running, masternode sync not
- * finished): Rust reports both the same way. Local; no network.
+ * An empty list means no entry in the local list votes with this key.
+ * Throws [org.dashfoundation.dashsdk.errors.DashSdkError] if the list is
+ * unavailable or fails SPV's freshness checks, including excessive lag
+ * behind the header tip or an out-of-range tip time. No network request.
  */
 suspend fun PlatformWalletManager.masternodeProTxHashes(votingKeyId: ByteArray): List<ByteArray> =
     teardownGate.op {

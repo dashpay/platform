@@ -1,9 +1,9 @@
 /**
  * Shielded sync status, as the Shielded section of the reference apps' Sync
  * tab shows it: whether a pass runs, the last sync, the notes downloaded and
- * the commitment tree progress of the running pass, and Clear. Binding, Sync
- * now, start and stop are the calls of the Wallets tab's Shielded pool
- * screen, which the link below opens here.
+ * the commitment tree progress of the running pass. Binding, Sync now, start
+ * and stop are the calls of the Wallets tab's Shielded pool screen, which the
+ * link below opens here.
  *
  * The status card is fed by the shielded sync events (`shieldedSyncProgress`,
  * `shieldedTreeProgress`, `shieldedSyncCompleted`) and by the results of the
@@ -12,7 +12,6 @@
  */
 import React from 'react';
 import {
-  clearShielded,
   isShieldedSyncing,
   isShieldedSyncRunning,
   lastShieldedSyncUnixSeconds,
@@ -112,16 +111,6 @@ export function ShieldedSyncStatusScreen() {
         note="Uses managerId. The shieldedSyncCompleted event carries the same time."
         run={() => lastShieldedSyncUnixSeconds(managerId)}
         onSuccess={setLastSeconds}
-      />
-
-      <Action
-        call="clearShielded"
-        note="Uses managerId. The reference apps' Clear: resets every wallet's shielded state so bind and sync rebuild it. Refused while a shielded operation runs; on iOS stop the shielded sync first (Shielded pool screen), as SwiftExampleApp does. Stored rows are not removed."
-        run={() => clearShielded(managerId)}
-        onSuccess={() => {
-          setPass({});
-          setRunning(false);
-        }}
       />
     </>
   );

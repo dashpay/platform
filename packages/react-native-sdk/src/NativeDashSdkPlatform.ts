@@ -1,8 +1,8 @@
 /**
  * Turbo Module spec of the native module `DashSdkPlatform`: the platform area
  * (`platform.ts`): Platform's system queries, blocks and transition status,
- * the SDK's settings and status, and the diagnostics of the local stores and
- * of the wallets in memory. Codegen generates the Objective-C++ protocol
+ * event subscriptions, the SDK's settings and status, and the diagnostics of
+ * the local stores and of the wallets in memory. Codegen generates the Objective-C++ protocol
  * `NativeDashSdkPlatformSpec` and the Java base class
  * `org.dashfoundation.dashsdk.reactnative.NativeDashSdkPlatformSpec`, which
  * `ios/DashSdkPlatform.mm` and `DashSdkPlatformModule.kt` implement.
@@ -204,7 +204,48 @@ export type NativeWalletIdentityRow = {
   identityId: string;
 };
 
+/**
+ * One event of an event subscription (`EventSubscription` in `platform.ts`),
+ * for the `subscriptionId` JavaScript gave `subscribeToEvents`. `type` is
+ * `stateTransition`, `checkpoint`, `interrupted` or `resumed`, as the SDK
+ * gave it, or `ended`, the last event of a subscription that opened; only
+ * the fields of its type are set. Codegen accepts no unions of object types,
+ * so the variants share this one shape and `platform.ts` names them.
+ */
+export type NativeSubscriptionEvent = {
+  type: string;
+  subscriptionId: string;
+  /**
+   * The SDK's resume height, read right after this event was read (for
+   * `ended`, once more after the subscription ended).
+   */
+  resumeHeight: string;
+  blockHeight?: string;
+  blockTimeMs?: string;
+  protocolVersion?: number;
+  stateTransitionHash?: string;
+  stateTransitionBytes?: string;
+  matchedFilters?: Array<number>;
+  matchedBatchPositions?: Array<number>;
+  /** `ended` only: `removed`, `managerClosed` or `failed`. */
+  reason?: string;
+  /**
+   * `ended` with `failed` only: a `DashSdkErrorInfo` (`types.ts`), built by
+   * the shared error code of each platform. Untyped here, as in
+   * `NativeDashSdkShielded.ts`, so a field the shared error shape gains
+   * reaches it without a change to this spec.
+   */
+  error?: CodegenTypes.UnsafeObject | null;
+};
+
 export interface Spec extends TurboModule {
+  /**
+   * The events of every open event subscription of this module, each naming
+   * its `subscriptionId`. Not fanned in to `addListener`: `platform.ts`
+   * gives each subscription's events to its own listener.
+   */
+  readonly onEvent: CodegenTypes.EventEmitter<NativeSubscriptionEvent>;
+
   // Protocol and version
   getProtocolVersionUpgradeState(managerId: string): Promise<string | null>;
   getProtocolVersionUpgradeVoteStatus(
@@ -279,6 +320,21 @@ export interface Spec extends TurboModule {
   instantSendLockTxids(managerId: string, walletId: string): Promise<Array<string>>;
   identityManagerOutOfWalletIds(managerId: string, walletId: string): Promise<Array<string>>;
   identityManagerWalletIdentities(managerId: string, walletId: string): Promise<Array<NativeWalletIdentityRow>>;
+
+  // Event subscriptions. `subscribeToEvents` resolves the resume height once
+  // the subscription is open; its events then arrive on `onEvent`, one at a
+  // time: native reads the next one only after JavaScript has acknowledged
+  // the one before (`acknowledgeSubscriptionEvent`). The last two are the
+  // subscription object's plumbing, not exported functions: an unknown id
+  // is ignored.
+  subscribeToEvents(
+    managerId: string,
+    subscriptionId: string,
+    filters: Array<CodegenTypes.UnsafeObject>,
+    options: CodegenTypes.UnsafeObject,
+  ): Promise<string>;
+  acknowledgeSubscriptionEvent(subscriptionId: string): void;
+  cancelSubscription(subscriptionId: string): void;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkPlatform');

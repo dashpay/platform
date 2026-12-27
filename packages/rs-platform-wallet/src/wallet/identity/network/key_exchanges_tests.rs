@@ -3,10 +3,14 @@
 //! private keys and recovery secrets, and checked against the canned identities.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::emergency_switches::{
+    EmergencySwitch, EmergencySwitchSnapshot, EmergencySwitchStatus, EmergencySwitchStatuses,
+};
 use dash_sdk::platform::key_exchange::{
     key_exchange_buckets_to_scan, prepare_key_exchange, SealedKeyExchange,
     KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
@@ -22,7 +26,7 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::system_data_contracts::key_exchange_contract;
-use dpp::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+use dpp::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
 use platform_encryption::{
     key_exchange_bucket, key_exchange_row, open_key_exchange_recovery, KEY_EXCHANGE_BUCKETS,
     KEY_EXCHANGE_ENTRY_LEN,
@@ -36,7 +40,9 @@ use crate::wallet::identity::network::{ContactInfoOpened, ContactInfoSealed, See
 use crate::wallet::identity::{
     ExchangeWriter, PrivateContactRequestV2Contents, StoredPrivateContactRequestV2,
 };
-use crate::wallet::identity::{KeyExchangeBook, WrappedKeyExchangeSecret};
+use crate::wallet::identity::{
+    KeyExchangeBook, WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+};
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::PlatformWalletManager;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
@@ -46,7 +52,7 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 type KemPrivateKey = [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
-type SigningPrivateKey = [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+type SigningPrivateKey = [u8; ecdsa_p384::PRIVATE_KEY_SIZE];
 
 // The write side's tests (`key_exchange_send`), which use the parties, the crypto and the
 // canned source below. The steps they test are built with the `shielded` feature only.
@@ -76,7 +82,7 @@ impl Party {
         Self {
             id: Identifier::new([byte; 32]),
             recovery_secret: [byte ^ 0x5A; 32],
-            signing_key: [byte ^ 0x33; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE],
+            signing_key: [byte ^ 0x33; ecdsa_p384::PRIVATE_KEY_SIZE],
             kem_keys: kem_keys
                 .iter()
                 .map(|(id, seed)| (*id, [*seed; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE]))
@@ -89,13 +95,12 @@ impl Party {
         let signing_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
             id: 1,
             purpose: Purpose::AUTHENTICATION,
-            security_level: SecurityLevel::HIGH,
+            security_level: SecurityLevel::MEDIUM,
             contract_bounds: None,
-            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            key_type: KeyType::ECDSA_P384,
             read_only: false,
             data: BinaryData::new(
-                ml_dsa_65_ecdsa_p384::public_key_from_private_key(&self.signing_key)
-                    .expect("a public key"),
+                ecdsa_p384::public_key_from_private_key(&self.signing_key).expect("a public key"),
             ),
             disabled_at: None,
         });
@@ -159,8 +164,8 @@ impl Party {
             &mut rng,
         )
         .expect("prepared");
-        let signature = ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &self.signing_key)
-            .expect("signed");
+        let signature =
+            ecdsa_p384::sign(prepared.signing_message(), &self.signing_key).expect("signed");
         prepared.seal(&signature).expect("sealed")
     }
 }
@@ -171,6 +176,14 @@ impl Party {
 pub(crate) struct TestStore {
     pub(crate) key: Option<[u8; 32]>,
     pub(crate) locked: bool,
+    /// The signer does not give the keys of an identity's contact requests.
+    pub(crate) withholds_request_keys: bool,
+    /// The signer does not derive the addresses a contact request gives.
+    pub(crate) withholds_address_roots: bool,
+    /// The versions of the requests it was asked the addresses of.
+    pub(crate) address_roots_asked: Vec<u32>,
+    /// The signer does not give the keys of the Core accounts kept per contact.
+    pub(crate) withholds_contact_accounts: bool,
     /// Answers keeping a new key as locked.
     refuses_new_keys: bool,
     /// Fails to keep a new key, unlocked: a failure of the store's own.
@@ -245,6 +258,10 @@ impl ContactCryptoProvider for TestCrypto {
         &self,
         path: &DerivationPath,
     ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        // DIP-15 accounts are under m/9'/coin'/15'
+        if self.store().withholds_contact_accounts && path.to_string().contains("/15'/") {
+            return Err(PlatformWalletError::WalletLocked);
+        }
         self.seed.receiving_xpub(path).await
     }
 
@@ -337,6 +354,38 @@ impl KeyExchangeCryptoProvider for TestCrypto {
         Ok(key_exchange_row(secret, identity_id.as_bytes()))
     }
 
+    async fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<ContactRequestV2Keys, PlatformWalletError> {
+        if self.store().withholds_request_keys {
+            return Err(PlatformWalletError::WalletLocked);
+        }
+        let secret = self
+            .recovery_secrets
+            .get(&identity_index)
+            .expect("a secret");
+        Ok(ContactRequestV2Keys::derive(secret))
+    }
+
+    async fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], PlatformWalletError> {
+        {
+            let mut store = self.store();
+            store.address_roots_asked.push(version);
+            if store.withholds_address_roots {
+                return Err(PlatformWalletError::WalletLocked);
+            }
+        }
+        self.seed
+            .address_roots(account, own_id, contact_id, version)
+    }
+
     async fn open_key_exchange_recovery(
         &self,
         identity_index: u32,
@@ -415,6 +464,55 @@ impl KeyExchangeCryptoProvider for TestCrypto {
     }
 }
 
+/// How many pages a canned source is asked for at once.
+#[derive(Default)]
+pub(crate) struct PagesInFlight {
+    now: AtomicUsize,
+    /// Per page asked for, in the order they were, how many were in flight with it.
+    with_each: Mutex<Vec<usize>>,
+    /// Has the pages asked for together answer in the reverse order of their buckets. A page
+    /// answers at once otherwise, before the next one is asked for.
+    pub(crate) latest_first: AtomicBool,
+    /// Has them answer one after the other, in the order they were asked for.
+    pub(crate) one_by_one: AtomicBool,
+}
+
+/// A page asked for and not answered yet.
+pub(crate) struct PageInFlight<'a>(&'a PagesInFlight);
+
+impl Drop for PageInFlight<'_> {
+    fn drop(&mut self) {
+        self.0.now.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl PagesInFlight {
+    /// Counts a page as asked for until what this gives is dropped.
+    pub(crate) fn ask(&self) -> PageInFlight<'_> {
+        let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.with_each.lock().unwrap().push(now);
+        PageInFlight(self)
+    }
+
+    /// Waits as long as the page of `bucket` takes to answer.
+    pub(crate) async fn answer(&self, bucket: u8) {
+        if self.latest_first.load(Ordering::SeqCst) {
+            for _ in bucket..=u8::MAX {
+                tokio::task::yield_now().await;
+            }
+        }
+        if self.one_by_one.load(Ordering::SeqCst) {
+            for _ in 0..self.now.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+
+    pub(crate) fn with_each(&self) -> Vec<usize> {
+        self.with_each.lock().unwrap().clone()
+    }
+}
+
 /// Canned proved counts, pages and identities.
 pub(crate) struct TestSource {
     buckets: BTreeMap<u8, Vec<PrivateDocumentEntry>>,
@@ -430,8 +528,20 @@ pub(crate) struct TestSource {
     proved_at_height: Mutex<u64>,
     /// The height the counts are proved at.
     pub(crate) counts_proved_at: Mutex<u64>,
+    /// How many blocks pass once they are read.
+    pub(crate) blocks_per_count: Mutex<u64>,
+    /// The status of the `KeyTypeEcdsaP384` switch, proved at [`Self::cut_off_proved_at`]: not
+    /// off unless a test turns it off.
+    pub(crate) ecdsa_p384_switch: Mutex<EmergencySwitchStatus>,
+    /// The height the signing cut-off is proved at: past every entry unless a test lowers it.
+    pub(crate) cut_off_proved_at: Mutex<u64>,
+    /// Whether the read of the signing cut-off fails, as a node that does not answer fails it.
+    pub(crate) failing_cut_off: Mutex<bool>,
+    /// How many times the signing cut-off was read.
+    pub(crate) cut_off_reads: AtomicUsize,
     page_size: usize,
-    failing_page: Mutex<Option<(u8, u64)>>,
+    /// A bucket and a position whose page fails, as a node that does not answer fails it.
+    pub(crate) failing_page: Mutex<Option<(u8, u64)>>,
     pages_read: Mutex<Vec<(u8, u64)>>,
     /// Per bucket, how many of its entries the node serving pages holds: a node behind the one
     /// that counted serves the rest as empty pages.
@@ -444,6 +554,7 @@ pub(crate) struct TestSource {
     /// Run once when the page of a bucket from a position is read, as another task's work
     /// would while the read is outstanding.
     pub(crate) on_page: Mutex<Option<OnPage>>,
+    pub(crate) in_flight: PagesInFlight,
 }
 
 /// A bucket and a position, and what runs when the page there is read.
@@ -462,6 +573,11 @@ impl TestSource {
                 .collect(),
             proved_at_height: Mutex::new(1_000_000),
             counts_proved_at: Mutex::new(COUNTS_PROVED_AT),
+            blocks_per_count: Mutex::new(0),
+            ecdsa_p384_switch: Mutex::new(EmergencySwitchStatus::default()),
+            cut_off_proved_at: Mutex::new(1_000_000),
+            failing_cut_off: Mutex::new(false),
+            cut_off_reads: AtomicUsize::new(0),
             page_size: 100,
             failing_page: Mutex::new(None),
             pages_read: Mutex::new(Vec::new()),
@@ -469,6 +585,7 @@ impl TestSource {
             stall_page: Mutex::new(None),
             stall_entered: Notify::new(),
             on_page: Mutex::new(None),
+            in_flight: PagesInFlight::default(),
         }
     }
 
@@ -485,6 +602,14 @@ impl TestSource {
 
     pub(crate) fn append_exchange(&mut self, sealed: &SealedKeyExchange) {
         self.append(sealed.bucket, sealed.entry.clone());
+    }
+
+    /// [`Self::append_exchange`] in the block at `block_height`.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn append_exchange_at(&mut self, sealed: &SealedKeyExchange, block_height: u64) {
+        self.append_exchange(sealed);
+        let entries = self.buckets.get_mut(&sealed.bucket).expect("just appended");
+        entries.last_mut().expect("just appended").block_height = block_height;
     }
 
     /// An entry no key opens.
@@ -504,9 +629,14 @@ impl KeyExchangeSource for TestSource {
         for (bucket, entries) in &self.buckets {
             counts[*bucket as usize] = entries.len() as u64;
         }
+        let proved_at_height = {
+            let mut height = self.counts_proved_at.lock().unwrap();
+            let next = *height + *self.blocks_per_count.lock().unwrap();
+            std::mem::replace(&mut *height, next)
+        };
         Ok(KeyExchangeCounts {
             counts,
-            proved_at_height: *self.counts_proved_at.lock().unwrap(),
+            proved_at_height,
             proved_at_time_ms: APPENDED_AT,
         })
     }
@@ -525,6 +655,7 @@ impl KeyExchangeSource for TestSource {
             .lock()
             .unwrap()
             .push((bucket, start_position));
+        let _in_flight = self.in_flight.ask();
         let on_page = {
             let mut on_page = self.on_page.lock().unwrap();
             match on_page.take() {
@@ -551,6 +682,7 @@ impl KeyExchangeSource for TestSource {
             self.stall_entered.notify_one();
             std::future::pending::<()>().await;
         }
+        self.in_flight.answer(bucket).await;
         let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
         let total_count = entries.len() as u64;
         let served = self
@@ -612,6 +744,19 @@ impl KeyExchangeSource for TestSource {
             ),
         })
     }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        self.cut_off_reads.fetch_add(1, Ordering::SeqCst);
+        if *self.failing_cut_off.lock().unwrap() {
+            return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+                "the node did not answer".to_string(),
+            )));
+        }
+        Ok(signing_cut_off_of(
+            self.ecdsa_p384_switch.lock().unwrap().clone(),
+            *self.cut_off_proved_at.lock().unwrap(),
+        ))
+    }
 }
 
 /// A wallet owning `parties`, the first at identity index 0, and the persister it stores to.
@@ -621,7 +766,7 @@ pub(crate) async fn wallet_of(
     struct Events;
     impl EventHandler for Events {}
     impl PlatformEventHandler for Events {}
-    let persister = Arc::new(RecordingPersister::new().committing_inline());
+    let persister = Arc::new(RecordingPersister::new());
     let manager = PlatformWalletManager::new(
         Arc::new(
             dash_sdk::SdkBuilder::new_mock()
@@ -659,8 +804,7 @@ pub(crate) async fn wallet_of(
 }
 
 pub(crate) async fn book_of(wallet: &PlatformWallet, id: &Identifier) -> KeyExchangeBook {
-    let wm = wallet.identity().core.wallet_manager.read().await;
-    let info = wallet.identity().current_wallet_info(&wm).unwrap();
+    let info = wallet.identity().core.ledger().read().await.unwrap();
     info.identity_manager
         .managed_identity(id)
         .unwrap()
@@ -708,6 +852,7 @@ async fn should_report_the_entries_it_counted_and_was_not_served() {
         .expect("synced");
     assert_eq!(report.entries_not_served, BTreeMap::from([(bucket, 2)]));
     assert_eq!(report.deferred_entries, 0);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Blocked);
     assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 0);
     assert_eq!(persisted_cursors(&persister, &alice.id).get(&bucket), None);
 
@@ -727,6 +872,7 @@ async fn should_report_the_entries_it_counted_and_was_not_served() {
         .await
         .expect("synced");
     assert!(report.entries_not_served.is_empty());
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
     assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 2);
 }
 
@@ -852,8 +998,7 @@ async fn should_start_a_restored_identity_at_its_cursors_and_a_new_one_at_zero()
     source.append_noise(shared);
     source.append_noise(shared);
     {
-        let mut wm = wallet.identity().core.wallet_manager.write().await;
-        let info = wallet.identity().current_wallet_info_mut(&mut wm).unwrap();
+        let mut info = wallet.identity().core.ledger().write().await.unwrap();
         info.identity_manager
             .managed_identity_mut(&alice.id)
             .unwrap()
@@ -964,6 +1109,36 @@ async fn should_open_an_exchange_as_initiator_with_the_recovery_secret() {
     assert_eq!(*secret, *sealed.shared_secret);
 }
 
+/// An entry that waits for an identity's exchanges waits in vain only while they are kept from being
+/// read to where they were counted. One of another identity does not hold it back.
+#[test]
+fn should_say_whether_waiting_for_an_identitys_exchanges_helps() {
+    let synced = |disposition| KeyExchangesSynced {
+        report: KeyExchangeSyncReport {
+            disposition,
+            ..Default::default()
+        },
+        counted_at: Some(10),
+    };
+    let blocked = synced(KeyExchangeReadDisposition::Blocked);
+    for (read_to, expected) in [
+        (None, KeyExchangeReadDisposition::Blocked),
+        (Some(9), KeyExchangeReadDisposition::Blocked),
+        (Some(10), KeyExchangeReadDisposition::ReadAgain),
+    ] {
+        assert_eq!(blocked.waits_past(read_to), expected, "{read_to:?}");
+        for other in [
+            KeyExchangeReadDisposition::Complete,
+            KeyExchangeReadDisposition::ReadAgain,
+        ] {
+            assert_eq!(
+                synced(other).waits_past(read_to),
+                KeyExchangeReadDisposition::ReadAgain
+            );
+        }
+    }
+}
+
 /// An entry whose identities the network proves only at a block before the one that appended
 /// it is not judged: nothing is kept, the bucket's cursor stops at that entry, and a later sync,
 /// once the proofs are at or past its block, reads it again and keeps the exchange.
@@ -986,6 +1161,7 @@ async fn should_leave_an_entry_for_later_while_its_identities_are_proved_before_
         .expect("synced");
     assert_eq!(report.exchanges_opened, 0);
     assert_eq!(report.deferred_entries, 1);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::ReadAgain);
     assert!(book_of(&wallet, &alice.id)
         .await
         .exchange(&alice.id, &sealed.exchange_id)
@@ -998,11 +1174,214 @@ async fn should_leave_an_entry_for_later_while_its_identities_are_proved_before_
         .await
         .expect("synced again");
     assert_eq!(report.deferred_entries, 0);
+    assert_eq!(report.disposition, KeyExchangeReadDisposition::Complete);
     assert_eq!(report.exchanges_opened, 1, "the entry was read again");
     assert!(book_of(&wallet, &alice.id)
         .await
         .exchange(&alice.id, &sealed.exchange_id)
         .is_some());
+}
+
+/// The signing cut-off of a proved read of the switches at `height`, in which the
+/// `KeyTypeEcdsaP384` switch stands at `status`.
+pub(crate) fn signing_cut_off_of(
+    status: EmergencySwitchStatus,
+    height: u64,
+) -> KeyExchangeSigningCutOff {
+    let metadata = ResponseMetadata {
+        height,
+        protocol_version: dpp::version::PlatformVersion::latest().protocol_version,
+        ..Default::default()
+    };
+    let snapshot = EmergencySwitchSnapshot::new(
+        Some(EmergencySwitchStatuses(
+            [(EmergencySwitch::KeyTypeEcdsaP384, status)].into(),
+        )),
+        &metadata,
+    )
+    .expect("a snapshot");
+    KeyExchangeSigningCutOff::from_snapshot(&snapshot)
+}
+
+/// The status of the `KeyTypeEcdsaP384` switch that three quarters of the evonodes turned off
+/// in a block of time `off_since_ms`.
+pub(crate) fn ecdsa_p384_off_since(off_since_ms: TimestampMillis) -> EmergencySwitchStatus {
+    let off = EmergencySwitchStatus::default()
+        .advance(3, 4, off_since_ms, dpp::version::PlatformVersion::latest())
+        .expect("advances");
+    assert_eq!(off.off_since_ms(), Some(off_since_ms));
+    off
+}
+
+/// Once the network turns ECDSA P-384 off, an exchange appended from that time on is refused,
+/// as final, for the identity that wrote it and for the one it was written to alike: nothing is
+/// kept and the cursor moves past it. The cut-off is read once for the sync.
+#[tokio::test]
+async fn should_pass_over_an_exchange_appended_once_ecdsa_p384_is_off() {
+    let alice = Party::new(0xAB, &[(5, 0x45)]);
+    let xavier = Party::new(0xCB, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let written = alice.write_to(&xavier, 5, 3);
+    let received = xavier.write_to(&alice, 5, 4);
+    source.append_exchange(&written);
+    source.append_exchange(&received);
+    // Off in the block that appended them. The proof is of a block before the entries': off is
+    // latched, so it decides them all the same.
+    *source.ecdsa_p384_switch.lock().unwrap() = ecdsa_p384_off_since(APPENDED_AT);
+    *source.cut_off_proved_at.lock().unwrap() = 999;
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.entries_read, 2);
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 0, "refused, not left for later");
+    let book = book_of(&wallet, &alice.id).await;
+    assert!(book.exchange(&alice.id, &written.exchange_id).is_none());
+    assert!(book.exchange(&xavier.id, &received.exchange_id).is_none());
+    let cursors = persisted_cursors(&persister, &alice.id);
+    for sealed in [&written, &received] {
+        assert!(
+            cursors.get(&sealed.bucket).is_some_and(|next| *next >= 1),
+            "the cursor of bucket {} moved past the entry",
+            sealed.bucket
+        );
+    }
+    assert_eq!(source.cut_off_reads.load(Ordering::SeqCst), 1);
+}
+
+/// What the cut-off settles is settled before the parties are read: an entry appended once
+/// ECDSA P-384 was off is passed over even when the other party's keys cannot be read, where
+/// that failed read would otherwise end the sync.
+#[tokio::test]
+async fn should_pass_over_an_entry_past_the_cut_off_without_reading_its_parties() {
+    let alice = Party::new(0xAF, &[(5, 0x45)]);
+    let xavier = Party::new(0xCF, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 7);
+    source.append_exchange(&sealed);
+    source.failing_identities.insert(xavier.id);
+    *source.ecdsa_p384_switch.lock().unwrap() = ecdsa_p384_off_since(APPENDED_AT);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced: the party was not read");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 0);
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&sealed.bucket),
+        Some(&1),
+        "past the entry"
+    );
+}
+
+/// An exchange appended before the time ECDSA P-384 was turned off stays valid: a wallet that
+/// syncs after the switch went off still keeps it.
+#[tokio::test]
+async fn should_keep_an_exchange_appended_before_ecdsa_p384_was_turned_off() {
+    let alice = Party::new(0xAC, &[(5, 0x45)]);
+    let xavier = Party::new(0xDC, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 3);
+    source.append_exchange(&sealed);
+    *source.ecdsa_p384_switch.lock().unwrap() = ecdsa_p384_off_since(APPENDED_AT + 1);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 1);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_some());
+}
+
+/// While the cut-off is proved, with ECDSA P-384 not off, only at a block before the one that
+/// appended an entry, the entry is not judged: nothing is kept, the bucket's cursor stops at
+/// it, and the cut-off is asked for once more, as a node may serve the block before the latest.
+/// A later sync, once the proof is at or past the entry's block, keeps the exchange.
+#[tokio::test]
+async fn should_leave_an_entry_for_later_while_the_cut_off_is_proved_before_its_block() {
+    let alice = Party::new(0xAD, &[(5, 0x45)]);
+    let xavier = Party::new(0xCD, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 3);
+    source.append_exchange(&sealed);
+    // The entry is at position 0, appended at height 1,000: prove the cut-off at 999
+    *source.cut_off_proved_at.lock().unwrap() = 999;
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 1);
+    assert_eq!(source.cut_off_reads.load(Ordering::SeqCst), 2);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_none());
+
+    *source.cut_off_proved_at.lock().unwrap() = 1_000;
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced again");
+    assert_eq!(report.deferred_entries, 0);
+    assert_eq!(report.exchanges_opened, 1, "the entry was read again");
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_some());
+}
+
+/// A read of the cut-off that fails never passes an entry over: the sync fails and no cursor
+/// moves, so the next sync reads the entry again and keeps it.
+#[tokio::test]
+async fn should_not_pass_over_an_entry_when_the_cut_off_read_failed() {
+    let alice = Party::new(0xAE, &[(5, 0x45)]);
+    let xavier = Party::new(0xCE, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 7);
+    source.append_exchange(&sealed);
+    *source.failing_cut_off.lock().unwrap() = true;
+
+    let failed = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&sealed.bucket),
+        None,
+        "no cursor moved"
+    );
+
+    *source.failing_cut_off.lock().unwrap() = false;
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced once the read succeeds");
+    assert_eq!(report.exchanges_opened, 1, "read again, and kept");
 }
 
 /// An exchange's id is derived from its secret, so a copy of a kept entry, appended again in
@@ -1193,8 +1572,7 @@ async fn should_keep_a_page_only_for_the_identities_the_wallet_still_holds() {
     let (wallet, persister) = wallet_of(&[&alice, &bob]).await;
     {
         let identity = wallet.identity();
-        let mut wm = identity.core.wallet_manager.write().await;
-        let info = identity.current_wallet_info_mut(&mut wm).unwrap();
+        let mut info = identity.core.ledger().write().await.unwrap();
         info.identity_manager
             .remove_identity(&bob.id, &identity.persister)
             .expect("removed");
@@ -1211,6 +1589,7 @@ async fn should_keep_a_page_only_for_the_identities_the_wallet_still_holds() {
                 cursors: vec![cursor(alice.id), cursor(bob.id)],
                 ..Default::default()
             },
+            &[],
             &[],
         )
         .await
@@ -1351,8 +1730,7 @@ async fn should_read_a_lost_copy_again_later_rather_than_fail_it() {
     wallet.identity().forget_key_exchange_wrapping_key();
     {
         let identity = wallet.identity();
-        let mut wm = identity.core.wallet_manager.write().await;
-        let info = identity.current_wallet_info_mut(&mut wm).unwrap();
+        let mut info = identity.core.ledger().write().await.unwrap();
         info.identity_manager
             .wallet_identity_mut(&identity.core.wallet_id, &alice.id)
             .expect("held")
@@ -1459,6 +1837,49 @@ async fn should_find_the_newest_exchange_whose_recipient_key_is_still_eligible()
     assert_eq!(found(stranger.identity()).await, None);
 }
 
+/// A host lists what an identity keeps: every exchange of its book, newest first, and nothing
+/// for an identity the wallet does not hold.
+#[tokio::test]
+async fn should_list_the_exchanges_an_identity_keeps_newest_first() {
+    let alice = Party::new(0xA7, &[(5, 0x45)]);
+    let xavier = Party::new(0xC7, &[(5, 0x48), (6, 0x4A)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    assert!(wallet
+        .identity()
+        .kept_key_exchanges(&alice.id)
+        .await
+        .expect("held")
+        .is_empty());
+    let older = alice.write_to(&xavier, 5, 7);
+    let newer = alice.write_to(&xavier, 6, 8);
+    source.append_exchange(&older);
+    source.append_exchange(&newer);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+
+    let kept = wallet
+        .identity()
+        .kept_key_exchanges(&alice.id)
+        .await
+        .expect("held");
+    // The entry appended last is the newest.
+    let ids: Vec<[u8; 32]> = kept.iter().map(|exchange| exchange.exchange_id).collect();
+    assert_eq!(ids, vec![newer.exchange_id, older.exchange_id]);
+    assert!(kept
+        .iter()
+        .all(|exchange| exchange.counterparty(&alice.id) == xavier.id));
+
+    assert!(matches!(
+        wallet.identity().kept_key_exchanges(&xavier.id).await,
+        Err(PlatformWalletError::IdentityNotFound(id)) if id == xavier.id
+    ));
+}
+
 /// Neither a kept exchange nor a sent one prints its id, which links every use of the exchange.
 #[test]
 fn should_not_print_an_exchange_id() {
@@ -1531,6 +1952,8 @@ fn should_not_print_an_exchange_id() {
         block_time_ms: APPENDED_AT,
         contents: PrivateContactRequestV2Contents::Rejected("not a request".to_string()),
         entry_hash: [0xE1; 32],
+        entry_salt: [0xA7; 16],
+        payload_hash: [0xB9; 32],
     };
     book.keep_tag_key(writer.clone(), tag_key.tag_key);
     book.record_private_contact_request_v2(request.clone());
@@ -1598,8 +2021,7 @@ async fn should_report_an_exchange_whose_entry_does_not_reopen_and_keep_it() {
     };
     {
         let identity = wallet.identity();
-        let mut wm = identity.core.wallet_manager.write().await;
-        let info = identity.current_wallet_info_mut(&mut wm).unwrap();
+        let mut info = identity.core.ledger().write().await.unwrap();
         info.identity_manager
             .wallet_identity_mut(&identity.core.wallet_id, &alice.id)
             .expect("held")
@@ -2031,12 +2453,12 @@ async fn should_keep_nothing_of_a_page_for_an_identity_loaded_again_while_it_was
         let identity = alice.identity();
         Box::new(move || {
             let handle = wallet.identity();
-            let mut wm = handle
+            let mut info = handle
                 .core
-                .wallet_manager
+                .ledger()
                 .try_write()
-                .expect("not held while a page is read");
-            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+                .expect("not held while a page is read")
+                .unwrap();
             info.identity_manager
                 .remove_identity(&identity.id(), &handle.persister)
                 .expect("removed");
@@ -2149,12 +2571,12 @@ async fn should_read_no_further_for_an_identity_removed_while_it_was_read() {
         let alice = alice.id;
         Box::new(move || {
             let handle = wallet.identity();
-            let mut wm = handle
+            let mut info = handle
                 .core
-                .wallet_manager
+                .ledger()
                 .try_write()
-                .expect("not held while a page is read");
-            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+                .expect("not held while a page is read")
+                .unwrap();
             info.identity_manager
                 .remove_identity(&alice, &handle.persister)
                 .expect("removed");
@@ -2173,8 +2595,8 @@ async fn should_read_no_further_for_an_identity_removed_while_it_was_read() {
 
 /// An identity removed while a page of its came back empty (a node behind the one that
 /// counted) is named and read no further: no keep step follows an empty page, so the sync
-/// checks before its next bucket. A later bucket only that identity reads, which would fail,
-/// is not asked for, and the identity the wallet keeps is read.
+/// checks before its next bucket. A later bucket only that identity reads, asked for together
+/// with the first and failing, does not end the sync, and the identity the wallet keeps is read.
 #[tokio::test]
 async fn should_read_no_further_for_an_identity_removed_during_an_empty_page() {
     let alice = Party::new(0xC1, &[(5, 0x45)]);
@@ -2201,7 +2623,7 @@ async fn should_read_no_further_for_an_identity_removed_during_an_empty_page() {
         source.append_noise(bucket);
     }
     source.served_below.lock().unwrap().insert(empty, 0);
-    // Asked for only if Alice is still read after her removal
+    // Counts only if Alice is still read after her removal
     *source.failing_page.lock().unwrap() = Some((later, 0));
     *source.on_page.lock().unwrap() = Some(((empty, 0), remove_identity_hook(&wallet, &alice)));
 
@@ -2209,7 +2631,7 @@ async fn should_read_no_further_for_an_identity_removed_during_an_empty_page() {
         .identity()
         .sync_key_exchanges_from(&source, &crypto)
         .await
-        .expect("synced: Alice's later bucket is not asked for");
+        .expect("synced: Alice's later bucket is not read");
     assert_eq!(report.identities_replaced, vec![alice.id]);
     assert_eq!(report.entries_not_served.get(&empty), Some(&1));
     assert_eq!(book_of(&wallet, &bob.id).await.next_position(bob_only), 1);
@@ -2254,17 +2676,20 @@ async fn should_start_a_bucket_from_the_readers_left_after_one_is_dropped() {
 }
 
 /// Removes `party` from `wallet`: a hook for a read that is outstanding.
-fn remove_identity_hook(wallet: &Arc<PlatformWallet>, party: &Party) -> Box<dyn FnOnce() + Send> {
+pub(crate) fn remove_identity_hook(
+    wallet: &Arc<PlatformWallet>,
+    party: &Party,
+) -> Box<dyn FnOnce() + Send> {
     let wallet = Arc::clone(wallet);
     let id = party.id;
     Box::new(move || {
         let handle = wallet.identity();
-        let mut wm = handle
+        let mut info = handle
             .core
-            .wallet_manager
+            .ledger()
             .try_write()
-            .expect("not held while a page is read");
-        let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+            .expect("not held while a page is read")
+            .unwrap();
         info.identity_manager
             .remove_identity(&id, &handle.persister)
             .expect("removed");
@@ -2281,12 +2706,12 @@ pub(crate) fn reload_identity(
     let identity = party.identity();
     Box::new(move || {
         let handle = wallet.identity();
-        let mut wm = handle
+        let mut info = handle
             .core
-            .wallet_manager
+            .ledger()
             .try_write()
-            .expect("not held while a page is read");
-        let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+            .expect("not held while a page is read")
+            .unwrap();
         info.identity_manager
             .remove_identity(&identity.id(), &handle.persister)
             .expect("removed");
@@ -2375,12 +2800,12 @@ async fn should_not_hand_out_a_secret_once_its_wallet_or_identity_is_removed() {
         let id = alice.id;
         Box::new(move || {
             let handle = wallet.identity();
-            let mut wm = handle
+            let mut info = handle
                 .core
-                .wallet_manager
+                .ledger()
                 .try_write()
-                .expect("not held while a page is read");
-            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+                .expect("not held while a page is read")
+                .unwrap();
             info.identity_manager
                 .remove_identity(&id, &handle.persister)
                 .expect("removed");
@@ -2588,4 +3013,129 @@ async fn should_run_one_sync_at_a_time_and_let_the_next_run_after_a_failure_or_a
     .expect("runs after the failure")
     .expect("synced");
     assert_eq!(report.entries_read, 1);
+}
+
+/// `book` with the wraps of its exchanges' secrets blanked: a wrap is random, so two wallets that
+/// read the same differ in nothing else.
+pub(crate) fn without_wraps(mut book: KeyExchangeBook) -> KeyExchangeBook {
+    for exchange in book.exchanges.values_mut() {
+        exchange.wrapped_secret = blank_wrap();
+    }
+    book
+}
+
+fn blank_wrap() -> WrappedKeyExchangeSecret {
+    WrappedKeyExchangeSecret::from_bytes([0; WRAPPED_KEY_EXCHANGE_SECRET_LEN])
+}
+
+/// What `persister` was given of the key exchanges and the documents under them, a changeset per
+/// page kept, in the order they were, with the wraps blanked as [`without_wraps`] does.
+pub(crate) fn pages_kept(persister: &RecordingPersister) -> Vec<KeyExchangeChangeSet> {
+    persister
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|changeset| changeset.key_exchanges)
+        .map(|mut kept| {
+            for record in &mut kept.exchanges {
+                record.exchange.wrapped_secret = blank_wrap();
+            }
+            kept
+        })
+        .collect()
+}
+
+/// The pages of the buckets with new entries are asked for `MAX_BUCKET_PAGES_IN_FLIGHT` at a
+/// time, never more, and each of the buckets once. A bucket's later pages are asked for alone.
+#[tokio::test]
+async fn should_ask_for_the_pages_of_a_fixed_number_of_buckets_at_once() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice]);
+    source.in_flight.latest_first = true.into();
+    source.page_size = 1;
+    let buckets = identity_buckets(alice.row(), alice.column());
+    for bucket in &buckets {
+        source.append_noise(*bucket);
+    }
+    let longer = *buckets.first().expect("a bucket");
+    source.append_noise(longer);
+
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+
+    let first_pages = buckets.iter().map(|bucket| (*bucket, 0));
+    let mut expected: Vec<(u8, u64)> = first_pages.chain([(longer, 1)]).collect();
+    let mut asked = source.pages_read();
+    let with_each = source.in_flight.with_each();
+    assert_eq!(with_each.iter().max(), Some(&MAX_BUCKET_PAGES_IN_FLIGHT));
+    let later_page = asked.iter().position(|page| *page == (longer, 1));
+    assert_eq!(with_each[later_page.expect("asked for")], 1);
+    asked.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(asked, expected);
+}
+
+/// However many pages are asked for at once, and whichever answers first, a sync keeps the same
+/// pages in the same order: with exchanges in two buckets among noise, a bucket of more than one
+/// page, a page that fails, the sync after it, and one with nothing new. One page at a time is
+/// the measure.
+#[tokio::test]
+async fn should_keep_the_same_exchanges_whatever_number_of_pages_is_in_flight() {
+    let alice = Party::new(0xAA, &[(5, 0x45)]);
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let received = xavier.write_to(&alice, 5, 1);
+    let sent = alice.write_to(&xavier, 5, 2);
+    let (lower, higher) = if received.bucket < sent.bucket {
+        (&received, &sent)
+    } else {
+        (&sent, &received)
+    };
+    for failing in [(lower.bucket, 1), (higher.bucket, 0), (higher.bucket, 1)] {
+        let mut one_at_a_time = None;
+        for pages_in_flight in [0, 1, 2, MAX_BUCKET_PAGES_IN_FLIGHT, 256] {
+            let (wallet, persister) = wallet_of(&[&alice]).await;
+            let crypto = TestCrypto::of(&[&alice]);
+            let mut source = TestSource::new(&[&alice, &xavier]);
+            source.in_flight.latest_first = true.into();
+            source.page_size = 1;
+            for bucket in identity_buckets(alice.row(), alice.column()) {
+                source.append_noise(bucket);
+            }
+            source.append_exchange(lower);
+            source.append_exchange(higher);
+            let mut found = Vec::new();
+            for failing in [Some(failing), None, None] {
+                *source.failing_page.lock().unwrap() = failing;
+                let report = wallet
+                    .identity()
+                    .sync_key_exchanges_unlocked(&source, &crypto, pages_in_flight)
+                    .await
+                    .map(|synced| (synced.report, synced.counted_at))
+                    .map_err(|error| error.to_string());
+                assert_eq!(report.is_err(), failing.is_some(), "{report:?}");
+                let book = without_wraps(book_of(&wallet, &alice.id).await);
+                let read_to = {
+                    let handle = wallet.identity();
+                    let info = handle.core.ledger().read().await.unwrap();
+                    let managed = info.identity_manager.managed_identity(&alice.id);
+                    managed.expect("held").key_exchange_requests_read().clone()
+                };
+                found.push((report, book, pages_kept(&persister), read_to));
+            }
+            let after_the_failure = &found[0].1;
+            assert_eq!(after_the_failure.next_position(failing.0), failing.1);
+            assert_eq!(after_the_failure.exchanges_read_to(), None);
+            assert_eq!(found[1].1.exchanges().len(), 2);
+            let mut pages = source.pages_read();
+            // Asked for in vain when the page failed, and again by the next sync
+            pages.sort_unstable();
+            pages.dedup();
+            let found = (found, pages);
+            assert_eq!(*one_at_a_time.get_or_insert_with(|| found.clone()), found);
+        }
+    }
 }

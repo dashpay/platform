@@ -10,6 +10,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { monospace, usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 export interface Row {
   title: string;
@@ -34,9 +35,9 @@ export function Rows({
   }
   if (rows.length === 0) {
     return (
-      <Text testID={`${testID}-empty`} style={[styles.empty, { color: palette.muted }]}>
+      <IdText testID={`${testID}-empty`} style={[styles.empty, { color: palette.muted }]}>
         {empty}
-      </Text>
+      </IdText>
     );
   }
   return (

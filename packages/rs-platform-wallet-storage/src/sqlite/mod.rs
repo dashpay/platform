@@ -1,13 +1,12 @@
 //! SQLite-backed persistence for `platform-wallet`.
 //!
 //! Implements [`PlatformWalletPersistence`](platform_wallet::changeset::PlatformWalletPersistence)
-//! with a per-wallet in-memory buffer, atomic per-wallet flushes, online
+//! with one transaction per stored changeset, online
 //! backup, retention, and a maintenance CLI. The submodules form the
 //! internal layout — most callers reach for the re-exports at the crate
 //! root instead.
 
 pub mod backup;
-pub(crate) mod buffer;
 pub mod config;
 pub(crate) mod conn;
 pub mod error;
@@ -42,7 +41,7 @@ pub mod load_ctx;
 pub mod outbox;
 
 pub use config::{
-    default_auto_backup_dir, FlushMode, JournalMode, LoadPolicy, SqlitePersisterConfig, Synchronous,
+    default_auto_backup_dir, JournalMode, LoadPolicy, SqlitePersisterConfig, Synchronous,
 };
 pub use error::{AutoBackupOperation, WalletStorageError};
 pub use load_ctx::{LoadCtx, LoadDegradation, LoadSite};
@@ -53,7 +52,7 @@ pub use outbox::SqliteOutboxStore;
 // `load_ctx` is public: a public entry point whose parameter types cannot be
 // named from a default build is not callable from one.
 pub use persister::{prune_backups_in, PruneReport, RetentionPolicy, SqlitePersister};
-pub use reports::{CommitReport, DeleteWalletReport};
+pub use reports::DeleteWalletReport;
 #[doc(inline)]
 pub use schema::core_pool::OwningAccount;
 

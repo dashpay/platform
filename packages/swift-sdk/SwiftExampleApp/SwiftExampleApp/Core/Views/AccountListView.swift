@@ -3,6 +3,8 @@ import SwiftDashSDK
 import SwiftData
 
 // MARK: - Account List View
+/// The wallet's accounts as plain rows, without a scrolling container of its
+/// own: `WalletDetailView` scrolls them together with its other sections.
 struct AccountListView: View {
     let wallet: PersistentWallet
     @EnvironmentObject var walletManager: PlatformWalletManager
@@ -88,53 +90,75 @@ struct AccountListView: View {
     }
 
     var body: some View {
-        ZStack {
-            // Gate on `orderedAccounts` (the FILTERED list actually rendered),
-            // not the raw `accounts` query: a wallet whose only rows are
-            // DashPay friendship accounts (tags 12/13, hidden here) has a
-            // non-empty `accounts` but an empty `orderedAccounts`, which would
-            // otherwise show an empty Section instead of the empty state.
-            if orderedAccounts.isEmpty && shieldedAccountsForThisWallet.isEmpty {
-                ContentUnavailableView(
-                    "No Accounts",
-                    systemImage: "folder",
-                    description: Text("Accounts are created automatically when the wallet syncs.")
-                )
-            } else {
-                let balances = walletManager.accountBalances(for: wallet.walletId)
-                List {
-                    if !orderedAccounts.isEmpty {
-                        Section {
-                            ForEach(orderedAccounts) { account in
-                                NavigationLink(
-                                    destination: AccountDetailView(wallet: wallet, account: account)
-                                ) {
-                                    let match = balances.first { b in
-                                        UInt32(b.typeTag) == account.accountType &&
-                                        b.standardTag == account.standardTag &&
-                                        b.index == account.accountIndex
-                                    }
-                                    AccountRowView(
-                                        account: account,
-                                        coreConfirmedBalance: match?.confirmed ?? 0,
-                                        coreUnconfirmedBalance: match?.unconfirmed ?? 0
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if !shieldedAccountsForThisWallet.isEmpty {
-                        Section("Shielded") {
-                            ForEach(shieldedAccountsForThisWallet, id: \.self) { account in
-                                ShieldedAccountRowView(
-                                    accountIndex: account,
-                                    address: shieldedAddress(for: account)
-                                )
-                            }
-                        }
-                    }
+        // Gate on `orderedAccounts` (the FILTERED list actually rendered),
+        // not the raw `accounts` query: a wallet whose only rows are
+        // DashPay friendship accounts (tags 12/13, hidden here) has a
+        // non-empty `accounts` but an empty `orderedAccounts`, which would
+        // otherwise show an empty section instead of the empty state.
+        if orderedAccounts.isEmpty && shieldedAccountsForThisWallet.isEmpty {
+            ContentUnavailableView(
+                "No Accounts",
+                systemImage: "folder",
+                description: Text("Accounts are created automatically when the wallet syncs.")
+            )
+            .padding(.vertical)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                accountRows
+                shieldedRows
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    private var accountRows: some View {
+        let balances = walletManager.accountBalances(for: wallet.walletId)
+        let rows = orderedAccounts
+        return ForEach(rows) { account in
+            let match = balances.first { b in
+                UInt32(b.typeTag) == account.accountType &&
+                b.standardTag == account.standardTag &&
+                b.index == account.accountIndex
+            }
+            NavigationLink(value: AccountRoute(wallet: wallet, account: account)) {
+                HStack(spacing: 12) {
+                    AccountRowView(
+                        account: account,
+                        coreConfirmedBalance: match?.confirmed ?? 0,
+                        coreUnconfirmedBalance: match?.unconfirmed ?? 0
+                    )
+                    // Only a `List` draws the disclosure chevron by itself.
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
-                .listStyle(.plain)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if account.id != rows.last?.id {
+                Divider()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var shieldedRows: some View {
+        if !shieldedAccountsForThisWallet.isEmpty {
+            Text("Shielded")
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .foregroundColor(.secondary)
+                .padding(.top, 16)
+                .padding(.bottom, 4)
+            ForEach(shieldedAccountsForThisWallet, id: \.self) { account in
+                ShieldedAccountRowView(
+                    accountIndex: account,
+                    address: shieldedAddress(for: account)
+                )
+                .padding(.vertical, 8)
+                if account != shieldedAccountsForThisWallet.last {
+                    Divider()
+                }
             }
         }
     }

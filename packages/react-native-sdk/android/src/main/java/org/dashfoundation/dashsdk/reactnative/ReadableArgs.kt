@@ -49,6 +49,9 @@ internal class Args(private val map: ReadableMap, private val path: String) {
     /** Hex of exactly [length] bytes. */
     fun hex(key: String, length: Int): ByteArray = Marshal.bytes(string(key), name(key), length)
 
+    /** A txid in display order, as the wire-order bytes the Kotlin SDK takes ([Marshal.txid]). */
+    fun txid(key: String): ByteArray = Marshal.txid(string(key), name(key))
+
     /** Hex of exactly [length] bytes, or `null` when absent. */
     fun optHex(key: String, length: Int): ByteArray? = optString(key)?.let { Marshal.bytes(it, name(key), length) }
 
@@ -64,6 +67,9 @@ internal class Args(private val map: ReadableMap, private val path: String) {
         if (map.getType(key) != ReadableType.Map) throw BridgeException("${name(key)} must be an object")
         return Args(map.getMap(key) ?: throw missing(key), name(key))
     }
+
+    /** A nested object, or `null` when absent. */
+    fun optObj(key: String): Args? = if (present(key)) obj(key) else null
 
     private fun present(key: String): Boolean = map.hasKey(key) && !map.isNull(key)
 

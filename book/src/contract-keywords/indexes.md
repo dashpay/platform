@@ -79,6 +79,8 @@ The name identifies the index in queries that name one, in error messages and in
 
 The indexed properties, in order. The order matters: a query uses the index through a prefix of the list. The only sort order the meta-schema accepts is `"asc"`; a query may still walk an index in descending order.
 
+From protocol version 16, each index may name a property only once. The whole path counts as the name, so `billing.city` and `shipping.city` are different. Registration and update check every submitted index (`InvalidContractStructure`, 10231). A stored contract with a repeated property can still be opened and its documents read, but it cannot be updated from protocol version 16. Count, sum and average queries require the part of the index they use to cover every filter field.
+
 What may be indexed:
 
 - **A top-level property** of the type, by its name.
@@ -110,6 +112,8 @@ On a unique index no two documents may hold the same values for all of the index
 
 A document that leaves any of the indexed properties out is not held to the index: uniqueness cannot be decided on a missing value, so two such documents may coexist. Make the properties `required` when every document must be unique.
 
+Every position of a unique index counts, including a repeated property. On `(a, b, a)` two documents may share `a` if they differ on `b`.
+
 Uniqueness is per index. `bySlug` above is unique over the pair (`$ownerId`, `slug`), so two authors may use the same slug; a unique index on `slug` alone would make each slug global.
 
 A unique index with a [`timeRange`](time-range.md) or an [`integerRange`](integer-range.md) treats two documents in the same window as equal on the bucketed property. A unique index cannot carry a ranking.
@@ -140,7 +144,7 @@ DPNS sets `"nullSearchable": false` on its `records.identity` index, so domains 
 | **Since** | protocol version 14 |
 | **On update** | Fixed (10217) |
 
-A document that leaves out a property of the index's **skip set** writes nothing into this index, and its delete looks for nothing there. `true` makes the skip set every optional property of the index; an array names it. A [value of a referenced document](derived-index-properties.md#skipping-a-document-without-the-value) is never in the `true` set, since whether it can be absent depends on the referenced type; the array may name one. The skip property can sit anywhere in the index, under a [`timeRange`](time-range.md) or [`integerRange`](integer-range.md) window too. The index then holds only the documents carrying every skip property, and its counts and rankings are "among the documents that have them". A present but empty value is not absent and is indexed.
+A document that leaves out a property of the index's **skip set** writes nothing into this index, and its delete looks for nothing there. `true` makes the skip set every optional property of the index; an array names it. A [value of a referenced document](derived-index-properties.md#skipping-a-document-without-the-value) is never in the `true` set, since whether it can be absent depends on the referenced type; the array may name one. The skip property can sit anywhere in the index, under a [`timeRange`](time-range.md) or [`integerRange`](integer-range.md) window too. The index then holds only the documents carrying every skip property, and its counts and rankings are "among the documents that have them". A present but empty value is indexed, subject to the [unique lookup rule](#empty-values-and-unique-indexes) below.
 
 ```json
 "post": {
@@ -172,6 +176,10 @@ A document that leaves out a property of the index's **skip set** writes nothing
 ```
 
 An untagged post writes nothing into either index: no entry under `hashtag`, and no day window in `byDayHashtag`, whose ranking of today's hashtags therefore never has to step over an empty hashtag. A tagged post without a language is entered into `byHashtagLanguageTime` under null for `language`, since the array leaves `language` out of the skip set. A replace that adds or drops the hashtag moves the post into or out of both indexes.
+
+### Empty values and unique indexes
+
+From protocol version 16, a write is refused (`ValueError`, 10103) if its values for a unique index cannot be checked. Set `minLength` to at least 1 on a string property in the skip set of a unique index.
 
 A query only uses a skip index when it constrains every skip property, so it cannot silently miss the documents the index skipped. On a stored type the constraint must be one no missing value can meet: an equality or `in` with values that are neither null nor empty (an empty byte array is keyed like null), a range with a non-empty lower bound, `startsWith` with a non-empty prefix, or ranking by the property. Ordering by the property alone, or a range with only an upper bound, does not count: an index that does not skip would return the documents without the property too (they sort first, under null).
 

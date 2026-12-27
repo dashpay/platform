@@ -7,6 +7,8 @@ use crate::address_funds::{
 };
 use crate::identity::signer::Signer;
 use crate::state_transition::split_form::address::set_witnesses;
+use crate::state_transition::split_form::slot_message;
+use crate::state_transition::split_form::verify::require_distinct_script_keys;
 use crate::state_transition::split_form::wire::invalid_write;
 use crate::state_transition::StateTransition;
 use crate::util::hash::hash_double;
@@ -60,13 +62,14 @@ impl ScriptSigners {
             return Err(invalid_write("redeem script does not match input"));
         }
         let (threshold, script_keys) = PlatformAddress::parse_multisig_script(&script)?;
+        require_distinct_script_keys(&script_keys)
+            .map_err(|error| invalid_write(&error.to_string()))?;
         if signers.len() != threshold {
             return Err(invalid_write(
                 "expected exactly the script threshold of signers",
             ));
         }
-        // A key selected at a later occurrence still matches its first occurrence
-        // after the previous signer. This walk determines the minimum signed bound.
+        // Validate the same prefix that verification walks, including skipped keys.
         let mut positions = script_keys.iter().enumerate();
         let mut keys = Vec::with_capacity(threshold);
         let mut last = 0;
@@ -103,14 +106,10 @@ impl ScriptSigners {
             return Err(invalid_write("wrong P2SH signature count"));
         }
         let digest = hash_double(data);
-        let mut seen = BTreeMap::new();
         for (key, sig) in self.keys.iter().zip(signatures) {
             normalize::secp256k1(&mut sig.0, true)?;
             verify_secp256k1(&digest, sig.as_slice(), Secp256k1Signer::PublicKey(key))
                 .map_err(|_| invalid_signature())?;
-            // A randomized signer can sign twice with the same key. Emit its
-            // first signature at every match, even across intervening keys.
-            *sig = seen.entry(key).or_insert_with(|| sig.clone()).clone();
         }
         Ok(())
     }
@@ -345,6 +344,13 @@ impl PreparedInputs {
         Ok(Self { signing, scripts })
     }
 
+    fn message(&self, input_index: usize) -> Result<Vec<u8>, ProtocolError> {
+        slot_message(
+            self.signing.signed_part(),
+            self.signing.ordinary.len() + input_index,
+        )
+    }
+
     fn finish(mut self, witnesses: Vec<AddressWitness>) -> Result<SplitSigning, ProtocolError> {
         set_witnesses(&mut self.signing.transition, witnesses)?;
         Ok(self.signing)
@@ -352,11 +358,8 @@ impl PreparedInputs {
 }
 
 impl StateTransition {
-    /// The message every slot of the transition signs once `inputs` fix the declarations of
-    /// its address inputs, P2SH check bounds included: what [`Self::sign_address_inputs_split`]
-    /// and [`Self::sign_address_inputs_external_split`] sign with the same choices. A shielded
-    /// bundle signs the split sighash of this message, so a builder can sign its bundles before
-    /// its inputs. No signature is made or read.
+    /// The common prefix fixed by the input declarations, including P2SH check bounds.
+    /// A shielded bundle uses this prefix before the input signatures are made.
     pub fn address_inputs_split_signed_part<K>(
         &self,
         inputs: &BTreeMap<PlatformAddress, AddressInput<K>>,
@@ -366,7 +369,7 @@ impl StateTransition {
         Ok(prepared.signing.signed_part)
     }
 
-    /// Sign every input over one message, on a copy. Sign any asset lock or
+    /// Sign each input over its slot message, on a copy. Sign any asset lock or
     /// proofs of possession on the result, then call [SplitSigning::into_raw].
     pub fn sign_address_inputs_split(
         &self,
@@ -374,20 +377,21 @@ impl StateTransition {
         platform_version: &PlatformVersion,
     ) -> Result<SplitSigning, ProtocolError> {
         let prepared = PreparedInputs::new(self, inputs, platform_version)?;
-        let data = prepared.signing.signed_part();
         let mut witnesses = Vec::with_capacity(inputs.len());
-        for ((address, input), template) in inputs
+        for (index, ((address, input), template)) in inputs
             .iter()
             .zip(prepared.signing.transition.address_witnesses())
+            .enumerate()
         {
-            let witness = input.sign(template, data)?;
+            let data = prepared.message(index)?;
+            let witness = input.sign(template, &data)?;
             witnesses.push(
                 input
                     .checked_witness(
                         address,
                         prepared.scripts.get(address),
                         witness,
-                        data,
+                        &data,
                         platform_version,
                     )
                     .map_err(local_signature_error)?,
@@ -405,15 +409,15 @@ impl StateTransition {
         platform_version: &PlatformVersion,
     ) -> Result<SplitSigning, ProtocolError> {
         let prepared = PreparedInputs::new(self, inputs, platform_version)?;
-        let data = prepared.signing.signed_part();
         let mut witnesses = Vec::with_capacity(inputs.len());
-        for (address, input) in inputs {
-            let witness = signer.sign_create_witness(address, data).await?;
+        for (index, (address, input)) in inputs.iter().enumerate() {
+            let data = prepared.message(index)?;
+            let witness = signer.sign_create_witness(address, &data).await?;
             witnesses.push(input.checked_witness(
                 address,
                 prepared.scripts.get(address),
                 witness,
-                data,
+                &data,
                 platform_version,
             )?);
         }

@@ -5,7 +5,7 @@ import XCTest
 final class WalletSyncCoordinatorLifecycleTests: XCTestCase {
     private struct LifecycleError: Error {}
 
-    func testStopFailureDoesNotSkipDpnsStop() {
+    func testStopFailureDoesNotSkipTheLaterStops() {
         var attempted: [String] = []
         var failures: [String] = []
 
@@ -23,6 +23,10 @@ final class WalletSyncCoordinatorLifecycleTests: XCTestCase {
             },
             stopDpns: {
                 attempted.append("DPNS")
+                throw LifecycleError()
+            },
+            stopTokens: {
+                attempted.append("token")
             }
         ) { coordinator, _ in
             failures.append(coordinator)
@@ -30,12 +34,12 @@ final class WalletSyncCoordinatorLifecycleTests: XCTestCase {
 
         XCTAssertEqual(
             attempted,
-            ["platform address", "shielded", "DashPay", "DPNS"]
+            ["platform address", "shielded", "DashPay", "DPNS", "token"]
         )
-        XCTAssertEqual(failures, ["platform address", "DashPay"])
+        XCTAssertEqual(failures, ["platform address", "DashPay", "DPNS"])
     }
 
-    func testStartFailureDoesNotSkipDpnsCheckAndStart() {
+    func testStartFailureDoesNotSkipTheLaterChecksAndStarts() {
         var attempted: [String] = []
         var failures: [String] = []
 
@@ -54,6 +58,11 @@ final class WalletSyncCoordinatorLifecycleTests: XCTestCase {
             ensureDpns: {
                 attempted.append("DPNS check")
                 attempted.append("DPNS start")
+                throw LifecycleError()
+            },
+            ensureTokens: {
+                attempted.append("token check")
+                attempted.append("token start")
             }
         ) { coordinator, _ in
             failures.append(coordinator)
@@ -67,8 +76,10 @@ final class WalletSyncCoordinatorLifecycleTests: XCTestCase {
                 "DashPay check",
                 "DPNS check",
                 "DPNS start",
+                "token check",
+                "token start",
             ]
         )
-        XCTAssertEqual(failures, ["platform address", "DashPay"])
+        XCTAssertEqual(failures, ["platform address", "DashPay", "DPNS"])
     }
 }

@@ -15,12 +15,12 @@ class ContractQueriesJsonTest {
     @Test
     fun shouldReturnTheHistoryEntriesArray() {
         val entries = ContractQueriesJson.historyEntries(
-            """{"entries":[{"block_height":10,"contract":{"id":"A","owner_id":"B"}},""" +
-                """{"block_height":12,"contract":{"id":"A","owner_id":"B"}}]}""",
+            """{"entries":[{"time_ms":1797828337964,"version":1,"contract":{"id":"A","owner_id":"B"}},""" +
+                """{"time_ms":1797828660060,"version":2,"contract":{"id":"A","owner_id":"B"}}]}""",
         )
         assertEquals(
-            """[{"block_height":10,"contract":{"id":"A","owner_id":"B"}},""" +
-                """{"block_height":12,"contract":{"id":"A","owner_id":"B"}}]""",
+            """[{"time_ms":1797828337964,"version":1,"contract":{"id":"A","owner_id":"B"}},""" +
+                """{"time_ms":1797828660060,"version":2,"contract":{"id":"A","owner_id":"B"}}]""",
             entries,
         )
     }

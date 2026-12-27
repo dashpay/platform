@@ -1,4 +1,4 @@
-//! Sign the declarations and content together. All entries use the same signed part.
+//! Sign the declarations and content together. Each ordinary slot signs its own index.
 //! Finish the content, proofs and declarations before making the first signature.
 
 mod inputs;
@@ -6,9 +6,9 @@ mod normalize;
 
 pub use inputs::AddressInput;
 
-use super::codec::split_signed_part_with_p2sh_checks;
+use super::codec::split_signing_parts;
 use super::wire::invalid_write;
-use super::{split_signed_part, RawStateTransition};
+use super::{slot_message, split_signed_part, RawStateTransition, SlotDeclaration};
 use crate::address_funds::PlatformAddress;
 use crate::bls::native_bls::NativeBlsModule;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -183,7 +183,7 @@ impl StateTransition {
         self.verify_external_signing_key(key, requirement, options)?;
         let mut candidate = self.clone();
         candidate.set_signature_public_key_id(key.id());
-        split_signed_part(&candidate, platform_version)
+        slot_message(&split_signed_part(&candidate, platform_version)?, 0)
     }
 
     fn set_identity_entry(
@@ -207,6 +207,7 @@ impl StateTransition {
 pub struct SplitSigning {
     transition: StateTransition,
     signed_part: Vec<u8>,
+    ordinary: Vec<SlotDeclaration>,
     /// The P2SH check bounds below their scripts' key counts, by input address.
     p2sh_checks: BTreeMap<PlatformAddress, u8>,
 }
@@ -217,12 +218,7 @@ impl SplitSigning {
         transition: StateTransition,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
-        let signed_part = split_signed_part(&transition, platform_version)?;
-        Ok(Self {
-            transition,
-            signed_part,
-            p2sh_checks: BTreeMap::new(),
-        })
+        Self::with_p2sh_checks(transition, BTreeMap::new(), platform_version)
     }
 
     /// Like [`Self::new`], with the P2SH inputs of `p2sh_checks` declaring those bounds.
@@ -231,16 +227,17 @@ impl SplitSigning {
         p2sh_checks: BTreeMap<PlatformAddress, u8>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
-        let signed_part =
-            split_signed_part_with_p2sh_checks(&transition, &p2sh_checks, platform_version)?;
+        let (signed_part, ordinary) =
+            split_signing_parts(&transition, Some(&p2sh_checks), platform_version)?;
         Ok(Self {
             transition,
             signed_part,
+            ordinary,
             p2sh_checks,
         })
     }
 
-    /// The exact message for every non-bundle slot.
+    /// The shared prefix before appending each ordinary slot index.
     pub fn signed_part(&self) -> &[u8] {
         &self.signed_part
     }
@@ -291,9 +288,10 @@ impl SplitSigning {
     fn set_asset_lock(
         &mut self,
         hash: &[u8; 20],
+        message: &[u8],
         mut signature: BinaryData,
     ) -> Result<(), ProtocolError> {
-        check_hash_signature(hash, &self.signed_part, &mut signature)?;
+        check_hash_signature(hash, message, &mut signature)?;
         if !self.transition.set_signature(signature) {
             return Err(invalid_write("missing asset lock signature field"));
         }
@@ -307,8 +305,9 @@ impl SplitSigning {
             .map_err(|e| ProtocolError::Generic(e.to_string()))?;
         let hash = ripemd160_sha256(&key.public_key().to_compressed());
         self.require_asset_lock(&hash)?;
-        let signature = signer::sign(&self.signed_part, private_key)?;
-        self.set_asset_lock(&hash, signature.to_vec().into())
+        let message = slot_message(&self.signed_part, 0)?;
+        let signature = signer::sign(&message, private_key)?;
+        self.set_asset_lock(&hash, &message, signature.to_vec().into())
             .map_err(local_signature_error)
     }
 
@@ -319,16 +318,22 @@ impl SplitSigning {
         signer: &(impl Signer<PlatformAddress> + ?Sized),
     ) -> Result<(), ProtocolError> {
         self.require_asset_lock(hash)?;
+        let message = slot_message(&self.signed_part, 0)?;
         let signature = signer
-            .sign(&PlatformAddress::P2pkh(*hash), &self.signed_part)
+            .sign(&PlatformAddress::P2pkh(*hash), &message)
             .await?;
-        self.set_asset_lock(hash, signature)
+        self.set_asset_lock(hash, &message, signature)
     }
 
     fn proof_slot(
         &mut self,
         index: usize,
-    ) -> Result<(&mut IdentityPublicKeyInCreation, &[u8]), ProtocolError> {
+    ) -> Result<(&mut IdentityPublicKeyInCreation, Vec<u8>), ProtocolError> {
+        let position = self
+            .ordinary
+            .iter()
+            .position(|slot| *slot == SlotDeclaration::ProofOfPossession { key_index: index })
+            .ok_or_else(|| invalid_write("no proof of possession slot for this key"))?;
         let keys = match &mut self.transition {
             StateTransition::IdentityCreate(st) => st.public_keys_mut().as_mut_slice(),
             StateTransition::IdentityUpdate(st) => st.public_keys_to_add_mut(),
@@ -340,9 +345,8 @@ impl SplitSigning {
         };
         let key = keys
             .get_mut(index)
-            .filter(|k| k.key_type().is_unique_key_type())
             .ok_or_else(|| invalid_write("no proof of possession slot for this key"))?;
-        Ok((key, &self.signed_part))
+        Ok((key, slot_message(&self.signed_part, position)?))
     }
 
     /// Sign the key at the zero-based content index, counting even keys without proofs.
@@ -352,9 +356,11 @@ impl SplitSigning {
         private_key: &[u8],
     ) -> Result<(), ProtocolError> {
         let (slot, data) = self.proof_slot(index)?;
-        let signature = data.sign_by_private_key(private_key, slot.key_type(), &NativeBlsModule)?;
+        let signature =
+            data.as_slice()
+                .sign_by_private_key(private_key, slot.key_type(), &NativeBlsModule)?;
         slot.set_signature(
-            identity_entry(&IdentityPublicKey::from(&*slot), data, signature.into())
+            identity_entry(&IdentityPublicKey::from(&*slot), &data, signature.into())
                 .map_err(local_signature_error)?,
         );
         Ok(())
@@ -368,15 +374,15 @@ impl SplitSigning {
     ) -> Result<(), ProtocolError> {
         let (slot, data) = self.proof_slot(index)?;
         let key = IdentityPublicKey::from(&*slot);
-        let signature = signer.sign(&key, data).await?;
-        slot.set_signature(identity_entry(&key, data, signature)?);
+        let signature = signer.sign(&key, &data).await?;
+        slot.set_signature(identity_entry(&key, &data, signature)?);
         Ok(())
     }
 }
 
 impl StateTransition {
-    /// Identity creation signs the same bytes for the asset lock and all proofs of
-    /// possession, in either order. For a shielded lock, set the bundle proof first.
+    /// Identity creation can sign the asset lock and proof of possession slots
+    /// in either order. For a shielded lock, set the bundle proof first.
     /// Its hash is signed, but neither the lock signature nor bundle signatures are.
     pub fn sign_asset_lock_split(
         &mut self,

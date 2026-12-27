@@ -22,6 +22,7 @@ import {
 import { useInFlight } from '../inflight';
 import { useSession } from '../session';
 import { monospace, usePalette } from '../theme';
+import { IdText } from './identified';
 
 function HandleInput({
   testID,
@@ -68,13 +69,13 @@ function InFlight() {
   const running = useInFlight();
   return (
     <View style={styles.inFlight}>
-      <Text
+      <IdText
         testID="inflight-status"
         style={[styles.inFlightText, { color: palette.muted }]}
       >
         {`in flight: ${running.length}`}
-      </Text>
-      <Text
+      </IdText>
+      <IdText
         testID="inflight-output"
         selectable
         style={[
@@ -84,7 +85,7 @@ function InFlight() {
         ]}
       >
         {running.length === 0 ? '' : JSON.stringify(running)}
-      </Text>
+      </IdText>
     </View>
   );
 }

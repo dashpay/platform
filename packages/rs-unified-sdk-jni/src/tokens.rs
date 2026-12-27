@@ -1515,8 +1515,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendDash
 }
 
 /// Fetch DashPay profile documents for every managed identity on the
-/// wallet and refresh the local cache. Returns the number of profiles
-/// synced.
+/// wallet and refresh the local cache. Returns how many of the wallet's
+/// identities have a profile on Platform; a failed fetch throws.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_syncDashPayProfiles(
     mut env: JNIEnv,
@@ -1707,9 +1707,25 @@ pub(crate) fn profile_to_json(profile: &DashPayProfileFFI) -> String {
 // handle / array is freed with its paired destroy call, copying the ids
 // into a flat Kotlin `byte[]` before returning.
 
+/// Append the ids of `array` to `blob`: `u32 count` big-endian, then
+/// `count × 32` id bytes.
+///
+/// # Safety
+/// `array` must be a valid `IdentifierArray` produced by an FFI enumerator
+/// and not yet freed.
+unsafe fn push_identifier_array(blob: &mut Vec<u8>, array: &platform_wallet_ffi::IdentifierArray) {
+    blob.extend_from_slice(&(array.count as u32).to_be_bytes());
+    if !array.items.is_null() && array.count > 0 {
+        let rows = std::slice::from_raw_parts(array.items, array.count);
+        for row in rows {
+            blob.extend_from_slice(row);
+        }
+    }
+}
+
 /// Encode a freshly-returned `IdentifierArray` into a flat `byte[]` blob
-/// (`u32 count` big-endian, then `count × 32` id bytes) and free the
-/// Rust-owned array. The Kotlin side slices it back into 32-byte ids.
+/// ([`push_identifier_array`]) and free the Rust-owned array. The Kotlin side
+/// slices it back into 32-byte ids.
 ///
 /// # Safety
 /// `array` must be a valid `IdentifierArray` produced by an FFI enumerator
@@ -1718,15 +1734,8 @@ unsafe fn take_identifier_array_blob(
     env: &mut JNIEnv,
     mut array: platform_wallet_ffi::IdentifierArray,
 ) -> jbyteArray {
-    let count = array.count;
-    let mut blob = Vec::with_capacity(4 + count * 32);
-    blob.extend_from_slice(&(count as u32).to_be_bytes());
-    if !array.items.is_null() && count > 0 {
-        let rows = std::slice::from_raw_parts(array.items, count);
-        for row in rows {
-            blob.extend_from_slice(row);
-        }
-    }
+    let mut blob = Vec::with_capacity(4 + array.count * 32);
+    push_identifier_array(&mut blob, &array);
     platform_wallet_ffi::platform_wallet_identifier_array_free(
         &mut array as *mut platform_wallet_ffi::IdentifierArray,
     );
@@ -1786,6 +1795,77 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_syncCont
         unsafe { release_contact_request_handles(&mut array) };
         let _ = take_pwffi_error(env, result);
     })
+}
+
+/// [`syncContactRequests`], and which identities the read did not cover
+/// (bridges `platform_wallet_sync_contact_requests_reporting`). Blocking.
+///
+/// It returns also when not one identity could be read, for which
+/// `syncContactRequests` throws: the report says so. An exception means that no
+/// read ran. Returns the report as [`contact_sync_report_blob`] lays it out.
+/// The handles of the new requests are released here, as there.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_syncContactRequestsReporting(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let mut array = platform_wallet_ffi::ContactRequestHandleArray {
+            handles: ptr::null_mut(),
+            count: 0,
+        };
+        let mut report = platform_wallet_ffi::ContactSyncReportFFI::empty();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_sync_contact_requests_reporting(
+                wallet_handle as Handle,
+                &mut array,
+                &mut report,
+            )
+        };
+        // On an error both are the empty ones the export left
+        let blob = unsafe {
+            release_contact_request_handles(&mut array);
+            let blob = contact_sync_report_blob(&report);
+            platform_wallet_ffi::platform_wallet_contact_sync_report_free(&mut report);
+            blob
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        env.byte_array_from_slice(&blob)
+            .map(|array| array.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// A `ContactSyncReportFFI` as Kotlin reads it, every number big-endian:
+///
+/// ```text
+/// u32  identities the read tried
+/// u8   1 when every identity was read and everything found is stored
+/// u8   1 when there were identities and not one could be read from Platform
+/// three lists, each a u32 count and count × 32 id bytes:
+///      failed: the received requests could not be read
+///      degraded: the received ones were read, the sent ones could not be
+///      unpersisted: read, and not everything reached local state
+/// ```
+///
+/// # Safety
+/// The lists of `report` are as the export wrote them, not yet freed.
+unsafe fn contact_sync_report_blob(report: &platform_wallet_ffi::ContactSyncReportFFI) -> Vec<u8> {
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&report.identities_attempted.to_be_bytes());
+    blob.push(u8::from(report.is_complete));
+    blob.push(u8::from(report.reached_none));
+    for identities in [
+        &report.failed_identities,
+        &report.degraded_identities,
+        &report.unpersisted_identities,
+    ] {
+        push_identifier_array(&mut blob, identities);
+    }
+    blob
 }
 
 /// Fetch the contact requests sent by `identityId` from Platform (bridges
@@ -2073,7 +2153,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_getIncom
             )
         };
         // NotFound is a benign "no such incoming request" — return 0 without
-        // throwing, matching the Swift wrapper's nil.
+        // throwing, matching the Swift wrapper's nil. A handle that is no live
+        // identity snapshot is an error (`ErrorInvalidHandle`).
         if result.code == PlatformWalletFFIResultCode::NotFound {
             unsafe { platform_wallet_ffi_result_free(&mut result) };
             return 0;
@@ -2088,8 +2169,64 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_getIncom
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decision_proposals::tests::kotlin_signature_in;
     use platform_wallet_ffi::contact_request::CONTACT_REQUEST_STORAGE;
     use platform_wallet_ffi::ContactRequestHandleArray;
+
+    const TOKENS_NATIVE_KT: &str = include_str!(
+        "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/TokensNative.kt"
+    );
+
+    /// The export's type is pinned here, and Kotlin's declaration once there is one.
+    #[test]
+    fn should_take_the_reporting_contact_request_sync_as_kotlin_has_to_declare_it() {
+        let _: extern "system" fn(JNIEnv, JClass, jlong) -> jbyteArray =
+            Java_org_dashfoundation_dashsdk_ffi_TokensNative_syncContactRequestsReporting;
+        let name = "syncContactRequestsReporting";
+        if TOKENS_NATIVE_KT.contains(&format!("external fun {name}(")) {
+            assert_eq!(
+                kotlin_signature_in(TOKENS_NATIVE_KT, name),
+                (vec!["Long".to_string()], "ByteArray".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn should_lay_out_a_contact_sync_report_as_kotlin_reads_it() {
+        use platform_wallet_ffi::{
+            platform_wallet_contact_sync_report_free, ContactSyncReportFFI, IdentifierArray,
+        };
+        let empty = unsafe { contact_sync_report_blob(&ContactSyncReportFFI::empty()) };
+        assert_eq!(empty, [0; 18]);
+
+        let mut report = ContactSyncReportFFI {
+            failed_identities: IdentifierArray::from_hashes(vec![[1; 32], [2; 32]]),
+            degraded_identities: IdentifierArray::empty(),
+            unpersisted_identities: IdentifierArray::from_hashes(vec![[3; 32]]),
+            identities_attempted: 0x0102,
+            is_complete: false,
+            reached_none: true,
+        };
+        let blob = unsafe { contact_sync_report_blob(&report) };
+        unsafe { platform_wallet_contact_sync_report_free(&mut report) };
+        let expected = [
+            &[0, 0, 1, 2, 0, 1][..],
+            &[0, 0, 0, 2],
+            &[1; 32],
+            &[2; 32],
+            &[0, 0, 0, 0],
+            &[0, 0, 0, 1],
+            &[3; 32],
+        ]
+        .concat();
+        assert_eq!(blob, expected);
+
+        let complete = ContactSyncReportFFI {
+            is_complete: true,
+            ..ContactSyncReportFFI::empty()
+        };
+        assert_eq!(unsafe { contact_sync_report_blob(&complete) }[4..6], [1, 0]);
+    }
 
     // profile_to_json is pure marshalling logic (no JNIEnv), so it is unit
     // testable on the JVM-free host. The natives above need a device.

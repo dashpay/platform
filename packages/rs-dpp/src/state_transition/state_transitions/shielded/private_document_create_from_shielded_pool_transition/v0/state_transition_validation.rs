@@ -98,11 +98,27 @@ pub fn validate_private_document_create_structure(
     anchor: &[u8; 32],
     platform_version: &PlatformVersion,
 ) -> SimpleConsensusValidationResult {
+    let result = validate_private_document_create_entries(entries, platform_version);
+    if !result.is_valid() {
+        return result;
+    }
+    validate_private_document_create_bundle(actions, value_balance, proof, anchor, platform_version)
+}
+
+/// What a private document create's structure check covers of its bundle, the same in every
+/// version and run after the entries': the action count, the encrypted note sizes, a value
+/// balance above zero and within `i64`, a proof that is not empty and an anchor that is not
+/// zero. These are the lines `validate_private_document_create_structure` held, moved here
+/// unchanged and in the same order, so that version 1 runs them after its own checks of its
+/// targets.
+pub fn validate_private_document_create_bundle(
+    actions: &[SerializedAction],
+    value_balance: u64,
+    proof: &[u8],
+    anchor: &[u8; 32],
+    platform_version: &PlatformVersion,
+) -> SimpleConsensusValidationResult {
     {
-        let result = validate_private_document_create_entries(entries, platform_version);
-        if !result.is_valid() {
-            return result;
-        }
         let limits = &platform_version.system_limits;
 
         let result = validate_actions_count(actions, limits.max_shielded_transition_actions);

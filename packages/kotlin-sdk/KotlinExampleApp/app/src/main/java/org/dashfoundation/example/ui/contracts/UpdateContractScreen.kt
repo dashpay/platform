@@ -55,10 +55,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.identity.DataContractUpdatePreview
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.saveDataContract
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.AccessiblePicker
@@ -68,6 +68,9 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.PLATFORM_REFUSAL_NOTE
+import org.dashfoundation.example.util.errorMessageWithCode
+import org.dashfoundation.example.util.isPlatformRefusal
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.hexToBytes
@@ -214,6 +217,14 @@ class UpdateContractViewModel : ViewModel() {
     var unconfirmedUpdateSent by mutableStateOf(false)
         private set
 
+    /**
+     * Whether the native wallet marked that update's failure as Platform's refusal: the hold
+     * ([unconfirmedUpdateSent]) is the same, and the screen says Platform refused it instead of
+     * "its outcome is unknown".
+     */
+    var unconfirmedUpdateRefused by mutableStateOf(false)
+        private set
+
     /** The lowest version a pending refresh accepts, after a sent update's refresh failed. */
     var pendingRefreshFloor by mutableStateOf<Long?>(null)
         private set
@@ -318,14 +329,20 @@ class UpdateContractViewModel : ViewModel() {
                 // least at its current version, so that is the refresh's floor
                 replaceReview(null)
                 unconfirmedUpdateSent = true
+                unconfirmedUpdateRefused = isPlatformRefusal(e)
                 val currentVersion = review.preview.currentVersion
                 val failure = refresh(currentVersion)
-                var message = "The update was sent, but its outcome is unknown: it may have " +
-                    "executed, or may still. It was not retried, and this screen will not send " +
-                    "another. Later, reopen it and review again: the review reads the live " +
-                    "version. An unchanged version does not prove the first update failed, and " +
-                    "a second update sent while the first is pending can be refused for a fee." +
-                    "\n\n${e.message.orEmpty()}"
+                var message = if (unconfirmedUpdateRefused) {
+                    // `describe` starts with the refusal note; the hold below stays.
+                    "${describe(e)}\n\n$REFUSED_UPDATE_HOLD"
+                } else {
+                    "The update was sent, but its outcome is unknown: it may have " +
+                        "executed, or may still. It was not retried, and this screen will not send " +
+                        "another. Later, reopen it and review again: the review reads the live " +
+                        "version. An unchanged version does not prove the first update failed, and " +
+                        "a second update sent while the first is pending can be refused for a fee." +
+                        "\n\n${describe(e)}"
+                }
                 if (failure != null) {
                     pendingRefreshFloor = currentVersion
                     refreshFailure = failure
@@ -366,11 +383,14 @@ class UpdateContractViewModel : ViewModel() {
 
     companion object {
         /** Rust's message, and the consensus code when Platform refused the transition. */
-        fun describe(error: Throwable): String {
-            val message = error.message ?: error.toString()
-            val consensus = (error as? DashSdkError)?.consensusError
-            return if (consensus != null) "$message\n\nConsensus error code: ${consensus.code}" else message
-        }
+        fun describe(error: Throwable): String = errorMessageWithCode(error) ?: error.toString()
+
+        /**
+         * What an update Platform refused, as the native wallet marked it, still holds: it stays
+         * possibly sent, so this screen sends no other update.
+         */
+        const val REFUSED_UPDATE_HOLD = "This screen will not send another update. Later, reopen " +
+            "it and review again: the review reads the live version."
     }
 }
 
@@ -502,7 +522,7 @@ fun UpdateContractScreen(
         val sdk = appState.sdk.value ?: return@refresh "the SDK is not initialized"
         val id = contractIdBytes ?: return@refresh "no contract id"
         try {
-            ContractDownloader.refreshPersistedContract(id, sdk, container.database, network, floor)
+            sdk.saveDataContract(container.database, Base58.encode(id), minimumVersion = floor.toUInt())
             null
         } catch (e: CancellationException) {
             throw e
@@ -781,11 +801,15 @@ fun UpdateContractScreen(
                 }
                 if (state.unconfirmedUpdateSent) {
                     Text(
-                        "An update was sent and its outcome is unknown: it may still land. This " +
-                            "screen will not send another. Later, reopen it and review again: the " +
-                            "review reads the live version. An unchanged version does not prove " +
-                            "the first update failed, and a second update sent while the first is " +
-                            "pending can be refused for a fee.",
+                        if (state.unconfirmedUpdateRefused) {
+                            "$PLATFORM_REFUSAL_NOTE ${UpdateContractViewModel.REFUSED_UPDATE_HOLD}"
+                        } else {
+                            "An update was sent and its outcome is unknown: it may still land. This " +
+                                "screen will not send another. Later, reopen it and review again: the " +
+                                "review reads the live version. An unchanged version does not prove " +
+                                "the first update failed, and a second update sent while the first is " +
+                                "pending can be refused for a fee."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary,
                         modifier = Modifier.testTag("updateContract.unconfirmedHold"),

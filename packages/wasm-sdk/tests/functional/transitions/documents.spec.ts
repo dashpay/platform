@@ -205,6 +205,24 @@ describe('Document State Transitions', function describeDocumentStateTransitions
           required: ['name'],
           additionalProperties: false,
         },
+        // Transferable document type that can be listed for sale
+        // tradeMode: 1 = Direct purchase (see TradeMode enum in DPP)
+        sellableItem: {
+          type: 'object',
+          transferable: 1,
+          tradeMode: 1,
+          documentsMutable: false,
+          canBeDeleted: false,
+          properties: {
+            name: {
+              type: 'string',
+              maxLength: 100,
+              position: 0,
+            },
+          },
+          required: ['name'],
+          additionalProperties: false,
+        },
       };
 
       // Create the data contract
@@ -368,6 +386,82 @@ describe('Document State Transitions', function describeDocumentStateTransitions
         identityKey,
         signer,
       });
+    });
+
+    it('should clear the price and keep the owner when transferring to the owner', async () => {
+      // Requires contract from previous test
+      expect(testContractId).to.exist();
+
+      const { signer, identityKey } = createTestSignerAndKey(sdk, 1, 2);
+
+      const document = new sdk.Document({
+        properties: { name: 'Listed Item' },
+        documentTypeName: 'sellableItem',
+        revision: 1,
+        dataContractId: testContractId,
+        ownerId: testData.identityId,
+      });
+
+      const confirmedDocument = await client.documentCreate({
+        document,
+        identityKey,
+        signer,
+      });
+
+      const documentId = confirmedDocument.id;
+      expect(documentId).to.exist();
+
+      await waitForPlatform();
+
+      // List the document for sale
+      await client.documentSetPrice({
+        document: new sdk.Document({
+          properties: { name: 'Listed Item' },
+          documentTypeName: 'sellableItem',
+          revision: 2,
+          dataContractId: testContractId,
+          ownerId: testData.identityId,
+          id: documentId,
+        }),
+        price: 1_000_000n,
+        identityKey,
+        signer,
+      });
+
+      const fetchUntil = async (done: (doc: sdk.Document | undefined) => boolean) => {
+        const deadline = Date.now() + 30000;
+        let fetched = await client.getDocument(testContractId, 'sellableItem', documentId);
+        while (!done(fetched) && Date.now() < deadline) {
+          await new Promise((resolve) => { setTimeout(resolve, 500); });
+          fetched = await client.getDocument(testContractId, 'sellableItem', documentId);
+        }
+        return fetched;
+      };
+
+      const listedDocument = await fetchUntil((doc) => doc?.revision === 2n);
+      expect(listedDocument).to.exist();
+      expect(BigInt(listedDocument.properties.$price as bigint)).to.equal(1_000_000n);
+
+      // Transfer the document to its own owner to take it off sale
+      await client.documentTransfer({
+        document: new sdk.Document({
+          properties: { name: 'Listed Item' },
+          documentTypeName: 'sellableItem',
+          revision: 3,
+          dataContractId: testContractId,
+          ownerId: testData.identityId,
+          id: documentId,
+        }),
+        recipientId: testData.identityId,
+        identityKey,
+        signer,
+      });
+
+      const delistedDocument = await fetchUntil((doc) => doc?.revision === 3n);
+      expect(delistedDocument).to.exist();
+      expect(delistedDocument.revision).to.equal(3n, 'transfer did not land within 30s');
+      expect(delistedDocument.ownerId.toString()).to.equal(testData.identityId);
+      expect(delistedDocument.properties.$price).to.be.undefined();
     });
   });
 

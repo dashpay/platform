@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -38,14 +39,22 @@ import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.RegistrationProgress
-import org.dashfoundation.example.services.DashpayKeyProvisioning
+import org.dashfoundation.example.services.IdentityKeyPersistence
 import org.dashfoundation.example.services.IdentityRegistrationController
+import org.dashfoundation.example.services.NewIdentityKeyStore
 import org.dashfoundation.example.services.assetlock.IdentityAssetLockRecovery
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
-import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.credits.PostQuantumPart
+import org.dashfoundation.example.ui.credits.rememberPlatformAccountFunds
 import org.dashfoundation.example.ui.wallet.toHexString
+import org.dashfoundation.example.util.OwnFundingRecipient
+import org.dashfoundation.example.util.PaymentFailure
+import org.dashfoundation.example.ui.wallet.formatCreditsExact
+import org.dashfoundation.example.util.PlatformAccountFunds
+import org.dashfoundation.example.util.ShieldedCreationFallback
 import org.dashfoundation.example.util.formatDuffs
 
 /**
@@ -57,11 +66,12 @@ import org.dashfoundation.example.util.formatDuffs
  * submits that exact outpoint; the walletless raw-proof path remains out of
  * scope.
  *
- * Submit sequence (mirrors Swift): derive the new identity's keys (Rust
- * decides them from the network's protocol version) and persist them (the
- * `.preparingKeys` phase), then `coordinator.startRegistration` with a body
- * that calls the single registration FFI entry point; no orchestration on
- * the Kotlin side. The funding checks that depend on the keys are Rust's:
+ * Submit sequence (mirrors Swift): provision the new identity (Rust picks the
+ * next free identity slot and decides its keys from the network's protocol
+ * version; a resume takes the keys at the lock's slot) and persist the keys
+ * (the `.preparingKeys` phase), then `coordinator.startRegistration` at that
+ * slot with a body that calls the single registration FFI entry point; no
+ * orchestration on the Kotlin side. The funding checks that depend on the keys are Rust's:
  * the asset-lock registration refuses an amount below its keys' minimum
  * before any lock is built, and the Platform-address registration picks its
  * own inputs so the first keeps the fee.
@@ -160,7 +170,6 @@ fun CreateIdentityScreen(navController: NavHostController) {
             amountText = shieldedDenominations.first().first.toString()
         }
     }
-    var identityIndexText by remember { mutableStateOf("0") }
     var isSubmitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var recoveryLocks by remember { mutableStateOf(emptyList<TrackedAssetLock>()) }
@@ -182,10 +191,12 @@ fun CreateIdentityScreen(navController: NavHostController) {
             emptyList()
         }
         selectedRecoveryLock = recoveryLocks.firstOrNull()
-        if (fundingSource == CreateIdentityFundingSource.AssetLockResume) {
-            selectedRecoveryLock?.let { identityIndexText = it.registrationIndex.toString() }
-        }
     }
+
+    // The slot the wallet picked for a fresh registration that an earlier one
+    // holds: shown on hold until its release or another selection.
+    var refusedSlot by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(selectedWallet, fundingSource) { refusedSlot = null }
 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -228,7 +239,10 @@ fun CreateIdentityScreen(navController: NavHostController) {
                 }
             }
 
+            val platformFunds = rememberPlatformAccountFunds(selectedWallet?.walletId)
+                .firstOrNull { it.accountIndex == PLATFORM_FUNDING_ACCOUNT }
             FundingSection(
+                platformFunds = platformFunds,
                 source = fundingSource,
                 onSourceChange = { newSource ->
                     fundingSource = newSource
@@ -251,47 +265,45 @@ fun CreateIdentityScreen(navController: NavHostController) {
                 recoveryLocks = recoveryLocks,
                 recoveryLoadError = recoveryLoadError,
                 selectedRecoveryLock = selectedRecoveryLock,
-                onRecoveryLockChange = {
-                    selectedRecoveryLock = it
-                    identityIndexText = it.registrationIndex.toString()
-                },
+                onRecoveryLockChange = { selectedRecoveryLock = it },
                 shieldedDenominations = shieldedDenominations,
             )
 
             KeysSection(
-                identityIndexText = identityIndexText,
-                onIndexChange = { identityIndexText = it.filter(Char::isDigit) },
+                resumedSlot = selectedRecoveryLock
+                    ?.takeIf { fundingSource == CreateIdentityFundingSource.AssetLockResume }
+                    ?.registrationIndex,
             )
 
-            SubmitButton(
-                text = "Create Identity",
-                isLoading = isSubmitting,
-                enabled = selectedWallet != null &&
+            val resumeLock = selectedRecoveryLock
+                ?.takeIf { fundingSource == CreateIdentityFundingSource.AssetLockResume }
+            CreateIdentitySubmitArea(
+                coordinator = coordinator,
+                walletId = selectedWallet?.walletId,
+                identityIndex = resumeLock?.registrationIndex ?: refusedSlot,
+                resuming = resumeLock?.let { PaymentFailure.outPoint(it.outpointTxid, it.outpointVout) },
+                isSubmitting = isSubmitting,
+                canSubmit = selectedWallet != null &&
                     isCreateIdentityFundingAmountValid(
                         fundingSource,
                         amountText.toLongOrNull(),
                         coreFundingMinimum,
                     ) &&
                     (fundingSource != CreateIdentityFundingSource.AssetLockResume ||
-                        selectedRecoveryLock != null) &&
-                    identityIndexText.toIntOrNull() != null,
-                modifier = Modifier.fillMaxWidth().testTag("createIdentity.submit"),
+                        selectedRecoveryLock != null),
             ) {
-                val wallet = selectedWallet ?: return@SubmitButton
+                val wallet = selectedWallet ?: return@CreateIdentitySubmitArea
                 val submission = createIdentitySubmissionSnapshot(
                     fundingSource = fundingSource,
                     amountText = amountText,
-                    identityIndexText = identityIndexText,
                     selectedRecoveryLock = selectedRecoveryLock,
-                ) ?: return@SubmitButton
+                ) ?: return@CreateIdentitySubmitArea
                 val amount = submission.amount
                 if (!isCreateIdentityFundingAmountValid(submission.fundingSource, amount)) {
                     error = "Funding amount must be positive."
-                    return@SubmitButton
+                    return@CreateIdentitySubmitArea
                 }
-                val identityIndex = submission.identityIndex
-                val mgr = manager ?: return@SubmitButton
-                val registerDashPayKeys = submission.includesDashPayKeys
+                val mgr = manager ?: return@CreateIdentitySubmitArea
                 isSubmitting = true
                 scope.launch {
                     try {
@@ -303,52 +315,86 @@ fun CreateIdentityScreen(navController: NavHostController) {
                         val shieldedFallbackAddress = if (
                             submission.fundingSource == CreateIdentityFundingSource.ShieldedBalance
                         ) {
-                            val fallbackInput = wallet.addressesWithBalances().firstOrNull()
-                            if (fallbackInput == null) {
-                                error = "This wallet has no Platform-payment address for " +
-                                    "the required Type-20 creation-failure fallback. Fund " +
-                                    "a Platform address first (Wallet → Platform Balance → " +
-                                    "Top Up from Core)."
-                                return@launch
+                            // Rust names the address type the network credits:
+                            // a post-quantum one from protocol version 16,
+                            // where a P2PKH fallback is refused.
+                            val fallback = ShieldedCreationFallback.of(
+                                OwnFundingRecipient.ask(wallet),
+                                container.database.platformAddressDao().observeByWallet(wallet.walletId).first(),
+                            )
+                            when (fallback) {
+                                is ShieldedCreationFallback.Use -> fallback.destination.storageBytes
+                                is ShieldedCreationFallback.Refuse -> {
+                                    error = fallback.reason
+                                    return@launch
+                                }
                             }
-                            byteArrayOf(fallbackInput.addressType.toByte()) + fallbackInput.hash
                         } else {
                             null
                         }
 
                         // Step 1 (`.preparingKeys`): one Rust call decides the
-                        // new identity's own keys from the network's protocol
-                        // version (how many, and each key's type, purpose and
-                        // security level) and returns them with their private
-                        // keys; each private key goes to the Keystore and each
-                        // row is registered unchanged. Fresh funding adds the
-                        // classical DashPay ENCRYPTION/DECRYPTION pair at the
-                        // next two key ids where Rust says the network takes it
-                        // (below protocol version 16; from 16 the own keys
-                        // include the two keys for key exchanges); asset-lock
-                        // resume registers the own keys only (§ DashPay resume
-                        // exclusion). Asking the network
-                        // for its version blocks, so this runs on IO inside the
-                        // SDK call.
-                        val keySet = mgr.identityRegistration.newIdentityKeys(
-                            walletHandle = wallet.handle,
-                            mnemonicResolverHandle = mgr.mnemonicResolverHandle,
-                            identityIndex = identityIndex,
-                        ).use { ownKeys ->
-                            DashpayKeyProvisioning.provision(
-                                keys = ownKeys,
-                                includeDashPayKeys = registerDashPayKeys,
-                                walletId = wallet.walletId,
-                                // Prestored BEFORE the registration broadcasts: only
-                                // the owner index makes it reachable by wallet deletion
-                                // until the public_keys row commits.
-                                persister = { hex, priv, owner ->
-                                    container.walletStorage.storePrivateKey(hex, priv, ownerWalletId = owner)
-                                },
-                                dashPayKeyDeriver = DashpayKeyProvisioning.slotKeyDeriver(mgr, wallet.walletId),
-                            )
+                        // slot and the keys. Fresh funding provisions a new
+                        // identity: the wallet picks the next free slot and
+                        // holds it, and decides its keys from the network's
+                        // protocol version with the classical DashPay pair
+                        // after them where the network takes it (below
+                        // protocol version 16). Asset-lock resume registers the
+                        // keys at the lock's own slot, without the pair
+                        // (§ DashPay resume exclusion). Each private key goes to
+                        // the Keystore and each row is registered unchanged.
+                        // Asking the network for its version blocks, so this
+                        // runs on IO inside the SDK call.
+                        // Every key is prestored BEFORE the registration
+                        // broadcasts: only the owner index makes it reachable by
+                        // wallet deletion until the public_keys row commits.
+                        val persister = IdentityKeyPersistence.PrivateKeyPersister { hex, priv, owner ->
+                            container.walletStorage.storePrivateKey(hex, priv, ownerWalletId = owner)
                         }
+                        val resumedLock = submission.recoveryLock
+                        val keySet = if (resumedLock == null) {
+                            mgr.identityRegistration.provisionNewIdentity(
+                                walletHandle = wallet.handle,
+                                mnemonicResolverHandle = mgr.mnemonicResolverHandle,
+                                withClassicalDashPayKeys = submission.includesDashPayKeys,
+                            ).use { provisioned ->
+                                // A failed store gives the slot back: nothing
+                                // registers there. Past this point every path
+                                // starts the registration, which ends the hold
+                                // itself when nothing is sent.
+                                NewIdentityKeyStore.storeProvisioned(
+                                    keys = provisioned,
+                                    walletId = wallet.walletId,
+                                    persister = persister,
+                                    releaseSlot = { slot ->
+                                        mgr.identityRegistration.releaseProvisionedIdentitySlot(wallet.handle, slot)
+                                    },
+                                )
+                            }
+                        } else {
+                            mgr.identityRegistration.newIdentityKeys(
+                                walletHandle = wallet.handle,
+                                mnemonicResolverHandle = mgr.mnemonicResolverHandle,
+                                identityIndex = resumedLock.registrationIndex,
+                            ).use { lockKeys ->
+                                NewIdentityKeyStore.store(lockKeys, wallet.walletId, persister)
+                            }
+                        }
+                        val identityIndex = keySet.identityIndex
                         val keys = keySet.rows
+                        // The form is off while the lock's slot is on hold, but an
+                        // attempt may have failed on the slot while the keys were
+                        // derived. Starting would only show that old failure again.
+                        // A slot provisioned here is not given back, so the next
+                        // create takes another one.
+                        val resuming = resumedLock?.let {
+                            PaymentFailure.outPoint(it.outpointTxid, it.outpointVout)
+                        }
+                        coordinator.holdAgainst(wallet.walletId, identityIndex, resuming)?.let { hold ->
+                            if (resumedLock == null) refusedSlot = identityIndex
+                            error = hold.message
+                            return@launch
+                        }
                         // Step 2: hand the single registration FFI entry point to
                         // the coordinator as the body — no orchestration here. The
                         // funding source picks which registration FFI runs (ID-01
@@ -388,12 +434,13 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                     fundingKind =
                                         IdentityRegistrationController.FundingKind.PlatformAddresses,
                                     body = {
-                                        mgr.identityRegistration.registerFromAddressesAuto(
+                                        // From P2PKH and post-quantum
+                                        // addresses alike; Rust picks.
+                                        mgr.identityRegistration.registerFromAccountAddresses(
                                             walletHandle = wallet.handle,
                                             identityIndex = identityIndex,
                                             keys = keys,
-                                            signerHandle = mgr.signerHandle,
-                                            accountIndex = 0,
+                                            accountIndex = PLATFORM_FUNDING_ACCOUNT,
                                             amountCredits = amountCredits,
                                         )
                                     },
@@ -403,10 +450,8 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                 // Type-20: spend a fixed-denomination note from
                                 // the bound shielded pool. `amount` holds the
                                 // chosen denomination (credits) from the picker.
-                                // The 21-byte fallback failure address is REQUIRED
-                                // — build it from the wallet's first Platform-
-                                // payment address (1 variant tag + 20-byte hash),
-                                // the same (addressType, hash) pairing ID-08 feeds.
+                                // The fallback failure address is REQUIRED; it was
+                                // resolved above, before any key was derived.
                                 val fallbackAddress = shieldedFallbackAddress
                                     ?: error("Shielded fallback address was not prepared")
                                 coordinator.startRegistration(
@@ -442,10 +487,7 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                     fundingKind = IdentityRegistrationController.FundingKind.AssetLock,
                                     // Names the lock this body resumes, so a slot whose
                                     // failure holds that lock may restart through it.
-                                    resuming = org.dashfoundation.example.util.PaymentFailure.outPoint(
-                                        lock.outpointTxid,
-                                        lock.outpointVout,
-                                    ),
+                                    resuming = resuming,
                                     body = {
                                         IdentityAssetLockRecovery.submitRegistrationResume(lock) {
                                             mgr.identityRegistration.resumeWithExistingAssetLock(
@@ -479,10 +521,14 @@ fun CreateIdentityScreen(navController: NavHostController) {
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
 
+/** The Platform payment account that funds a new identity. */
+private const val PLATFORM_FUNDING_ACCOUNT = 0
+
 /**
  * The funding sources `CreateIdentityView` offers. [CoreBalance] (ID-01,
  * `platform_wallet_register_identity_with_funding_signer`) and
- * [PlatformAddress] (ID-08, `platform_wallet_register_identity_with_signer_auto`)
+ * [PlatformAddress] (ID-08,
+ * `platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver`)
  * both execute; [AssetLockResume] reuses the selected Rust-tracked outpoint
  * through `platform_wallet_resume_identity_with_existing_asset_lock_signer`.
  *
@@ -500,8 +546,10 @@ enum class CreateIdentityFundingSource(
     AssetLockResume("Resume from asset lock", amountInCredits = false);
 
     /**
-     * Whether this funding path provisions the DashPay ENCRYPTION/DECRYPTION
-     * pair after the new identity's own keys. Every fresh-funding path does;
+     * Whether this funding path asks the wallet for the classical DashPay
+     * ENCRYPTION/DECRYPTION pair after the new identity's own keys
+     * (`IdentityRegistration.provisionNewIdentity`, which adds it only where
+     * the network takes it). Every fresh-funding path does;
      * [AssetLockResume] does NOT: a resumed asset lock funds the key count
      * it was built for, so growing the transition it funds risks a resume
      * that fails after the DASH is already locked. Matches iOS, which
@@ -512,11 +560,16 @@ enum class CreateIdentityFundingSource(
         get() = this != AssetLockResume
 }
 
-/** Immutable control values captured synchronously when Submit is tapped. */
+/**
+ * Immutable control values captured synchronously when Submit is tapped.
+ * [identityIndex] is the resumed [recoveryLock]'s slot, or null on a fresh
+ * funding path, where the wallet picks the slot
+ * (`IdentityRegistration.provisionNewIdentity`).
+ */
 internal data class CreateIdentitySubmissionSnapshot(
     val fundingSource: CreateIdentityFundingSource,
     val amount: Long?,
-    val identityIndex: Int,
+    val identityIndex: Int?,
     val recoveryLock: TrackedAssetLock?,
 ) {
     val includesDashPayKeys: Boolean = fundingSource.includesDashPayKeys
@@ -530,7 +583,6 @@ internal data class CreateIdentitySubmissionSnapshot(
 internal fun createIdentitySubmissionSnapshot(
     fundingSource: CreateIdentityFundingSource,
     amountText: String,
-    identityIndexText: String,
     selectedRecoveryLock: TrackedAssetLock?,
 ): CreateIdentitySubmissionSnapshot? {
     val lock = if (fundingSource == CreateIdentityFundingSource.AssetLockResume) {
@@ -544,13 +596,10 @@ internal fun createIdentitySubmissionSnapshot(
     } else {
         amountText.toLongOrNull() ?: return null
     }
-    val identityIndex = lock?.registrationIndex
-        ?: identityIndexText.toIntOrNull()
-        ?: return null
     return CreateIdentitySubmissionSnapshot(
         fundingSource = fundingSource,
         amount = amount,
-        identityIndex = identityIndex,
+        identityIndex = lock?.registrationIndex,
         recoveryLock = lock,
     )
 }
@@ -704,6 +753,7 @@ private fun shieldedIdentityDenominations(protocolVersion: Int?): List<Pair<Long
  */
 @Composable
 private fun FundingSection(
+    platformFunds: PlatformAccountFunds?,
     source: CreateIdentityFundingSource,
     onSourceChange: (CreateIdentityFundingSource) -> Unit,
     amountText: String,
@@ -791,6 +841,14 @@ private fun FundingSection(
                 ),
                 modifier = Modifier.fillMaxWidth().testTag("createIdentity.amount"),
             )
+            if (source == CreateIdentityFundingSource.PlatformAddress) {
+                LabeledContent(
+                    "Available on account $PLATFORM_FUNDING_ACCOUNT",
+                    formatCreditsExact(platformFunds?.total ?: 0L),
+                    modifier = Modifier.testTag("createIdentity.platformAvailable"),
+                )
+                PostQuantumPart(platformFunds, "createIdentity")
+            }
             if (source == CreateIdentityFundingSource.CoreBalance) {
                 when (coreFundingMinimum) {
                     null -> Unit
@@ -819,16 +877,23 @@ private fun FundingSection(
     }
 }
 
-/** Identity-slot section — the Swift `CreateIdentityView` identity-index stepper. */
+/**
+ * Identity-slot section, read only: the slot a resume registers at
+ * ([resumedSlot], the tracked lock's), or a note that the wallet picks the
+ * next free slot (`IdentityRegistration.provisionNewIdentity`), as Swift
+ * `CreateIdentityView` shows the lock's slot on its resume path.
+ */
 @Composable
-private fun KeysSection(identityIndexText: String, onIndexChange: (String) -> Unit) {
+private fun KeysSection(resumedSlot: Int?) {
     FormSection(title = "Identity Slot") {
-        OutlinedTextField(
-            value = identityIndexText,
-            onValueChange = onIndexChange,
-            label = { Text("Identity index (HD slot)") },
-            singleLine = true,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
+        Text(
+            if (resumedSlot != null) {
+                "Identity index #$resumedSlot: resuming uses the asset lock's original slot."
+            } else {
+                "The wallet picks the next free identity index when the identity is created."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth().testTag("createIdentity.identityIndex"),
         )
     }

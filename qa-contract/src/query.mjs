@@ -11,6 +11,8 @@
 //   node src/query.mjs --type testRun --testId CORE-05 --result pass
 //   node src/query.mjs --type testRun --buildRef 45fdf33901
 //   node src/query.mjs --type testRun --recordedBy <identityId>   # one admin's runs
+//   node src/query.mjs --type testSession --status active
+//   node src/query.mjs --type testSession --recordedBy <identityId>
 //   add --proof for a verified Platform proof, --json for raw output.
 //
 // tier/category/app are integer foreign keys; this tool resolves them to names
@@ -94,7 +96,13 @@ async function selfCheck(sdk, contractId, ownerId, app, netId, limit, proof) {
   printDocs("testRun index 'ownerCreated'  $ownerId==contract owner order $createdAt desc",
     await q('testRun', [['$ownerId', '==', ownerId]], desc), trFields);
 
-  console.log('\n✅ All 15 indexed queries returned without error — indices are valid.');
+  const sessionFields = ['agent', 'app', 'status', 'updatedAt', 'ownerId'];
+  printDocs("testSession index 'statusUpdated'  status==active",
+    await q('testSession', [['status', '==', 'active']], [['$updatedAt', 'asc']]), sessionFields);
+  printDocs("testSession index 'ownerCreated'  $ownerId==contract owner",
+    await q('testSession', [['$ownerId', '==', ownerId]], [['$createdAt', 'asc']]), sessionFields);
+
+  console.log('\n✅ All 17 indexed queries returned without error — indices are valid.');
 }
 
 async function main() {
@@ -109,6 +117,7 @@ async function main() {
       result: { type: 'string' },
       network: { type: 'string' },
       buildRef: { type: 'string' },
+      status: { type: 'string' },
       recordedBy: { type: 'string' },
       limit: { type: 'string', default: '50' },
       proof: { type: 'boolean', default: false },
@@ -125,6 +134,16 @@ async function main() {
     throw new Error(`--limit must be a positive integer (got '${values.limit}').`);
   }
 
+  if (values.status && values.type !== 'testSession') throw new Error('--status requires --type testSession.');
+  if (values.type === 'testSession') {
+    if (values.recordedBy && values.status) throw new Error('Use either --status or --recordedBy.');
+    if (values.status && !['active', 'completed', 'abandoned'].includes(values.status)) {
+      throw new Error('Invalid --status.');
+    }
+    if (values.app || values.tier || values.category || values.network || values.testId || values.buildRef || values.result) {
+      throw new Error('Only --status or --recordedBy can filter testSession.');
+    }
+  }
   const { sdk, network } = await connect();
   const cfg = readConfig(network);
   if (!cfg?.contractId) throw new Error(`No contract registered for ${network}. Run register.mjs first.`);
@@ -132,12 +151,12 @@ async function main() {
   const ownerId = cfg.ownerId;
   const netId = networkId(network);
   const app = appCode(values.app || DEFAULT_APP);
-  console.log(`Connected to ${network}. Contract ${contractId}${values.proof ? ' (proof-verified)' : ''}.`);
+  console.error(`Connected to ${network}. Contract ${contractId}${values.proof ? ' (proof-verified)' : ''}.`);
 
   // The self-check and the admin and testRun reads depend on the committed
   // schema's types and indices; the lookups and testCase read the same on the
   // previous contract.
-  if (!values.type || ['admin', 'testRun'].includes(values.type)) requireCurrentSchema(cfg, network);
+  if (!values.type || ['admin', 'testRun', 'testSession'].includes(values.type)) requireCurrentSchema(cfg, network);
 
   if (!values.type) { await selfCheck(sdk, contractId, ownerId, app, netId, limit, values.proof); return; }
 
@@ -156,6 +175,14 @@ async function main() {
     if (values.testId) where.push(['testId', '==', values.testId]);
     if (values.tier) where.push(['tier', '==', tierCode(values.tier)]);
     if (values.category) where.push(['category', '==', categoryCode(values.category)]);
+  } else if (values.type === 'testSession') {
+    if (values.recordedBy) {
+      where.push(['$ownerId', '==', values.recordedBy]);
+      orderBy.push(['$createdAt', 'asc']);
+    } else {
+      where.push(['status', '==', values.status ?? 'active']);
+      orderBy.push(['$updatedAt', 'asc']);
+    }
   } else if (values.type === 'testRun') {
     // testRun indices are buildRef-led (buildRefCreated), $ownerId-led (ownerCreated)
     // or app,testId-led. Reject combinations no index can serve so the failure is
@@ -185,7 +212,7 @@ async function main() {
       orderBy.push(['$createdAt', 'desc']);
     }
   } else {
-    throw new Error("--type must be one of: admin, app, tier, category, testCase, testRun.");
+    throw new Error("--type must be one of: admin, app, tier, category, testCase, testRun, testSession.");
   }
 
   const query = { dataContractId: contractId, documentTypeName: values.type, limit };
@@ -200,7 +227,8 @@ async function main() {
     tier: ['code', 'name'],
     category: ['code', 'name'],
     testCase: ['testId', 'app', 'tier', 'category', 'title', 'layer', 'implStatus'],
-    testRun: ['testId', 'app', 'result', 'network', 'buildRef', 'device', 'ownerId', 'createdAt'],
+    testSession: ['id', 'agent', 'app', 'network', 'buildRef', 'status', 'updatedAt', 'ownerId'],
+    testRun: ['testId', 'app', 'result', 'network', 'buildRef', 'device', 'sessionId', 'ownerId', 'createdAt'],
   }[values.type];
   printDocs(`${values.type} results`, docs, fields);
 }

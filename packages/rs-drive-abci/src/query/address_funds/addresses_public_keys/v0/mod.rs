@@ -56,52 +56,63 @@ impl<C> Platform<C> {
 
         // Before protocol version 16 the Drive reads are not active, which every node at this
         // height shares, so they are refused as a query error rather than an internal one.
-        let response = if prove {
-            let proof = check_validation_result_with_data!(self.drive.prove_address_public_keys(
-                addresses.iter(),
-                None,
-                platform_version,
-            ));
+        let response =
+            if prove {
+                let proof = check_validation_result_with_data!(self
+                    .drive
+                    .prove_address_public_keys(addresses.iter(), None, platform_version,));
 
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+                let (grovedb_used, proof) = self.response_proof(
+                    platform_state,
+                    proof,
+                    GroveDBToUse::Current,
+                    platform_version,
+                )?;
 
-            GetAddressesPublicKeysResponseV0 {
-                result: Some(get_addresses_public_keys_response_v0::Result::Proof(proof)),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
-            }
-        } else {
-            let mut stored = check_validation_result_with_data!(self
-                .drive
-                .fetch_address_public_keys(addresses.iter(), None, platform_version));
+                GetAddressesPublicKeysResponseV0 {
+                    result: Some(get_addresses_public_keys_response_v0::Result::Proof(proof)),
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        grovedb_used,
+                        platform_version,
+                    )?),
+                }
+            } else {
+                let mut stored = check_validation_result_with_data!(self
+                    .drive
+                    .fetch_address_public_keys(addresses.iter(), None, platform_version));
 
-            // One entry per address named, in address order, as a proof gives them.
-            let entries = addresses
-                .into_iter()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .map(|address| AddressPublicKeyEntry {
-                    address: address.to_bytes(),
-                    public_key: stored.remove(&address).map(|public_key| {
-                        // The key is no longer needed, so its bytes move into the answer.
-                        let (key_type, data) = public_key.into_parts();
-                        AddressPublicKeyProto {
-                            key_type: key_type as u32,
-                            data: data.0,
-                        }
-                    }),
-                })
-                .collect();
+                // One entry per address named, in address order, as a proof gives them.
+                let entries = addresses
+                    .into_iter()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(|address| AddressPublicKeyEntry {
+                        address: address.to_bytes(),
+                        public_key: stored.remove(&address).map(|public_key| {
+                            // The key is no longer needed, so its bytes move into the answer.
+                            let (key_type, data) = public_key.into_parts();
+                            AddressPublicKeyProto {
+                                key_type: key_type as u32,
+                                data: data.0,
+                            }
+                        }),
+                    })
+                    .collect();
 
-            GetAddressesPublicKeysResponseV0 {
-                result: Some(
-                    get_addresses_public_keys_response_v0::Result::AddressPublicKeyEntries(
-                        AddressPublicKeyEntries { entries },
+                GetAddressesPublicKeysResponseV0 {
+                    result: Some(
+                        get_addresses_public_keys_response_v0::Result::AddressPublicKeyEntries(
+                            AddressPublicKeyEntries { entries },
+                        ),
                     ),
-                ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
-            }
-        };
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        CheckpointUsed::Current,
+                        platform_version,
+                    )?),
+                }
+            };
 
         Ok(QueryValidationResult::new_with_data(response))
     }

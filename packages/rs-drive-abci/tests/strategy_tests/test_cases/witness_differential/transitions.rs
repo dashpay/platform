@@ -36,7 +36,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCr
 use dpp::state_transition::identity_update_transition::{
     methods::IdentityUpdateTransitionMethodsV0, IdentityUpdateTransition,
 };
-use dpp::state_transition::split_form::{split_signed_part, RawStateTransition};
+use dpp::state_transition::split_form::{slot_message, split_signed_part, RawStateTransition};
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::tests::json_document::json_document_to_contract_with_ids;
 use dpp::withdrawal::Pooling;
@@ -51,7 +51,7 @@ async fn signed(
     signer: &SimpleSigner,
 ) -> RawStateTransition {
     st.set_signature_public_key_id(key.id());
-    let bytes = split_signed_part(&st, VERSION).unwrap();
+    let bytes = slot_message(&split_signed_part(&st, VERSION).unwrap(), 0).unwrap();
     st.set_signature(signer.sign(key, &bytes).await.unwrap());
     RawStateTransition::split(&st, Some(key.key_type()), VERSION).unwrap()
 }
@@ -225,7 +225,7 @@ pub(super) async fn address_pair() -> [RawStateTransition; 2] {
     )
     .await
     .unwrap();
-    let bytes = split_signed_part(&transfer, VERSION).unwrap();
+    let bytes = slot_message(&split_signed_part(&transfer, VERSION).unwrap(), 0).unwrap();
     let witness = signer.sign_create_witness(&address, &bytes).await.unwrap();
     let StateTransition::AddressFundsTransfer(st) = &mut transfer else {
         panic!("expected address transfer")

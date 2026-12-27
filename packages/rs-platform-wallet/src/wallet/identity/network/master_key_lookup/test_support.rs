@@ -1,7 +1,7 @@
 use super::super::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
-use super::super::signing_key::tests::CapturingStore;
 use super::seed_master_key_hashes;
 use crate::events::{EventHandler, PlatformEventHandler};
+use crate::test_support::signing::CapturingStore;
 use crate::{PlatformWallet, PlatformWalletManager};
 use dash_sdk::platform::identity_keys::derive_new_identity_keys;
 use dash_sdk::platform::types::identity::PublicKeyHash;
@@ -128,4 +128,13 @@ pub(crate) async fn restored_wallet(
         .expect("a wallet from the seed");
     store.take();
     (wallet, store)
+}
+
+/// A wallet restored by a version that did not register top-up accounts knows its identities but
+/// holds no account for them.
+pub(crate) async fn forget_top_up_accounts(wallet: &PlatformWallet) {
+    let mut wm = wallet.wallet_manager().write().await;
+    let (keys, info) = wm.get_wallet_mut_and_info_mut(&wallet.wallet_id()).unwrap();
+    keys.accounts.identity_topup.clear();
+    info.core_wallet.accounts.identity_topup.clear();
 }

@@ -1,5 +1,6 @@
 use advanced_structure::v1::DocumentsBatchStateTransitionStructureValidationV1;
 use advanced_structure::v2::DocumentsBatchStateTransitionStructureValidationV2;
+use advanced_structure::v3::DocumentsBatchStateTransitionStructureValidationV3;
 pub(in crate::execution::validation::state_transition::state_transitions) mod action_validation;
 pub(in crate::execution::validation::state_transition) use action_validation::token::token_shielded_pool_common::{
     validate_token_pool_anchor_exists, verify_token_pool_bundle,
@@ -27,6 +28,8 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 // Check tx reserves, for an erase it does not validate the state of, the work its refunds cause
 // for other identities, which the block's state validation bills.
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_erase_transition_action::erase_refund_recipient_reservation;
+// And, for a transfer, the read of whether its recipient is an identity (protocol version 16).
+pub(in crate::execution::validation::state_transition) use action_validation::document::document_transfer_transition_action::transfer_recipient_reservation;
 // And what the block's permission decisions may bill it: the role leaves they read for the
 // actor and the totals their rules' conditions read (protocol version 16).
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_permissions::permission_reservation::permission_reservation;
@@ -75,6 +78,7 @@ use crate::execution::validation::state_transition::batch::identity_contract_non
 use crate::execution::validation::state_transition::batch::state::v0::DocumentsBatchStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::batch::state::v1::DocumentsBatchStateTransitionStateValidationV1;
 use crate::execution::validation::state_transition::batch::state::v2::DocumentsBatchStateTransitionStateValidationV2;
+use crate::execution::validation::state_transition::batch::state::v3::DocumentsBatchStateTransitionStateValidationV3;
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::processor::identity_nonces::StateTransitionIdentityNonceValidationV0;
@@ -192,9 +196,21 @@ pub(in crate::execution) fn transform_batch<C: CoreRPCLike>(
         // group, `_v2` also resolves the contract group memberships of the
         // batch's contracts into the action, so the key is judged from the
         // action.
-        // PROTOCOL_VERSION_16+: `_v2`, each document transition transformed by the
-        // per-document generation 1, which a document type's `permissions` change.
-        2 | 3 => batch.transform_into_action_v2(
+        2 => batch.transform_into_action_v2(
+            &platform.into(),
+            block_info,
+            signer_identity,
+            form,
+            opening_balances,
+            validation_mode.should_validate_batch_valid_against_state(),
+            execution_context,
+            tx,
+        ),
+        // PROTOCOL_VERSION_16+: `_v3` runs `_v2`, each document transition transformed by the
+        // per-document generation 1, which a document type's `permissions` change, and for a
+        // group-bound key also resolves the memberships of another contract a document action's
+        // cost is paid in a token of.
+        3 => batch.transform_into_action_v3(
             &platform.into(),
             block_info,
             signer_identity,
@@ -215,8 +231,9 @@ pub(in crate::execution) fn transform_batch<C: CoreRPCLike>(
 /// Check tx only: transforms the batch validating it against the state, as a block would,
 /// whatever the validation mode says. The mode names where validation runs, and check tx leaves
 /// the state checks of the transformer to the block; check tx asks for them here for a batch
-/// whose signer relies on a gas sponsor (`relies_on_gas_sponsor_to_pay`), because nobody could
-/// be charged for its failure in a block.
+/// whose signer relies on a gas sponsor (`relies_on_gas_sponsor_to_pay`) or could not pay for a
+/// refusal of it (`validate_state_unless_signer_covers_a_refusal`), because nobody could be
+/// charged for its failure in a block.
 pub(in crate::execution::validation::state_transition) trait BatchTransitionCheckTxStateValidatingTransformer
 {
     /// Gas sponsorship starts with transformer v2, so earlier versions have no such batch and
@@ -255,7 +272,17 @@ impl BatchTransitionCheckTxStateValidatingTransformer for BatchTransition {
             .batch_state_transition
             .transform_into_action
         {
-            2 | 3 => self.transform_into_action_v2(
+            2 => self.transform_into_action_v2(
+                &platform.into(),
+                block_info,
+                signer_identity,
+                form,
+                None,
+                true,
+                execution_context,
+                tx,
+            ),
+            3 => self.transform_into_action_v3(
                 &platform.into(),
                 block_info,
                 signer_identity,
@@ -377,7 +404,7 @@ impl StateTransitionStructureKnownInStateValidationV0 for BatchTransition {
             .batch_state_transition
             .advanced_structure
         {
-            version @ 0..=2 => {
+            version @ 0..=3 => {
                 let identity =
                     identity.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
                         "The identity must be known on advanced structure validation",
@@ -389,6 +416,14 @@ impl StateTransitionStructureKnownInStateValidationV0 for BatchTransition {
                     )));
                 };
                 match version {
+                    3 => self.validate_advanced_structure_from_state_v3(
+                        block_info,
+                        network,
+                        documents_batch_transition_action,
+                        identity,
+                        execution_context,
+                        platform_version,
+                    ),
                     2 => self.validate_advanced_structure_from_state_v2(
                         block_info,
                         network,
@@ -417,7 +452,7 @@ impl StateTransitionStructureKnownInStateValidationV0 for BatchTransition {
             }
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: advanced structure from state".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

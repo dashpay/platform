@@ -8,6 +8,7 @@ use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::documents::transitions::{
     DocumentCreateTransitionBuilder, DocumentReplaceTransitionBuilder,
 };
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::FetchMany;
 use crate::{Error, Sdk};
@@ -161,15 +162,49 @@ impl Sdk {
         Ok(profiles)
     }
 
+    /// [`Self::get_profiles`] with an answer for every owner in `owner_ids`:
+    /// the owner's `profile` document, or `None` when the proof shows it has
+    /// none, together with the block height of the proof that answered for
+    /// it. A caller that refreshes a cache can refuse a proof older than the
+    /// one it holds, since successive requests may reach nodes at different
+    /// heights.
+    pub async fn get_profiles_with_heights(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_ids: &[Identifier],
+    ) -> Result<BTreeMap<Identifier, (Option<Document>, u64)>, Error> {
+        self.ensure_dashpay_contract(dashpay_contract)?;
+        ensure_unique_owners(owner_ids)?;
+        let mut profiles = BTreeMap::new();
+        for chunk in owner_ids.chunks(MAX_PROFILE_OWNERS_PER_QUERY) {
+            let (documents, metadata) = Document::fetch_many_with_metadata(
+                self,
+                profiles_query(dashpay_contract, chunk)?,
+                None,
+            )
+            .await?;
+            let mut found: BTreeMap<Identifier, Document> = documents
+                .into_values()
+                .flatten()
+                .map(|document| (document.owner_id(), document))
+                .collect();
+            for owner_id in chunk {
+                profiles.insert(*owner_id, (found.remove(owner_id), metadata.height));
+            }
+        }
+        Ok(profiles)
+    }
+
     /// Create the profile document of `owner_id` from `fields`.
     ///
     /// `signing_key` must be a HIGH or CRITICAL authentication key of the
     /// owner. Returns the document as confirmed by Platform.
     ///
-    /// A profile that breaks a `propertyConstraints` rule of `dashpay_contract`
-    /// is refused before anything is signed, with the error Platform would
-    /// give. Pass the contract of the connected network: a rule of a newer
-    /// contract refuses what an older network still takes.
+    /// A profile with fewer fields than `dashpay_contract` asks for (one with
+    /// none) is refused before anything is signed, and so is one that breaks a
+    /// `propertyConstraints` rule, with the error Platform would give. Pass the
+    /// contract of the connected network: a rule of a newer contract refuses
+    /// what an older network still takes.
     pub async fn create_profile<S: Signer<IdentityPublicKey>>(
         &self,
         dashpay_contract: &Arc<DataContract>,
@@ -178,7 +213,7 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<Document, Error> {
-        self.create_profile_with_owner_balance_and_metadata(
+        self.create_profile_with_wait_result(
             dashpay_contract,
             owner_id,
             fields,
@@ -186,7 +221,7 @@ impl Sdk {
             signer,
         )
         .await
-        .map(|(document, _owner_balance, _metadata)| document)
+        .map(|waited| waited.value)
     }
 
     /// [`Self::create_profile`] that also returns the owner's credit balance
@@ -201,15 +236,30 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
-        self.ensure_dashpay_contract(dashpay_contract)?;
-        let properties = sanitized_properties(dashpay_contract, fields.overlay(BTreeMap::new()))?;
-        let verdict = contract_verdict(
+        self.create_profile_with_wait_result(
             dashpay_contract,
-            &properties,
-            StoredVersion::Absent,
-            self.version(),
-        )?;
-        refuse_a_broken_rule(verdict.as_ref())?;
+            owner_id,
+            fields,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Self::create_profile`] that returns the confirmed document with what its wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block. The `_with_owner_balance_and_metadata` form shares it.
+    pub async fn create_profile_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_id: Identifier,
+        fields: ProfileFields,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<Document>, Error> {
+        self.ensure_dashpay_contract(dashpay_contract)?;
+        let properties = new_profile_properties(fields, dashpay_contract, self.version())?;
 
         let entropy: [u8; 32] = StdRng::from_os_rng().random();
         let id = Document::generate_document_id_v0(
@@ -257,7 +307,7 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<Document, Error> {
-        self.update_profile_with_owner_balance_and_metadata(
+        self.update_profile_with_wait_result(
             dashpay_contract,
             owner_id,
             fields,
@@ -265,7 +315,7 @@ impl Sdk {
             signer,
         )
         .await
-        .map(|(document, _owner_balance, _metadata)| document)
+        .map(|waited| waited.value)
     }
 
     /// [`Self::update_profile`] that also returns the owner's credit balance
@@ -280,6 +330,28 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        self.update_profile_with_wait_result(
+            dashpay_contract,
+            owner_id,
+            fields,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Self::update_profile`] that returns the confirmed document with what its wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block. The `_with_owner_balance_and_metadata` form shares it.
+    pub async fn update_profile_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_id: Identifier,
+        fields: ProfileFields,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let existing = self
             .get_profiles(dashpay_contract, &[owner_id])
             .await?
@@ -299,19 +371,19 @@ impl Sdk {
         self.put_profile_write(state_transition).await
     }
 
-    /// Broadcast a signed profile write and wait for its proof: the profile
-    /// document it wrote, the owner's balance the proof carries and the
-    /// proof's verified metadata. The DashPay `profile` type keeps a row (it
-    /// is not indexOnly), so the proof must show that this write executed.
+    /// Broadcast a signed profile write and wait for its proof: the profile document it wrote, with
+    /// the owner's balance the proof carries, the proof's verified metadata and the rest of what
+    /// the wait established. The DashPay `profile` type keeps a row (it is not indexOnly), so the
+    /// proof must show that this write executed.
     async fn put_profile_write(
         &self,
         state_transition: StateTransition,
-    ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let (submission, broadcast) =
             TransitionSubmission::submit(&state_transition, self, None).await?;
         broadcast?;
         submission
-            .wait_for_document_with_metadata(
+            .wait_for_document_with_wait_result(
                 self,
                 None,
                 StateTransitionProofGuarantee::ExecutionProved,
@@ -354,6 +426,32 @@ fn ensure_unique_owners(owner_ids: &[Identifier]) -> Result<(), Error> {
         )));
     }
     Ok(())
+}
+
+/// The properties of a new profile with `fields`.
+///
+/// Refuses a profile the contract's `minProperties` bound rejects, such as one
+/// with no field at all, and one that breaks a `propertyConstraints` rule of
+/// the contract ([`refuse_a_broken_rule`]). Every other verdict is left to
+/// Platform.
+fn new_profile_properties(
+    fields: ProfileFields,
+    dashpay_contract: &DataContract,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<String, Value>, Error> {
+    let properties = sanitized_properties(dashpay_contract, fields.overlay(BTreeMap::new()))?;
+    let verdict = contract_verdict(
+        dashpay_contract,
+        &properties,
+        StoredVersion::Absent,
+        platform_version,
+    )?;
+    refuse_too_few_properties(
+        verdict.as_ref(),
+        "this profile has too few fields; set at least one",
+    )?;
+    refuse_a_broken_rule(verdict.as_ref())?;
+    Ok(properties)
 }
 
 /// The replacement of `existing`: same id and owner, `fields` overlaid on its
@@ -407,16 +505,11 @@ fn replacement_document(
         StoredVersion::of_document(existing),
         platform_version,
     )?;
-    if verdict
-        .as_ref()
-        .is_some_and(|verdict| verdict.errors.iter().any(is_too_few_properties))
-    {
-        return Err(Error::Generic(
-            "this update would remove the profile's last field, and a profile needs at least \
-             one; set another field in the same update"
-                .to_string(),
-        ));
-    }
+    refuse_too_few_properties(
+        verdict.as_ref(),
+        "this update would remove the profile's last field, and a profile needs at least one; \
+         set another field in the same update",
+    )?;
     refuse_a_broken_rule(verdict.as_ref())?;
     let revision = existing.revision().unwrap_or(INITIAL_REVISION) + 1;
     Ok(profile_document(
@@ -446,6 +539,20 @@ fn contract_verdict(
         },
         platform_version,
     ))
+}
+
+/// Refuse, with `message`, a profile write that the contract's `minProperties`
+/// bound rejects, before anything is signed.
+fn refuse_too_few_properties(
+    verdict: Option<&SimpleConsensusValidationResult>,
+    message: &str,
+) -> Result<(), Error> {
+    match verdict {
+        Some(verdict) if verdict.errors.iter().any(is_too_few_properties) => {
+            Err(Error::Generic(message.to_string()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Refuse a profile write that breaks a `propertyConstraints` rule of its
@@ -478,7 +585,7 @@ fn refuse_a_broken_rule(verdict: Option<&SimpleConsensusValidationResult>) -> Re
 /// versions 1 to 14 a build of dpp without the schema checks of those
 /// versions, as this SDK builds it
 /// (`dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION`), refuses the check as not
-/// supported. The update then goes on as built, and the verdict is left to
+/// supported. The write then goes on as built, and the verdict is left to
 /// Platform with every other.
 fn local_verdict(
     checked: Result<SimpleConsensusValidationResult, ProtocolError>,
@@ -1034,11 +1141,45 @@ mod tests {
         assert!(matches!(failed, Err(Error::Protocol(_))), "{failed:?}");
     }
 
-    /// The refusal is the contract's verdict, not the SDK's: under a profile
-    /// schema without the `minProperties` bound, removing the last field
-    /// gives an empty replacement.
+    /// A new profile needs a field, whichever it is: one with none is refused
+    /// here, not signed and left to Platform.
     #[test]
-    fn should_allow_removing_the_last_profile_field_when_the_contract_permits_it() {
+    fn should_refuse_a_new_profile_with_no_field() {
+        let create = |fields: ProfileFields| {
+            new_profile_properties(fields, &dashpay_contract(), PlatformVersion::latest())
+        };
+        let cleared = ProfileFields {
+            shielded_address: PaymentAddressUpdate::Remove,
+            ..Default::default()
+        };
+        for empty in [ProfileFields::default(), cleared] {
+            let refused = create(empty);
+            assert!(
+                matches!(refused, Err(Error::Generic(ref message)) if message.contains("too few fields")),
+                "{refused:?}"
+            );
+        }
+
+        for one_field in [
+            ProfileFields {
+                public_message: Some("hello".into()),
+                ..Default::default()
+            },
+            ProfileFields {
+                shielded_address: PaymentAddressUpdate::Set(vec![3; 43]),
+                ..Default::default()
+            },
+        ] {
+            let properties = create(one_field).expect("one field is enough");
+            assert_eq!(properties.len(), 1);
+        }
+    }
+
+    /// The refusal is the contract's verdict, not the SDK's: under a profile
+    /// schema without the `minProperties` bound, a profile can be created
+    /// empty, and removing the last field gives an empty replacement.
+    #[test]
+    fn should_allow_an_empty_profile_when_the_contract_permits_it() {
         let platform_version = PlatformVersion::latest();
         let mut contract = dashpay_contract();
         let mut schema = contract
@@ -1070,6 +1211,10 @@ mod tests {
         )
         .expect("the contract permits an empty profile");
         assert!(replaced.properties().is_empty());
+
+        let created = new_profile_properties(ProfileFields::default(), &contract, platform_version)
+            .expect("the contract permits an empty profile");
+        assert!(created.is_empty());
     }
 
     /// A changed avatar URL must not keep the old hashes under it, but the
@@ -1205,6 +1350,50 @@ mod tests {
                 profiles.keys().copied().collect::<Vec<_>>(),
                 vec![owner(0), owner(100), owner(200)]
             );
+        }
+
+        /// Every requested owner gets an answer with the height of the proof of
+        /// its chunk: a found profile, or `None` for an owner without one.
+        #[tokio::test]
+        async fn should_answer_every_owner_with_the_height_of_its_chunk() {
+            let contract = Arc::new(dashpay_contract());
+            let owners: Vec<Identifier> = (0..150).map(owner).collect();
+            let mut sdk = Sdk::new_mock();
+
+            for (chunk, height) in owners.chunks(MAX_PROFILE_OWNERS_PER_QUERY).zip([7u64, 9]) {
+                let first = chunk[0];
+                let document = profile_document(
+                    Identifier::new([first.to_buffer()[7]; 32]),
+                    first,
+                    existing_full(),
+                    Some(1),
+                );
+                let answer = Documents::from([(document.id(), Some(document))]);
+                let query = profiles_query(&contract, chunk).unwrap();
+                sdk.mock()
+                    .expect_fetch_many::<Identifier, Document, _, Documents>(
+                        query.clone(),
+                        Some(answer),
+                    )
+                    .await
+                    .expect("chunk expectation")
+                    .set_response_height_for_many::<Identifier, Document, _, Documents>(
+                        query, height,
+                    );
+            }
+
+            let profiles = sdk
+                .get_profiles_with_heights(&contract, &owners)
+                .await
+                .unwrap();
+
+            assert_eq!(profiles.len(), 150);
+            assert!(profiles[&owner(0)].0.is_some());
+            assert_eq!(profiles[&owner(0)].1, 7);
+            assert_eq!(profiles[&owner(1)], (None, 7));
+            assert!(profiles[&owner(100)].0.is_some());
+            assert_eq!(profiles[&owner(100)].1, 9);
+            assert_eq!(profiles[&owner(149)], (None, 9));
         }
 
         /// A contract that is not the DashPay system contract is refused before

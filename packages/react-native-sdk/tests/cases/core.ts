@@ -30,6 +30,10 @@ const openOptions = {
   storesPostQuantumAddresses: true,
   androidKeySecurityPolicy: 'deviceBound' as const,
 };
+const devnetOptions = {
+  network: 'devnet' as const,
+  devnet: { name: 'mezcal', quorumUrl: 'https://quorums.example.org' },
+};
 const walletOptions = { mnemonic: 'abandon '.repeat(11).concat('about'), name: 'Main', birthHeight: 0 };
 export const tipArgs = {
   walletId: W,
@@ -50,6 +54,7 @@ const privateContactArgs = { ...contactArgs, account: 3 };
 export const cases: ForwardCase[] = [
   // Setup
   forward('openManager', [openOptions], 'openManager', [openOptions], M),
+  forward('openManager', [devnetOptions], 'openManager', [devnetOptions], M),
   forward('closeManager', [M], 'closeManager', [M], undefined),
   forward('configureShielded', [M, '/data/shielded.db'], 'configureShielded', [M, '/data/shielded.db'], undefined),
   forward('loadWallets', [M], 'loadWallets', [M], [W]),
@@ -117,6 +122,23 @@ export const cases: ForwardCase[] = [
       identityId: null,
       counterparty: ADDR,
       memo: null,
+      memoText: null,
+    },
+    {
+      account: 0,
+      entryId: 'cd'.repeat(32),
+      kind: 2,
+      direction: 0,
+      status: 1,
+      amount: '1000',
+      fee: null,
+      blockHeight: '777',
+      createdAtMs: '0',
+      identityId: null,
+      counterparty: null,
+      // A text memo "rent": kind 1 (little-endian), then the zero-padded text.
+      memo: `0100000072656e74${'00'.repeat(28)}`,
+      memoText: 'rent',
     },
   ]),
   forward('shieldedDefaultAddress', [M, W, 0], 'shieldedDefaultAddress', [M, W, 0], ADDR),
@@ -127,14 +149,14 @@ export const cases: ForwardCase[] = [
     credits: '5000',
   }),
   forward('parseShieldedTipAmount', [M, '1.5'], 'parseShieldedTipAmount', [M, '1.5'], '150000000000'),
-  forward('reviewShieldedTip', [M, W, 'alice', C], 'reviewShieldedTip', [M, W, 'alice', C], {
+  forward('reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], 'reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], {
     recipient: { identityId: C, address: ADDR },
     change: { kind: 'changed', previous: { identityId: I, address: ADDR } },
     unresolved: false,
   }),
-  forward('reviewShieldedTip', [M, W, 'alice'], 'reviewShieldedTip', [M, W, 'alice', null], {
+  forward('reviewShieldedTip', [M, W, { kind: 'account', account: 5 }, 'alice'], 'reviewShieldedTip', [M, W, { kind: 'account', account: 5 }, 'alice', null], {
     recipient: { identityId: C, address: ADDR },
-    change: { kind: 'new' },
+    change: { kind: 'maybePaid', recipient: { identityId: C, address: ADDR } },
     unresolved: true,
   }, 'no contact passes null'),
   forward('sendShieldedTip', [M, tipArgs], 'sendShieldedTip', [M, tipArgs], undefined),

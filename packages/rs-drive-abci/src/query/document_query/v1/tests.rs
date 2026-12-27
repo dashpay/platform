@@ -4686,6 +4686,7 @@ mod time_range_proof_verification {
             document_type.indexes(),
             &where_clauses,
             &resolutions,
+            PlatformVersion::latest(),
         )
         .expect("the bucketed index covers the resolved clause set");
         assert_eq!(

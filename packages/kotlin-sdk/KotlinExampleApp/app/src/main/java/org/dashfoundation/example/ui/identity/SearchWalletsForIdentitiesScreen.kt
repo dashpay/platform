@@ -112,7 +112,7 @@ fun SearchWalletsForIdentitiesScreen(navController: NavHostController) {
                     Text(it, modifier = Modifier.testTag("searchWallets.summary"))
                     if (previewPaths.isNotEmpty()) {
                         Text(
-                            "Keys probed:",
+                            "First keys probed:",
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(top = 8.dp),
                         )
@@ -139,8 +139,13 @@ fun SearchWalletsForIdentitiesScreen(navController: NavHostController) {
                         val found = mgr.identityRegistration.discoverIdentities(
                             walletHandle = wallet.handle,
                             mnemonicResolverHandle = mgr.mnemonicResolverHandle,
+                            // The default resumes one past the highest index the wallet
+                            // holds, and so never finds an identity that was removed from
+                            // the device below it. Rust keeps the identities the wallet
+                            // already holds and returns only the new ones.
+                            startIndex = 0,
                         )
-                        summary = "Found ${found.size} identity(ies)."
+                        summary = "Found ${found.size} new identity(ies)."
                         if (found.isEmpty()) {
                             previewPaths = mgr.identityRegistration.previewRegistrationKeys(
                                 walletHandle = wallet.handle,

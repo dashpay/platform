@@ -9,6 +9,19 @@ import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import java.util.Date
 
 /**
+ * Whether a `txos` row of the wallet `:walletId` belongs to its account
+ * `:accountId`: the explicit link, else the account its address is filed
+ * under. The changeset path writes no link, so for nearly every row it is the
+ * address that decides. The rule of `resolveTxoOwnerAccount` in
+ * `PlatformWalletPersistenceHandler`, which files restored coins; keep the
+ * two the same.
+ */
+internal const val ACCOUNT_OWNS_TXO =
+    "(txos.walletId = :walletId AND (txos.accountId = :accountId " +
+        "OR (txos.accountId IS NULL AND COALESCE(txos.coreAddressId, txos.address) IN " +
+        "(SELECT address FROM core_addresses WHERE accountId = :accountId))))"
+
+/**
  * Queries over [TxoEntity], mirroring the Swift call sites:
  * per-wallet scans (`$0.walletId == walletId` — TransactionListView,
  * WalletMemoryExplorer, deleteWalletData), unspent filters
@@ -20,6 +33,14 @@ interface TxoDao {
 
     @Query("SELECT * FROM txos WHERE walletId = :walletId")
     fun observeByWallet(walletId: ByteArray): Flow<List<TxoEntity>>
+
+    /**
+     * The outputs of one account of the wallet, spent and unspent
+     * (AccountDetailView: `account.coreAddresses.flatMap(\.txos)`). Read this
+     * rather than filter on [TxoEntity.accountId], which most rows lack.
+     */
+    @Query("SELECT * FROM txos WHERE $ACCOUNT_OWNS_TXO")
+    fun observeByAccount(walletId: ByteArray, accountId: Long): Flow<List<TxoEntity>>
 
     /**
      * One outpoint-ordered page of a wallet's `isSpent = 0` TXOs, for the

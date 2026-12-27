@@ -53,6 +53,12 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
+      if (semver.lt(release, '5.2.0-dev.10')) delete options.core.local;
+
+      if (semver.lt(release, '5.2.0-dev.8')) {
+        options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:2.0';
+      }
+
       if (semver.lt(release, '5.2.0-dev.5')) {
         const { tenderdash } = options.platform.drive;
         delete tenderdash.storage;
@@ -116,6 +122,15 @@ describe('migrateConfigFileFactory', () => {
   //
   // 3.0.0 is where the provider config was introduced, so it is the oldest
   // format a stored address can have come from.
+  it('should add local defaults without changing an existing instant lock quorum', () => {
+    const raw = getConfigFileDataWrittenBy('5.2.0-dev.9', null);
+    const quorum = { llmqType: 103, dkgInterval: 24, activeSigners: 2, rotation: true };
+    raw.configs.local.platform.drive.abci.instantLock.quorum = { ...quorum };
+    const { local } = migrateConfigFile(raw, '5.2.0-dev.9', '5.2.0-dev.10').configs;
+    expect(local.core.local).to.deep.equal(createConfigFile().getConfig('local').get('core.local'));
+    expect(local.platform.drive.abci.instantLock.quorum).to.deep.equal(quorum);
+  });
+
   it('should carry a configured contact address through every migration', async () => {
     const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
 
@@ -368,7 +383,8 @@ describe('migrateConfigFileFactory', () => {
 
     const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.5');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.5');
+    expect(migrated.configFormatVersion)
+      .to.equal(getConfigFormatVersion(container.resolve('getConfigFileMigrations')(), '5.2.0-dev.5'));
     const { tenderdash: migratedTestnet } = migrated.configs.testnet.platform.drive;
     expect(migratedTestnet.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 0 });
     expect(migratedTestnet.witnessTrustAnchor).to.equal(null);
@@ -596,7 +612,7 @@ describe('migrateConfigFileFactory', () => {
     for (const [name, options] of Object.entries(migrated.configs)) {
       // Existing nodes must opt in, with a password of their own ready to use.
       expect(options.core.tor.enabled, `Tor silently enabled for ${name}`).to.equal(false);
-      expect(options.core.tor.docker).to.deep.equal(baseConfig.get('core.tor.docker'));
+      expect(options.core.tor.docker).to.deep.equal(baseConfig.getStored('core.tor.docker'));
       expect(options.core.tor.control.password).to.match(/^[A-Za-z0-9]{12}$/);
       expect(options.core.tor.control.password).to.not.equal(baseConfig.get('core.tor.control.password'));
       passwords.add(options.core.tor.control.password);
@@ -623,12 +639,12 @@ describe('migrateConfigFileFactory', () => {
 
     expect(migrated.configs.testnet.core.tor).to.deep.equal({
       enabled: false,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-chosen' },
     });
     expect(migrated.configs.mainnet.core.tor).to.deep.equal({
       enabled: true,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-enabled' },
     });
   });

@@ -52,7 +52,7 @@ use crate::state_transition::batch_transition::token_mint_to_pool_transition::{
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::BatchTransition;
 use crate::state_transition::split_form::{
-    split_batch_bundle, split_bundle_sighashes, split_signed_part, RawStateTransition, SlotDeclaration,
+    slot_message, split_batch_bundle, split_bundle_sighashes, split_signed_part, RawStateTransition, SlotDeclaration,
     SplitStateTransitionV0, StateTransitionForm,
 };
 use crate::state_transition::{
@@ -152,7 +152,7 @@ fn identity_signature_verifies(
 ) -> bool {
     let signature = transition.signature().expect("an identity-signed batch");
     dashcore::signer::verify_data_signature(
-        signed_part,
+        &slot_message(signed_part, 0).unwrap(),
         signature.as_slice(),
         key.data().as_slice(),
     )
@@ -1190,7 +1190,7 @@ fn should_refuse_what_the_split_form_cannot_carry_before_proving() {
     let contract_id = Identifier::from(CONTRACT_ID);
     let owner = Identifier::from(PROPOSER);
 
-    // No split form at the latest network version.
+    // Protocol version 15 has no split form.
     let error = block_on(build_split_token_shield_transition(
         token_id,
         owner,
@@ -1205,7 +1205,7 @@ fn should_refuse_what_the_split_form_cannot_carry_before_proving() {
         0,
         &signer,
         &UnreachableProver,
-        PlatformVersion::latest(),
+        PlatformVersion::get(15).unwrap(),
     ))
     .expect_err("no split form");
     assert!(
@@ -1233,7 +1233,7 @@ fn should_refuse_what_the_split_form_cannot_carry_before_proving() {
         1,
         0,
         &signer,
-        PlatformVersion::latest(),
+        PlatformVersion::get(15).unwrap(),
     ))
     .expect_err("no split form");
     assert!(
@@ -1802,7 +1802,7 @@ fn should_leave_the_transition_unchanged_when_split_signing_fails() {
         &other_signer,
         None::<GetDataContractSecurityLevelRequirementFn>,
         StateTransitionSigningOptions::default(),
-        PlatformVersion::latest(),
+        PlatformVersion::get(15).unwrap(),
     ))
     .expect_err("no split form to encode");
     assert!(

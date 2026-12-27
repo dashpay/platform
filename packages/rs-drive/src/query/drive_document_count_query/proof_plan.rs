@@ -68,8 +68,8 @@ impl DriveDocumentCountQuery<'_> {
     /// know a node's configuration, passes `None`; the node refuses a limit
     /// above its own cap.
     ///
-    /// The plan reads no version table, so every protocol version that serves
-    /// a proved count plans the same proof for the same request.
+    /// The prover and verifier select an index under the same platform version.
+    #[allow(clippy::too_many_arguments)]
     pub fn proof_plan<'a>(
         document_type: &'a DocumentTypeRef<'_>,
         where_clauses: &[WhereClause],
@@ -78,6 +78,7 @@ impl DriveDocumentCountQuery<'_> {
         order_clauses: &[OrderClause],
         limit: Option<u32>,
         max_query_limit: Option<u16>,
+        platform_version: &PlatformVersion,
     ) -> Result<CountProofPlan<'a>, Error> {
         let left_to_right = order_clauses.first().map(|c| c.ascending).unwrap_or(true);
         let range_index = || {
@@ -85,6 +86,7 @@ impl DriveDocumentCountQuery<'_> {
                 document_type.indexes(),
                 where_clauses,
                 resolved_time_ranges,
+                platform_version,
             )
             .ok_or_else(|| {
                 Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(
@@ -137,6 +139,7 @@ impl DriveDocumentCountQuery<'_> {
                     document_type.indexes(),
                     where_clauses,
                     resolved_time_ranges,
+                    platform_version,
                 )
                 .map(CountProofPlan::PointLookup)
                 .ok_or_else(|| {
@@ -156,6 +159,7 @@ impl DriveDocumentCountQuery<'_> {
                     document_type.indexes(),
                     where_clauses,
                     resolved_time_ranges,
+                    platform_version,
                 )
                 .ok_or_else(|| {
                     Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(

@@ -2,6 +2,13 @@
 const fs = require('fs');
 const path = require('path');
 
+// React Native's preset mocks `performance.now` with `jest.fn`, which keeps
+// a record of every call for the whole test file. React reads the clock for
+// each element it renders, so a file that renders the app hundreds of times
+// (Coverage.test.tsx) keeps gigabytes of records and can run out of memory.
+// A plain clock keeps nothing.
+global.performance.now = () => Date.now();
+
 // SafeAreaProvider renders nothing until native reports the insets; its own
 // mock reports fixed ones.
 jest.mock(

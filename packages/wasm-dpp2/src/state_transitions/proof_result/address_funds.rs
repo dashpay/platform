@@ -1,10 +1,11 @@
 //! Address-funds-related `StateTransitionProofResult` wrappers.
 
-use super::helpers::js_obj;
+use super::helpers::{js_obj, read_map_property};
 use crate::IdentityWasm;
 use crate::PartialIdentityWasm;
 use crate::error::{WasmDppError, WasmDppResult};
 use crate::impl_wasm_type_info;
+use crate::serialization::conversions::{from_json, from_object, normalize_js_value_for_json};
 use js_sys::Map;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::*;
@@ -189,4 +190,79 @@ impl VerifiedIdentityWithAddressInfosWasm {
 impl_wasm_type_info!(
     VerifiedIdentityWithAddressInfosWasm,
     VerifiedIdentityWithAddressInfos
+);
+
+// --- VerifiedCreatedIdentityWithAddressInfos ---
+
+/// Returned by an identity create from addresses from a node whose proof names the keys the
+/// create makes (protocol version 16): the identity as for `VerifiedCreatedIdentity`, and what
+/// its addresses hold.
+
+#[wasm_bindgen(js_name = "VerifiedCreatedIdentityWithAddressInfos")]
+#[derive(Clone)]
+pub struct VerifiedCreatedIdentityWithAddressInfosWasm {
+    #[wasm_bindgen(getter_with_clone, js_name = "partialIdentity")]
+    pub partial_identity: PartialIdentityWasm,
+    pub(super) address_infos: Map,
+}
+
+#[wasm_bindgen(js_class = VerifiedCreatedIdentityWithAddressInfos)]
+impl VerifiedCreatedIdentityWithAddressInfosWasm {
+    #[wasm_bindgen(getter = "addressInfos")]
+    pub fn address_infos(&self) -> Map {
+        self.address_infos.clone()
+    }
+
+    #[wasm_bindgen(js_name = toObject)]
+    pub fn to_object(&self) -> WasmDppResult<JsValue> {
+        let pi = self.partial_identity.to_object()?;
+        let map_js: JsValue = self.address_infos.clone().into();
+        let obj = js_sys::Object::new();
+        js_sys::Reflect::set(&obj, &"partialIdentity".into(), &pi.into()).unwrap();
+        js_sys::Reflect::set(&obj, &"addressInfos".into(), &map_js).unwrap();
+        Ok(obj.into())
+    }
+
+    /// Returns a `JSON.stringify`-friendly form: the embedded `Map` is
+    /// normalised to a plain object so its entries survive serialisation.
+    #[wasm_bindgen(js_name = toJSON)]
+    pub fn to_json(&self) -> WasmDppResult<JsValue> {
+        let pi = self.partial_identity.to_json()?;
+        let map_js: JsValue = self.address_infos.clone().into();
+        let obj = js_sys::Object::new();
+        js_sys::Reflect::set(&obj, &"partialIdentity".into(), &pi.into()).unwrap();
+        js_sys::Reflect::set(&obj, &"addressInfos".into(), &map_js).unwrap();
+        normalize_js_value_for_json(&obj.into())
+    }
+
+    #[wasm_bindgen(js_name = fromObject)]
+    pub fn from_object(
+        value: JsValue,
+    ) -> WasmDppResult<VerifiedCreatedIdentityWithAddressInfosWasm> {
+        let pi_val = js_sys::Reflect::get(&value, &"partialIdentity".into())
+            .map_err(|_| WasmDppError::generic("Missing property: partialIdentity"))?;
+        let partial_identity: PartialIdentityWasm = from_object(pi_val)?;
+        let address_infos = read_map_property(&value, "addressInfos")?;
+        Ok(VerifiedCreatedIdentityWithAddressInfosWasm {
+            partial_identity,
+            address_infos,
+        })
+    }
+
+    #[wasm_bindgen(js_name = fromJSON)]
+    pub fn from_json(value: JsValue) -> WasmDppResult<VerifiedCreatedIdentityWithAddressInfosWasm> {
+        let pi_val = js_sys::Reflect::get(&value, &"partialIdentity".into())
+            .map_err(|_| WasmDppError::generic("Missing property: partialIdentity"))?;
+        let partial_identity: PartialIdentityWasm = from_json(pi_val)?;
+        let address_infos = read_map_property(&value, "addressInfos")?;
+        Ok(VerifiedCreatedIdentityWithAddressInfosWasm {
+            partial_identity,
+            address_infos,
+        })
+    }
+}
+
+impl_wasm_type_info!(
+    VerifiedCreatedIdentityWithAddressInfosWasm,
+    VerifiedCreatedIdentityWithAddressInfos
 );

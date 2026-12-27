@@ -35,7 +35,7 @@ regexes = ['''^_descriptor\._internal_create_key,\r?\n[ \t]+(?:[bB])?'?[A-Za-z0-
 description = "Test signing fingerprints"
 condition = "AND"
 regexTarget = "match"
-paths = ['''^\.github/scripts/tests/test_(?:dashmate_deb_versions|sign_dashmate_checksums)\.py$''']
+paths = ['''^\.github/scripts/tests/release/test_(?:dashmate_deb_versions|sign_dashmate_checksums)\.py$''']
 regexes = ['''^(?:REPOSITORY_KEY_FINGERPRINT|KEY|QUANTUM_EXPLORER_KEY|SUBKEY)[ \t]*=[ \t]*["'][A-F0-9]{40}["']$''']
 
 [[rules.allowlists]]
@@ -128,8 +128,8 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''^packages/rs-dpp/src/state_transition/split_form/vectors\.json$''']
 regexes = [
-  '''^identity_key": "0362c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7"$''',
-  '''^identity_key": "03e0df8a0643eb261167420cbfe13c4b141ea6692870f5023516782a6e16312e0d"$''',
+  '''^identity_key": "02989c0b76cb563971fdc9bef31ec06c3560f3249d6ee9e5d83c57625596e05f6f"$''',
+  '''^identity_key": "02552c630b64b54bf50210c9e253d38bd4949c72e22873500f6285c2bede312a84"$''',
 ]
 
 [[rules.allowlists]]
@@ -398,9 +398,23 @@ paths = ['''^packages/wasm-dpp2/tests/unit/mocks/MlKem/index\.(?:ts|js)$''']
 regexes = ['''^mlKem768EncapsulationKeyHex,\r?\n[ \t]+'03b01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8'$''']
 
 [[rules.allowlists]]
+description = "Contact code test key: a key blob of 32 bytes of 0x11"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest\.kt$''']
+regexes = ['''^key = "111Pb2N2pVA4Sx1kzBmXDkMG8baEwv3aGSFaLQAMaaqxqYFK3v"$''']
+
+[[rules.allowlists]]
 description = "The ML_KEM_768_ECDH_P384 key type name: an exact public identifier repeated across bindings and tests, so not path-scoped"
 regexTarget = "secret"
 regexes = ['''^ML_KEM_768_ECDH_P384$''']
+
+[[rules.allowlists]]
+description = "Public testnet token id the example apps' diagnostics query"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/react-native-sdk/example/src/screens/platform/diagnosticQueries\.ts$''']
+regexes = ['''^tokenId:[ \t]*'Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv'$''']
 
 [[rules]]
 id = "private-key"

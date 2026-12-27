@@ -2,6 +2,7 @@
 //!
 //! This module provides FFI functions to withdraw credits from Platform addresses to Core (L1) addresses.
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::address_funds::{
     AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress,
 };
@@ -11,7 +12,7 @@ use dash_sdk::dpp::dashcore::{Address, Network};
 use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::core_script::CoreScript;
 use dash_sdk::dpp::withdrawal::Pooling;
-use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
+use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFundsWithWaitResult;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
@@ -76,6 +77,69 @@ pub unsafe extern "C" fn dash_sdk_address_withdraw_funds(
     change_address: *const u8,
     change_address_len: usize,
 ) -> DashSDKResult {
+    address_withdraw_funds(
+        sdk_handle,
+        inputs,
+        inputs_count,
+        core_address,
+        core_fee_per_byte,
+        pooling,
+        fee_from_input_index,
+        change_address,
+        change_address_len,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_address_withdraw_funds`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_address_withdraw_funds`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_address_withdraw_funds_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    pooling: DashSDKPooling,
+    fee_from_input_index: u16,
+    change_address: *const u8,
+    change_address_len: usize,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        address_withdraw_funds(
+            sdk_handle,
+            inputs,
+            inputs_count,
+            core_address,
+            core_fee_per_byte,
+            pooling,
+            fee_from_input_index,
+            change_address,
+            change_address_len,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn address_withdraw_funds(
+    sdk_handle: *const SDKHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    pooling: DashSDKPooling,
+    fee_from_input_index: u16,
+    change_address: *const u8,
+    change_address_len: usize,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // SAFETY: catch_unwind is kept intentionally despite `panic = "abort"` in the release profile.
     // With panic=abort, catch_unwind is optimized away (zero cost). But keeping it:
     // 1. Acts as a safety net if the panic strategy is ever changed (e.g., for debugging)
@@ -90,6 +154,7 @@ pub unsafe extern "C" fn dash_sdk_address_withdraw_funds(
             core_fee_per_byte,
             pooling,
             fee_from_input_index,
+            evidence,
             || decode_change_address(change_address, change_address_len),
         )
     }));
@@ -130,8 +195,8 @@ pub unsafe extern "C" fn dash_sdk_address_withdraw_funds(
 /// non-null, must point to one valid [`DashSDKAddressTransferOutput`] whose
 /// address bytes are readable for their length for the duration of the
 /// call.
-#[no_mangle]
 #[allow(clippy::too_many_arguments)]
+#[no_mangle]
 pub unsafe extern "C" fn dash_sdk_address_withdraw_funds_with_change_output(
     sdk_handle: *const SDKHandle,
     inputs: *const DashSDKAddressTransferInput,
@@ -141,6 +206,66 @@ pub unsafe extern "C" fn dash_sdk_address_withdraw_funds_with_change_output(
     pooling: DashSDKPooling,
     fee_from_input_index: u16,
     change_output: *const DashSDKAddressTransferOutput,
+) -> DashSDKResult {
+    address_withdraw_funds_with_change_output(
+        sdk_handle,
+        inputs,
+        inputs_count,
+        core_address,
+        core_fee_per_byte,
+        pooling,
+        fee_from_input_index,
+        change_output,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_address_withdraw_funds_with_change_output`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_address_withdraw_funds_with_change_output`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_address_withdraw_funds_with_change_output_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    pooling: DashSDKPooling,
+    fee_from_input_index: u16,
+    change_output: *const DashSDKAddressTransferOutput,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        address_withdraw_funds_with_change_output(
+            sdk_handle,
+            inputs,
+            inputs_count,
+            core_address,
+            core_fee_per_byte,
+            pooling,
+            fee_from_input_index,
+            change_output,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn address_withdraw_funds_with_change_output(
+    sdk_handle: *const SDKHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    pooling: DashSDKPooling,
+    fee_from_input_index: u16,
+    change_output: *const DashSDKAddressTransferOutput,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // catch_unwind as on `dash_sdk_address_withdraw_funds`.
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -152,6 +277,7 @@ pub unsafe extern "C" fn dash_sdk_address_withdraw_funds_with_change_output(
             core_fee_per_byte,
             pooling,
             fee_from_input_index,
+            evidence,
             || decode_change_output(change_output),
         )
     }));
@@ -235,6 +361,7 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
     core_fee_per_byte: u32,
     pooling: DashSDKPooling,
     fee_from_input_index: u16,
+    evidence: &mut WaitEvidence,
     decode_change: impl FnOnce() -> Result<Option<(PlatformAddress, Credits)>, String>,
 ) -> DashSDKResult {
     // Validate parameters
@@ -374,7 +501,7 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
     let result: Result<DashSDKAddressInfoMap, FFIError> = wrapper.runtime.block_on(async {
         let address_infos = wrapper
             .sdk
-            .withdraw_address_funds(
+            .withdraw_address_funds_with_wait_result(
                 input_map,
                 change_output,
                 fee_strategy,
@@ -386,12 +513,12 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
             )
             .await
             .map_err(FFIError::from)?;
+        let address_infos = evidence.keep(address_infos);
 
         // Convert to FFI type (same as transfer)
-        let (address_infos, _proof_height) = address_infos;
-        // The `_proof_height` pin matters to callers that PERSIST these
-        // absolutes (the platform-wallet reconcile seam); this raw debug
-        // path only renders the proof entries, so it drops the height.
+        // The proof height matters to callers that PERSIST these absolutes (the
+        // platform-wallet reconcile seam): it is the wait evidence's `metadata.height`.
+        // This raw debug path only renders the proof entries.
         let entries: Vec<DashSDKAddressInfoEntry> = address_infos
             .iter()
             .map(|(address, info_opt)| {

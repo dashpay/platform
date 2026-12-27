@@ -9,6 +9,10 @@ use crate::{
 use tokio::sync::Notify;
 
 async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
+    wallet_with_outputs_on(outputs, fixtures::mock_sdk()).await
+}
+
+async fn wallet_with_outputs_on(outputs: &[u64], sdk: Arc<dash_sdk::Sdk>) -> PlatformWallet {
     let (manager, id, generation, _) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
     let spv = Arc::new(SpvRuntime::new(
@@ -16,12 +20,14 @@ async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     PlatformWallet::new(
-        fixtures::mock_sdk(),
+        sdk,
         id,
         manager,
         generation,
         Arc::new(Notify::new()),
-        Arc::new(NoPlatformPersistence),
+        Arc::new(crate::changeset::CommitQueue::new(Arc::new(
+            NoPlatformPersistence,
+        ))),
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -124,7 +130,9 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
         manager.clone(),
         generation,
         Arc::new(Notify::new()),
-        Arc::new(NoPlatformPersistence),
+        Arc::new(crate::changeset::CommitQueue::new(Arc::new(
+            NoPlatformPersistence,
+        ))),
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -182,4 +190,24 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
             .candidate_balance_duffs,
         300_000
     );
+}
+
+#[tokio::test]
+async fn should_quote_a_drain_at_the_network_s_version_before_any_other_proved_read() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let outputs = [100_000_000];
+    let behind = fixtures::sdk_behind_its_network(14, latest).await;
+
+    let quote = wallet_with_outputs_on(&outputs, Arc::new(behind))
+        .await
+        .shielded_wallet_drain_preview(0, 0)
+        .await
+        .unwrap();
+
+    let at_latest = wallet_with_outputs_on(&outputs, Arc::new(fixtures::latest_sdk()))
+        .await
+        .shielded_wallet_drain_preview(0, 0)
+        .await
+        .unwrap();
+    assert_eq!(quote, at_latest);
 }

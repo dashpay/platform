@@ -237,7 +237,7 @@ fn should_refuse_a_store_failure_at_depth_0_as_a_store_error() {
 }
 
 #[test]
-fn should_refuse_a_note_missing_from_the_tree_as_a_store_error() {
+fn should_refuse_a_note_the_tree_does_not_reach_yet_as_retryable() {
     let path = temp_tree_path("missing_leaf");
     let mut store = fixtures::open_store(&path);
 
@@ -249,14 +249,11 @@ fn should_refuse_a_note_missing_from_the_tree_as_a_store_error() {
 
     let _ = std::fs::remove_file(&path);
 
-    match result {
-        Err(PlatformWalletError::ShieldedStoreError(message)) => {
-            assert!(message.contains("position 5"), "{message}");
-            assert!(message.contains("not in the commitment tree"), "{message}");
-        }
-        Err(other) => panic!("expected ShieldedStoreError, got {other:?}"),
-        Ok(_) => panic!("expected ShieldedStoreError, got Ok"),
-    }
+    let refused = result.err().expect("no path to the note yet");
+    assert_matches!(&refused, PlatformWalletError::ShieldedMerkleWitnessUnavailable(message)
+        if message.contains("position 5"));
+    assert!(refused.is_retryable());
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
 fn mid_block_store(
@@ -543,6 +540,8 @@ async fn should_invalidate_the_cache_when_a_spend_fails() {
         100,
     );
 
+    sdk.mock_verified_protocol_version(sdk.protocol_version_number())
+        .unwrap();
     let to = PlatformAddress::P2pkh([0x22; 20]);
     let prover = CachedOrchardProver::new();
     let result = unshield(
@@ -551,7 +550,10 @@ async fn should_invalidate_the_cache_when_a_spend_fails() {
     .await;
 
     let _ = std::fs::remove_file(&path);
-    assert_matches!(result, Err(PlatformWalletError::ShieldedStoreError(_)));
+    assert_matches!(
+        result,
+        Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(_))
+    );
     assert!(cache.get(size).is_none());
 }
 
@@ -580,6 +582,9 @@ async fn should_keep_another_sdks_cached_set_when_a_spend_fails() {
     );
 
     let other = fixtures::mock_sdk();
+    other
+        .mock_verified_protocol_version(other.protocol_version_number())
+        .unwrap();
     let to = PlatformAddress::P2pkh([0x22; 20]);
     let prover = CachedOrchardProver::new();
     let result = unshield(

@@ -31,6 +31,8 @@
 //! `$actorId` ([`ACTOR_ID`]), the identity that signs the transition.
 
 use crate::data_contract::document_type::property_constraints::PropertyConstraint;
+use crate::data_contract::document_type::v0::DocumentTypeV0;
+use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeMutRef, DocumentTypeRef};
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,6 +235,23 @@ impl PermissionRule {
         self.actions.contains(&action)
     }
 
+    /// Whether the rule covers every one of the top-level properties `fields`, on a type whose
+    /// moderators change `moderator_fields`: what a create it grants sets, or a replace changes.
+    /// Rules never combine, so a write needs one rule covering all of them. A rule that has
+    /// `fields` covers a write setting none. The actions are not read: the caller passes a rule
+    /// granting the action it judges ([`DocumentPermissions::rules_granting`]).
+    pub fn covers<'a>(
+        &self,
+        fields: impl IntoIterator<Item = &'a str>,
+        moderator_fields: &BTreeSet<String>,
+    ) -> bool {
+        self.fields.as_ref().is_some_and(|covered| {
+            fields
+                .into_iter()
+                .all(|field| covered.covers(field, moderator_fields))
+        })
+    }
+
     /// Whether `subject` is one of the rule's subjects.
     pub fn names(&self, subject: &PermissionSubject) -> bool {
         self.subjects.contains(subject)
@@ -272,6 +291,20 @@ pub trait DocumentTypePermissionsGetters {
     /// The type's `permissions`, `None` for a type that declares none, whose access follows
     /// the shortcut keywords.
     fn permissions(&self) -> Option<&DocumentPermissions>;
+}
+
+/// Only a [`DocumentTypeV2`] declares permissions.
+impl DocumentTypePermissionsGetters for DocumentTypeV0 {
+    fn permissions(&self) -> Option<&DocumentPermissions> {
+        None
+    }
+}
+
+/// Only a [`DocumentTypeV2`] declares permissions.
+impl DocumentTypePermissionsGetters for DocumentTypeV1 {
+    fn permissions(&self) -> Option<&DocumentPermissions> {
+        None
+    }
 }
 
 impl DocumentTypePermissionsGetters for DocumentTypeV2 {

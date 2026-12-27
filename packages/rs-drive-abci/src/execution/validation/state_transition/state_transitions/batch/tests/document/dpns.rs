@@ -41,7 +41,9 @@ mod dpns_tests {
             // many bytes as with the app-connect contract alone (+287_760, 95_920 a create).
             // The key exchange contract adds a fourth at protocol 16, which reshapes it so the
             // DPNS node is billed fewer bytes to reach (-150_000).
-            5_899_360,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+80_300 in fees).
+            5_979_660,
         )
         .await;
     }

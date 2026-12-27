@@ -7,7 +7,6 @@
  * one. While trades are on hold (`state.ts`) this screen shows the hold.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
 import {
   myDpnsMarketplaceNames,
   searchDpnsMarketplace,
@@ -28,6 +27,7 @@ import { usePalette } from '../../theme';
 import { Rows, creditsAsDash, shortId } from './Rows';
 import { TradeHoldNotice } from './TradeHoldNotice';
 import { useTradeHold } from './state';
+import { IdText } from '../../components/identified';
 
 function syncText(summary: DpnsMarketplaceSyncSummary): string {
   const at = /^\d+$/.test(summary.syncUnixMs) ? new Date(Number(summary.syncUnixMs)).toISOString() : '?';
@@ -73,9 +73,9 @@ export function MarketplaceScreen({ params }: ScreenProps) {
         onSuccess={result => setSummary(result?.syncUnixMs === undefined ? undefined : result)}
       >
         {summary === undefined ? null : (
-          <Text testID="marketplace-sync-summary" style={{ color: palette.text }}>
+          <IdText testID="marketplace-sync-summary" style={{ color: palette.text }}>
             {syncText(summary)}
-          </Text>
+          </IdText>
         )}
       </Action>
 

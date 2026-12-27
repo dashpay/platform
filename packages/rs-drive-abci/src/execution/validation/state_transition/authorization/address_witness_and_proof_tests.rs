@@ -62,6 +62,7 @@ use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use drive::util::batch::drive_op_batch::AddressFundsOperationType;
 use drive::util::batch::DriveOperation;
+use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use std::collections::{BTreeMap, BTreeSet};
@@ -502,14 +503,14 @@ async fn should_charge_the_address_witnesses_from_execution_whatever_the_witness
     store_the_key(&platform, &addresses);
     for (transition, declaration) in transfers_of_each_witness_form(&mut addresses).await {
         let mut generation_1_context =
-            StateTransitionExecutionContext::default_for_platform_version(PlatformVersion::latest())
+            StateTransitionExecutionContext::default_for_platform_version(&TEST_PLATFORM_V9)
                 .expect("expected an execution context");
         let generation_1 = transition
             .validate_address_witnesses(
                 &platform.drive,
                 None,
                 &mut generation_1_context,
-                PlatformVersion::latest(),
+                &TEST_PLATFORM_V9,
             )
             .expect("expected the check to run");
         assert!(generation_1.is_valid(), "{declaration:?}: {generation_1:?}");
@@ -748,7 +749,7 @@ async fn should_charge_the_proofs_of_possession_from_execution_whatever_the_witn
     let mut platform = platform();
     let sender = sender(&mut platform, 50, dash_to_credits!(1.0));
     let update = update_adding(&sender, KeyType::ML_DSA_65, 1, 1, 51).await;
-    let generation_1 = identity_update_structure(&update, &update, PlatformVersion::latest());
+    let generation_1 = identity_update_structure(&update, &update, &TEST_PLATFORM_V9);
     assert_eq!(
         generation_1.1,
         vec![ValidationOperation::SignatureVerification(
@@ -968,14 +969,14 @@ async fn should_take_out_and_charge_the_address_witnesses_of_a_shield_and_its_bu
         .contains(&AddressInputDeclaration::P2sh { checks: 3 }));
 
     let mut generation_1_context =
-        StateTransitionExecutionContext::default_for_platform_version(PlatformVersion::latest())
+        StateTransitionExecutionContext::default_for_platform_version(&TEST_PLATFORM_V9)
             .expect("expected an execution context");
     let generation_1 = shield
         .validate_address_witnesses(
             &platform.drive,
             None,
             &mut generation_1_context,
-            PlatformVersion::latest(),
+            &TEST_PLATFORM_V9,
         )
         .expect("expected the check to run");
     assert!(generation_1.is_valid(), "{generation_1:?}");

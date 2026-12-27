@@ -3,7 +3,6 @@ package org.dashfoundation.dashsdk.reactnative
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
-import java.nio.ByteBuffer
 import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.security.WalletMetadata
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -15,21 +14,6 @@ import org.dashfoundation.dashsdk.wallet.ProviderKeyKind
  * [BridgeException] naming the argument and field by path, never its value.
  */
 internal object WalletArgs {
-    /**
-     * How many ids one `IN (...)` read binds: API 29's framework SQLite
-     * refuses a statement with more than 999 variables, and the Kotlin SDK
-     * chunks its own reads of these tables by 500.
-     */
-    const val ID_CHUNK = 500
-
-    /**
-     * [ids] without repeats (by content), in batches of at most [size]: one
-     * read per batch then returns each matching row once, as one
-     * `IN (...)` read of every id would.
-     */
-    fun distinctChunks(ids: List<ByteArray>, size: Int = ID_CHUNK): List<List<ByteArray>> =
-        ids.distinctBy { ByteBuffer.wrap(it) }.chunked(size)
-
     /** The arguments of `sendCoreTransaction`, converted. `null`: omitted, the SDK's default. */
     class Send(
         val recipients: List<Pair<String, Long>>,
@@ -37,15 +21,18 @@ internal object WalletArgs {
         val accountIndex: Int?,
     )
 
-    /** The array argument [name], each element hex of any length. */
-    fun hexList(array: ReadableArray?, name: String): List<ByteArray> {
+    /**
+     * The array argument [name], each element a txid in display order, as
+     * the wire-order bytes the stored rows are keyed by ([Marshal.txid]).
+     */
+    fun txidList(array: ReadableArray?, name: String): List<ByteArray> {
         val elements = Marshal.present(array, name)
         return (0 until elements.size()).map { index ->
             if (elements.getType(index) != ReadableType.String) {
                 throw BridgeException("$name[$index] must be a string")
             }
             val text = elements.getString(index) ?: throw BridgeException("$name[$index] is missing")
-            Marshal.bytes(text, "$name[$index]")
+            Marshal.txid(text, "$name[$index]")
         }
     }
 

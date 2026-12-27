@@ -9,6 +9,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { AssetLockRow } from '@dashevo/react-native-sdk';
 import { monospace, usePalette } from '../../theme';
+import { IdText, IdView } from '../../components/identified';
 
 /** One row of a result list. A row with `onPress` pushes a detail screen. */
 export interface ListRow {
@@ -30,24 +31,24 @@ export function Rows({ testID, rows }: { testID: string; rows: readonly ListRow[
       {rows.map((row, index) => {
         const content = (
           <>
-            <Text testID={`${testID}-${index}-title`} style={[styles.title, { color: palette.text }]}>
+            <IdText testID={`${testID}-${index}-title`} style={[styles.title, { color: palette.text }]}>
               {row.title}
-            </Text>
+            </IdText>
             {row.detail === undefined ? null : (
-              <Text testID={`${testID}-${index}-detail`} style={[styles.detail, { color: palette.muted }]}>
+              <IdText testID={`${testID}-${index}-detail`} style={[styles.detail, { color: palette.muted }]}>
                 {row.detail}
-              </Text>
+              </IdText>
             )}
           </>
         );
         return row.onPress === undefined ? (
-          <View
+          <IdView
             key={row.key}
             testID={`${testID}-${index}`}
             style={[styles.row, { borderColor: palette.border }]}
           >
             {content}
-          </View>
+          </IdView>
         ) : (
           <Pressable
             key={row.key}
@@ -70,9 +71,9 @@ export function Field({ label, value, testID }: { label: string; value: string; 
   return (
     <View style={styles.field}>
       <Text style={[styles.label, { color: palette.muted }]}>{label}</Text>
-      <Text testID={testID} selectable style={[styles.value, { color: palette.text }]}>
+      <IdText testID={testID} selectable style={[styles.value, { color: palette.text }]}>
         {value}
-      </Text>
+      </IdText>
     </View>
   );
 }
@@ -108,7 +109,7 @@ export const MAX_FEE_PER_BYTE = 10_000;
  */
 export const SPV_FIRST =
   'The asset lock is broadcast through the SPV client and spends the Core funds SPV has synced. '
-  + 'Start it first: Sync tab > Core (SPV) > startSpv, and let it sync.';
+  + 'Start it first, below or on Sync tab > Core (SPV) > startSpv, and let it sync.';
 
 /**
  * What a screen that shows the wallet's Platform balances says first: they
@@ -140,6 +141,8 @@ export function statusLabel(statusRaw: number): string {
       return 'RecoveredFromChain';
     case 6:
       return 'DrainCompleted';
+    case 7:
+      return 'Refunded';
     default:
       return `Unknown(${statusRaw})`;
   }
@@ -162,6 +165,8 @@ export function topUpStage(statusRaw: number): string {
       return 'Done: the lock is consumed';
     case 5:
       return 'Recovered from chain: Platform has not confirmed it yet';
+    case 7:
+      return 'Refunded: the value went back to this wallet';
     default:
       return statusLabel(statusRaw);
   }
@@ -169,7 +174,8 @@ export function topUpStage(statusRaw: number): string {
 
 /**
  * Whether a tracked address top-up lock is offered for resume here: every
- * status but the terminal ones, consumed (4) and drain completed (6). Rust
+ * status but the terminal ones, consumed (4), drain completed (6) and refunded
+ * (7). Rust
  * resumes a lock from any of them, a built one (0) included: it broadcasts
  * it again, waits for its proof and refuses a lock already consumed. The
  * reference apps hide a built lock (they offer 1 to 3 and 5); this app
@@ -179,21 +185,20 @@ export function topUpStage(statusRaw: number): string {
  * is running. Shielded top-ups (5) resume on the shielded screens.
  */
 export function isResumableTopUp(lock: Pick<AssetLockRow, 'fundingTypeRaw' | 'statusRaw'>): boolean {
-  return lock.fundingTypeRaw === ADDRESS_TOP_UP && lock.statusRaw !== 4 && lock.statusRaw !== 6;
+  return lock.fundingTypeRaw === ADDRESS_TOP_UP && ![4, 6, 7].includes(lock.statusRaw);
 }
 
 /**
- * The txid in wire (little-endian) order and the output index of an
- * outpoint stored as `<display-order txid hex>:<vout>`, which the resume
- * calls take. `null` for text of another form.
+ * The txid (display order, as the package takes every txid) and the output
+ * index of an outpoint stored as `<display-order txid hex>:<vout>`, which
+ * the resume calls take. `null` for text of another form.
  */
 export function outPointOf(outPointHex: string): { txid: string; vout: number } | null {
   const match = /^([0-9a-fA-F]{64}):(\d+)$/.exec(outPointHex.trim());
   if (match === null) {
     return null;
   }
-  const bytes = match[1].toLowerCase().match(/../g) ?? [];
-  return { txid: bytes.reverse().join(''), vout: Number(match[2]) };
+  return { txid: match[1].toLowerCase(), vout: Number(match[2]) };
 }
 
 /** The storage bytes of a P2PKH or P2SH address: its type byte, then its 20-byte hash. */

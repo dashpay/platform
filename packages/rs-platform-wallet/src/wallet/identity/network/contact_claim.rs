@@ -3,29 +3,39 @@ use std::sync::Arc;
 use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
 use key_wallet::bip32::ExtendedPubKey;
-use key_wallet_manager::WalletManager;
-use tokio::sync::RwLock;
 
 use super::private_contact_requests::{store_private_payment_marker, PaymentStarted};
 use crate::broadcaster::TransactionBroadcaster;
-use crate::wallet::core::{CoreWallet, WalletGeneration};
+use crate::wallet::core::CoreWallet;
+#[cfg(feature = "shielded")]
+use crate::wallet::identity::state::managed_identity::HeldPayment;
+use crate::wallet::ledger::{WalletLedger, WalletWrite};
 use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
-pub(super) struct ContactClaim {
-    manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+/// A send's hold on its recipient. Dropped, it is released, unless its payment may have reached
+/// the network.
+pub(crate) struct ContactClaim {
+    ledger: Arc<WalletLedger>,
     release: Option<Release>,
     keep_if_started: Option<PaymentStarted>,
 }
 
 struct Release {
-    wallet_id: WalletId,
-    generation: Arc<WalletGeneration>,
     sender: Identifier,
     recipient: Identifier,
     attempt: u64,
-    private: Option<WalletPersister>,
-    dispatched: Option<Box<DispatchedRequest>>,
+    held_as: HeldAs,
+}
+
+/// Which hold on the recipient a claim releases.
+enum HeldAs {
+    /// A public request, and what it dispatched, which holds the recipient on.
+    Public(Option<Box<DispatchedRequest>>),
+    /// A private request, whose marker the persister keeps.
+    Private(WalletPersister),
+    /// A request through a key exchange, with what the hold knows of its payment.
+    #[cfg(feature = "shielded")]
+    KeyExchange(Arc<HeldPayment>),
 }
 
 struct DispatchedRequest {
@@ -36,23 +46,21 @@ struct DispatchedRequest {
 }
 
 impl Release {
-    fn apply(self, manager: &mut WalletManager<PlatformWalletInfo>) {
-        let sender = generation_info_mut(manager, &self.wallet_id, &self.generation)
-            .and_then(|info| info.identity_manager.managed_identity_mut(&self.sender));
-        if let Some(persister) = self.private {
-            if let Some(sender) = sender {
-                sender.release_private_reply(&self.recipient, self.attempt);
+    fn apply(self, state: &mut WalletWrite<'_>) {
+        let sender = state.identity_manager.managed_identity_mut(&self.sender);
+        match self.held_as {
+            HeldAs::Private(persister) => {
+                if let Some(sender) = sender {
+                    sender.release_private_reply(&self.recipient, self.attempt);
+                }
+                store_private_payment_marker(&persister, state, &self.sender);
             }
-            store_private_payment_marker(
-                &persister,
-                manager,
-                &self.wallet_id,
-                &self.generation,
-                &self.sender,
-            );
-        } else if let Some(sender) = sender {
-            if sender.release_public_contact_request(&self.recipient, self.attempt) {
-                if let Some(request) = self.dispatched {
+            HeldAs::Public(dispatched) => {
+                let Some(sender) = sender else { return };
+                if !sender.release_public_contact_request(&self.recipient, self.attempt) {
+                    return;
+                }
+                if let Some(request) = dispatched {
                     sender.hold_unconfirmed_public_request(
                         self.recipient,
                         request.transition,
@@ -60,6 +68,12 @@ impl Release {
                         request.account_index,
                         request.contact_xpub,
                     );
+                }
+            }
+            #[cfg(feature = "shielded")]
+            HeldAs::KeyExchange(_) => {
+                if let Some(sender) = sender {
+                    sender.release_key_exchange_request(&self.recipient, self.attempt);
                 }
             }
         }
@@ -75,17 +89,39 @@ impl ContactClaim {
         private: Option<(&WalletPersister, &PaymentStarted)>,
     ) -> Self {
         Self {
-            manager: Arc::clone(&core.wallet_manager),
+            ledger: Arc::clone(core.ledger()),
             release: Some(Release {
-                wallet_id: core.wallet_id(),
-                generation: Arc::clone(core.generation()),
                 sender,
                 recipient,
                 attempt,
-                private: private.map(|(persister, _)| persister.clone()),
-                dispatched: None,
+                held_as: match private {
+                    Some((persister, _)) => HeldAs::Private(persister.clone()),
+                    None => HeldAs::Public(None),
+                },
             }),
             keep_if_started: private.map(|(_, started)| started.clone()),
+        }
+    }
+
+    /// The claim of a request through a key exchange: dropped, it is released unless its payment
+    /// may have reached the network, as `payment_started` tells.
+    #[cfg(feature = "shielded")]
+    pub(super) fn through_key_exchange<B: TransactionBroadcaster + ?Sized>(
+        core: &CoreWallet<B>,
+        sender: Identifier,
+        recipient: Identifier,
+        (attempt, payment): (u64, Arc<HeldPayment>),
+        payment_started: &PaymentStarted,
+    ) -> Self {
+        Self {
+            ledger: Arc::clone(core.ledger()),
+            release: Some(Release {
+                sender,
+                recipient,
+                attempt,
+                held_as: HeldAs::KeyExchange(payment),
+            }),
+            keep_if_started: Some(payment_started.clone()),
         }
     }
 
@@ -96,8 +132,8 @@ impl ContactClaim {
         account_index: u32,
         contact_xpub: ExtendedPubKey,
     ) {
-        if let Some(release) = &mut self.release {
-            release.dispatched = Some(Box::new(DispatchedRequest {
+        if let Some(HeldAs::Public(dispatched)) = self.held_as() {
+            *dispatched = Some(Box::new(DispatchedRequest {
                 transition: transition.clone(),
                 account_reference,
                 account_index,
@@ -107,26 +143,51 @@ impl ContactClaim {
     }
 
     pub(super) fn settled(&mut self) {
-        if let Some(release) = &mut self.release {
-            release.dispatched = None;
+        if let Some(HeldAs::Public(dispatched)) = self.held_as() {
+            *dispatched = None;
         }
     }
 
-    pub(super) fn keep(mut self) {
+    fn held_as(&mut self) -> Option<&mut HeldAs> {
+        self.release.as_mut().map(|release| &mut release.held_as)
+    }
+
+    pub(crate) fn keep(mut self) {
+        self.end();
         self.release = None;
     }
 
-    pub(super) async fn release(mut self) {
+    /// The call is over, whatever becomes of the hold. A payment that started has its spend saved.
+    fn end(&mut self) {
+        #[cfg(feature = "shielded")]
+        if let Some(HeldAs::KeyExchange(payment)) = self.held_as() {
+            payment.end();
+        }
+    }
+
+    /// Notes that the payment was proved settled in the block `height`: until the requests are read to
+    /// it, the hold stays.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn settled_at(&mut self, height: u64) {
+        if let Some(HeldAs::KeyExchange(payment)) = self.held_as() {
+            payment.settle_at(height);
+        }
+    }
+
+    pub(crate) async fn release(mut self) {
         self.keep_if_started = None;
-        let mut manager = self.manager.write().await;
+        let state = self.ledger.write().await;
         if let Some(release) = self.release.take() {
-            release.apply(&mut manager);
+            if let Ok(mut state) = state {
+                release.apply(&mut state);
+            }
         }
     }
 }
 
 impl Drop for ContactClaim {
     fn drop(&mut self) {
+        self.end();
         if self
             .keep_if_started
             .as_ref()
@@ -135,23 +196,28 @@ impl Drop for ContactClaim {
             return;
         }
         if let Some(release) = self.release.take() {
-            let what = if release.private.is_some() {
-                "a cancelled private contact request's reservation"
-            } else {
-                "a dropped public contact request's claim"
+            let what = match release.held_as {
+                HeldAs::Private(_) => "a cancelled private contact request's reservation",
+                HeldAs::Public(_) => "a dropped public contact request's claim",
+                #[cfg(feature = "shielded")]
+                HeldAs::KeyExchange(_) => {
+                    "a cancelled contact request's claim through a key exchange"
+                }
             };
-            apply_detached(&self.manager, what, move |manager| release.apply(manager));
+            apply_detached(&self.ledger, what, move |state| release.apply(state));
         }
     }
 }
 
 fn apply_detached(
-    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    ledger: &Arc<WalletLedger>,
     what: &'static str,
-    apply: impl FnOnce(&mut WalletManager<PlatformWalletInfo>) + Send + 'static,
+    apply: impl FnOnce(&mut WalletWrite<'_>) + Send + 'static,
 ) {
-    if let Ok(mut wm) = wallet_manager.try_write() {
-        apply(&mut wm);
+    if let Some(state) = ledger.try_write() {
+        if let Ok(mut state) = state {
+            apply(&mut state);
+        }
         return;
     }
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -161,21 +227,10 @@ fn apply_detached(
         );
         return;
     };
-    let wallet_manager = Arc::clone(wallet_manager);
+    let ledger = Arc::clone(ledger);
     runtime.spawn(async move {
-        let mut wm = wallet_manager.write().await;
-        apply(&mut wm);
+        if let Ok(mut state) = ledger.write().await {
+            apply(&mut state);
+        }
     });
-}
-
-/// `wallet_id`'s wallet in `wm` while it is still `generation`: `None` once the wallet was removed,
-/// or re-created under its id, since. A guard that releases what one generation took acts only
-/// through this, so it never touches a replacement's state.
-pub(super) fn generation_info_mut<'w>(
-    wm: &'w mut WalletManager<PlatformWalletInfo>,
-    wallet_id: &WalletId,
-    generation: &Arc<WalletGeneration>,
-) -> Option<&'w mut PlatformWalletInfo> {
-    wm.get_wallet_info_mut(wallet_id)
-        .filter(|info| Arc::ptr_eq(&info.generation, generation))
 }

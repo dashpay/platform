@@ -1,7 +1,9 @@
 /**
  * Every call of every module forwards its arguments unchanged to its native
  * method and returns what native returns, and every rejection becomes a
- * `DashSdkError` with the native fields intact.
+ * `DashSdkError` with the native fields intact. The one change is the
+ * `$nullFields` list `tokenUpdateConfig` and `executeBatch` add for iOS
+ * (`src/internal/null-fields.ts`), which their cases list.
  *
  * The cases live per area in `tests/cases/<area>.ts`. This file fails when an
  * exported function has no case, or when a method of any spec
@@ -11,7 +13,7 @@
 import * as api from '../src/index';
 import { nativeModuleOf, resetNativeModule } from './react-native-mock';
 import type { ForwardCase } from './helpers/forwarding';
-import { readSpecs } from './helpers/specs';
+import { readSpecs, SUBSCRIPTION_METHODS } from './helpers/specs';
 import { cases as addresses } from './cases/addresses';
 import { cases as contracts } from './cases/contracts';
 import { cases as core, tipArgs } from './cases/core';
@@ -40,8 +42,12 @@ const cases: ForwardCase[] = [
   ...platform,
 ];
 
-/** Exported functions that are not calls of a native method. */
-const NOT_CALLS = ['addListener', 'isDashSdkError', 'DashSdkError'];
+/**
+ * Exported functions that are not calls of a native method, and
+ * `subscribeToEvents`, which resolves a subscription object rather than
+ * native's value (`tests/subscriptions.test.ts`).
+ */
+const NOT_CALLS = ['addListener', 'isDashSdkError', 'DashSdkError', 'subscribeToEvents'];
 
 function invoke(c: ForwardCase): Promise<unknown> {
   return (api[c.fn] as (...args: unknown[]) => Promise<unknown>)(...c.args);
@@ -90,7 +96,9 @@ describe('forwarding', () => {
   it('should reach every method of every native spec', () => {
     const reached = [...new Set(cases.map((c) => `${c.module}.${c.method}`))].sort();
     const declared = readSpecs()
-      .flatMap((spec) => spec.methods.map((method) => `${spec.module}.${method}`))
+      .flatMap((spec) => spec.methods
+        .filter((method) => !SUBSCRIPTION_METHODS.includes(method))
+        .map((method) => `${spec.module}.${method}`))
       .sort();
 
     expect(reached).toStrictEqual(declared);

@@ -207,9 +207,9 @@ internal object PlatformResults {
         "watermarkHeight" to snapshot.watermarkHeight.toDouble(),
     )
 
-    /** `TrackedAssetLockSnapshot`. */
+    /** `TrackedAssetLockSnapshot`; the SDK's wire-order txid is written in display order ([Marshal.displayHex]). */
     fun trackedAssetLock(lock: TrackedAssetLockSnapshot): Map<String, Any?> = mapOf(
-        "outpointTxid" to Marshal.hex(lock.outpointTxid),
+        "outpointTxid" to Marshal.displayHex(lock.outpointTxid),
         "outpointVout" to lock.outpointVout.toDouble(),
         "lockType" to lock.lockType.toDouble(),
         "status" to lock.status.toDouble(),

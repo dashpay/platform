@@ -334,12 +334,13 @@ private func mnemonicResolverDestroyTrampoline(_: UnsafeMutableRawPointer?) {}
 /// key's type with (`KeyType::private_key_size`): 32 bytes for a secp256k1
 /// scalar or the seed of an ML-DSA-65 or ML-DSA-44 key pair, 80 bytes for an
 /// `ML_DSA_65_ECDSA_P384` key (the 32-byte ML-DSA-65 seed, then the 48-byte
-/// P-384 scalar), and 112 bytes for the `ML_KEM_768_ECDH_P384` key an
-/// identity holds for key exchanges (the 64-byte ML-KEM seed, then the
-/// 48-byte P-384 scalar), which signs nothing. It is stored as Rust gave it,
-/// with the key's type in the item's metadata, so `KeychainSigner` signs it
-/// in that type's scheme; nothing here reads it as a secp256k1 scalar or
-/// assumes its size.
+/// P-384 scalar), 48 bytes for the `ECDSA_P384` key that signs an identity's
+/// key exchanges (the P-384 scalar), and 112 bytes for the
+/// `ML_KEM_768_ECDH_P384` key an identity holds for key exchanges (the
+/// 64-byte ML-KEM seed, then the 48-byte P-384 scalar), which signs nothing.
+/// It is stored as Rust gave it, with the key's type in the item's metadata,
+/// so `KeychainSigner` signs it in that type's scheme; nothing here reads it
+/// as a secp256k1 scalar or assumes its size.
 ///
 /// Per-key DPP metadata (key_type, purpose, security_level) is
 /// computed entirely on the Rust side — Swift just stamps
@@ -348,15 +349,17 @@ private func mnemonicResolverDestroyTrampoline(_: UnsafeMutableRawPointer?) {}
 /// else HIGH` plus the DPP discriminant bytes.
 ///
 /// The item's owner is the identity the keys are for, when there is one: a
-/// persister made with an `identityId` (the key exchange keys of an existing
-/// identity) names it, Base58, so removing that identity from the device
-/// removes the keys even if the update adding them never landed. Without
+/// persister made with an `identityId` (the key exchange keys or the classical
+/// DashPay keys added to an existing identity) names it, Base58, so removing
+/// that identity from the device removes the keys even if the update adding
+/// them never landed. Without
 /// one (a new identity, whose id is not known yet) the owner is `pending`,
 /// and the key is linked to its identity by its public key once Platform
 /// accepted it.
 ///
-/// For `platform_wallet_derive_and_persist_new_identity_keys` the callback
-/// runs while Rust holds the wallet's lifecycle gate, which a wallet removal
+/// For `platform_wallet_derive_and_persist_new_identity_keys` and
+/// `platform_wallet_provision_new_identity` the callback runs while Rust
+/// holds the wallet's lifecycle gate, which a wallet removal
 /// (`PlatformWalletManager.deleteWallet`) waits for. So it writes the
 /// Keychain and nothing else: it calls no wallet or manager API, never
 /// removes the wallet (that would wait for itself), and does not wait on the
@@ -418,8 +421,8 @@ public final class IdentityKeyPersister: @unchecked Sendable {
         self.init(keychain: keychain, identityId: nil)
     }
 
-    /// A persister for the keys of an existing identity (its key exchange
-    /// keys): each item names `identityId`, Base58, as its owner, so removing
+    /// A persister for keys added to an existing identity (its key exchange
+    /// or classical DashPay keys): each item names `identityId`, Base58, as its owner, so removing
     /// the identity from the device removes the keys.
     ///
     /// - Parameters:

@@ -24,12 +24,16 @@ use dash_sdk::dapi_grpc::platform::v0::{
 };
 use dash_sdk::dapi_grpc::Message;
 use dash_sdk::platform::transition::batch::{BatchError, BatchRefusal, VerifiedTransactionReceipt};
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlockVerification, StateTransitionWaitResult,
+};
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dash_sdk::{Sdk, SdkBuilder};
 use dpp::consensus::basic::document::BatchDocumentEraseError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
+use dpp::consensus::state::document::document_action_not_permitted_error::{DocumentActionNotPermittedError,DocumentActionRefusal};
+use rs_sdk_ffi::consensus_error_detail_c_string;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::DataContractFactory;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -138,6 +142,27 @@ fn should_write_the_wallets_record_of_a_batch() {
     );
 }
 
+#[test]
+fn should_carry_the_detail_of_a_batch_refusal() {
+    let error: ConsensusError = DocumentActionNotPermittedError::new(
+        Identifier::new([0; 32]),
+        "page".into(),
+        "replace".into(),
+        Identifier::new([1; 32]),
+        DocumentActionRefusal::NotPermitted,
+    )
+    .into();
+    let expected = consensus_error_detail_c_string(&error).unwrap();
+    let batch = BatchError::Refused(Box::new(BatchRefusal {
+        error,
+        item_index: Some(0),
+        receipt: None,
+    }));
+    let result = PlatformWalletFFIResult::from_batch_error(batch, true);
+    assert_eq!(result.consensus_code, 40156);
+    assert_eq!(result.consensus_detail(), Some(expected.as_c_str()));
+}
+
 fn refused() -> BatchError {
     BatchError::Refused(Box::new(BatchRefusal {
         error: BatchDocumentEraseError::new(1).into(),
@@ -177,6 +202,7 @@ fn should_keep_the_signed_intent_when_the_wait_has_no_merged_state() {
             ),
             metadata: Default::default(),
             receipt: None,
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
         },
         intent: pending,
     })
@@ -202,6 +228,8 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
         PlatformWalletFFIPaymentDelivery::MaybeSent
     );
     assert!(!sent.retryable);
+    // A signed batch Platform refused reads as Platform's refusal; the delivery stays.
+    assert!(sent.platform_refusal);
 
     let local = PlatformWalletFFIResult::from_batch_error(
         BatchError::InsufficientBalance {
@@ -219,6 +247,7 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
         PlatformWalletFFIPaymentDelivery::NotSent
     );
     assert!(local.retryable);
+    assert!(!local.platform_refusal);
 
     let strict = PlatformWalletFFIResult::from_batch_error(
         BatchError::from(dash_sdk::Error::ExecutionNotProved("batch".into())),

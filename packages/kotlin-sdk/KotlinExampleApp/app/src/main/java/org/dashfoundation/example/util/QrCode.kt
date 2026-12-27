@@ -36,9 +36,10 @@ fun generateQrBitmap(content: String, sizePx: Int = 512): Bitmap? = try {
  * case-insensitive but the address casing is preserved (base58check /
  * bech32m payloads are case-sensitive).
  *
- * Address validation is intentionally lighter than iOS (which routes
- * through the Rust `DashAddress.parse` FFI — not bridged in the Kotlin
- * SDK yet): any non-empty candidate without whitespace is accepted.
+ * Unlike iOS, this parser does not check the address: any non-empty
+ * candidate without whitespace is accepted. The send screen checks the
+ * recipient it fills in with [DashAddress.parse] for the active network
+ * (Rust's `Address.validate` for a Core address), as iOS's parser does.
  */
 data class ScannedPayment(val address: String, val amount: String?) {
     companion object {
@@ -62,12 +63,20 @@ data class ScannedPayment(val address: String, val amount: String?) {
             return ScannedPayment(candidate, amount)
         }
 
-        /** Extract a strictly-positive `amount=` value from a query string. */
+        /**
+         * Extract a strictly-positive `amount=` value from a query string.
+         * A malformed percent escape (such as `%zz`) gives no amount, as a
+         * non-numeric one does, rather than throwing.
+         */
         private fun positiveAmount(query: String): String? {
             for (pair in query.split("&")) {
                 val kv = pair.split("=", limit = 2)
                 if (kv.size != 2 || kv[0].lowercase() != "amount") continue
-                val value = java.net.URLDecoder.decode(kv[1], "UTF-8")
+                val value = try {
+                    java.net.URLDecoder.decode(kv[1], "UTF-8")
+                } catch (_: IllegalArgumentException) {
+                    return null
+                }
                 return value.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0 }
             }
             return null

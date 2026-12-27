@@ -1,5 +1,6 @@
 use crate::drive::shielded::paths::{
-    token_shielded_pool_nullifiers_path_query, token_shielded_pool_state_path_query,
+    shielded_pool_nullifiers_path_query, shielded_pool_state_path_query,
+    token_shielded_pool_nullifiers_path_vec, token_shielded_pool_path_vec,
 };
 use crate::drive::Drive;
 use crate::error::Error;
@@ -183,14 +184,17 @@ impl TryTransitionIntoPathQuery for TokenTransition {
                     .iter()
                     .map(|action| action.nullifier)
                     .collect();
-                token_shielded_pool_nullifiers_path_query(token_id.to_buffer(), &nullifiers)
+                shielded_pool_nullifiers_path_query(
+                    token_shielded_pool_nullifiers_path_vec(token_id.to_buffer()),
+                    &nullifiers,
+                )?
             }
             // Notes created straight into the pool show up in the pool's total balance; a burn
             // from the pool is attested by the nullifiers it spent.
             TokenTransition::MintToPool(_)
             | TokenTransition::ClaimToPool(_)
             | TokenTransition::DirectPurchaseToPool(_) => {
-                token_shielded_pool_state_path_query(token_id.to_buffer())
+                shielded_pool_state_path_query(token_shielded_pool_path_vec(token_id.to_buffer()))
             }
             TokenTransition::BurnFromPool(token_burn_from_pool_transition) => {
                 let nullifiers: Vec<[u8; 32]> = token_burn_from_pool_transition
@@ -198,7 +202,10 @@ impl TryTransitionIntoPathQuery for TokenTransition {
                     .iter()
                     .map(|action| action.nullifier)
                     .collect();
-                token_shielded_pool_nullifiers_path_query(token_id.to_buffer(), &nullifiers)
+                shielded_pool_nullifiers_path_query(
+                    token_shielded_pool_nullifiers_path_vec(token_id.to_buffer()),
+                    &nullifiers,
+                )?
             }
         };
 

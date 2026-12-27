@@ -26,8 +26,8 @@ import SwiftDashSDK
 ///   payload  = AES-256-GCM(key, nonce(12)) over loginKey(32) → nonce || ciphertext || tag (60 bytes)
 ///   authPriv = HKDF-SHA256(ikm: loginKey, salt: identityId, info: "auth", 32)
 ///
-/// The identity key the phone registers for the browser is
-/// `ECDSA_HASH160(authPub)`, AUTHENTICATION / HIGH, with the budget
+/// The identity key the phone registers for the browser is the
+/// `ECDSA_SECP256K1` key `authPub`, AUTHENTICATION / HIGH, with the budget
 /// and expiry the user chose. The phone never keeps `loginKey`.
 enum BrowserLoginKeyProtocol {
     /// Protocol version carried by both the request and the response.
