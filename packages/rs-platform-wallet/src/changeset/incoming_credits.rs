@@ -99,10 +99,14 @@ pub struct IncomingCreditGap {
 /// stores X's tombstone, after every row of X stored before the removal). A removal the host
 /// makes through `PlatformWallet::apply` (a changeset whose `identities.removed` holds X)
 /// changes only the wallet's memory and stores no tombstone. For that path the host's part is:
-/// call `apply` first, and delete X's incoming credit rows, resume heights and gaps only after
-/// `apply` returns `Ok`. From then on the wallet writes nothing more for X: its incoming credit
-/// watch checks X's removal count under the wallet manager's lock, which it holds across the
-/// store. One limit: a store that ended
+/// turn recording off
+/// ([`set_record_incoming_credits`](crate::manager::incoming_credit_watch::IncomingCreditWatch::set_record_incoming_credits)),
+/// call `apply`, delete X's incoming credit rows, resume heights and gaps only after it returns
+/// `Ok`, and turn recording on again. Off, the watch writes nothing, so the deletion cannot take
+/// what was stored for X added again in between; on again, it has forgotten what it held for X
+/// before the removal. The same goes for any such row the host deletes itself, as for a wallet
+/// that did not hold X at `remove_identity_from_device`. Neither removal reaches a wallet that
+/// is still being loaded or registered: make it once that has returned. One limit: a store that ended
 /// [`Unsettled`](crate::changeset::PersistenceErrorKind::Unsettled) before the removal may
 /// still be found by a restart, so a host ignores what it loads for an identity it no longer
 /// holds, and deletes it.

@@ -571,6 +571,7 @@ async fn should_take_an_identity_removed_and_added_again_while_off_as_new() {
         io.remove_identity(1, 7);
         io.add_identity(1, 7);
         tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(io.stored.borrow().is_empty(), "nothing stored while off");
         switch.set(true);
         tokio::time::sleep(Duration::from_secs(5)).await;
         cancel.cancel();
@@ -777,6 +778,43 @@ async fn should_write_nothing_for_an_identity_removed_by_any_path_after_its_remo
     );
     let (_, held) = Io::watched(&*watch).await;
     assert_eq!(incarnations_of(&held, &key).get(&id(8)), Some(&2));
+}
+
+/// The host's part of a removal through `apply`, with recording off: the identity is added
+/// again before the host deletes, and nothing is stored for it that the deletion could take.
+#[tokio::test]
+#[allow(clippy::mutable_key_type)]
+async fn should_write_nothing_while_a_host_deletes_with_recording_off() {
+    let persister = Arc::new(RecordingPersister::new());
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    add_identity(&manager, wallet_id, 8).await;
+    let watch = Arc::clone(&manager.incoming_credit_watch);
+    let wallet = wallet_of(&manager, &wallet_id);
+    let key = WalletKey::of(&wallet);
+    let (_, held) = Io::watched(&*watch).await;
+    let first = incarnations_of(&held, &key);
+    watch.switch.set(true);
+    let before_off = watch.switch.epoch();
+
+    watch.switch.set(false);
+    let mut removal = PlatformWalletChangeSet::default();
+    removal.identities = Some(IdentityChangeSet {
+        removed: [id(8)].into(),
+        ..Default::default()
+    });
+    wallet.apply(removal).await.expect("applied");
+    add_identity(&manager, wallet_id, 8).await;
+    let (_, held) = Io::watched(&*watch).await;
+    let second = incarnations_of(&held, &key);
+    assert_ne!(first, second, "read as new, so its old heights are dropped");
+    for epoch in [before_off, watch.switch.epoch()] {
+        let answer = Io::store(&*watch, &key, &raise(&[8]), &second, epoch).await;
+        assert!(!answer.durable);
+    }
+    watch.switch.set(true);
+    let answer = Io::store(&*watch, &key, &raise(&[8]), &second, before_off).await;
+    assert!(!answer.durable);
+    assert_eq!(written(&persister, &wallet_id), Vec::new());
 }
 
 /// Removed before the watch's first read and added again: the read gives the new incarnation,

@@ -13,6 +13,10 @@ use super::PlatformWalletManager;
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Remove `identity_id` from every loaded wallet that manages it, so the
     /// running wallets stop syncing it and no later round stores it again.
+    ///
+    /// It does not reach a wallet that is still being loaded or registered without it in
+    /// memory yet: call it, and delete what the host keeps for the identity, only once the
+    /// load or registration has returned.
     pub async fn remove_identity_from_device(
         &self,
         identity_id: &Identifier,
@@ -43,6 +47,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     info.identity_manager
                         .remove_identity(identity_id, wallet.persister())?;
                     info.forget_dpns_names_of(identity_id);
+                }
+            }
+            // Counted in the other wallets too: the host deletes what it keeps for the
+            // identity, so none of them may resume it from a height read before.
+            let others: Vec<_> = wm
+                .get_all_wallet_infos()
+                .keys()
+                .filter(|wallet_id| !holders.iter().any(|(holder, _)| holder == *wallet_id))
+                .copied()
+                .collect();
+            for wallet_id in others {
+                if let Some(info) = wm.get_wallet_info_mut(&wallet_id) {
+                    info.identity_manager.remove_for_apply(identity_id);
                 }
             }
             !holders.is_empty()
