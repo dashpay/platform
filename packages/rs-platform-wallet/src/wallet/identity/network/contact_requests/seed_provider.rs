@@ -121,6 +121,18 @@ impl ContactCryptoProvider for SeedCryptoProvider {
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
     }
 
+    async fn auto_accept_key(
+        &self,
+        path: &key_wallet::bip32::DerivationPath,
+        owner_id: &Identifier,
+    ) -> Result<AutoAcceptKey, PlatformWalletError> {
+        let private_key = self.export_auto_accept_private_key(path).await?;
+        Ok(AutoAcceptKey::derive(
+            &private_key.to_bytes(),
+            owner_id.as_bytes(),
+        ))
+    }
+
     async fn export_invitation_private_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,

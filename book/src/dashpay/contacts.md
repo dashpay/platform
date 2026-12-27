@@ -269,7 +269,8 @@ bytes.
 of the account reference. So a request of this type never gives a contact an address that an
 older request gave it.
 
-These formulas have not been reviewed by a cryptographer.
+These formulas have not been reviewed by a cryptographer. Neither have those of the contact code
+[below](#the-contact-code).
 
 #### Test vectors
 
@@ -309,6 +310,67 @@ The account reference and the salt:
 | Salt, counter 258 | `ff73b848c5f4ffac52b65d6636806a31` |
 
 The leading zeros of the first mask are chance.
+
+### The contact code
+
+An identity shows a contact code, usually as a QR code, to be added as a contact:
+`dash:?du=<username>&dapk=<key>`, where `<key>` is 38 bytes in base58. It is valid for one hour. The
+wallet that scans it sends a request with a proof made from the key. The first byte of the key says
+which kind of request it is for:
+
+| First byte | The key | The proof | For |
+|---|---|---|---|
+| `0x00` | A secp256k1 private key (DIP-15) | A signature with it, 70 bytes | `contactRequest`, `privateContactRequest` |
+| `0x80` | A key derived for the identity that shows the code | An HMAC with it, 38 bytes | `privateContactRequestV2` |
+
+`P` is the private key at `m/9'/coin_type'/16'/expiry'` of the wallet that shows the code, and
+`expiry` the Unix time in seconds the code is valid until. The sender is who scanned the code, the
+recipient who showed it:
+
+```text
+code key = HMAC(H("Dash/DashPay/v2/auto-accept-key" || P), recipient ID)
+code     = 0x80 || expiry (4 bytes, big endian) || 0x20 || code key
+proof    = 0x80 || expiry (4 bytes, big endian) || 0x20
+           || HMAC(code key, "Dash/DashPay/v2/auto-accept" || sender ID || recipient ID
+                             || account reference (4 bytes, little endian))
+```
+
+- A contact code belongs to the identity that showed it. A proof made from it verifies for no other
+  identity.
+- The account reference is that of the request the proof is in.
+- The proof compares in constant time, and counts only in a request sent before the code expired, by
+  the time of the block that holds the request.
+- A proof shows that whoever made it had the code. It does not show who the sender is: that comes
+  from the exchange the request is written under.
+- An identity that can use key exchanges shows a code of the second kind. **A wallet built before
+  5.2 refuses it** as an unsupported key type, before it reads a key. Any other identity shows the
+  first kind.
+
+The kind of key does not decide which kind of request is sent: the keys of the two identities and
+what went between them before do. Where the two kinds differ, the request is sent without a proof.
+
+A code names its owner by username. An app looks the name up, asks its user about that identity, and
+gives it to the send through a key exchange. The wallet looks the name up again there, and sends and
+pays nothing where it belongs to another identity by then.
+
+**What the recipient sees.** A wallet records each code of the second kind on the device before it
+shows it: which identity showed it, until when it is valid, and the code. A pending
+`privateContactRequestV2` whose proof verifies for a recorded code of the identity it is to is told
+apart from other requests, so that an app can show it first. It waits for the user like any other:
+nothing is paid without a tap. A request without such a proof, or from a code this device has no
+record of, is an ordinary one. That is so on another device of the same recovery phrase and after a
+restore. A record is kept for 30 days after its code expired, for requests that were sent in time and
+are read later.
+
+The check values, for `P` 32 × `0x66`, the sender ID 32 × `0x22`, the recipient ID 32 × `0x44`,
+the expiry 1798243200 and the account reference `0x0000e3d9`:
+
+| Value | Result |
+|---|---|
+| Code key | `1ab4dbbcc63e510a0dfb074cfd7f589e51eb8425d67c504c4555747a163617c7` |
+| Code | `806b2f038020` followed by the code key |
+| Proof | `806b2f038020af9323d33c03a737da73b1b99dc3071d9b79fd468b5282d9a3cda1bcb1127e59` |
+| Code key of the recipient ID 32 × `0x45` | `2c1c1e68694124c9d034dc36a4c34459a66119cbd38f64dc4d600302f079bdac` |
 
 ### What stays
 
@@ -365,6 +427,8 @@ integrator should check the state of the SDK it targets. As this page is written
 | How the latest requests between two identities went, and whether another one can follow (`latest_contact_requests`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Sending a first `privateContactRequestV2`, accepting a request with one, and sending another to give the contact a new shielded address (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | The same in an app | SwiftExampleApp and KotlinExampleApp: Add Contact, a scanned contact code, the contact step of an invitation, Accept, and a new shielded address on the contact's page. They send no auto-accept proof this way, so the owner of a scanned code accepts by hand. The React Native example app: Add contact, Accept, and a new shielded address on the contact's page |
+| Showing a contact code for requests through a key exchange (`show_contact_code`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs, by the function that shows the older code. Its kind, its expiry and whether it is recorded are in the C interface and JNI only. Not yet exposed to JavaScript |
+| Sending a `privateContactRequestV2` with a proof from a scanned code, and telling the pending requests that came from a code (`send_private_contact_request_v2_from_code`, `requests_from_contact_code`) | In the Rust wallet, its C interface and JNI. Not yet exposed to Swift, Kotlin, React Native or JavaScript |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them, and the Rust SDK gives out none to pay (`private_contact_request_v2_root_to_pay`). A request's `shieldedAddress` does not wait for it |
 
 The work is tracked in

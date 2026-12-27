@@ -251,7 +251,7 @@ transition paid from the shielded pool. The chain stores it without reading it.
 | `accountReference` | integer, 0 to 2^32 - 1 | yes | as in `contactRequest` |
 | `addressRoots` | 512 | yes | the 16 script tree roots, 32 bytes each, of the Core post-quantum addresses the recipient pays the sender to |
 | `accountLabel` | up to 63 | no | the sender's label for the account |
-| `autoAcceptProof` | 38 to 102 | no | as in `contactRequest` |
+| `autoAcceptProof` | 38 to 102 | no | the 38-byte proof of a [contact code](../dashpay/contacts.md#the-contact-code), not the signature a `contactRequest` carries |
 | `shieldedAddress` | 43 | no | an Orchard receiving address for this contact |
 
 Two rules are the clients', not the chain's, and every wallet must follow them

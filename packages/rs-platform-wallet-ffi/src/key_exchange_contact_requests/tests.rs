@@ -2,6 +2,7 @@
 //! read keeps and tracks.
 
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::ptr::{null, null_mut, NonNull};
 
 use dpp::prelude::Identifier;
@@ -12,8 +13,8 @@ use platform_wallet::{ContactRequest, PlatformWalletManager};
 use super::*;
 use crate::contact_request::{
     contact_request_came_through_key_exchange, contact_request_destroy,
-    managed_identity_get_incoming_contact_request, managed_identity_get_sent_contact_request,
-    CONTACT_REQUEST_STORAGE,
+    contact_request_has_contact_code_proof, managed_identity_get_incoming_contact_request,
+    managed_identity_get_sent_contact_request, CONTACT_REQUEST_STORAGE,
 };
 use crate::established_contact::managed_identity_get_established_contact;
 use crate::key_exchange_secret_store::dash_sdk_key_exchange_secret_store_destroy;
@@ -640,7 +641,8 @@ mod paid {
         established_contact_get_incoming_request, established_contact_get_outgoing_request,
     };
     use crate::test_fixtures::{
-        contact_requests_with, message, mock_sdk, mock_sdk_with_dashpay, CountingResolver,
+        contact_requests_with, message, mock_sdk, mock_sdk_with_dashpay, mock_sdk_with_name,
+        CountingResolver,
     };
 
     #[test]
@@ -863,6 +865,152 @@ mod paid {
             }
             assert_eq!((request, outcome), (NULL_HANDLE, 9));
         });
+    }
+
+    /// Sends from the scanned `code`, with used outputs, and checks that a failure leaves the
+    /// handle null and the outcome as it was.
+    fn send_from_code(send: Send, code: *const c_char) -> PlatformWalletFFIResult {
+        let (mut request, mut outcome): (Handle, u8) = (77, 9);
+        let result = unsafe {
+            platform_wallet_manager_send_private_contact_request_v2_from_code(
+                send.manager,
+                send.wallet_id,
+                send.resolver,
+                send.store,
+                0,
+                send.sender,
+                send.recipient,
+                code,
+                &mut request,
+                &mut outcome,
+            )
+        };
+        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!((request, outcome), (NULL_HANDLE, 9));
+        result
+    }
+
+    #[test]
+    fn should_refuse_a_send_from_a_code_with_a_bad_argument_as_not_sent() {
+        use PlatformWalletFFIResultCode as Code;
+        let code = c"dash:?du=bob&dapk=x".as_ptr();
+        with_send(|send| {
+            for (bad, code, refusal) in [
+                (
+                    Send {
+                        wallet_id: null(),
+                        ..send
+                    },
+                    code,
+                    Code::ErrorNullPointer,
+                ),
+                (
+                    Send {
+                        resolver: null_mut(),
+                        ..send
+                    },
+                    code,
+                    Code::ErrorNullPointer,
+                ),
+                (
+                    Send {
+                        store: null(),
+                        ..send
+                    },
+                    code,
+                    Code::ErrorNullPointer,
+                ),
+                (
+                    Send {
+                        recipient: null(),
+                        ..send
+                    },
+                    code,
+                    Code::ErrorInvalidIdentifier,
+                ),
+                (send, null(), Code::ErrorNullPointer),
+                (send, c"\xff".as_ptr(), Code::ErrorUtf8Conversion),
+                (send, code, Code::ErrorInvalidHandle),
+            ] {
+                assert_eq!(refused_as_not_sent(send_from_code(bad, code)), refusal);
+            }
+        });
+        // What the wallet refuses: a text that is no contact code
+        with_wallet(mock_sdk(), |send, _| {
+            let refused = send_from_code(send, c"https://example.org".as_ptr());
+            assert!(message(&refused).contains("not a dash: URI"));
+            refused_as_not_sent(refused);
+        });
+    }
+
+    /// The code's username belongs to another identity than the one the host's user agreed to: the
+    /// send says so by a code of its own, and names both. To the one it belongs to it goes on, here
+    /// until the network does not answer.
+    #[test]
+    fn should_refuse_a_send_from_a_code_whose_name_belongs_to_another_identity() {
+        let owner = [0x11; 32];
+        let key = [&[0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0x20][..], &[1; 32]].concat();
+        let code = format!("dash:?du=bob&dapk={}", bs58::encode(key).into_string());
+        let code = CString::new(code).expect("a code");
+        let sdk = runtime().block_on(mock_sdk_with_name("bob", owner));
+        with_wallet(sdk, |send, _| {
+            let refused = send_from_code(send, code.as_ptr());
+            for identity in [OTHER, owner] {
+                let identity = format!("{}", Identifier::from(identity));
+                assert!(
+                    message(&refused).contains(&identity),
+                    "{}",
+                    message(&refused)
+                );
+            }
+            assert_eq!(
+                refused_as_not_sent(refused),
+                PlatformWalletFFIResultCode::ErrorShieldedTipRecipientMismatch
+            );
+
+            let to_the_owner = Send {
+                recipient: owner.as_ptr(),
+                ..send
+            };
+            let result = send_from_code(to_the_owner, code.as_ptr());
+            assert_ne!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorShieldedTipRecipientMismatch
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+        });
+    }
+
+    #[test]
+    fn should_say_whether_a_request_carries_the_proof_of_a_code() {
+        let asked = |request: Handle| {
+            let mut has_proof = true;
+            let result = unsafe { contact_request_has_contact_code_proof(request, &mut has_proof) };
+            (result.code, has_proof)
+        };
+        let mut proved = request();
+        proved.auto_accept_proof =
+            Some([&[0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0x20][..], &[1; 32]].concat());
+        for (request, expected) in [(request(), false), (proved, true)] {
+            let handle = CONTACT_REQUEST_STORAGE.insert(request);
+            assert_eq!(
+                asked(handle),
+                (PlatformWalletFFIResultCode::Success, expected)
+            );
+            contact_request_destroy(handle);
+        }
+        assert_eq!(
+            asked(NULL_HANDLE),
+            (PlatformWalletFFIResultCode::NotFound, false)
+        );
+        let no_output = unsafe { contact_request_has_contact_code_proof(NULL_HANDLE, null_mut()) };
+        assert_eq!(
+            no_output.code,
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
     }
 
     #[test]

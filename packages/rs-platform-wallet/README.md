@@ -38,6 +38,10 @@ The contracts are on the types they bind. These rules span more than one type:
   `IdentityWallet::sync_private_contact_requests_v2` has run in this process: a
   restored wallet does not know what it sent. Ask
   `IdentityWallet::contact_request_route` which kind to send.
+- **A contact code belongs to the identity that showed it.** Showing one for requests through a key
+  exchange records it in the shielded store of this device. `DashPayView::requests_from_contact_code`
+  tells the pending requests that came from a recorded code, for a host to show them first. They wait
+  for the user like any other: nothing is paid without a tap.
 - **Recover with a resync, not a removal.** `PlatformWalletManager::resync_wallet`
   rewinds the scans and deletes nothing. Removing a wallet drops the signed
   records that resolve an uncertain shielded payment.
