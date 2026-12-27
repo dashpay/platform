@@ -65,6 +65,9 @@ import org.dashfoundation.example.util.toHex
  * `dashpay.setContactInfo` — surfacing the DIP-15 deferred / watch-only
  * publish outcomes as notices.
  *
+ * A contact this identity's request went to through a key exchange can be given
+ * a new shielded address ([KeyExchangeRotationSection]).
+ *
  * Below the header, the contact's last known payment addresses from its
  * cached profile row (`DashPayPublishedPaymentAddressesSection`, hidden when
  * the contact publishes none, noting they may have changed since), as
@@ -211,6 +214,24 @@ fun ContactDetailScreen(
     val isSyncing by syncingFlow.collectAsStateWithLifecycle(false)
     LaunchedEffect(isSyncing) { if (!isSyncing) refreshPayments() }
 
+    // Whether our latest request to the contact went through a key exchange, as
+    // the wallet knows it: read again when a sync ends, a stored row changes or the
+    // shielded store is there, which the answer needs. A read that fails keeps the
+    // last answer, null where there is none yet.
+    val contactWallet = remember(manager, walletId) {
+        walletId?.let { manager?.wallet(forWalletId = it) }
+    }
+    var sentThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf<Boolean?>(null) }
+    var hasReadFailed by remember(contactWallet, contactIdHex) { mutableStateOf(false) }
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, isShieldedBound) {
+        if (contactWallet == null) return@LaunchedEffect
+        val answer = sentThroughKeyExchange(manager, contactWallet, idBytes, contactBytes)
+        // A build without shielded support has no such requests, and no answer.
+        hasReadFailed = answer == null && container.shieldedService.isAvailable
+        if (answer != null) sentThroughKeyExchange = answer
+    }
+
     var paymentSending by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -340,6 +361,29 @@ fun ContactDetailScreen(
                         color = MaterialTheme.colorScheme.tertiary,
                     )
                 }
+            }
+
+            // Another request through a key exchange follows one that went that
+            // way, so it is offered only then.
+            val hasSentRequest = pairRows.any { it.isOutgoing && it.contactIdentityId.contentEquals(contactBytes) }
+            if (contactWallet != null && showsRotationSection(sentThroughKeyExchange, hasSentRequest, hasReadFailed)) {
+                KeyExchangeRotationSection(
+                    manager = manager!!,
+                    wallet = contactWallet,
+                    identityId = idBytes,
+                    contactId = contactBytes,
+                    contactName = dashPayContactNameInText(
+                        contactId = contactBytes,
+                        alias = localAlias,
+                        profileDisplayName = contactProfile?.displayName,
+                        dpnsLabel = dpnsHint,
+                    ),
+                    hasPrivateAddress = sentThroughKeyExchange == true,
+                    lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange == true),
+                    coordinator = container.contactRequestCoordinator,
+                    hasShielded = container.shieldedService.isAvailable,
+                    isShieldedBound = isShieldedBound,
+                )
             }
 
             // Payments

@@ -104,32 +104,21 @@ describe('auto-update', () => {
     await expect(supervisor.readTimerHomeOverride('peer', { execute })).to.be.rejectedWith('service environment');
   });
 
-  it('should apply environment files in order, preserving quoted values and ignoring comments', async () => {
-    const first = path.join(directory, 'first file.env');
-    const second = path.join(directory, 'second.env');
-    fs.writeFileSync(first, 'DASHMATE_HOME_DIR=/mnt/first\n');
-    fs.writeFileSync(second, [
-      '# DASHMATE_HOME_DIR=/comment',
-      ' ; DASHMATE_HOME_DIR=/another-comment',
-      '',
-      'OTHER=ignored',
-      'DASHMATE_HOME_DIR = "/mnt/dashmate data"',
-      'IGNORED="multiline\nDASHMATE_HOME_DIR=/not-an-assignment\n"',
-    ].join('\r'));
-    const execute = sinon.stub().resolves({
-      stdout: `Environment=DASHMATE_HOME_DIR=/inline\nEnvironmentFiles=${first} (ignore_errors=no)\n`
-        + `EnvironmentFiles=${second} (ignore_errors=no)\nUnsetEnvironment=\n`,
+  ['/etc/node.env (ignore_errors=no)', '/etc/node.env (ignore_errors=yes)', '-/etc/node.env', '/etc/*.env'].forEach((entry) => {
+    it(`should reject EnvironmentFile without reading ${entry}`, async function it() {
+      const read = this.sinon.stub(fs.promises, 'readFile').rejects(new Error('unexpected read'));
+      const execute = async () => ({ stdout: `Environment=DASHMATE_HOME_DIR=/inline\nEnvironmentFiles=${entry}\n` });
+      await expect(supervisor.readTimerHomeOverride('peer', { execute }))
+        .to.be.rejectedWith('EnvironmentFile= is not supported. Use Environment=DASHMATE_HOME_DIR=… and clear it with an empty EnvironmentFile=');
+      expect(read.called).to.equal(false);
     });
-    expect(await supervisor.readTimerHomeOverride('peer', { execute })).to.equal('/mnt/dashmate data');
   });
 
   it('should unset the final home by name or by matching value', async () => {
     const execute = sinon.stub();
-    const file = path.join(directory, 'override.env');
-    fs.writeFileSync(file, "DASHMATE_HOME_DIR='/mnt/peer home'\n");
     const lookup = (unset) => {
       execute.resolves({
-        stdout: `Environment=DASHMATE_HOME_DIR=/inline\nEnvironmentFiles=${file} (ignore_errors=no)\n`
+        stdout: `Environment="DASHMATE_HOME_DIR=/mnt/peer home"\nEnvironmentFiles=\n`
           + `UnsetEnvironment=${unset}\n`,
       });
       return supervisor.readTimerHomeOverride('peer', { execute });
@@ -137,32 +126,6 @@ describe('auto-update', () => {
     expect(await lookup('DASHMATE_HOME_DIR')).to.equal(undefined);
     expect(await lookup('"DASHMATE_HOME_DIR=/mnt/peer home"')).to.equal(undefined);
     expect(await lookup('DASHMATE_HOME_DIR=/inline')).to.equal('/mnt/peer home');
-  });
-
-  it('should apply the last matching systemd environment file in path order', async () => {
-    fs.writeFileSync(path.join(directory, '20.env'), 'DASHMATE_HOME_DIR=/mnt/last\n');
-    fs.writeFileSync(path.join(directory, '10.env'), 'DASHMATE_HOME_DIR=/mnt/first\n');
-    const execute = sinon.stub().resolves({
-      stdout: `EnvironmentFiles=${directory}/*.env (ignore_errors=no)\n`,
-    });
-    expect(await supervisor.readTimerHomeOverride('peer', { execute })).to.equal('/mnt/last');
-  });
-
-  it('should skip a missing optional environment file', async () => {
-    const missing = path.join(directory, 'missing.env');
-    const execute = sinon.stub().resolves({
-      stdout: `Environment=DASHMATE_HOME_DIR=/inline\nEnvironmentFiles=-${missing}\n`
-        + `EnvironmentFiles=${missing} (ignore_errors=yes)\n`,
-    });
-    expect(await supervisor.readTimerHomeOverride('peer', { execute })).to.equal('/inline');
-  });
-
-  it('should fail closed on a missing mandatory environment file even when a home was set inline', async () => {
-    const execute = sinon.stub().resolves({
-      stdout: `Environment=DASHMATE_HOME_DIR=/inline\nEnvironmentFiles=${path.join(directory, 'missing.env')} (ignore_errors=no)\n`,
-    });
-    const error = await expect(supervisor.readTimerHomeOverride('peer', { execute })).to.be.rejectedWith('service environment');
-    expect(error.cause).to.have.property('code', 'ENOENT');
   });
 
   it('should start the package failure recorder before the package result is known', async () => {

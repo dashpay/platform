@@ -17,13 +17,20 @@ enum DashPayKeysKind: CaseIterable {
 
     var title: String {
         switch self {
-        case .classical: return "Turn on contact requests"
+        case .classical: return "Add contact request keys"
         case .keyExchange: return "Get ready for private key exchanges"
         }
     }
 
-    var message: String {
+    /// What the keys are for. `sendsThroughKeyExchange` is the wallet's answer
+    /// that the identity already sends contact requests without the classical
+    /// pair: then the pair adds the older requests, not requests as such.
+    func message(sendsThroughKeyExchange: Bool) -> String {
         switch self {
+        case .classical where sendsThroughKeyExchange:
+            // Three lines: the tab's header has no room for more
+            return "Private contact requests already work. These keys add the older kind, which contacts "
+                + "need to pay you on the Core chain today. Paid from the identity's credits."
         case .classical:
             return "This identity lacks keys it needs to send and receive contact requests. "
                 + "Adding them is paid from the identity's credits."
@@ -31,6 +38,14 @@ enum DashPayKeysKind: CaseIterable {
             return "This identity needs new keys to receive contact requests through a key exchange. "
                 + "Adding them is paid from the identity's credits."
         }
+    }
+
+    /// What a screen shows where a contact request waits for these keys: it
+    /// names the card that adds them. Says nothing about whether anything was
+    /// sent.
+    var addFirstMessage: String {
+        "This identity needs new keys for this contact request. Add them with "
+            + "\"\(title)\" on the DashPay tab, then try again."
     }
 
     /// The start of the card's accessibility identifiers.
@@ -45,6 +60,18 @@ enum DashPayKeysKind: CaseIterable {
 /// What the wallet last answered on the keys one identity lacks.
 struct DashPayKeysAnswers: Equatable {
     private var answers: [DashPayKeysKind: Bool] = [:]
+
+    /// Whether the identity's requests go through a key exchange now, by
+    /// Rust's route for it with no contact named. That it needs no key exchange
+    /// keys does not say so: a network without key exchanges needs none.
+    private(set) var sendsThroughKeyExchange = false
+
+    /// Keeps the wallet's route. `nil` is a read that failed, which leaves the
+    /// last answer.
+    mutating func record(route: ContactRequestRoute?) {
+        guard let route else { return }
+        sendsThroughKeyExchange = route == .keyExchange
+    }
 
     /// Keeps the wallet's answer for `kind`. `nil` is a read that failed, which
     /// leaves the last answer.
@@ -82,6 +109,8 @@ enum DashPayKeysSetup {
 /// wallet said it lacks one (`DashPayKeysAnswers.missing`).
 struct DashPayKeysCard: View {
     let kind: DashPayKeysKind
+    /// `DashPayKeysAnswers.sendsThroughKeyExchange`
+    let sendsThroughKeyExchange: Bool
     let identity: PersistentIdentity
     /// The kind being added to the identity now, on this card or another. One
     /// update runs at a time: the wallet picks both kinds' key ids after the
@@ -101,6 +130,7 @@ struct DashPayKeysCard: View {
     var body: some View {
         DashPayKeysCardContent(
             kind: kind,
+            sendsThroughKeyExchange: sendsThroughKeyExchange,
             isCompact: isCompact,
             isAdding: adding == kind,
             canAdd: adding == nil,
@@ -153,6 +183,7 @@ struct DashPayKeysCard: View {
 /// What a `DashPayKeysCard` shows.
 struct DashPayKeysCardContent: View {
     let kind: DashPayKeysKind
+    let sendsThroughKeyExchange: Bool
     let isCompact: Bool
     let isAdding: Bool
     let canAdd: Bool
@@ -169,7 +200,7 @@ struct DashPayKeysCardContent: View {
                 }
             } else {
                 title
-                caption(kind.message)
+                caption(kind.message(sendsThroughKeyExchange: sendsThroughKeyExchange))
             }
             if let errorMessage {
                 Text(errorMessage)

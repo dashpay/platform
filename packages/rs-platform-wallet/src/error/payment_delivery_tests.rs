@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 186;
+const VARIANT_COUNT: usize = 187;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -212,6 +212,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AssetLockPlatformAddressRecipientMismatch { .. } => 183,
         E::KeyExchangeSigningCutOffRefreshFailed { .. } => 184,
         E::QuorumHistoryNotCovered(_) => 185,
+        E::KeyExchangeRequestsUsedUp { .. } => 186,
     }
 }
 
@@ -988,6 +989,13 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
         (E::KeyExchangeSigningTurnedOff { off_since_ms: 1 }, NotSent),
         (
+            E::KeyExchangeRequestsUsedUp {
+                sender: id(),
+                recipient: id(),
+            },
+            NotSent,
+        ),
+        (
             E::KeyExchangeSigningCutOffRefreshFailed {
                 source: sdk_generic(),
             },
@@ -1361,4 +1369,20 @@ fn should_class_every_failed_pending_batch_recovery_as_maybe_sent() {
         pending_batch_recovery_failure_payment_class(),
         (PaymentDelivery::MaybeSent, false)
     );
+}
+
+/// A mnemonic the host cannot read now may be read later, and one that is no mnemonic never becomes
+/// one. Neither call reached the wallet, so nothing was sent.
+#[test]
+fn should_retry_a_payment_only_when_its_signing_material_may_be_had_later() {
+    for (failure, retryable) in [
+        (SigningMaterialFailure::UnavailableNow, true),
+        (SigningMaterialFailure::PermanentlyInvalid, false),
+    ] {
+        assert_eq!(
+            signing_material_failure_payment_class(failure),
+            (PaymentDelivery::NotSent, retryable),
+            "{failure:?}"
+        );
+    }
 }
