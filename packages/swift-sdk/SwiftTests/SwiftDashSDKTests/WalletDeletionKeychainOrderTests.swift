@@ -171,7 +171,7 @@ final class WalletDeletionKeychainOrderTests: XCTestCase {
             }
             XCTAssertEqual(incomplete.step, .storedData)
             XCTAssertTrue(
-                incomplete.localizedDescription.contains("Delete the wallet again"),
+                incomplete.localizedDescription.contains("delete it again"),
                 incomplete.localizedDescription)
         }
 

@@ -140,9 +140,10 @@ pub struct IncomingCreditGap {
 /// sender with both `wallet_id` and `identity_index`, whose wallet is one the reader keeps for
 /// the network. Neither a `wallet_id` alone (an observed identity read back from a wallet's
 /// scope can carry one), nor the wallet scope it is stored under, nor the Swift store's
-/// `isLocal` counts. The Swift store does not keep that fact today: it links a wallet for an
-/// entry with either field, and its `identityIndex` defaults to 0, so its reader has to store
-/// whether the index was there.
+/// `isLocal` counts. The Swift store links a wallet for an entry with either field and its
+/// `identityIndex` defaults to 0, so it records whether the index was there
+/// (`PersistentIdentity.identityIndexPresent`); its reader counts an unrecorded value on a
+/// linked row as owned.
 ///
 /// Until the sender is discovered and its entry stored, such a row shows, which is accepted.
 /// That includes an identity owned in memory whose entry is still owed to the store after a

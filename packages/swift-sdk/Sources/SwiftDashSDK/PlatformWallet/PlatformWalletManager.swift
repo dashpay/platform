@@ -4094,7 +4094,7 @@ public class PlatformWalletManager: ObservableObject {
 }
 
 /// `deleteWallet(walletId:)` failed after the wallet was removed from the
-/// running manager. Calling it again finishes the deletion.
+/// running manager. Calling it again with the same wallet id finishes the deletion.
 public struct WalletDeletionIncomplete: LocalizedError {
     /// The step that failed. The steps before it are done.
     public enum Step: Sendable {
@@ -4108,16 +4108,21 @@ public struct WalletDeletionIncomplete: LocalizedError {
 
     public var errorDescription: String? {
         let left: String
+        // What finishes it: the wallet's stored row may already be gone.
+        let finish: String
         switch step {
         case .keys:
             left = "Some of its Keychain keys may be deleted; the rest, its stored data and its recovery phrase remain"
+            finish = "Delete the wallet again to finish."
         case .storedData:
             left = "Its Keychain keys were deleted; some or all of its stored data and its recovery phrase remain"
+            finish = "If the wallet is still listed, delete it again to finish."
         case .recoveryPhrase:
             left = "Its Keychain keys and stored data were deleted; its recovery phrase or the data kept with it may remain"
+            finish = "The wallet is no longer stored, so it may not be listed."
         }
         return "The wallet was removed from the running app, but its deletion did not finish: "
-            + "\(underlying.localizedDescription). \(left). Delete the wallet again to finish."
+            + "\(underlying.localizedDescription). \(left). \(finish)"
     }
 
     static func wrap(_ step: Step, _ body: () throws -> Void) throws {
