@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::task::{Context, Waker};
 
 use async_trait::async_trait;
+use dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
 use dpp::util::hash::hash_single;
 
 use super::*;
@@ -580,10 +581,11 @@ async fn redrive_once_with<S: ShieldedStore>(
     hook: &dyn ShieldedDispatch,
     id: SubwalletId,
 ) -> u32 {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
     let recorded = [SPEND_ANCHOR].into_iter().collect();
+    let attempts_before = store.read().await.pending_redrives(id).expect("records")[0].attempts;
     redrive_pending_spends(
-        &sdk,
+        &Arc::new(sdk.clone()),
         store,
         Some(hook),
         id,
@@ -593,6 +595,15 @@ async fn redrive_once_with<S: ShieldedStore>(
     .await;
     let records = store.read().await.pending_redrives(id).expect("records");
     assert_eq!(records.len(), 1, "the record stays");
+    let request = BroadcastStateTransitionRequest {
+        state_transition: records[0].st_bytes.clone(),
+        witness: vec![],
+    };
+    assert_eq!(
+        sdk.mock().request_count(&request).await > 0,
+        records[0].attempts > attempts_before,
+        "the spend is sent exactly when an attempt is claimed"
+    );
     records[0].attempts
 }
 

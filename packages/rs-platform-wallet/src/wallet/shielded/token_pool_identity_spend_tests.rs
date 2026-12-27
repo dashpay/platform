@@ -780,7 +780,12 @@ async fn should_send_an_identity_paid_spend_again_only_once_the_hook_admits_it()
     settle_spends(&sdk, &store, Some(&refusing), &cancel)
         .await
         .unwrap();
+    let request = transfer_batch()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    let mut mock = dash_sdk::Sdk::clone(&sdk);
     assert_eq!(refusing.asked(), [question]);
+    assert_eq!(mock.mock().request_count(&request).await, 0);
     assert_eq!(records(&store).await[0].rebroadcasts, 0);
     assert_eq!(held_notes(&store).await, 1);
 
@@ -791,6 +796,7 @@ async fn should_send_an_identity_paid_spend_again_only_once_the_hook_admits_it()
             .unwrap();
     }
     assert_eq!(admitting.asked(), vec![question; MAX_REBROADCASTS as usize]);
+    assert_ne!(mock.mock().request_count(&request).await, 0);
     assert_eq!(records(&store).await[0].rebroadcasts, MAX_REBROADCASTS);
 }
 
