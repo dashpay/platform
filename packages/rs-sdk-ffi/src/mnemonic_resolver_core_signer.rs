@@ -58,6 +58,9 @@
 
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
+use dash_sdk::dpp::identity::dashpay_address_roots::{
+    derive_dashpay_address_roots, DASHPAY_ADDRESS_ROOTS_PER_REQUEST,
+};
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dash_sdk::dpp::platform_value::BinaryData;
@@ -444,16 +447,42 @@ impl MnemonicResolverCoreSigner {
         &self,
         path: &DerivationPath,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
+        Self::require_auto_accept_path(path, "export_auto_accept_private_key")?;
+        self.derive_priv(path)
+    }
+
+    /// The key a contact code carries for requests through a key exchange
+    /// (`platform_encryption::AutoAcceptKey`), derived from the private key at `path`, an
+    /// auto-accept path as [`Self::export_auto_accept_private_key`] takes. The private key never
+    /// leaves the signer, and the key, a one-way hash of it, does not give it away.
+    pub fn auto_accept_key(
+        &self,
+        path: &DerivationPath,
+        owner_id: &[u8; 32],
+    ) -> Result<platform_encryption::AutoAcceptKey, MnemonicResolverSignerError> {
+        Self::require_auto_accept_path(path, "auto_accept_key")?;
+        let private_key = self.derive_priv(path)?;
+        Ok(platform_encryption::AutoAcceptKey::derive(
+            &private_key,
+            owner_id,
+        ))
+    }
+
+    /// Refuses any path but an auto-accept one, `m/9'/coin_type'/16'/expiry'`, for `caller`.
+    fn require_auto_accept_path(
+        path: &DerivationPath,
+        caller: &str,
+    ) -> Result<(), MnemonicResolverSignerError> {
         let purpose9 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE));
         let feature16 =
             ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT));
         let comps: &[ChildNumber] = path.as_ref();
         if comps.len() != 4 || comps[0] != purpose9 || comps[2] != feature16 {
-            return Err(MnemonicResolverSignerError::DerivationFailed(
-                "export_auto_accept_private_key: path is not an auto-accept path".to_string(),
-            ));
+            return Err(MnemonicResolverSignerError::DerivationFailed(format!(
+                "{caller}: path is not an auto-accept path"
+            )));
         }
-        self.derive_priv(path)
+        Ok(())
     }
 
     /// Export the raw DIP-13 invitation-funding private scalar at `path`
@@ -619,7 +648,7 @@ impl MnemonicResolverCoreSigner {
     /// SDK's one definition of the path (`dash_sdk::platform::identity_keys::sender_recovery_path`)
     /// for this signer's network. Private: the secret opens every key exchange the identity
     /// wrote, so it is only ever used inside this signer ([`Self::key_exchange_row`],
-    /// [`Self::open_key_exchange_recovery`]).
+    /// [`Self::open_key_exchange_recovery`], [`Self::contact_request_v2_keys`]).
     fn sender_recovery_secret(
         &self,
         identity_index: u32,
@@ -641,6 +670,37 @@ impl MnemonicResolverCoreSigner {
     ) -> Result<u8, MnemonicResolverSignerError> {
         let secret = self.sender_recovery_secret(identity_index)?;
         Ok(platform_encryption::key_exchange_row(&secret, identity_id))
+    }
+
+    /// The keys the identity at `identity_index` makes its DashPay contact requests through key
+    /// exchanges with, and knows them by (`platform_encryption::ContactRequestV2Keys`), derived from
+    /// its sender recovery secret. The secret never leaves the signer, and the two keys, one-way
+    /// hashes of it, give nothing of it away. They stay in Rust: no C function returns them.
+    pub fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<platform_encryption::ContactRequestV2Keys, MnemonicResolverSignerError> {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        Ok(platform_encryption::ContactRequestV2Keys::derive(&secret))
+    }
+
+    /// The script tree roots of the 16 Core addresses a DashPay contact request through a key
+    /// exchange carries: those of the request of `version` from the identity `own_id` to
+    /// `contact_id`, for `account`, derived by dpp's one rule (`derive_dashpay_address_roots`). The
+    /// request gives them to the contact; no key leaves the signer. Making them takes some 0.2
+    /// seconds of processor time, over several threads: call it where that may block. No C function
+    /// returns them.
+    pub fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            derive_dashpay_address_roots(seed, self.network, account, own_id, contact_id, version)
+                .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))
+        })
     }
 
     /// The secret of the key exchange `entry`, opened with the sender recovery secret of the
@@ -1301,6 +1361,14 @@ mod tests {
             .export_auto_accept_private_key(&auto_accept)
             .expect("a well-formed auto-accept path exports its scalar");
         assert_ne!(*scalar, [0u8; 32], "exported scalar must be non-zero");
+        // The code key of the same path is derived from that scalar, for one identity
+        let code_key = signer
+            .auto_accept_key(&auto_accept, &[0x44; 32])
+            .expect("a code key");
+        assert_eq!(
+            *code_key.to_code(123),
+            *platform_encryption::AutoAcceptKey::derive(&scalar, &[0x44; 32]).to_code(123)
+        );
 
         // Every non-auto-accept path MUST be rejected — otherwise a caller
         // could exfiltrate an identity-auth or contactInfo signing key.
@@ -1318,6 +1386,13 @@ mod tests {
                     Err(MnemonicResolverSignerError::DerivationFailed(_))
                 ),
                 "non-auto-accept path {bad} must be rejected, not exported"
+            );
+            assert!(
+                matches!(
+                    signer.auto_accept_key(&path, &[0x44; 32]),
+                    Err(MnemonicResolverSignerError::DerivationFailed(_))
+                ),
+                "no code key of {bad}"
             );
         }
 
@@ -1432,6 +1507,28 @@ mod tests {
             signer.key_exchange_row(2, &identity_id).expect("a row"),
             platform_encryption::key_exchange_row(&secret, &identity_id)
         );
+        // The keys of the identity's contact requests are of the same secret
+        let salt = |keys: platform_encryption::ContactRequestV2Keys| {
+            keys.entry_salt(&[0x55; 32], 3, 1, &[0x66; 32])
+        };
+        assert_eq!(
+            salt(signer.contact_request_v2_keys(2).expect("keys")),
+            salt(platform_encryption::ContactRequestV2Keys::derive(&secret))
+        );
+        assert!(signer.contact_request_v2_keys(1 << 31).is_err());
+
+        let (own, contact) = (Identifier::new([0x11; 32]), Identifier::new([0x22; 32]));
+        let roots = signer
+            .contact_request_v2_address_roots(3, &own, &contact, 1)
+            .expect("roots");
+        // Testnet, account 3, index 17 of `dashpay_address_roots`' vectors, of the same phrase
+        assert_eq!(
+            hex::encode(roots[1]),
+            "e614ba6cd68438e54e5f154696cfa75501c6d6626b45573bcec27f10acb1e672"
+        );
+        assert!(signer
+            .contact_request_v2_address_roots(3, &own, &contact, 16)
+            .is_err());
         // The ECDSA identity key at slot 8 of the identity, an identity key slot with the same
         // number, is not the secret
         let slot_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/8'").expect("path");

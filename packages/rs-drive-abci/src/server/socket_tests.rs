@@ -149,7 +149,12 @@ fn responses_before_info<A: Application>(
         assert!(matches!(info, response::Value::Info(_)), "{info:?}");
         responses
     });
-    server.next_client().unwrap();
+    // The client hangs up when it has its answers, which the server may report as a
+    // cancellation. An answer that is missing or wrong still fails in the client.
+    match server.next_client() {
+        Ok(()) | Err(Error::Cancelled()) => {}
+        Err(error) => panic!("unexpected consensus socket error: {error}"),
+    }
     client.join().unwrap()
 }
 

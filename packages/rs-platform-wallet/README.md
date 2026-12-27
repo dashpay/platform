@@ -31,6 +31,29 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletManager::configure_shielded` succeeds, a wallet that may have
   an unresolved private payment refuses every contact request
   (`PrivateContactPaymentsNotRestored`).
+- **A wallet keeps its signed batches in its manager's shielded store.**
+  `PlatformWalletManager::configure_shielded` gives the store to every wallet
+  of the manager, the ones it holds and the ones created or loaded later, with
+  no `bind_shielded` and no seed. A later bind uses the same store, and a
+  wallet of the manager binds on no other coordinator: configure first, then
+  bind. A wallet handle does not keep the store or its file open by itself.
+  The manager's coordinator owns it, as does a caller that keeps the `Arc`
+  from `PlatformWallet::pending_batch_store`; once the last owner releases
+  it, the wallet has no store (`PendingBatchStoreUnavailable`). Only this
+  automatic store needs the `shielded` feature. In any build a host can
+  attach a durable store of its own (`PlatformWallet::set_pending_batch_store`);
+  from then on the wallet writes its unresolved batches only there.
+- **Read the contact requests through key exchanges before an older one.** Where
+  two identities may share a key exchange, a `contactRequest` or
+  `privateContactRequest` to the contact, and the route that would name one, are
+  refused (`PrivateContactStoreNotRead`) until
+  `IdentityWallet::sync_private_contact_requests_v2` has run in this process: a
+  restored wallet does not know what it sent. Ask
+  `IdentityWallet::contact_request_route` which kind to send.
+- **A contact code belongs to the identity that showed it.** Showing one for requests through a key
+  exchange records it in the shielded store of this device. `DashPayView::requests_from_contact_code`
+  tells the pending requests that came from a recorded code, for a host to show them first. They wait
+  for the user like any other: nothing is paid without a tap.
 - **Recover with a resync, not a removal.** `PlatformWalletManager::resync_wallet`
   rewinds the scans and deletes nothing. Removing a wallet drops the signed
   records that resolve an uncertain shielded payment.

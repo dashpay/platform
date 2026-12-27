@@ -38,7 +38,10 @@ use dpp::identifier::Identifier;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity, Purpose, SecurityLevel};
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::{
+    Identity, IdentityPublicKey, IdentityV0, KeyType, PartialIdentity, Purpose, SecurityLevel,
+};
 use dpp::prelude::IdentityNonce;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
@@ -1064,6 +1067,109 @@ async fn should_gate_a_composite_p2pqkh_spend_by_the_switch_of_its_own_key_type(
     start_block(&platform, START + 3 * HOUR);
     process(&platform, spend(&signer, composite, output, 2).await)
         .expect("expected the composite spend to go through");
+}
+
+/// A withdrawal signed with an ML_DSA_65_ECDSA_P384_HASH256 key is gated by the switch of that
+/// key type alone: pausing the composite key it is the hash of lets it through, and pausing its
+/// own type refuses it until the pause ends.
+#[tokio::test]
+async fn should_gate_a_hashed_composite_identity_key_by_the_switch_of_its_own_key_type() {
+    let platform_version = PlatformVersion::latest();
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+    let key_type = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+    let private_key = [0x39; 80];
+    let transfer_key: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 1,
+        purpose: Purpose::TRANSFER,
+        security_level: SecurityLevel::CRITICAL,
+        contract_bounds: None,
+        key_type,
+        read_only: false,
+        data: key_type
+            .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+            .expect("expected key data")
+            .into(),
+        disabled_at: None,
+    }
+    .into();
+    let mut signer = SimpleSigner::default();
+    signer
+        .add_identity_public_key_with_private_key_bytes(transfer_key.clone(), private_key.to_vec());
+    let identity: Identity = IdentityV0 {
+        id: Identifier::from([0x5c; 32]),
+        public_keys: [(transfer_key.id(), transfer_key.clone())].into(),
+        balance: dash_to_credits!(0.5),
+        revision: 0,
+    }
+    .into();
+    platform
+        .drive
+        .add_new_identity(
+            identity.clone(),
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            platform_version,
+        )
+        .expect("expected to add the identity");
+    platform
+        .drive
+        .add_to_system_credits(dash_to_credits!(0.5), None, platform_version)
+        .expect("expected to add the credits to the system");
+    let mut rng = StdRng::seed_from_u64(568);
+    let withdrawal = |nonce: IdentityNonce, rng: &mut StdRng| {
+        let script = CoreScript::random_p2pkh(rng);
+        let (identity, transfer_key, signer) = (&identity, &transfer_key, signer.clone());
+        async move {
+            IdentityCreditWithdrawalTransition::try_from_identity(
+                identity,
+                Some(script),
+                dash_to_credits!(0.1),
+                Pooling::Never,
+                1,
+                0,
+                signer,
+                Some(transfer_key),
+                PreferredKeyPurposeForSigningWithdrawal::Any,
+                nonce,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expected a credit withdrawal transition")
+            .serialize_to_bytes()
+            .expect("expected to serialize the withdrawal")
+        }
+    };
+
+    // One of four evonodes pauses the full composite key type: the hashed key signs on.
+    flip_all(
+        &platform,
+        &mut evonodes[0..1],
+        EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+    )
+    .await;
+    start_block(&platform, START + 1000);
+    process(&platform, withdrawal(1, &mut rng).await)
+        .expect("expected the withdrawal to be accepted");
+
+    // Another pauses the hashed key type, and a withdrawal is refused unpaid.
+    let own = EmergencySwitch::KeyTypeMlDsa65EcdsaP384Hash256;
+    flip_all(&platform, &mut evonodes[1..2], own).await;
+    let paused_at = START + 2000;
+    start_block(&platform, paused_at);
+    let serialized_withdrawal = withdrawal(2, &mut rng).await;
+    assert_matches!(
+        refusal(process(&platform, serialized_withdrawal.clone())),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == own && error.paused_until_ms() == Some(paused_at + HOUR)
+    );
+
+    // The pause over, the same withdrawal goes through.
+    start_block(&platform, paused_at + HOUR);
+    process(&platform, serialized_withdrawal).expect("expected the withdrawal to be accepted");
 }
 
 #[tokio::test]

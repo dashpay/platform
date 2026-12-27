@@ -3,6 +3,7 @@
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
+use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::AccountType;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use key_wallet::managed_account::address_pool::KeySource;
@@ -18,6 +19,7 @@ use crate::wallet::identity::types::dashpay::established_contact::EstablishedCon
 use crate::wallet::identity::types::dashpay::payment::DashpayAddressMatch;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use platform_encryption::account_reference_version;
 
 /// How many addresses past the last one a contact paid this wallet watches for that contact.
@@ -38,6 +40,20 @@ pub(crate) fn widen_receive_window(
         .map(|_| ())
 }
 
+/// Whether `info` holds the account `owner` receives `contact`'s Core payments at.
+pub(super) fn has_receiving_account(
+    info: &ManagedWalletInfo,
+    owner: &Identifier,
+    contact: &Identifier,
+) -> bool {
+    let key = DashpayAccountKey {
+        index: ChildIndex::ZERO,
+        user_identity_id: owner.to_buffer(),
+        friend_identity_id: contact.to_buffer(),
+    };
+    info.accounts.dashpay_receival_accounts.contains_key(&key)
+}
+
 pub(super) fn receiving_scan_checkpoint(
     info: &PlatformWalletInfo,
     owner: &Identifier,
@@ -48,7 +64,10 @@ pub(super) fn receiving_scan_checkpoint(
         return birth_checkpoint;
     };
     let dashpay = managed.dashpay();
-    let tracked = dashpay.outgoing_request(contact);
+    // One through a key exchange gave the contact no key of this account, and names no height
+    let tracked = dashpay
+        .outgoing_request(contact)
+        .filter(|request| !request.came_through_key_exchange());
     let checkpoint = match (dashpay.earliest_sent_core_height(contact), tracked) {
         (Some(earliest), tracked) => tracked.map_or(earliest, |request| {
             earliest.min(request.core_height_created_at)
@@ -507,7 +526,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
             Some(contact) => {
                 let mut bound = contact.clone();
+                // Elsewhere the store may keep this row and reject the account, and a restart would
+                // find the previous account beside a channel no longer marked broken. There the
+                // caller clears the mark once the account is stored.
                 if binds_marker {
+                    bound.payment_channel_broken = false;
                     bound.external_account_reference =
                         Some(contact.incoming_request.account_reference);
                 }
@@ -516,7 +539,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 }) {
                     bound.contact_shielded_address = read.address;
                 }
-                (bound.external_account_reference != contact.external_account_reference
+                (bound.payment_channel_broken != contact.payment_channel_broken
+                    || bound.external_account_reference != contact.external_account_reference
                     || bound.contact_shielded_address != contact.contact_shielded_address)
                     .then_some(bound)
             }
@@ -571,6 +595,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .managed_identity_mut(our_identity_id)
                 .and_then(|managed| managed.established_contact_mut(&contact_identity_id))
             {
+                contact.payment_channel_broken = bound.payment_channel_broken;
                 contact.external_account_reference = bound.external_account_reference;
                 contact.contact_shielded_address = bound.contact_shielded_address;
             }

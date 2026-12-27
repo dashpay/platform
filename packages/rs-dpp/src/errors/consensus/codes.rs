@@ -191,6 +191,7 @@ impl ErrorWithCode for BasicError {
             Self::BatchMintMissingRecipientError(_) => 10432,
             Self::InvalidPrivateDocumentTargetCountError(_) => 10433,
             Self::DuplicatePrivateDocumentTargetError(_) => 10434,
+            Self::DocumentGeneratedPropertiesTooLargeError(_) => 10435,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,

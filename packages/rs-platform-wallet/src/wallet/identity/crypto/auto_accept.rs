@@ -23,6 +23,14 @@
 //! # Derivation path
 //!
 //! `m/9'/coin'/16'/timestamp'` (all segments hardened)
+//!
+//! # Requests through a key exchange
+//!
+//! All of the above is for DashPay's older request types. A request through a key exchange has a
+//! code and a proof of its own, both 38 bytes that start with `0x80`: a key derived from the private
+//! key at the same path for the one identity that shows the code, and an HMAC keyed with it (`platform_encryption::AutoAcceptKey`). A code holds
+//! one kind of key ([`ContactCodeKind`]), and neither kind of proof is taken on the other kind of
+//! request.
 
 use crate::WalletResult;
 use dashcore::crypto::ecdsa::{
@@ -36,6 +44,7 @@ use key_wallet::dip9::{
 };
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
+use platform_encryption::{AutoAcceptKey, AUTO_ACCEPT_KEY_TYPE};
 
 use crate::error::PlatformWalletError;
 
@@ -187,6 +196,21 @@ pub fn auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
         proof_bytes[3],
         proof_bytes[4],
     ]))
+}
+
+/// [`auto_accept_proof_expiry`] of bytes that have the form of a proof: its key type, the size of its
+/// signature and at least that many bytes. `None` for any others, the proof of a contact code for
+/// requests through a key exchange among them.
+///
+/// Every release signs exactly 70 bytes. [`verify_auto_accept_proof_with_pubkey`] takes bytes after the
+/// signature too, so they do not count against a proof here either.
+pub(crate) fn formed_auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
+    let formed = proof_bytes.len() >= 6 + usize::from(ECDSA_SIG_SIZE)
+        && proof_bytes[0] == KEY_TYPE_ECDSA
+        && proof_bytes[5] == ECDSA_SIG_SIZE;
+    formed
+        .then(|| auto_accept_proof_expiry(proof_bytes))
+        .flatten()
 }
 
 /// Verify an auto-accept proof against a known auto-accept **public** key.
@@ -350,6 +374,117 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> WalletResult<(String, Vec<u8>)> {
         .into_vec()
         .map_err(|e| invalid(format!("dapk is not valid base58: {e}")))?;
     Ok((username, key_blob))
+}
+
+/// Which kind of contact request a contact code holds a key for. A request of that kind, sent from
+/// the code, carries a proof made with the key. One of the other kind carries none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactCodeKind {
+    /// One of DashPay's older types: the key is DIP-15's, a private key.
+    OlderRequest,
+    /// One through a key exchange: the key is a `platform_encryption::AutoAcceptKey`.
+    KeyExchangeRequest,
+}
+
+/// The key of a contact code for requests through a key exchange, with the expiry it is for. Only a
+/// build that can pay for such a request makes a proof with it.
+#[cfg_attr(not(feature = "shielded"), allow(dead_code))]
+pub(crate) struct KeyExchangeCodeKey {
+    key: AutoAcceptKey,
+    expiry: u32,
+}
+
+impl KeyExchangeCodeKey {
+    /// The proof for the request of `account_reference` from `sender_id`, who scanned the code, to
+    /// `recipient_id`, who showed it.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn proof(
+        &self,
+        sender_id: &Identifier,
+        recipient_id: &Identifier,
+        account_reference: u32,
+    ) -> Vec<u8> {
+        self.key
+            .proof(
+                self.expiry,
+                sender_id.as_bytes(),
+                recipient_id.as_bytes(),
+                account_reference,
+            )
+            .to_vec()
+    }
+}
+
+/// The key a contact code holds.
+pub(crate) enum ContactCodeKey {
+    /// DIP-15's, for DashPay's older request types.
+    Older {
+        /// The private key a proof is signed with.
+        secret_key: SecretKey,
+        /// Its expiry, in Unix seconds.
+        expiry: u32,
+    },
+    /// For requests through a key exchange.
+    KeyExchange(#[cfg_attr(not(feature = "shielded"), allow(dead_code))] KeyExchangeCodeKey),
+}
+
+impl ContactCodeKey {
+    /// Reads the `dapk` bytes of a code. Their first byte says which kind they are.
+    ///
+    /// # Errors
+    /// Those of [`decode_auto_accept_key_blob`], also for a type that is of neither kind.
+    fn decode(blob: &[u8]) -> WalletResult<Self> {
+        if blob.first() == Some(&AUTO_ACCEPT_KEY_TYPE) {
+            let (key, expiry) = AutoAcceptKey::from_code(blob).ok_or_else(|| {
+                invalid("the auto-accept key for requests through a key exchange is malformed")
+            })?;
+            return Ok(Self::KeyExchange(KeyExchangeCodeKey { key, expiry }));
+        }
+        let (secret_key, expiry) = decode_auto_accept_key_blob(blob)?;
+        Ok(Self::Older { secret_key, expiry })
+    }
+
+    fn kind(&self) -> ContactCodeKind {
+        match self {
+            Self::Older { .. } => ContactCodeKind::OlderRequest,
+            Self::KeyExchange(_) => ContactCodeKind::KeyExchangeRequest,
+        }
+    }
+}
+
+/// What a scanned contact code holds: the username it names, and the key a request to them is
+/// proved with. The one parser of a code, whichever kind it is.
+///
+/// # Errors
+/// Those of [`parse_dashpay_contact_uri`] and [`decode_auto_accept_key_blob`], and an empty username.
+pub(crate) fn read_contact_code(code: &str) -> WalletResult<(String, ContactCodeKey)> {
+    let (username, key_blob) = parse_dashpay_contact_uri(code)?;
+    if username.is_empty() {
+        return Err(invalid("contact URI has an empty username"));
+    }
+    Ok((username, ContactCodeKey::decode(&key_blob)?))
+}
+
+/// The username a scanned contact code names, for a host to show and look up before anything is
+/// sent. Signs, sends and looks up nothing, and tells nothing of the key the code holds. It reads
+/// the code as the sends from it do (`DashPayView::send_contact_request_from_qr`), so a code
+/// refused here is one they refuse.
+///
+/// # Errors
+/// [`PlatformWalletError::InvalidIdentityData`] for a text that is no contact code, or one whose
+/// key does not read.
+pub fn contact_code_username(code: &str) -> WalletResult<String> {
+    read_contact_code(code).map(|(username, _)| username)
+}
+
+/// Which kind of request a scanned contact code holds a key for. Read as
+/// [`contact_code_username`] reads it, with the same errors.
+///
+/// It says nothing of the kind a request to them is sent as: that is
+/// `IdentityWallet::contact_request_route`'s to say, and where the two differ the request goes
+/// without a proof.
+pub fn contact_code_kind(code: &str) -> WalletResult<ContactCodeKind> {
+    read_contact_code(code).map(|(_, key)| key.kind())
 }
 
 #[cfg(test)]

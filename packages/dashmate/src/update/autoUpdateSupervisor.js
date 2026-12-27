@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { promisify } from 'node:util';
-import { glob, hasMagic } from 'glob';
 import { validObservation } from './probeLockIn.js';
 import { NETWORKS } from '../constants.js';
 import { createDeadlineError } from './autoUpdateDeadline.js';
@@ -82,71 +81,6 @@ function parseServiceWords(input) {
 
 const HOME_VARIABLE = 'DASHMATE_HOME_DIR';
 
-function readEnvironmentFileHome(content) {
-  // Values can span lines inside quotes or after an escaped newline.
-  const quotedValue = /'[^']*'|"(?:[^"\\]|\\.)*"/;
-  const unquotedValue = /(?:[^\\\r\n]|\\.)*/;
-  const rows = new RegExp(
-    String.raw`[ \t\r\n]*(?:[#;]${unquotedValue.source}|`
-      + String.raw`([^=\r\n]+)=((?:[ \t]*(?:${quotedValue.source}))*)[ \t]*(${unquotedValue.source})|[^=\r\n]+)(?:[\r\n]|$)`,
-    'gys',
-  );
-  let end = 0;
-  let home;
-  for (const match of content.matchAll(rows)) {
-    end = match.index + match[0].length;
-    const [, key, quoted, unquoted] = match;
-    if (/^['"]/.test(unquoted ?? '')) {
-      throw new Error('Invalid systemd environment file quoting.');
-    }
-    if (key?.replace(/^[ \t]+|[ \t]+$/g, '') === HOME_VARIABLE) {
-      const prefix = quoted.replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|[ \t\r]+/gs, (_part, literal, double) => (
-        literal ?? double?.replace(/\\([\n"\\$`])/g, (_escape, char) => (char === '\n' ? '' : char)) ?? ''
-      ));
-      home = prefix + unquoted.replace(/\\(.)|[ \t]+$/gs, (_part, char) => (char && !/[\r\n]/.test(char) ? char : ''));
-    }
-  }
-  if (!/^[ \t\r\n]*$/.test(content.slice(end))) {
-    throw new Error('Invalid systemd environment file.');
-  }
-  return home;
-}
-
-async function readEnvironmentFilesHome(entries, signal) {
-  let home;
-  for (const entry of entries.filter(Boolean)) {
-    const [pathname, ignoreErrors] = /^(.*) \(ignore_errors=(yes|no)\)$/.exec(entry)?.slice(1) ?? [entry, 'no'];
-    const optional = pathname.startsWith('-') || ignoreErrors === 'yes';
-    const file = pathname.replace(/^-/, '');
-    if (!isUsableAbsolutePath(file)) {
-      throw new Error('Invalid systemd environment file path.');
-    }
-    const globOptions = {
-      nobrace: true, noext: true, noglobstar: true, signal,
-    };
-    const paths = file.includes('\\') || hasMagic(file, globOptions)
-      ? (await glob(file, globOptions)).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))) : [file];
-    if (!optional && paths.length === 0) {
-      throw new Error('Mandatory systemd environment file pattern did not match any files.');
-    }
-    for (const filename of paths) {
-      try {
-        const bytes = await fs.promises.readFile(filename, { signal });
-        const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-        if (content.includes('\0') || content.includes('\uFEFF') || /\p{Noncharacter_Code_Point}/u.test(content)) {
-          throw new Error('Invalid systemd environment file encoding.');
-        }
-        home = readEnvironmentFileHome(content) ?? home;
-      } catch (error) {
-        if (!optional || error.code !== 'ENOENT') {
-          throw error;
-        }
-      }
-    }
-  }
-  return home;
-}
-
 function readEnvironmentProperties(stdout) {
   const properties = { Environment: [], EnvironmentFiles: [], UnsetEnvironment: [] };
   for (const line of stdout.split('\n').filter(Boolean)) {
@@ -165,20 +99,20 @@ export async function readTimerHomeOverride(name, { execute = execFile, signal }
     throw new Error('Invalid Dashmate timer account name.');
   }
   let home;
+  let properties;
   try {
     const { stdout } = await execute('/usr/bin/systemctl', [
       'show', '-p', 'Environment', '-p', 'EnvironmentFiles', '-p', 'UnsetEnvironment', `dashmate-auto-update@${name}.service`,
     ], {
       cwd: '/', env: SUPERVISOR_ENV, timeout: 10000, maxBuffer: 65536, signal,
     });
-    const properties = readEnvironmentProperties(stdout);
+    properties = readEnvironmentProperties(stdout);
     const assignments = parseServiceWords(properties.Environment.join(' '));
     if (assignments.some((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word))) {
       throw new Error('Invalid systemd environment assignment.');
     }
     const prefix = `${HOME_VARIABLE}=`;
     home = assignments.findLast((word) => word.startsWith(prefix))?.slice(prefix.length);
-    home = await readEnvironmentFilesHome(properties.EnvironmentFiles, signal) ?? home;
     const unset = parseServiceWords(properties.UnsetEnvironment.join(' '));
     if (unset.includes(HOME_VARIABLE) || (home !== undefined && unset.includes(`${prefix}${home}`))) {
       home = undefined;
@@ -186,6 +120,9 @@ export async function readTimerHomeOverride(name, { execute = execFile, signal }
   } catch (error) {
     signal?.throwIfAborted();
     throw new Error(`Could not read the Dashmate service environment for ${name}.`, { cause: error });
+  }
+  if (properties.EnvironmentFiles.some(Boolean)) {
+    throw new Error('EnvironmentFile= is not supported. Use Environment=DASHMATE_HOME_DIR=… and clear it with an empty EnvironmentFile=');
   }
   if (home !== undefined && !isUsableAbsolutePath(home)) {
     throw new Error(`Invalid DASHMATE_HOME_DIR in the Dashmate service environment for ${name}.`);
@@ -205,6 +142,7 @@ export function asUser({ name, home }, args, environment) {
       ...(homeOverride === undefined ? [] : [`DASHMATE_HOME_DIR=${homeOverride}`]),
       ...(environment.DASHMATE_AUTO_UPDATE_DAEMON === undefined ? []
         : [`DASHMATE_AUTO_UPDATE_DAEMON=${environment.DASHMATE_AUTO_UPDATE_DAEMON}`]),
+      ...(environment.DASHMATE_AUTO_UPDATE_SILENT_HOME === '1' ? ['DASHMATE_AUTO_UPDATE_SILENT_HOME=1'] : []),
       ...(environment.DASHMATE_AUTO_UPDATE_LOCK_IN === undefined ? []
         : [`DASHMATE_AUTO_UPDATE_LOCK_IN=${environment.DASHMATE_AUTO_UPDATE_LOCK_IN}`]),
       ...(environment.DASHMATE_AUTO_UPDATE_PACKAGE === undefined ? []

@@ -78,6 +78,10 @@ use crate::version::system_limits::SystemLimits;
 ///   for the wait response envelope within DAPI's 32 MiB message limit.
 /// * Paid batch rewinds (`max_paid_rewinds_per_block`, `None` before) are limited to four
 ///   per block. The limit stays unused while multi-item execution is disabled.
+/// * Generated text (`max_document_generated_bytes`, `None` before): the `generatedFrom`
+///   values the platform writes into one document that leaves them out take at most 65,535
+///   bytes together, the size of the largest transition, so what the platform adds to a
+///   document is never more than a transition could have carried.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_transfer_keys_read_for_withdrawal: Some(256), // changed: bound the TRANSFER keys considered for a withdrawal without an output script
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
@@ -99,5 +103,6 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_private_document_targets_per_transition: Some(4), // changed: one private document create appends to up to 4 stores, of one contract or of several
     max_transitions_in_documents_batch: 1,
     max_paid_rewinds_per_block: Some(4),
+    max_document_generated_bytes: Some(65_535), // changed: the platform writes at most 65,535 bytes of generated text into one document
     ..SYSTEM_LIMITS_V5
 };

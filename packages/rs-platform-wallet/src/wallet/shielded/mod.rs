@@ -45,6 +45,12 @@ pub(crate) mod token_pool_identity;
 pub(crate) mod token_pool_identity_spend;
 #[cfg(test)]
 mod token_pool_pass_tests;
+mod tree_check;
+#[cfg(test)]
+mod tree_check_tests;
+mod untold_rotations;
+// Which contact codes this device showed.
+mod shown_contact_codes;
 pub mod wallet_drain_recovery;
 pub use tip_payment::{
     parse_shielded_tip_amount, ShieldedIdentityBalance, ShieldedTipAdmission, ShieldedTipRecipient,
@@ -83,9 +89,9 @@ pub use operations::{
 pub use prover::CachedOrchardProver;
 pub use seed_pool::{SeedPoolOutcome, SeedPoolProgress, DEFAULT_SEED_POOL_TARGET_NOTES};
 pub use store::{
-    IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus, InMemoryShieldedStore,
-    PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord, ShieldedNote,
-    ShieldedOutgoingNote, ShieldedStore, SubwalletId,
+    ContactRequestPair, IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus,
+    InMemoryShieldedStore, PaidContactRequest, PrivateContactPayment, PrivatePaymentEntry,
+    PrivatePaymentRecord, ShieldedNote, ShieldedOutgoingNote, ShieldedStore, SubwalletId,
 };
 pub use sync::{ShieldedSyncSummary, SyncNotesResult};
 pub use token_pool::{ShieldedTokenPoolBalance, ShieldedTokenPoolWatch};

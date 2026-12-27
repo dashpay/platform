@@ -19,6 +19,8 @@ struct KeyDetailView: View {
     @State private var showDisableConfirm = false
     @State private var isDisabling = false
     @State private var disableError: String?
+    /// Rust's answer to "may this key be disabled"; `nil` while asking.
+    @State private var disableGate: KeyDisableGate?
     /// What Platform says is left of this key's budget, with the total
     /// budget the screen showed when it asked. `.some(nil)` means the node
     /// answered that the key carries no budget. A reading taken for another
@@ -49,14 +51,8 @@ struct KeyDetailView: View {
         identity.identityPublicKeys.first { $0.id == publicKey.id } ?? publicKey
     }
 
-    /// Pre-flight gate for disabling this key. Evaluated against the
-    /// identity's current key set so the result reflects "is this the
-    /// last enabled auth/transfer key" relative to everything else.
-    private var disableEvaluation: KeyDisableGate.Evaluation {
-        KeyDisableGate.evaluate(
-            target: currentKey,
-            allKeys: identity.identityPublicKeys
-        )
+    private var managedWallet: ManagedPlatformWallet? {
+        identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
     }
 
     var body: some View {
@@ -174,6 +170,11 @@ struct KeyDetailView: View {
             }
         }
         .onAppear(perform: readAvailability)
+        .task(id: KeyDisableGate.Inputs(keys: identity.identityPublicKeys, wallet: managedWallet)) {
+            let gate = await askDisableGate()
+            guard !Task.isCancelled else { return }
+            disableGate = gate
+        }
         // The refresh this screen runs can change the key's row.
         .onChange(of: identity.keyAvailabilityInputs) { readAvailability() }
         .onChange(of: scenePhase) { _, phase in
@@ -436,14 +437,13 @@ struct KeyDetailView: View {
     // MARK: - Key Status section
 
     /// "Key Status" section: a read-only "Disabled" row when the key is
-    /// already disabled, otherwise a gated destructive "Disable Key"
-    /// action. When a safety gate fails, the button is rendered
-    /// disabled with an inline caption explaining why.
+    /// already disabled, otherwise a destructive "Disable Key" action.
+    /// When the wallet refuses the key, the button is rendered disabled
+    /// with the wallet's reason below it.
     @ViewBuilder
     private var keyStatusSection: some View {
         Section("Key Status") {
-            switch disableEvaluation {
-            case .alreadyDisabled:
+            if currentKey.disabledAt != nil {
                 HStack {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundColor(.red)
@@ -454,36 +454,33 @@ struct KeyDetailView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-
-            case .allowed:
+            } else {
                 Button(role: .destructive) {
                     showDisableConfirm = true
                 } label: {
                     HStack {
-                        if isDisabling {
+                        if isDisabling || disableGate == nil {
                             ProgressView()
                                 .controlSize(.small)
                         }
                         Label("Disable Key", systemImage: "xmark.circle")
                     }
                 }
-                .disabled(isDisabling)
-                Text("Disabling a key is permanent and irreversible on-chain.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-            case .forbidden(let reason):
-                Button(role: .destructive) {
-                    // No-op: button is disabled.
-                } label: {
-                    Label("Disable Key", systemImage: "xmark.circle")
-                }
-                .disabled(true)
-                Text(reason)
+                .disabled(isDisabling || disableGate != .allowed)
+                Text(disableCaption)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
         }
+    }
+
+    private var disableCaption: String {
+        if case .refused(let reason) = disableGate { return reason }
+        return "Disabling a key is permanent and irreversible on-chain."
+    }
+
+    private func askDisableGate() async -> KeyDisableGate {
+        await KeyDisableGate.ask(managedWallet, identityId: identity.identityId, keyId: publicKey.id)
     }
 
     private func readAvailability() {
@@ -531,10 +528,16 @@ struct KeyDetailView: View {
     /// appears) and pop back to the key list.
     @MainActor
     private func disableKey() async {
-        // Re-check the gate at submit time — the key set could have
-        // changed since the view rendered (a background sync, a
-        // sibling disable). Never broadcast a doomed transition.
-        guard case .allowed = disableEvaluation else { return }
+        // Ask again at submit time: the key set could have changed since
+        // the view rendered (a background sync, a sibling disable).
+        if case .refused(let reason) = await askDisableGate() {
+            disableError = reason
+            return
+        }
+        // The gate refuses no key that is gone or disabled already.
+        guard let row = identity.identityPublicKeys.first(where: { $0.id == publicKey.id }),
+            row.disabledAt == nil
+        else { return }
 
         guard let walletId = identity.wallet?.walletId else {
             disableError = "Identity has no wallet linkage; cannot sign the disable transition."

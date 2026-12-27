@@ -8,6 +8,8 @@ use platform_wallet::{
     pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
     PaymentDelivery, PlatformWalletError,
 };
+#[cfg(feature = "shielded")]
+use platform_wallet::{signing_material_failure_payment_class, SigningMaterialFailure};
 use rs_sdk_ffi::{
     check_resolver_passphrase, consensus_error_detail_c_string, MnemonicResolveError,
     PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
@@ -938,6 +940,13 @@ pub enum PlatformWalletFFIResultCode {
     /// moved since the contact was saved. Nothing was sent. The user picks
     /// the recipient again; a tip to the name's new owner starts from the
     /// name, with no expected identity.
+    ///
+    /// Also a contact request sent from a scanned contact code
+    /// (`platform_wallet_manager_send_private_contact_request_v2_from_code`)
+    /// whose username resolves to another identity than the one the caller
+    /// named (`PlatformWalletError::ContactCodeRecipientMismatch`). Nothing
+    /// was sent, paid or recorded: ask the user again, about the identity the
+    /// name belongs to now.
     ErrorShieldedTipRecipientMismatch = 86,
 
     /// A local shielded balance read did not finish within its wait budget
@@ -1210,7 +1219,10 @@ pub enum PlatformWalletFFIResultCode {
     /// Swift mirror: `PlatformWalletError.invitationVoucherTooSmall`.
     ErrorInvitationVoucherTooSmall = 109,
 
-    /// The wallet has no durable pending-batch store.
+    /// The wallet has no durable pending-batch store available: its manager has not configured
+    /// shielded support (`platform_wallet_manager_configure_shielded`, which a build without
+    /// the `shielded` feature does not have) and no Rust caller attached one. Once configured,
+    /// every wallet of the manager has the store, with no shielded binding.
     ErrorPendingBatchStoreUnavailable = 110,
     /// No stored batch matches this wallet, identity and intent.
     ErrorPendingBatchNotFound = 111,
@@ -1426,6 +1438,26 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text naming the time it was turned off. It is not a stable
     /// format. Swift mirror: `PlatformWalletError.keyExchangeSigningTurnedOff`.
     ErrorKeyExchangeSigningTurnedOff = 127,
+
+    /// Maps `PlatformWalletError::KeyExchangeRequestsUsedUp`: the identity has
+    /// sent this contact as many contact requests through a key exchange as
+    /// the version in an account reference can number, so no further one can
+    /// be sent. Refused before anything was signed, paid or sent. Not
+    /// retryable: the same send meets the same refusal. The requests sent
+    /// before stay as they are, and the contact with them.
+    ///
+    /// Message: text naming the two identities. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.keyExchangeRequestsUsedUp`.
+    ErrorKeyExchangeRequestsUsedUp = 128,
+    /// Maps `PlatformWalletError::ContactInfoNotFullyReadable`: saving a contact's nickname,
+    /// note or hidden flag found the contact's `contactInfo` document on Platform written in a
+    /// form this wallet cannot read in full (a newer format version, fields that do not parse,
+    /// or data it does not understand), so it left the document as it is rather than lose that
+    /// data. Nothing was sent and the local copy was not changed; it is not retryable as it is.
+    ///
+    /// Message: text naming the contact and the reason. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.contactInfoNotFullyReadable`.
+    ErrorContactInfoNotFullyReadable = 129,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -1464,7 +1496,8 @@ pub enum PlatformWalletFFIPaymentDelivery {
     /// null pointer, an invalid handle, an argument that does not parse) or
     /// reported by an export that carries no wallet error. It says nothing
     /// about whether a payment left the wallet, so it never invites a second
-    /// one.
+    /// one. An export that says so reports a refusal of its own as
+    /// [`Self::NotSent`] instead: it is made before the wallet is asked to pay.
     Unknown = 4,
 }
 
@@ -1779,6 +1812,13 @@ impl PlatformWalletFFIResult {
     /// `code` and `message` stay.
     pub(crate) fn refused_before_submission(self) -> Self {
         self.with_payment_class(refused_before_submission_payment_class())
+    }
+
+    /// This refusal of a new payment whose signing material could not be had, with the wallet's
+    /// class for `failure` ([`signing_material_failure_payment_class`]). `code` and `message` stay.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn without_signing_material(self, failure: SigningMaterialFailure) -> Self {
+        self.with_payment_class(signing_material_failure_payment_class(failure))
     }
 
     /// Preserve the wallet's recovery class when a boundary rejects the request
@@ -2524,8 +2564,10 @@ impl PlatformWalletFFIResult {
                 PlatformWalletFFIResultCode::ErrorShieldedTipPending
             }
             // A shielded tip refused, nothing sent, because the name belongs
-            // to another identity than the contact it was started from.
-            PlatformWalletError::ShieldedTipRecipientMismatch { .. } => {
+            // to another identity than the contact it was started from, or a
+            // contact request from a scanned code for the same reason.
+            PlatformWalletError::ShieldedTipRecipientMismatch { .. }
+            | PlatformWalletError::ContactCodeRecipientMismatch { .. } => {
                 PlatformWalletFFIResultCode::ErrorShieldedTipRecipientMismatch
             }
             // A shielded tip refused, nothing sent: the name does not exist,
@@ -2597,6 +2639,10 @@ impl PlatformWalletFFIResult {
             // same class the boundary itself rejects with this code, so both
             // sides agree instead of one reporting a not-found or an internal
             // failure for a bad argument.
+            // The caller named a key the wallet does not disable; the text says why.
+            PlatformWalletError::IdentityKeyDisableRefused(_) => {
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            }
             PlatformWalletError::InvalidParameter(..) => {
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
             }
@@ -2838,6 +2884,12 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::KeyExchangeSigningTurnedOff { .. } => {
                 PlatformWalletFFIResultCode::ErrorKeyExchangeSigningTurnedOff
+            }
+            PlatformWalletError::KeyExchangeRequestsUsedUp { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeRequestsUsedUp
+            }
+            PlatformWalletError::ContactInfoNotFullyReadable { .. } => {
+                PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable
             }
             // An exchange from an identity to itself: the host's argument.
             PlatformWalletError::KeyExchangeSameIdentity => {
@@ -3234,6 +3286,7 @@ mod tests {
     use platform_wallet::spv::MasternodeListNotCurrentError::{
         BehindTip, Disabled, NotRunning, Syncing, TipStale,
     };
+    use platform_wallet::wallet::identity::network::KeyDisableRefusal;
     use std::ffi::CStr;
 
     #[test]
@@ -4167,6 +4220,10 @@ mod tests {
             (
                 PlatformWalletError::IdentityKeysUpdateRefused("refused".into()),
                 PlatformWalletFFIResultCode::ErrorIdentityKeysUpdateRefused,
+            ),
+            (
+                KeyDisableRefusal::LastTransferKey { key_id: 3 }.into(),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
             ),
             (
                 PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),
@@ -5956,6 +6013,33 @@ mod identity_balance_error_tests {
 #[cfg(test)]
 mod private_contact_request_error_tests {
     use super::*;
+
+    /// A contactInfo save refused over a stored document the wallet cannot read in full
+    /// crosses with its own code and the reason in its message, as not sent and not retryable.
+    /// Code 129 is ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_a_contact_info_not_fully_readable_by_its_own_code() {
+        use platform_wallet::wallet::identity::crypto::contact_info::UnreadableContactInfo;
+
+        let result: PlatformWalletFFIResult = PlatformWalletError::ContactInfoNotFullyReadable {
+            contact_id: dpp::prelude::Identifier::from([0xB1; 32]),
+            reason: UnreadableContactInfo::UnsupportedVersion { major: 1, minor: 0 },
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable as i32,
+            129
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+    }
     #[cfg(feature = "shielded")]
     use crate::shielded_send::map_spend_result;
     use dpp::prelude::Identifier;
@@ -6386,6 +6470,15 @@ mod private_contact_request_error_tests {
                 false,
             ),
             (
+                PlatformWalletError::KeyExchangeRequestsUsedUp {
+                    sender: id,
+                    recipient: id,
+                },
+                Code::ErrorKeyExchangeRequestsUsedUp,
+                128,
+                false,
+            ),
+            (
                 PlatformWalletError::KeyExchangeSameIdentity,
                 Code::ErrorInvalidParameter,
                 2,
@@ -6750,6 +6843,11 @@ mod payment_delivery_tests {
                     PlatformWalletError::PublicContactRequestUnconfirmed(Identifier::from([4; 32])),
                     PlatformWalletFFIResultCode::ErrorPublicContactRequestUnconfirmed,
                 ),
+                // A tracked owner-key withdrawal the read owner identity cannot sign.
+                (
+                    PlatformWalletError::InvalidIdentityData("no enabled owner key".into()),
+                    PlatformWalletFFIResultCode::ErrorUnknown,
+                ),
             ]
         };
         let refused = |index: usize| {
@@ -6775,9 +6873,13 @@ mod payment_delivery_tests {
             assert!(!result.retryable, "{rendered}");
             unsafe { platform_wallet_ffi_result_free(&mut result) };
             // The spend mapping keeps the codes it maps typed (the marketplace
-            // codes are not among them, unwrapped or not).
+            // codes and the catch-all are not among them, unwrapped or not).
             #[cfg(feature = "shielded")]
-            if code != PlatformWalletFFIResultCode::ErrorDocumentPriceChanged {
+            if !matches!(
+                code,
+                PlatformWalletFFIResultCode::ErrorDocumentPriceChanged
+                    | PlatformWalletFFIResultCode::ErrorUnknown
+            ) {
                 let mut spent =
                     map_spend_result(Err(refused(index).0), "shielded shield from identity");
                 assert_eq!(spent.code, code, "{rendered}");

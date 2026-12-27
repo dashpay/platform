@@ -30,7 +30,8 @@ use dpp::util::hash::ripemd160_sha256;
 #[cfg(test)]
 pub(crate) use seed_provider::SeedCryptoProvider;
 
-use super::contacts::{ExternalAccountRegistration, RegisterExternalError};
+use super::contact_request_route::refuse_older_request_behind_key_exchange;
+use super::contacts::{has_receiving_account, ExternalAccountRegistration, RegisterExternalError};
 use super::sdk_writer::SendContactRequestParams;
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
@@ -40,9 +41,6 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::util::now_ms;
-use crate::wallet::identity::crypto::auto_accept::{
-    decode_auto_accept_key_blob, parse_dashpay_contact_uri,
-};
 pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
@@ -75,9 +73,11 @@ use dpp::document::Document;
 use dpp::identity::KeyID;
 use dpp::platform_value::BinaryData;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
+use platform_encryption::AutoAcceptKey;
 use std::collections::BTreeMap;
 
 const ENCRYPTED_SHIELDED_ADDRESS: &str = "encryptedShieldedAddress";
+const AUTO_ACCEPT_PROOF: &str = "autoAcceptProof";
 
 /// Supplies the wallet-HD key material the seedless contact-crypto paths need (the deferred-crypto
 /// drain AND the live send/accept flow), without platform-wallet naming the concrete Keychain
@@ -155,13 +155,32 @@ pub trait ContactCryptoProvider {
     /// deliberate exception** to "the signer never returns a raw scalar." The auto-accept key is a
     /// shareable, expiry-bounded bearer credential the owner embeds in a QR (`dapk`), so it must
     /// leave the signer. `path` MUST be an auto-accept path (`m/9'/coin'/16'/expiry'`); the only
-    /// caller is [`IdentityWallet::build_auto_accept_qr`], which builds it via
+    /// caller is [`DashPayView::show_contact_code`], which builds it via
     /// `auto_accept_derivation_path`. The key authorizes only contact auto-acceptance — never
     /// payments or identity control.
     async fn export_auto_accept_private_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> WalletResult<EcdsaSecretKey>;
+
+    /// The key of the contact code `owner_id` shows for requests through a key exchange, from the
+    /// private key at `path`, an auto-accept path as [`Self::export_auto_accept_private_key`] takes.
+    /// One-way from that private key.
+    ///
+    /// Defaulted to an "unsupported" error, as [`Self::export_invitation_private_key`] is: adding it
+    /// breaks no provider, and none has its private key exported in its place. A provider backed by a
+    /// signer derives the key there, so that the private key stays in it.
+    async fn auto_accept_key(
+        &self,
+        _path: &key_wallet::bip32::DerivationPath,
+        _owner_id: &Identifier,
+    ) -> WalletResult<AutoAcceptKey> {
+        Err(PlatformWalletError::InvalidIdentityData(
+            "the key of a contact code for requests through a key exchange is not supported by this \
+             crypto provider"
+                .to_string(),
+        ))
+    }
 
     /// Export the raw **invitation-funding private key** at `path` (DIP-13 sub-feature `3'`) — the
     /// second deliberate raw-key export (alongside [`Self::export_auto_accept_private_key`]). The
@@ -366,7 +385,7 @@ pub enum AutoAcceptProofSource {
 
 /// What sending a reply to a contact request came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReplyOutcome {
+pub(crate) enum ReplyOutcome {
     /// The reply was sent.
     Sent,
     /// A reply to the request's sender was already tracked by the time the
@@ -375,7 +394,7 @@ pub(super) enum ReplyOutcome {
 }
 
 /// The DashPay document type a public contact request is created as.
-const CONTACT_REQUEST_DOCUMENT_TYPE_NAME: &str = "contactRequest";
+pub(super) const CONTACT_REQUEST_DOCUMENT_TYPE_NAME: &str = "contactRequest";
 
 /// Refuses to create a document of `document_type` when its data contract closes the type to
 /// new documents (`creationRestrictionMode` "no creation allowed"), as
@@ -452,6 +471,7 @@ fn private_pair_refusal(
     recipient: &Identifier,
 ) -> WalletResult<()> {
     if managed.dashpay().private_reply_pending(recipient)
+        || managed.dashpay().key_exchange_request_pending(recipient)
         || persister.private_pair_journaled(sender, recipient)
     {
         return Err(PlatformWalletError::PrivateContactRequestPending(
@@ -945,6 +965,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .properties()
             .get(ENCRYPTED_SHIELDED_ADDRESS)
             .and_then(|v: &Value| v.to_binary_bytes().ok());
+        // Tells a host whether the request carries the proof of a scanned code
+        contact_request.auto_accept_proof = document
+            .properties()
+            .get(AUTO_ACCEPT_PROOF)
+            .and_then(|v: &Value| v.to_binary_bytes().ok());
 
         let recorded = self
             .record_sent_contact_request(
@@ -1323,6 +1348,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 ))?
                 .ok_or_else(|| PlatformWalletError::IdentityNotFound(*recipient_identity_id))?
         };
+        {
+            let info = self.core.read_info().await?;
+            let managed = info
+                .identity_manager
+                .managed_identity(sender_identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*sender_identity_id))?;
+            refuse_older_request_behind_key_exchange(managed, &recipient_identity)?;
+        }
 
         let keys = select_own_encryption_key(&sender_identity).and_then(|own| {
             Ok((
@@ -1498,60 +1531,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-impl DashPayView<'_> {
-    /// Send a contact request from a scanned DIP-15 auto-accept QR
-    /// (`dash:?du=<username>&dapk=<key_blob>`).
-    ///
-    /// A QR that cannot be read, or whose username resolves to no identity, is refused before
-    /// anything is signed (`NotSent`).
-    pub async fn send_contact_request_from_qr<S, C>(
-        &self,
-        sender_identity_id: &Identifier,
-        uri: &str,
-        signer: &S,
-        crypto: &C,
-    ) -> WalletResult<ContactRequest>
-    where
-        S: Signer<IdentityPublicKey> + Send + Sync,
-        C: ContactCryptoProvider + Sync,
-    {
-        let (recipient_id, secret_key, expiry) = self
-            .read_contact_qr(uri)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-
-        self.send_contact_request_with_external_signer(
-            sender_identity_id,
-            &recipient_id,
-            None,
-            AutoAcceptProofSource::SignWithKey { secret_key, expiry },
-            signer,
-            crypto,
-        )
-        .await
-    }
-
-    /// The identity a scanned auto-accept QR names, with the key its proof is signed with and
-    /// that key's expiry. Signs and sends nothing.
-    async fn read_contact_qr(&self, uri: &str) -> WalletResult<(Identifier, EcdsaSecretKey, u32)> {
-        let (username, key_blob) = parse_dashpay_contact_uri(uri)?;
-        let recipient_id = self.resolve_name(&username).await?.ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "auto-accept QR username '{username}' did not resolve to an identity"
-            ))
-        })?;
-        let (secret_key, expiry) = decode_auto_accept_key_blob(&key_blob)?;
-        Ok((recipient_id, secret_key, expiry))
-    }
-}
-
 const SYNC_OVERLAP_MS: u64 = 10 * 60_000;
 
 fn query_lower_bound(high_water: Option<u64>) -> Option<u64> {
     high_water.map(|hw| hw.saturating_sub(SYNC_OVERLAP_MS))
 }
 
-async fn bounded<F: std::future::Future>(
+pub(super) async fn bounded<F: std::future::Future>(
     deadline: Option<std::time::Instant>,
     future: F,
 ) -> Option<F::Output> {
@@ -1604,13 +1590,90 @@ pub(super) fn tear_down_stale_external_accounts(
         }
     }
     for contact_id in &rotated {
-        let key = key_for(contact_id);
-        wallet.accounts.dashpay_external_accounts.remove(&key);
-        info.core_wallet
-            .accounts
-            .dashpay_external_accounts
-            .remove(&key);
+        remove_external_account(wallet, info, &key_for(contact_id));
     }
+}
+
+fn remove_external_account(
+    wallet: &mut key_wallet::wallet::Wallet,
+    info: &mut PlatformWalletInfo,
+    key: &key_wallet::account::account_collection::DashpayAccountKey,
+) {
+    wallet.accounts.dashpay_external_accounts.remove(key);
+    info.core_wallet
+        .accounts
+        .dashpay_external_accounts
+        .remove(key);
+}
+
+/// Removes the restored sending account of every contact whose channel is marked broken and whose
+/// account was built from a request the contact has replaced since. The store still holds that
+/// account, as the one for the newer request was never built, and a payment to it would go to
+/// addresses the contact has moved away from. Without it the payment is refused until the account
+/// is built ([`DashPayView::queue_missing_contact_accounts`]). Returns how many it removed.
+pub(crate) fn drop_replaced_accounts_of_broken_channels(
+    wallet: &mut key_wallet::wallet::Wallet,
+    info: &mut PlatformWalletInfo,
+) -> usize {
+    let replaced: Vec<_> = info
+        .core_wallet
+        .accounts
+        .dashpay_external_accounts
+        .keys()
+        .filter(|key| {
+            info.identity_manager
+                .managed_identity(&Identifier::from(key.user_identity_id))
+                .and_then(|managed| {
+                    managed.established_contact(&Identifier::from(key.friend_identity_id))
+                })
+                .is_some_and(|contact| {
+                    contact.payment_channel_broken && external_account_is_replaced(contact)
+                })
+        })
+        .copied()
+        .collect();
+    for key in &replaced {
+        remove_external_account(wallet, info, key);
+    }
+    replaced.len()
+}
+
+/// The contacts of `identity_id` whose channel is marked broken although the account of their
+/// current request is held, each with that request's encrypted key: the account was built, and
+/// the separate write that clears the mark failed.
+fn broken_channels_with_a_current_account(
+    info: &PlatformWalletInfo,
+    identity_id: &Identifier,
+) -> Vec<(Identifier, Vec<u8>)> {
+    let Some(managed) = info.identity_manager.managed_identity(identity_id) else {
+        return Vec::new();
+    };
+    managed
+        .dashpay()
+        .established_contacts()
+        .iter()
+        .filter(|(contact_id, contact)| {
+            let key = key_wallet::account::account_collection::DashpayAccountKey {
+                index: ChildIndex::ZERO,
+                user_identity_id: identity_id.to_buffer(),
+                friend_identity_id: contact_id.to_buffer(),
+            };
+            contact.payment_channel_broken
+                && !contact.incoming_request.came_through_key_exchange()
+                && !external_account_is_replaced(contact)
+                && info
+                    .core_wallet
+                    .accounts
+                    .dashpay_external_accounts
+                    .contains_key(&key)
+        })
+        .map(|(contact_id, contact)| {
+            (
+                *contact_id,
+                contact.incoming_request.encrypted_public_key.clone(),
+            )
+        })
+        .collect()
 }
 
 /// A contact's account label as the wallet keeps it: trimmed, and `None` when nothing is left or
@@ -1628,9 +1691,13 @@ pub(super) fn external_account_needs_rebuild(
     contact: &EstablishedContact,
     has_external: bool,
 ) -> bool {
-    has_external
-        && !contact.payment_channel_broken
-        && !contact.incoming_request.came_through_key_exchange()
+    has_external && !contact.payment_channel_broken && external_account_is_replaced(contact)
+}
+
+/// Whether the outbound account held for `contact` was not built from its current request, and
+/// that request gives a key to build one from.
+fn external_account_is_replaced(contact: &EstablishedContact) -> bool {
+    !contact.incoming_request.came_through_key_exchange()
         && contact.external_account_reference != Some(contact.incoming_request.account_reference)
 }
 
@@ -1935,7 +2002,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .filter_map(|d| d.created_at())
                 .max();
 
-            let candidates = {
+            let (candidates, healed) = {
                 let Ok(mut state) = self.core.ledger().write().await else {
                     report.unpersisted_identities.push(identity_id);
                     continue;
@@ -2019,9 +2086,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
                 tear_down_stale_external_accounts(wallet, info, &identity_id, rotated_contacts);
 
-                Self::collect_account_build_candidates(info, &identity_id)
+                (
+                    Self::collect_account_build_candidates(info, &identity_id),
+                    broken_channels_with_a_current_account(info, &identity_id),
+                )
             };
 
+            for (contact_id, encrypted_public_key) in healed {
+                self.note_external_account_registered(
+                    &identity_id,
+                    &contact_id,
+                    &encrypted_public_key,
+                )
+                .await;
+            }
             for candidate in candidates {
                 self.build_contact_accounts(&identity_id, candidate).await;
             }
@@ -2034,6 +2112,66 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         report.requests = all_requests;
         Ok(report)
+    }
+
+    /// Reads the public requests `identity_id` published since the last read of them, all of them
+    /// after a start, and tracks the newest to each contact, as the sent half of
+    /// [`Self::sync_contact_requests_reporting`] does. Asks for the identity's own documents and
+    /// names no contact. An error unless every one was read and what they changed is stored.
+    #[cfg(feature = "shielded")]
+    pub(super) async fn read_sent_public_requests(
+        &self,
+        identity_id: &Identifier,
+    ) -> WalletResult<()> {
+        let mut high_water = {
+            let info = self.core.read_info().await?;
+            info.identity_manager
+                .managed_identity(identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
+                .dashpay()
+                .high_water_sent_ms()
+        };
+        let mut after = query_lower_bound(high_water);
+        loop {
+            let read = self
+                .core
+                .sdk
+                .fetch_sent_contact_requests_resumable(*identity_id, after)
+                .await
+                .map_err(PlatformWalletError::Sdk)?;
+            let documents = || read.documents.values().flatten();
+            let newest = documents()
+                .filter_map(|document| document.created_at())
+                .max();
+            {
+                let mut state = self.core.ledger().write().await?;
+                let managed = state
+                    .identity_manager
+                    .managed_identity_mut(identity_id)
+                    .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+                let sent = documents().filter_map(Self::parse_own_sent_contact_request_doc);
+                if !ingest_sent_sweep(managed, &self.persister, *identity_id, sent, read.complete) {
+                    return Err(PlatformWalletError::Persistence(
+                        "a public contact request read from the network was not stored".to_string(),
+                    ));
+                }
+                managed.advance_high_water_sent(high_water, newest);
+                high_water = managed.dashpay().high_water_sent_ms();
+            }
+            if read.complete {
+                return Ok(());
+            }
+            // The rest from where it stopped, not from the ten minutes before it that a new read goes
+            // back over: those may hold as many as one read takes
+            if newest <= after {
+                return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+                    "not every public contact request the identity sent can be read: too many of \
+                     one moment"
+                        .to_string(),
+                )));
+            }
+            after = newest;
+        }
     }
 
     fn parse_contact_request_doc(
@@ -2059,7 +2197,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // be acted on if it never reaches the request), so the contact would only
         // ever be addable manually.
         let auto_accept_proof = props
-            .get("autoAcceptProof")
+            .get(AUTO_ACCEPT_PROOF)
             .and_then(|v: &Value| v.to_binary_bytes().ok());
         // Optional DIP-15 `encryptedAccountLabel` — the contact's label for the
         // account they shared. Read so the receive-side surfacing (decrypt +
@@ -2207,6 +2345,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// contact whose accounts were never built stays without them on every launch: the Core sync
     /// never watches the addresses the contact pays to (dashpay/platform#7338).
     ///
+    /// A channel marked broken is tried again here, once per launch: it may have been marked for a
+    /// reason this version no longer holds against the contact, and building the account clears
+    /// the mark.
+    ///
     /// Nothing is stored: the queue is derived from the contacts and accounts on file.
     pub(crate) fn queue_missing_contact_accounts(info: &mut PlatformWalletInfo) -> usize {
         let enqueued_at_ms = now_ms();
@@ -2219,7 +2361,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if !is_ours {
                 continue;
             }
-            let builds: Vec<_> = Self::collect_account_build_candidates(info, &owner)
+            let builds: Vec<_> = Self::account_build_candidates(info, &owner, true)
                 .iter()
                 .flat_map(|candidate| candidate.account_builds(&owner, enqueued_at_ms))
                 .collect();
@@ -2238,27 +2380,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         info: &crate::wallet::platform_wallet::PlatformWalletInfo,
         identity_id: &Identifier,
     ) -> Vec<AccountBuildCandidate> {
+        Self::account_build_candidates(info, identity_id, false)
+    }
+
+    /// The accounts missing for the contacts of `identity_id`. The sending account of a contact
+    /// whose channel is marked broken is one of them only with `retry_broken`.
+    fn account_build_candidates(
+        info: &crate::wallet::platform_wallet::PlatformWalletInfo,
+        identity_id: &Identifier,
+        retry_broken: bool,
+    ) -> Vec<AccountBuildCandidate> {
         use key_wallet::account::account_collection::DashpayAccountKey;
 
         let Some(managed) = info.identity_manager.managed_identity(identity_id) else {
             return Vec::new();
         };
 
+        let lacks_receiving = |contact_id: &Identifier| {
+            managed.may_have_given_receiving_key(contact_id)
+                && !has_receiving_account(&info.core_wallet, identity_id, contact_id)
+        };
         let mut out = Vec::new();
         for contact_id in managed.dashpay().sent_contact_requests().keys() {
-            let key = DashpayAccountKey {
-                index: ChildIndex::ZERO,
-                user_identity_id: identity_id.to_buffer(),
-                friend_identity_id: contact_id.to_buffer(),
-            };
-            if !info
-                .core_wallet
-                .accounts
-                .dashpay_receival_accounts
-                .contains_key(&key)
-            {
+            if lacks_receiving(contact_id) {
                 out.push(AccountBuildCandidate {
                     contact_id: *contact_id,
+                    receiving: true,
                     external: None,
                 });
             }
@@ -2269,11 +2416,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 user_identity_id: identity_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             };
-            let has_receiving = info
-                .core_wallet
-                .accounts
-                .dashpay_receival_accounts
-                .contains_key(&key);
+            let receiving = lacks_receiving(contact_id);
             let has_external = info
                 .core_wallet
                 .accounts
@@ -2282,7 +2425,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // A broken outbound channel must not prevent receiving recovery. A
             // request through a key exchange gives no key to build one from.
             let external = if has_external
-                || contact.payment_channel_broken
+                || (contact.payment_channel_broken && !retry_broken)
                 || contact.incoming_request.came_through_key_exchange()
             {
                 None
@@ -2294,14 +2437,75 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     contact_encryption_key_index: incoming.sender_key_index,
                 })
             };
-            if !has_receiving || external.is_some() {
+            if receiving || external.is_some() {
                 out.push(AccountBuildCandidate {
                     contact_id: *contact_id,
+                    receiving,
                     external,
                 });
             }
         }
         out
+    }
+
+    /// Builds the account each of `pairs`, an identity of the wallet and a contact it sent an older
+    /// request to, receives the contact's Core payments at, unless the wallet has it. For a pair
+    /// whose older request one through a key exchange replaces, which leaves nothing on file that
+    /// says the contact was given a key. A failure is logged: the caller leaves what depends on the
+    /// account for its next pass.
+    pub(super) async fn build_receiving_accounts<C>(
+        &self,
+        pairs: Vec<(Identifier, Identifier)>,
+        crypto: &C,
+    ) where
+        C: ContactCryptoProvider + Sync,
+    {
+        for (owner, contact) in pairs {
+            if let Err(error) = self.build_receiving_account(&owner, &contact, crypto).await {
+                tracing::warn!(
+                    "the account a contact with an older request pays to is not built yet; the \
+                     next pass builds it"
+                );
+                tracing::debug!(%owner, %contact, %error, "the account not built yet");
+            }
+        }
+    }
+
+    async fn build_receiving_account<C>(
+        &self,
+        owner: &Identifier,
+        contact: &Identifier,
+        crypto: &C,
+    ) -> WalletResult<()>
+    where
+        C: ContactCryptoProvider + Sync,
+    {
+        let queued: Vec<PendingContactCrypto> = {
+            let info = self.core.ledger().read().await?;
+            if has_receiving_account(&info.core_wallet, owner, contact) {
+                return Ok(());
+            }
+            info.identity_manager
+                .managed_identity(owner)
+                .ok_or(PlatformWalletError::IdentityNotFound(*owner))?
+                .dashpay()
+                .pending_contact_crypto
+                .iter()
+                .filter(|queued| {
+                    queued.contact_id == *contact
+                        && matches!(queued.op, PendingContactCryptoOp::RegisterReceiving)
+                })
+                .cloned()
+                .collect()
+        };
+        // An account of another seed would be watched for good, in place of the right one
+        self.verify_seed_binds(crypto).await?;
+        let xpub = self.receiving_xpub_for(owner, contact, 0, crypto).await?;
+        self.register_contact_account(owner, contact, 0, xpub)
+            .await?;
+        let done: Vec<_> = queued.iter().map(PendingContactCrypto::key).collect();
+        self.flush_drained_contact_crypto(&queued, &done).await;
+        Ok(())
     }
 
     pub(super) async fn build_contact_accounts(
@@ -2606,7 +2810,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         })
                         .unwrap_or(false);
                     let recipient_validation =
-                        crate::wallet::identity::crypto::validation::validate_recipient_key(
+                        crate::wallet::identity::crypto::validation::validate_received_recipient_key(
                             &our_identity,
                             *our_decryption_key_index,
                         );
@@ -2662,7 +2866,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             .unwrap_or(false);
 
                     let validation =
-                        crate::wallet::identity::crypto::validation::validate_sender_key(
+                        crate::wallet::identity::crypto::validation::validate_received_sender_key(
                             &contact_identity,
                             *contact_encryption_key_index,
                         );
@@ -3038,6 +3242,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 cleared.push(entry.key());
                 continue;
             };
+            // It took the place of the older one this was queued for, and has a proof of another kind
+            if request.came_through_key_exchange() {
+                cleared.push(entry.key());
+                continue;
+            }
             let Some(proof) = request.auto_accept_proof.as_deref() else {
                 cleared.push(entry.key()); // no proof (shouldn't happen) — permanent
                 continue;
@@ -3168,52 +3377,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             tracing::warn!(error = %e,
                 "auto-accept: failed to persist cleared entries (in-memory already updated)");
         }
-    }
-
-    /// Build a DIP-15 auto-accept QR URI (`dash:?du=<username>&dapk=<key_blob>`),
-    /// valid for [`AUTO_ACCEPT_TTL_SECS`](crate::wallet::identity::crypto::auto_accept::AUTO_ACCEPT_TTL_SECS).
-    pub async fn build_auto_accept_qr<P: ContactCryptoProvider + Sync>(
-        &self,
-        owner_identity_id: &Identifier,
-        username: &str,
-        provider: &P,
-    ) -> WalletResult<String> {
-        use crate::wallet::identity::crypto::auto_accept::{
-            auto_accept_derivation_path, encode_auto_accept_key_blob, encode_dashpay_contact_uri,
-            AUTO_ACCEPT_TTL_SECS,
-        };
-        let resolved_name;
-        let username = if username.is_empty() {
-            let names = self
-                .core
-                .sdk
-                .get_dpns_usernames_by_identity(*owner_identity_id, None)
-                .await
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "auto-accept QR: failed to resolve a DPNS name on-chain for \
-                         {owner_identity_id}: {e}"
-                    ))
-                })?;
-            resolved_name = names.into_iter().map(|n| n.label).min().ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "auto-accept QR requires a DPNS username; none is registered for this identity"
-                        .to_string(),
-                )
-            })?;
-            resolved_name.as_str()
-        } else {
-            username
-        };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as u32)
-            .unwrap_or(0);
-        let expiry = now.saturating_add(AUTO_ACCEPT_TTL_SECS);
-        let path = auto_accept_derivation_path(self.core.sdk.network, expiry)?;
-        let secret_key = provider.export_auto_accept_private_key(&path).await?;
-        let blob = encode_auto_accept_key_blob(&secret_key, expiry);
-        Ok(encode_dashpay_contact_uri(username, &blob))
     }
 
     /// Mark an established contact's payment channel as permanently broken
@@ -3528,6 +3691,7 @@ fn contact_request_shielded_address(
 /// Contact accounts to build after releasing the sync sweep's write guard.
 pub(super) struct AccountBuildCandidate {
     contact_id: Identifier,
+    receiving: bool,
     external: Option<ExternalAccountBuild>,
 }
 
@@ -3542,7 +3706,9 @@ impl AccountBuildCandidate {
                     our_decryption_key_index: external.our_decryption_key_index,
                     contact_encryption_key_index: external.contact_encryption_key_index,
                 });
-        std::iter::once(PendingContactCryptoOp::RegisterReceiving)
+        self.receiving
+            .then_some(PendingContactCryptoOp::RegisterReceiving)
+            .into_iter()
             .chain(external)
             .map(|op| PendingContactCrypto {
                 owner_identity_id: *owner,
@@ -3627,7 +3793,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             })
     }
 
-    pub(super) async fn accept_contact_request_replying_with<C, R, Fut>(
+    pub(crate) async fn accept_contact_request_replying_with<C, R, Fut>(
         &self,
         request: &ContactRequest,
         crypto: &C,
@@ -3642,7 +3808,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let sender_id = request.sender_id;
 
         let (_, already_reciprocated) = {
-            let info = self.core.read_info().await?;
+            let info = self
+                .core
+                .read_info()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
             let managed = info
                 .identity_manager
                 .managed_identity(&our_identity_id)
@@ -3679,8 +3849,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 contact = %sender_id,
                 "Accept: reciprocal already on Platform — adopting instead of re-broadcasting"
             );
-            {
-                let mut state = self.core.ledger().write().await?;
+            let may_hold_key = {
+                let mut state = self
+                    .core
+                    .ledger()
+                    .write()
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
                 let managed = state
                     .identity_manager
                     .managed_identity_mut(&our_identity_id)
@@ -3694,14 +3869,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         .add_incoming_contact_request(request.clone(), &self.persister)
                         .map_err(PlatformWalletError::persistence_failure(
                             "accept-adopt: incoming request not persisted",
-                        ))?;
+                        ))
+                        .map_err(PlatformWalletError::before_dispatch)?;
                 }
-            }
-            match self
-                .receiving_xpub_for(&our_identity_id, &sender_id, 0, crypto)
-                .await
-            {
-                Ok(xpub) => {
+                managed.may_have_given_receiving_key(&sender_id)
+            };
+            let receiving_xpub = if may_hold_key {
+                Some(
+                    self.receiving_xpub_for(&our_identity_id, &sender_id, 0, crypto)
+                        .await,
+                )
+            } else {
+                None
+            };
+            match receiving_xpub {
+                None => {}
+                Some(Ok(xpub)) => {
                     if let Err(e) = self
                         .register_contact_account(&our_identity_id, &sender_id, 0, xpub)
                         .await
@@ -3714,7 +3897,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         );
                     }
                 }
-                Err(e) => tracing::warn!(
+                Some(Err(e)) => tracing::warn!(
                     our_identity = %our_identity_id,
                     contact = %sender_id,
                     error = %e,
@@ -3746,18 +3929,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        let info = self.core.ledger().read().await?;
-        let managed = info
-            .identity_manager
-            .managed_identity(&our_identity_id)
-            .ok_or(PlatformWalletError::IdentityNotFound(our_identity_id))?;
-
-        managed
-            .dashpay()
-            .established_contacts()
-            .get(&sender_id)
-            .cloned()
-            .ok_or(PlatformWalletError::ContactRequestNotFound(sender_id))
+        let established = self.core.ledger().read().await.and_then(|info| {
+            info.identity_manager
+                .managed_identity(&our_identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(our_identity_id))?
+                .dashpay()
+                .established_contacts()
+                .get(&sender_id)
+                .cloned()
+                .ok_or(PlatformWalletError::ContactRequestNotFound(sender_id))
+        });
+        established.map_err(if adopt {
+            PlatformWalletError::before_dispatch
+        } else {
+            PlatformWalletError::after_dispatch
+        })
     }
 
     async fn accept_register_external_validated<C: ContactCryptoProvider + Sync>(
@@ -3793,12 +3979,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             (managed.identity.clone(), index)
         };
 
-        let validation = crate::wallet::identity::crypto::validation::validate_contact_request(
-            &contact_identity,
-            contact_encryption_key_index,
-            &our_identity,
-            our_decryption_key_index,
-        );
+        let validation =
+            crate::wallet::identity::crypto::validation::validate_received_contact_request(
+                &contact_identity,
+                contact_encryption_key_index,
+                &our_identity,
+                our_decryption_key_index,
+            );
         if !validation.is_valid {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
                 "Contact request failed key-index validation: {:?}",
@@ -4154,9 +4341,6 @@ mod sweep_tests;
 mod recipient_key_selection_tests;
 
 #[cfg(test)]
-mod qr_refusal_tests;
-
-#[cfg(test)]
 mod contact_info_provider_tests;
 
 #[cfg(test)]
@@ -4323,6 +4507,7 @@ mod pending_enqueue_tests {
         let (iw, owner, backend) = super::super::pending_crypto_tests::fixture().await;
         let candidate = AccountBuildCandidate {
             contact_id: Identifier::from([0xBB; 32]),
+            receiving: true,
             external: Some(ExternalAccountBuild {
                 encrypted_public_key: vec![0; 96],
                 our_decryption_key_index: 0,

@@ -165,9 +165,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      fee schedule, when the cost is estimated and when the key is written. Generation 0
 ///      built that operation and left it out of what it returned, which cost nothing while
 ///      the data of every key of a type that is not unique was its hash already. An
-///      ML_DSA_65_HASH256 key (note 8) is found by a hash of its 32 bytes and pays for it the
-///      same way, 11,000 credits. A key of the three hash key types, whose data is the hash,
-///      pays nothing for one, as before.
+///      ML_DSA_65_HASH256 key (note 8) or an ML_DSA_65_ECDSA_P384_HASH256 key (note 55) is
+///      found by a hash of its 32 bytes and pays for it the same way, 11,000 credits. A key of
+///      the three hash key types, whose data is the hash, pays nothing for one, as before.
 ///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
 ///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
 ///      refuses adding a key of the type. Keys already registered stay readable, and
@@ -503,8 +503,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
 ///     - A new identity's master key is therefore of a post-quantum type: ML_DSA_65,
-///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16) or ML_DSA_44
-///       (note 17).
+///       SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (note 16), ML_DSA_44
+///       (note 17) or ML_DSA_65_ECDSA_P384_HASH256 (note 55).
 ///     - Keys the system writes are not in a transition and are not checked: the keys of
 ///       masternode identities, which follow Core's masternode list (BLS12_381, ECDSA_HASH160,
 ///       EDDSA_25519_HASH160), and the identities of a devnet's genesis test data.
@@ -1265,6 +1265,49 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     never in both tables, and the masternode identity is written all the same. As
 ///     for any other key in this table, a hash listed here can not be registered
 ///     as a unique key.
+/// 54. **Generated text in one document is limited**. A document create, replace or
+///     indexOnly delete may leave out a `generatedFrom` string property, and the platform
+///     writes it. From this version the values it writes into one document take at most
+///     `max_document_generated_bytes` bytes together (65,535, `SYSTEM_LIMITS_V6`), each
+///     counted as the longer of itself and the text it is generated from, before any is
+///     written (`fill_generated_properties` 1, `CONTRACT_VERSIONS_V8`). A
+///     document over the limit is refused with `DocumentGeneratedPropertiesTooLargeError`
+///     (10435) and nothing written; in a block it pays the nonce bump, as any refused
+///     document transition does. A value the document sends itself is not counted.
+///
+/// 55. **ML_DSA_65_ECDSA_P384_HASH256 identity keys**: the hashed form of the composite key of
+///     note 16, as ML_DSA_65_HASH256 (note 8) is of an ML_DSA_65 key, for a key that seldom
+///     signs, exists from this version
+///     (`ML_DSA_65_ECDSA_P384_HASH256_KEY_INITIAL_PROTOCOL_VERSION`). Like note 4 it names no
+///     table of its own: the key type is refused while a transition is decoded before this
+///     version.
+///     - `KeyType::ML_DSA_65_ECDSA_P384_HASH256` is 14. Its data is 32 bytes, the SHA-256 of
+///       the 2,001 byte composite public key with no domain tag. It is not unique to an
+///       identity and is registered without a proof of possession; one that carries a
+///       signature is refused (`SignatureShouldNotBePresentError`, 20008). It is found by
+///       `RIPEMD160(SHA256(data))`, which is not the hash the full key of the same key pair is
+///       found by, and pays 11,000 credits for that hash (note 5).
+///     - A transition signed with one carries the public key in front of the signature: a
+///       signature field of 5,406 bytes, 2,001 of key and 3,405 of signature. The size is
+///       checked, then the hash of the carried key, then both halves of the signature, under
+///       the context string `ML_DSA_65_ECDSA_P384_HASH256` as the `ctx` of the composite. The
+///       full key signs under the empty one, so a signature made for either form of a key pair
+///       is refused under the other. Any other size, another key and a signature either half of
+///       which does not verify are `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - Key structure validation 1 refuses key data that is not 32 bytes
+///       (`InvalidIdentityPublicKeyDataError`, 10511) and a key of the type registered for
+///       ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///       It is a post-quantum key, which key structure validation 2 (note 15) allows wherever
+///       the composite key may be added, a MASTER key included.
+///     - Checking one signature costs `verify_signature_ml_dsa_65_ecdsa_p384_hash256`, 505,000
+///       credits, a new entry of the signature fee table that no earlier version reads. Adding
+///       a key of the type checks no signature and is charged none
+///       (`KeyType::proof_of_possession_verify_cost`).
+///     - In the split form (note 48) its entry has the same 5,406 bytes and is verified by the
+///       same rules.
+///     - The key type has its own emergency switch, `KeyTypeMlDsa65EcdsaP384Hash256`, id 18
+///       (note 2); the switches of ML_DSA_65_ECDSA_P384 and ML_DSA_65_HASH256 do not reach it.
+///     - It is not a key type of platform addresses (note 12), which are hashes already.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
@@ -1293,7 +1336,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: validate_distinct_index_properties Some(0) checks submitted indexes (note 50), max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28); validate_new_contract_description 1 counts a new contract's description in characters (note 52)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: validate_distinct_index_properties Some(0) checks submitted indexes (note 50), max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28); validate_new_contract_description 1 counts a new contract's description in characters (note 52); fill_generated_properties 1 limits the generated text written into one document (note 54)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28). Document type update 4 checks new required properties against moderator abilities and immutable fields (note 45)
@@ -1304,7 +1347,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25); the keyword search contract v2, whose documents may leave state (note 51)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15); max_document_generated_bytes limits the generated text written into one document (note 54)
 };
 
 #[cfg(test)]

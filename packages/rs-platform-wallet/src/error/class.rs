@@ -174,6 +174,7 @@ impl PlatformWalletError {
             | Self::SeedMismatch { .. }
             | Self::SeedBindingUnanswered { .. }
             | Self::ContactSyncUnreachable { .. }
+            | Self::ContactInfoNotFullyReadable { .. }
             | Self::SpvAlreadyRunning
             | Self::NoWalletsConfigured
             | Self::SpvProcessRestartRequired(_)
@@ -189,6 +190,7 @@ impl PlatformWalletError {
             | Self::DocumentTypeClosedToNewDocuments { .. }
             // The same keys or limits meet the same refusal.
             | Self::IdentityKeysUpdateRefused(_)
+            | Self::IdentityKeyDisableRefused(_)
             | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             // The same keys meet the same refusal.
@@ -205,6 +207,7 @@ impl PlatformWalletError {
             | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedTipRecipientMismatch { .. }
+            | Self::ContactCodeRecipientMismatch { .. }
             // The same tip meets the same refusal until the name, its profile
             // or the reviewed recipient changes.
             | Self::ShieldedTipNameNotFound { .. }
@@ -233,7 +236,9 @@ impl PlatformWalletError {
             | Self::KeyExchangeAlreadyEstablished { .. }
             | Self::KeyExchangeNotSealed(_)
             | Self::KeyExchangeSigningKeyNotHeld { .. }
-            | Self::KeyExchangeSigningTurnedOff { .. } => ErrorClass::not_sent(),
+            | Self::KeyExchangeSigningTurnedOff { .. }
+            // No version is left for another request to the contact.
+            | Self::KeyExchangeRequestsUsedUp { .. } => ErrorClass::not_sent(),
             // A request another payment blocks: nothing was sent, but running it again meets the
             // same refusal, so the host waits for the earlier payment to settle.
             Self::InputMidBroadcast { .. }

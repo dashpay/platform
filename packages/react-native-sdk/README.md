@@ -54,8 +54,8 @@ so far:
   against the Kotlin SDK and its JVM tests pass.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
-  ([#7193](https://github.com/dashpay/platform/pull/7193)); no 5.2 prerelease
-  has shipped since, so the package is not on npm yet. The Kotlin SDK's Maven
+  ([#7193](https://github.com/dashpay/platform/pull/7193)); the 5.2
+  prereleases are there under the tag `5.2-dev`. The Kotlin SDK's Maven
   Central publishing waits on
   [#7159](https://github.com/dashpay/platform/issues/7159).
 
@@ -583,6 +583,65 @@ protocol version 15, and `syncKeyExchangeContactRequests` (`dashpay.ts`) those
 that came through a key exchange (protocol version 16). An app that shows
 requests runs both when the user refreshes the list.
 
+### Contact requests at protocol version 16
+
+Rust says which kind of request goes to a contact. The order, for every send and
+every accept:
+
+```typescript
+await syncKeyExchangeContactRequests(manager, walletId); // once more before each
+const route = await contactRequestRoute(manager, walletId, identityId, contactId);
+if (route === 'keyExchange') {
+  // Private, and paid from the shielded balance: tell the user first.
+  const outcome = await sendKeyExchangeContactRequest(manager, walletId, {
+    account: 0, senderId: identityId, recipientId: contactId, intent: 'first',
+  }); // 'sent', or 'alreadySent': then nothing was sent or paid
+}
+```
+
+- `classical` names the older calls: `sendContactRequest`,
+  `sendPrivateContactRequest`, `acceptContactRequest`. `keyExchangeKeysMissing`
+  and `classicalKeysMissing` name keys the identity has to add first
+  (`prepareKeyExchangeKeys`, `prepareClassicalDashPayKeys`). Pass the prepared
+  rows to `updateIdentity` unchanged, one kind at a time: until one update has
+  landed both kinds are given the same key ids.
+- To accept, call `acceptContactRequestThroughKeyExchange` where the route is
+  `keyExchange`. Look at `contactLists` after the sync first: a sender who is
+  `established` by then was answered before, and there is nothing to pay.
+- `intent: 'rotation'` gives a contact a new shielded address. Offer it only
+  where `latestContactRequests` says `rotation: 'possible'`. `notReadYet` asks for
+  a sync first; the other values name why none can follow. Every call can pay, a
+  repeated one included, so send it only on the user's explicit wish.
+- A contact code belongs to the identity that showed it. `showContactCode` gives the
+  one to show, with its kind and until when it is valid. Who scans one reads its
+  username (`contactCodeUsername`), resolves it (`resolveName`), asks the user about
+  its owner and follows the route: where that is `keyExchange`,
+  `sendKeyExchangeContactRequestFromCode` sends the first request, and
+  `hasContactCodeProof` of its answer says whether it carries the proof that it came
+  from the code. `contactRequestsFromCode` names the senders whose pending requests
+  came from a code the identity showed on this device: show those first. They wait for
+  the user like any other, and nothing is paid without a tap. A code has a key in it:
+  never log it.
+- A reply or rotation uses the newest key exchange between the two identities,
+  whichever of them wrote it, whose recipient still holds the key it was written
+  to, neither disabled nor expired. Only when there is none does it also pay for a
+  new key exchange (58,027,200 credits more). Count payments by entries, not by
+  amount.
+- A send or an accept takes a minute or two. Keep its promise outside the
+  screen that started it, and offer no second one for the pair while it runs: the
+  wallet holds the pair of a request that is being sent as it holds one that is
+  not settled (`privatePairHeld`, `keyExchangeRequestPending`), so its hold alone
+  does not tell the two apart.
+- A sync can end without an error and still leave requests for a later one. The
+  report's `disposition` says so, and its counts do not: `complete` left none,
+  `readAgain` left some that another read may reach, and `blocked` some that
+  another read right now would not reach either (the device's secret store is
+  locked, or a node is behind). Rust reads a second time itself where that helps.
+- `syncContactRequestsReporting` reads the public requests and names the
+  identities it did not cover. It resolves also when Platform answered for none
+  (`reachedNone`). `dashPaySyncNow` counts a wallet as fine when only some of its
+  identities were read.
+
 Core SPV sync (`startSpv`, `stopSpv`) and the Platform address balance sync
 (`startPlatformAddressSync`, `syncPlatformAddressNow`) are started from
 `sync.ts` too, and so are their status reads and those of the shielded and
@@ -832,7 +891,8 @@ so a call that moves no money can reject with `notSent` or `maybeSent`.
 Branch on `delivery` only after a call that pays, and ignore it otherwise. It
 is `null` when the error carries no class:
 
-- every `keystore` and `bridge` error;
+- every `keystore` and `bridge` error, but for the calls that pay for a
+  contact request through a key exchange (see below);
 - a `wallet` error that nothing classified;
 - `sdk` errors, on both platforms: on iOS every one (the Swift SDK's
   `SDKError` has no class), on Android those the native layer reported no
@@ -872,8 +932,11 @@ are:
 `reviewShieldedTip` rejects with the first three, `sendShieldedTip` with all
 four.
 
-Wallet codes 120 to 127 say why a key exchange was not written, each with
-`notSent`. `KEY_EXCHANGE_ERROR_CODES` names them:
+Wallet codes 120 to 128 say why a key exchange, or a contact request through
+one, was not written, each with `notSent`. `sendKeyExchangeContactRequest`,
+`sendKeyExchangeContactRequestFromCode` and
+`acceptContactRequestThroughKeyExchange` give them, and
+`KEY_EXCHANGE_ERROR_CODES` names them:
 
 | Code | Name | What to do |
 |---|---|---|
@@ -885,8 +948,27 @@ Wallet codes 120 to 127 say why a key exchange was not written, each with
 | 125 | `alreadyEstablished` | Use the exchange the wallet keeps |
 | 126 | `readNotSettled` | Call again when `retryable` is `true` |
 | 127 | `signingTurnedOff` | Nothing: the network turned ECDSA P-384 off |
+| 128 | `requestsUsedUp` | Nothing: the identity can send this contact no further request. The contact stays as it is |
 
-No call of this version writes a key exchange, so none gives them yet.
+The three calls also give code 71, which `delivery` tells apart. With `notSent`
+another private request to the contact is being sent, or may already be paid
+for: run `syncKeyExchangeContactRequests` before trying again. With `maybeSent`
+it is this request, paid for and not read back yet: the same sync reads it. After
+a `maybeSent` (71, or 18 when the payment itself is unconfirmed) never offer a
+new send. A `first` request, or an accept, may be asked for once more when the
+user says so: Rust finds one that arrived, refuses while its payment may still
+land, and pays only once it cannot. A `rotation` must never be repeated so.
+`sendKeyExchangeContactRequestFromCode` gives code 86 with `notSent` where the
+username of the code belongs to another identity than `recipientId` by now:
+resolve it again and ask the user about the new owner.
+Every rejection of these three calls by the module carries a `delivery`, `bridge`
+errors included. What fails before the call that pays (an argument, an unknown
+manager, a request the wallet does not hold) is `notSent`; an error without a
+class of its own from then on is `maybeSent`. On Android the Kotlin SDK says when
+it starts to pay. The Swift SDK does not, so on iOS what it refuses itself, such
+as a call while its manager shuts down, is `maybeSent` too. An error with no
+`delivery`, such as one React Native raises for an argument of the wrong type,
+is still to be read as `maybeSent`: only `notSent` says that nothing went out.
 `syncKeyExchangeContactRequests` rejects with code 70 on a network below
 protocol version 16.
 
@@ -916,9 +998,10 @@ parser's refusal, for one item the two-item minimum, for two or more without
 a pending-batch store wallet code 110, and otherwise `consensusCode` 10412
 (`MaxDocumentsTransitionsExceededError`). The package passes the list on and
 checks neither count. The three batch calls also need the wallet's durable
-pending-batch store, which a wallet takes from its shielded binding: call
-`configureShielded` and `bindShielded` for the wallet first, in every
-process; without it they reject with wallet code 110
+pending-batch store, which every wallet of a manager has once
+`configureShielded` has run on that manager: call it once per manager, in
+every process. No `bindShielded` and no seed is needed. Without the store
+they reject with wallet code 110
 (`PendingBatchStoreUnavailable`; on iOS `executeBatch` reports it with a
 `null` code). The doc comment of `executeBatch` lists every refusal.
 
@@ -928,10 +1011,11 @@ is passed on unchanged.
 
 Where the two SDKs differ, the difference is passed on, not hidden:
 
-- For an identity the wallet does not hold, `getOwnProfile`, `contactLists`
-  and `privateContact` reject on iOS and resolve `null` or empty lists on
-  Android. `acceptContactRequest` rejects on both, with the SDK's `wallet`
-  error on iOS and a `bridge` error on Android.
+- For an identity the wallet does not hold, `getOwnProfile`, `contactLists`,
+  `privateContact` and `keyExchangeRequestPending` reject on iOS and resolve
+  `null`, `false` or empty lists on Android. `acceptContactRequest` and
+  `acceptContactRequestThroughKeyExchange` reject on both, with the SDK's
+  `wallet` error on iOS and a `bridge` error on Android.
 - An argument an SDK refuses before it calls Rust is a `wallet` error on iOS
   and a `bridge` error on Android, and the two SDKs do not refuse the same
   values: a sync interval of `"0"`, an amount of `"0"`, and a page count or
@@ -1001,20 +1085,13 @@ On iOS:
   for that one call, on both platforms, without storing it
   (`trackedMasternodeWithdraw`, see
   [Tracked masternodes](#tracked-masternodes)).
-- **Sending a contact request through a key exchange.** Of the post-quantum
-  contact flow of protocol version 16 (see
-  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16))
-  the package reads the requests (`syncKeyExchangeContactRequests`) and adds the
-  keys an identity created earlier lacks for it (`identityNeedsKeyExchangeKeys`,
-  `prepareKeyExchangeKeys`). Neither SDK can send one yet
-  ([#7318](https://github.com/dashpay/platform/issues/7318)), and
-  `acceptContactRequest` answers one with a private request of the older kind.
-  An identity created at version 16 makes contacts with the calls of this
-  package once it has added the classical DashPay keys
-  (`identityNeedsClassicalDashPayKeys`, `prepareClassicalDashPayKeys`). Either
-  kind of keys is added by passing the prepared rows to `updateIdentity`
-  unchanged, one kind at a time: until one update has landed both kinds are
-  given the same key ids.
+- **The contact step of an invitation.** No call sends the request to the inviter. A
+  host resolves the name the invitation gives (`resolveName`), asks
+  `contactRequestRoute`, and sends to the identity.
+- **Paying a contact made through a key exchange on Core.** Such a request gives
+  no Core address, so `reserveContactPaymentAddress` and `sendDashPayPayment`
+  are refused before anything is sent. Pay
+  `privateContact(...).shieldedAddress` with `shieldedTransfer`.
 
 ## Packaging
 
@@ -1094,11 +1171,14 @@ Shared plumbing, which areas use and do not edit:
   own file (see `types.ts`).
 - iOS: `DashSdkCalls` (read every argument first, then run one SDK call on
   the main actor; find a manager by id in any module, process-wide, and a
-  loaded wallet); `DashSdkArguments`, `DashSdkMarshal` and `DashSdkErrors`;
+  loaded wallet); `DashSdkPayments` (the same for a call that pays, whose
+  rejection says whether something may have been sent); `DashSdkArguments`,
+  `DashSdkMarshal` and `DashSdkErrors`;
   a manager entry's `onClose` hooks; `DashSdkEmitGate` for a module that
   emits events.
 - Android: `ModuleCalls` (the coroutine scope, settling promises, the
   manager and wallet lookups, an `EventGate` for a module's own emitter);
+  `PaidResults` (what a call that pays needs, `launchPayingOnce` among it);
   `Args`, `Marshal`, `Results` and `ErrorInfo`; `ManagerEntry.onClose`.
 
 An area's own converters go in its own files (a Swift extension, a Kotlin

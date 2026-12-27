@@ -29,6 +29,10 @@ pub(crate) struct CapturingPersistence {
     pub(super) stored: Mutex<Vec<PlatformWalletChangeSet>>,
     durability_events: Mutex<Vec<&'static str>>,
     fail_store: std::sync::atomic::AtomicBool,
+    /// Refuse every store of a contact.
+    pub(crate) fail_contact_stores: std::sync::atomic::AtomicBool,
+    /// Refuse every store with this kind.
+    pub(crate) refuse_stores: Mutex<Option<PersistenceErrorKind>>,
     serve: Mutex<BTreeMap<SubwalletId, Vec<u8>>>,
     serve_subwallets: Mutex<BTreeMap<SubwalletId, ShieldedSubwalletStartState>>,
     load_calls: Mutex<usize>,
@@ -66,13 +70,13 @@ impl CapturingPersistence {
         self.stored.lock().unwrap().len()
     }
 
-    fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
+    pub(crate) fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
         let (tx, rx) = std::sync::mpsc::channel();
         *self.load_gate.lock().unwrap() = Some(rx);
         tx
     }
 
-    async fn gated_load_entered(&self) {
+    pub(crate) async fn gated_load_entered(&self) {
         tokio::time::timeout(Duration::from_secs(60), self.gated_load_entered.notified())
             .await
             .unwrap();
@@ -89,6 +93,15 @@ impl PlatformWalletPersistence for CapturingPersistence {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        if changeset.contacts.is_some() && self.fail_contact_stores.load(Ordering::SeqCst) {
+            return Err(PersistenceError::backend("injected contact store failure"));
+        }
+        if let Some(kind) = *self.refuse_stores.lock().unwrap() {
+            return Err(PersistenceError::backend_with_kind(
+                kind,
+                "injected refusal",
+            ));
+        }
         self.durability_events.lock().unwrap().push("store");
         if self.fail_store.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(PersistenceError::backend("injected store failure"));

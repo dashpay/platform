@@ -20,8 +20,11 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::Network;
 
+use crate::wallet::identity::crypto::contact_info::UnreadableContactInfo;
+
 use crate::changeset::PersistenceError;
 use crate::spv::MasternodeListNotCurrentError;
+use crate::wallet::identity::network::KeyDisableRefusal;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -104,6 +107,19 @@ pub enum PlatformWalletError {
     /// subject ("Failed to put document to platform: ...", "Invalid documents JSON: ...").
     #[error("{0}")]
     InvalidIdentityData(String),
+
+    /// A save of a contact's nickname, note or hidden flag would replace that contact's
+    /// `contactInfo` document on Platform, which this wallet cannot read in full: rewriting it
+    /// would drop what it cannot read. The document was left as it is, nothing was sent, and the
+    /// local copy was not changed.
+    #[error(
+        "the details saved on Platform for contact {contact_id} were not changed: {reason}, \
+         so saving over them would lose data"
+    )]
+    ContactInfoNotFullyReadable {
+        contact_id: Identifier,
+        reason: UnreadableContactInfo,
+    },
 
     /// No key of the identity can sign `transition`: none has one of `purposes`, one of
     /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
@@ -743,12 +759,14 @@ pub enum PlatformWalletError {
     )]
     PublicContactRequestUnconfirmed(Identifier),
 
-    /// DashPay's private contact request store was not read to its end for this identity with the
-    /// keys Platform proves it holds, before a contact request from it, public or private, or an
-    /// acceptance, was decided: a request in the store unread could hold the pair.
+    /// A store of DashPay's private contact requests was not read to its end for this identity
+    /// before a contact request from it, public or private, or an acceptance, was decided: a
+    /// request in it unread could hold the pair. A send reads the store of `privateContactRequest`
+    /// itself, so trying again continues that read. It cannot read the requests that go through
+    /// key exchanges: `IdentityWallet::sync_private_contact_requests_v2` does, before the next try.
     #[error(
-        "DashPay's private contact request store was not read to its end for {0}; nothing was \
-         sent, and trying again continues the read"
+        "DashPay's private contact requests were not read to their end for {0}; nothing was sent: \
+         sync the private contact requests, those through key exchanges too, and try again"
     )]
     PrivateContactStoreNotRead(Identifier),
 
@@ -1211,6 +1229,12 @@ pub enum PlatformWalletError {
     #[error("{0}")]
     IdentityKeysUpdateRefused(String),
 
+    /// The wallet does not disable a key an identity update names: the last full authentication
+    /// key of a security level, or the last transfer key that can sign. Client policy, refused
+    /// before a nonce is taken or anything is signed.
+    #[error(transparent)]
+    IdentityKeyDisableRefused(#[from] KeyDisableRefusal),
+
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
@@ -1473,6 +1497,20 @@ pub enum PlatformWalletError {
         resolved: Identifier,
     },
 
+    /// A contact request was to be sent from a scanned contact code to `expected`, the identity its
+    /// user was asked about, and the code's username resolves to `resolved` instead. Nothing was
+    /// sent, paid or recorded. The user is asked again, about the identity the name belongs to now.
+    #[error(
+        "The username of this contact code now belongs to identity {resolved}, not to the expected \
+         identity {expected}; the contact request was not sent"
+    )]
+    ContactCodeRecipientMismatch {
+        /// The identity the caller expected the code's username to belong to.
+        expected: Identifier,
+        /// The identity the username resolves to.
+        resolved: Identifier,
+    },
+
     /// A shielded tip was reviewed or sent for `username`, and no DPNS name
     /// of that label exists. Nothing was sent. Not
     /// [`Self::DpnsNameNotFound`], which the name-trading lookups return.
@@ -1637,12 +1675,14 @@ pub enum PlatformWalletError {
 
     /// The wallet has no durable store for the batches it signs, so a signed batch would
     /// leave nothing that outlives the process to hold its attempts and nonces until a proof
-    /// resolves it. Refused before anything is reserved or signed. A wallet bound to a
-    /// shielded store keeps its batches there; any other attaches a durable store first
-    /// (`PlatformWallet::set_pending_batch_store`).
+    /// resolves it. Refused before anything is reserved or signed. Every wallet of a manager
+    /// keeps its batches in the shielded store once
+    /// `PlatformWalletManager::configure_shielded` has succeeded, with no shielded binding. In
+    /// any build, with or without the `shielded` feature, a host can attach a durable store of
+    /// its own instead (`PlatformWallet::set_pending_batch_store`).
     #[error(
         "Signing a batch needs a durable pending-batch store, so the signed batch outlives a \
-         restart: bind the wallet's shielded store or attach one"
+         restart: configure shielded support on the wallet manager or attach a store"
     )]
     PendingBatchStoreUnavailable,
 
@@ -1983,6 +2023,20 @@ pub enum PlatformWalletError {
          appended after that; nothing was paid or sent"
     )]
     KeyExchangeSigningTurnedOff { off_since_ms: u64 },
+
+    /// A contact request through a key exchange was not written: `sender` has
+    /// sent `recipient` as many as the version in an account reference can
+    /// number, so none is left for another one. Raised before anything is
+    /// signed or paid. Not retryable: what follows the last version is not
+    /// decided. The requests sent before stay as they are.
+    #[error(
+        "{sender} sent {recipient} every contact request through a key exchange it can: the \
+         versions of its account reference are used up; nothing was signed or sent"
+    )]
+    KeyExchangeRequestsUsedUp {
+        sender: Identifier,
+        recipient: Identifier,
+    },
 
     /// A key exchange was not written: the `KeyTypeEcdsaP384` emergency
     /// switch was proved, not off, only at `proved_at_height`, a block before
@@ -2359,6 +2413,29 @@ pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
 /// that continues an earlier payment ([`pending_batch_recovery_failure_payment_class`]).
 pub fn refused_before_submission_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::NotSent, false)
+}
+
+/// Why a boundary could not hand the wallet what a new payment is signed with, such as the mnemonic a
+/// host keeps ([`signing_material_failure_payment_class`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningMaterialFailure {
+    /// It is presumed to be there, and could not be read this time: the device is locked, or the
+    /// user or the host's store denied the read.
+    UnavailableNow,
+    /// What the host keeps gives no key, however often it is read.
+    PermanentlyInvalid,
+}
+
+/// The class of a new payment that a boundary did not ask the wallet to make because it could not
+/// have what signs it: nothing was built, so it is [`PaymentDelivery::NotSent`]. It is retryable
+/// only where the material may be had later. A boundary says which of the two failures it met and
+/// reports this class; it does not choose its own. Never for a call that continues an earlier
+/// payment ([`pending_batch_recovery_failure_payment_class`]).
+pub fn signing_material_failure_payment_class(
+    failure: SigningMaterialFailure,
+) -> (PaymentDelivery, bool) {
+    let (delivery, _) = refused_before_submission_payment_class();
+    (delivery, failure == SigningMaterialFailure::UnavailableNow)
 }
 
 /// Recovery concerns an already signed batch. Even a boundary failure before the

@@ -29,6 +29,12 @@ impl PlatformWallet {
     /// Rebinding replaces the view on the same coordinator. A different network or a different
     /// coordinator while the original is alive is refused.
     ///
+    /// A wallet of a manager binds on that manager's coordinator, after
+    /// `PlatformWalletManager::configure_shielded`: the wallet keeps its batches in the store
+    /// configured there, so a bind on any other coordinator is refused once that configuration
+    /// has begun, and the configuration is refused while a wallet of the manager is bound on
+    /// another coordinator that still exists.
+    ///
     /// Do not hold the lifecycle gate when calling. Binding waits for funding without it, then
     /// checks the registration and holds the gate through installation. Removal can cancel funding
     /// while a bind is queued. Once admitted, removal waits.
@@ -238,7 +244,10 @@ impl PlatformWallet {
         match restore.restore_and_release(false).await {
             Ok(Some(_)) => None,
             Ok(None) => {
-                if restore.restored_from_this_store() || !restore.queue_deferred() {
+                // One that ran before may have left something held, such as an identity added since
+                let restored =
+                    restore.restored_from_this_store() && !self.private_payments_held().await;
+                if restored || !restore.queue_deferred() {
                     return None;
                 }
                 tracing::debug!(
@@ -438,7 +447,19 @@ impl PlatformWallet {
                     .to_string(),
             ));
         }
-        Ok(())
+        // The wallet keeps its batches in the store its manager configured from before any bind.
+        // Bound on a coordinator over another store, it would read that one from then on and
+        // lose sight of the batches it left unresolved in the first.
+        let store = Arc::as_ptr(coordinator.store()) as *const dyn PendingBatchStore;
+        self.shielded().configured_batch_store.admit_bind_on(store)
+    }
+
+    /// The coordinator this wallet is bound on, read once no bind of the wallet is running: a
+    /// bind holds the configuration lock from its check of the coordinator until it has
+    /// installed it or failed.
+    pub(crate) async fn settled_coordinator(&self) -> Option<Arc<NetworkShieldedCoordinator>> {
+        let _config = self.shielded().config.lock().await;
+        self.bound_coordinator()
     }
 
     pub(crate) fn ensure_shielded_bound_on(

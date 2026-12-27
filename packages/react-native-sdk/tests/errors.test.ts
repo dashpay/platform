@@ -152,6 +152,7 @@ describe('errors', () => {
     ['readNotSettled', true],
     ['readNotSettled', false],
     ['signingTurnedOff', false],
+    ['requestsUsedUp', false],
   ])(
     'should pass the key exchange refusal %s on as not sent, with retryable %s',
     async (name, retryable) => {
@@ -177,6 +178,45 @@ describe('errors', () => {
       expect(error).toMatchObject({ domain: 'wallet', code, delivery: 'notSent', retryable });
     },
   );
+
+  // `ErrorPrivateContactRequestPending` has two meanings, which only the class tells apart: refused
+  // for another request to the contact, or this one paid for and not read back yet.
+  it.each(['notSent', 'maybeSent'] as const)(
+    'should pass a pending private contact request (71) on as %s, never as retryable',
+    async (delivery) => {
+      nativeModuleOf('DashSdkDashPay').sendKeyExchangeContactRequest.mockRejectedValueOnce({
+        code: api.NATIVE_ERROR_CODE,
+        message: 'a private contact request is pending',
+        userInfo: {
+          domain: 'wallet',
+          code: 71,
+          consensusCode: null,
+          consensusKind: null,
+          delivery,
+          heldAssetLock: null,
+          retryable: false,
+          message: 'a private contact request is pending',
+        },
+      });
+
+      const error = await api
+        .sendKeyExchangeContactRequest('m', 'aa'.repeat(32), {
+          account: 0, senderId: 'bb'.repeat(32), recipientId: 'cc'.repeat(32), intent: 'rotation',
+        })
+        .catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(api.DashSdkError);
+      expect(error).toMatchObject({ domain: 'wallet', code: 71, delivery, retryable: false });
+    },
+  );
+
+  it('should list every key exchange refusal in the README under its number and name', () => {
+    const readme = readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+
+    Object.entries(api.KEY_EXCHANGE_ERROR_CODES).forEach(([name, code]) => {
+      expect(readme).toContain(`| ${code} | \`${name}\` |`);
+    });
+  });
 
   it('should number the key exchange refusals as Rust does', () => {
     const rust = readFileSync(

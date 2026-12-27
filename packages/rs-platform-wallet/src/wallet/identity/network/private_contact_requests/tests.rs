@@ -9,6 +9,13 @@ use crate::test_support::RecordingPersister;
 use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
 use std::future::Future;
 
+use crate::util::now_secs;
+use crate::wallet::identity::crypto::auto_accept::{
+    auto_accept_derivation_path, parse_dashpay_contact_uri,
+};
+use crate::wallet::identity::crypto::contact_info::{
+    decode_private_data, encode_private_data, ContactInfoPrivateData, UnreadableContactInfo,
+};
 use crate::wallet::identity::network::contact_requests::select_own_encryption_key;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
@@ -17,9 +24,10 @@ use crate::wallet::identity::network::new_identity_keys::append_classical_dashpa
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::network::MASTER_KEY_INDEX;
 use crate::wallet::identity::network::{
-    identity_auth_derivation_path_for_type, SeedCryptoProvider,
+    identity_auth_derivation_path_for_type, ContactInfoPublishOutcome, SeedCryptoProvider,
 };
 use crate::wallet::identity::network::{new_identity_keys, NewIdentityKey};
+use crate::wallet::identity::state::managed_identity::ReadOf;
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::coordinator::{
     heightless_tree_bounds, private_payment_journal_snapshot, HeightlessAnchorEvidence,
@@ -32,16 +40,21 @@ use crate::wallet::shielded::operations::{
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::{
     shielded_identity_account_index, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore, SubwalletId,
+    PaidContactRequest, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
+    SubwalletId,
+};
+use crate::{
+    contact_code_kind, contact_code_username, ClassicalDashPayKeySlot, ContactCodeKind,
+    ContactRequestRoute, KeyExchangeKeySlot,
 };
 use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
     wallet::identity::network::contacts::RegisterExternalError,
 };
-use crate::{ClassicalDashPayKeySlot, KeyExchangeKeySlot};
 use dash_sdk::{
     error::ContextProviderError,
     platform::{
+        dashpay::ROOT_OUTPUTS_ARE_ACTIVE,
         private_document_entries::{PrivateDocumentEntriesQuery, PrivateDocumentEntry},
         private_document_scan::PrivateDocumentScan,
         ContextProvider,
@@ -1701,7 +1714,7 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
                     vec![[1; 32]],
                     &transition,
                     "private document create from shielded pool",
-                    Some(payment),
+                    Some(PaidContactRequest::Private(payment)),
                     Some(&started),
                     0,
                 )
@@ -2194,6 +2207,62 @@ async fn should_recover_a_sent_private_contact_request_from_the_store() {
         );
     })
     .await;
+}
+
+/// A wallet restored from its seed read the request it sent through a key exchange first. The older
+/// one it finds then gave the contact a key of a Core account. The read does not pass the entry
+/// before that account is on file, and nothing is left for the user to unlock.
+#[tokio::test]
+async fn should_build_the_receiving_account_of_an_older_request_behind_one_through_an_exchange() {
+    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    alice_wallet
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
+            &alice_signer,
+            &alice_crypto,
+            append_entry(&alice_wallet, 0, vec![], &kept),
+        )
+        .await
+        .unwrap();
+    let entry = kept.lock().unwrap().remove(0);
+    let (_restored_manager, restored) =
+        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![entry.to_vec()]).await;
+    track_through_key_exchange(&restored, &alice, &alice, &bob).await;
+    let crypto = HookedCrypto::new(ALICE_PHRASE);
+
+    crypto
+        .withholds_contact_accounts
+        .store(true, Ordering::SeqCst);
+    let report = restored.test_dashpay().scan_four(&crypto).await;
+    assert_eq!(report.unpersisted_identities, vec![alice.id()]);
+    managed(&restored, ALICE, |managed| {
+        assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
+    })
+    .await;
+
+    crypto
+        .withholds_contact_accounts
+        .store(false, Ordering::SeqCst);
+    let report = restored.test_dashpay().scan_four(&crypto).await;
+    assert!(report.complete, "{report:?}");
+    let iw = restored.identity();
+    assert_eq!(iw.dashpay().pending_contact_crypto_count().await, 0);
+    let info = iw.core.ledger().read().await.unwrap();
+    assert!(has_receiving_account(
+        &info.core_wallet,
+        &alice.id(),
+        &bob.id()
+    ));
+    let managed = info.identity_manager.managed_identity(&alice.id()).unwrap();
+    assert_eq!(managed.dashpay().private_contact_requests_position(), 1);
+    assert!(managed
+        .dashpay()
+        .outgoing_request(&bob.id())
+        .is_some_and(ContactRequest::came_through_key_exchange));
 }
 
 #[tokio::test]
@@ -3391,7 +3460,12 @@ async fn should_not_answer_an_accept_with_a_replacement_wallets_contact() {
             .contains_key(&alice.id()));
     })
     .await;
-    assert_matches!(accepted, Err(PlatformWalletError::WalletNotFound(_)));
+    let error = accepted.expect_err("the wallet it was started on is gone");
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::WalletNotFound(_)
+    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
 #[tokio::test]
@@ -5650,6 +5724,15 @@ struct HookedCrypto {
     before_receiving_xpub: Option<Hook>,
     before_scan: Option<Hook>,
     before_page_scan: Option<Hook>,
+    before_contact_info_open: Option<Hook>,
+    /// Every `contactInfo` privateData plaintext it was asked to seal, in order.
+    sealed: Mutex<Vec<Vec<u8>>>,
+    /// Fails to seal a `contactInfo`.
+    refuses_contact_info_seal: AtomicBool,
+    /// Does not give the keys of the Core accounts kept per contact.
+    withholds_contact_accounts: AtomicBool,
+    /// Whether it was asked for the private key of a contact code.
+    exported: AtomicBool,
 }
 
 impl HookedCrypto {
@@ -5659,6 +5742,11 @@ impl HookedCrypto {
             before_receiving_xpub: None,
             before_scan: None,
             before_page_scan: None,
+            before_contact_info_open: None,
+            sealed: Mutex::default(),
+            refuses_contact_info_seal: AtomicBool::new(false),
+            withholds_contact_accounts: AtomicBool::new(false),
+            exported: AtomicBool::new(false),
         }
     }
 }
@@ -5671,6 +5759,12 @@ impl ContactCryptoProvider for HookedCrypto {
     ) -> WalletResult<key_wallet::bip32::ExtendedPubKey> {
         if let Some(hook) = &self.before_receiving_xpub {
             hook().await;
+        }
+        // DIP-15 accounts are under m/9'/coin'/15'
+        if self.withholds_contact_accounts.load(Ordering::SeqCst)
+            && path.to_string().contains("/15'/")
+        {
+            return Err(PlatformWalletError::WalletLocked);
         }
         self.inner.receiving_xpub(path).await
     }
@@ -5687,6 +5781,7 @@ impl ContactCryptoProvider for HookedCrypto {
         &self,
         path: &DerivationPath,
     ) -> WalletResult<EcdsaSecretKey> {
+        self.exported.store(true, Ordering::SeqCst);
         self.inner.export_auto_accept_private_key(path).await
     }
 
@@ -5721,6 +5816,13 @@ impl ContactCryptoProvider for HookedCrypto {
         private_data_plaintext: &[u8],
         private_data_iv: &[u8; 16],
     ) -> WalletResult<super::super::contact_requests::ContactInfoSealed> {
+        if self.refuses_contact_info_seal.load(Ordering::SeqCst) {
+            return Err(PlatformWalletError::KeyDerivation("seal refused".into()));
+        }
+        self.sealed
+            .lock()
+            .expect("sealed")
+            .push(private_data_plaintext.to_vec());
         self.inner
             .contact_info_seal(
                 root_path,
@@ -5739,6 +5841,9 @@ impl ContactCryptoProvider for HookedCrypto {
         enc_to_user_id: &[u8; 32],
         private_data_blob: &[u8],
     ) -> WalletResult<super::super::contact_requests::ContactInfoOpened> {
+        if let Some(hook) = &self.before_contact_info_open {
+            hook().await;
+        }
         self.inner
             .contact_info_open(
                 root_path,
@@ -6415,6 +6520,258 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
     .await;
 }
 
+/// Before a reply through a key exchange is paid for, a private reply of the older type is looked
+/// for: one another device sent is tracked, to be adopted, and one still pending refuses another.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let bob_signer = signer(BOB_PHRASE, &bob);
+    let (request, received) = alice_to_bob([0x55; 43]).await;
+    let (_other_manager, other) = bob_with(&alice, &bob, vec![request.clone()]).await;
+    expect_sent_requests(&other, &bob, vec![]).await;
+    let view = other.test_dashpay();
+    view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect("no reply yet");
+    let reply = Arc::new(Mutex::new(Vec::new()));
+    let replied = view
+        .accept_private_contact_request(&received, &bob_signer, &bob_crypto, keep_entry(&reply))
+        .await;
+    assert_matches!(
+        source_of(&replied),
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
+    );
+    assert_matches!(
+        view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+            .await,
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
+    );
+
+    let reply = reply.lock().unwrap().remove(0).to_vec();
+    let (_manager, restored) = bob_with(&alice, &bob, vec![request, reply]).await;
+    expect_sent_requests(&restored, &bob, vec![]).await;
+    restored
+        .test_dashpay()
+        .reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect("read");
+    managed(&restored, BOB, |managed| {
+        assert!(managed.dashpay().outgoing_request(&alice.id()).is_some());
+    })
+    .await;
+}
+
+/// The query for every `contactRequest` document `sender` published, on the network of [`wallet`].
+#[cfg(feature = "shielded")]
+fn sent_requests_query(sender: &Identity) -> dash_sdk::platform::DocumentQuery {
+    let contract = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        classical(),
+    )
+    .unwrap();
+    sent_requests_query_on(Arc::new(contract), sender)
+}
+
+#[cfg(feature = "shielded")]
+fn sent_requests_query_on(
+    contract: Arc<DataContract>,
+    sender: &Identity,
+) -> dash_sdk::platform::DocumentQuery {
+    use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+
+    let mut query = dash_sdk::platform::DocumentQuery::new(contract, "contactRequest").unwrap();
+    query.where_clauses = vec![WhereClause {
+        field: "$ownerId".to_string(),
+        operator: WhereOperator::Equal,
+        value: Value::Identifier(sender.id().to_buffer()),
+    }];
+    query.order_by_clauses = vec![OrderClause {
+        field: "$createdAt".to_string(),
+        ascending: true,
+    }];
+    query.limit = 100;
+    query
+}
+
+/// Serves `sent` as every `contactRequest` document `sender` published.
+#[cfg(feature = "shielded")]
+async fn expect_sent_requests(wallet: &PlatformWallet, sender: &Identity, sent: Vec<Document>) {
+    use dpp::document::DocumentV0Getters;
+
+    let documents: Documents = sent
+        .into_iter()
+        .map(|document| (document.id(), Some(document)))
+        .collect();
+    let mut sdk = (*wallet.identity().core.sdk).clone();
+    sdk.mock()
+        .expect_fetch_many::<Identifier, Document, _, Documents>(
+            sent_requests_query(sender),
+            Some(documents),
+        )
+        .await
+        .unwrap();
+}
+
+/// The identity sent more public requests than one read takes, all within the ten minutes a read goes
+/// back over. The read goes on from where it stopped, to the last of them, instead of starting over.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_read_every_public_request_where_one_read_does_not_take_them_all() {
+    use dash_sdk::drive::query::{WhereClause, WhereOperator};
+    use dpp::document::DocumentV0Getters;
+
+    // Before protocol version 14 a read takes one page, and gives back what it can go on after
+    let version = PlatformVersion::get(13).expect("protocol version 13");
+    let (_, bob) = participants();
+    let (_manager, wallet) = wallet_proved_at(BOB_PHRASE, &bob, &[&bob], version, 13).await;
+    let contract = Arc::new(
+        dpp::system_data_contracts::load_system_data_contract(
+            dpp::data_contracts::SystemDataContract::Dashpay,
+            version,
+        )
+        .unwrap(),
+    );
+    let sent_at = |nth: u64| 1_800_000_000_000 + nth * 1_000;
+    let sent: Vec<Document> = (0..102u64)
+        .map(|nth| {
+            let mut document = sent_request_document(&bob, &bob, 7);
+            let Document::V0(fields) = &mut document;
+            let mut contact = [0xEE; 32];
+            contact[0] = nth as u8;
+            let to = Value::Identifier(contact);
+            fields.properties.insert("toUserId".to_string(), to);
+            fields.id = identifier(nth as u8);
+            fields.created_at = Some(sent_at(nth));
+            document
+        })
+        .collect();
+    let query = |after: Option<u64>| {
+        let mut query = sent_requests_query_on(Arc::clone(&contract), &bob);
+        query.where_clauses.extend(after.map(|after| WhereClause {
+            field: "$createdAt".to_string(),
+            operator: WhereOperator::GreaterThan,
+            value: Value::U64(after),
+        }));
+        query
+    };
+    let page = |documents: &[Document]| -> Documents {
+        documents
+            .iter()
+            .map(|document| (document.id(), Some(document.clone())))
+            .collect()
+    };
+    let mut sdk = (*wallet.identity().core.sdk).clone();
+    // The first page is full, so its last moment is read again: 99 are taken
+    for (after, documents) in [
+        (None, page(&sent[..100])),
+        (Some(sent_at(98)), page(&sent[99..])),
+        (Some(sent_at(98) - 600_000), page(&sent[..100])),
+    ] {
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(query(after), Some(documents))
+            .await
+            .unwrap();
+    }
+
+    wallet
+        .test_dashpay()
+        .read_sent_public_requests(&bob.id())
+        .await
+        .expect("read to the end");
+    let tracked = managed(&wallet, BOB, |managed| {
+        managed.dashpay().sent_contact_requests().len()
+    })
+    .await;
+    assert_eq!(tracked, 102);
+}
+
+/// A wallet restored from its seed accepts a request it answered in public before, and has not read
+/// its public requests yet. It looks for that reply before one through a key exchange is paid for,
+/// and where it cannot look, it does not go on.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_find_a_public_reply_before_one_through_a_key_exchange() {
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let (request, _) = alice_to_bob([0x55; 43]).await;
+    let (_manager, restored) = bob_with(&alice, &bob, vec![request]).await;
+    let view = restored.test_dashpay();
+    let unread = view
+        .reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect_err("the public requests cannot be read");
+    assert_eq!(unread.payment_delivery(), crate::PaymentDelivery::NotSent);
+
+    expect_sent_requests(
+        &restored,
+        &bob,
+        vec![sent_request_document(&bob, &alice, 7)],
+    )
+    .await;
+    view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect("read");
+    managed(&restored, BOB, |managed| {
+        let sent = managed.dashpay().outgoing_request(&alice.id());
+        assert_eq!(sent.map(|sent| sent.account_reference), Some(7));
+    })
+    .await;
+}
+
+/// Alice's request came through a key exchange, and both hold the classical keys too. Every way to
+/// answer with an older type is refused, with nothing signed or paid: the two stay with key
+/// exchanges.
+#[tokio::test]
+async fn should_refuse_an_older_reply_to_a_request_through_a_key_exchange() {
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let bob = identity_with_key_exchange_keys(BOB_PHRASE, BOB);
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let latest = PlatformVersion::latest();
+    let (signer, signed) = counting_signer(BOB_PHRASE, &bob);
+    let (_manager, wallet) = wallet_proved_at(
+        BOB_PHRASE,
+        &bob,
+        &[&alice, &bob],
+        latest,
+        latest.protocol_version,
+    )
+    .await;
+    track_through_key_exchange(&wallet, &bob, &alice, &bob).await;
+    note_key_exchange_requests_read(&wallet, &bob).await;
+    let received = managed(&wallet, BOB, |managed| {
+        managed.dashpay().incoming_request(&alice.id()).cloned()
+    })
+    .await
+    .expect("received");
+    let view = wallet.test_dashpay();
+    let unpaid = |_entry: BinaryData, _started: PaymentStarted| async {
+        Err(PlatformWalletError::InvalidIdentityData(
+            "an older reply was about to be paid for".to_string(),
+        ))
+    };
+
+    let in_kind = view
+        .accept_contact_request_replying_in_kind(&received, &signer, &bob_crypto, unpaid)
+        .await;
+    let privately = view
+        .accept_private_contact_request(&received, &signer, &bob_crypto, unpaid)
+        .await;
+    let sent = view
+        .send_private(&bob, &alice, &signer, &bob_crypto, unpaid)
+        .await
+        .map(|_| ());
+    for refused in [in_kind.map(|_| ()), privately.map(|_| ()), sent] {
+        assert_matches!(
+            source_of(&refused),
+            Err(PlatformWalletError::InvalidParameter(message))
+                if message.contains("through a key exchange")
+        );
+    }
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn should_refuse_a_pass_with_another_seed_and_leave_its_position_unmoved() {
     let (alice, bob) = participants();
@@ -6642,11 +6999,11 @@ async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
                 vec![[1; 32]],
                 &transition,
                 "private document create from shielded pool",
-                Some(PrivateContactPayment {
+                Some(PaidContactRequest::Private(PrivateContactPayment {
                     sender: sender.to_buffer(),
                     recipient: recipient.to_buffer(),
                     account_reference: started.account_reference().unwrap(),
-                }),
+                })),
                 Some(&started),
                 0,
             )
@@ -6723,11 +7080,11 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
                 vec![[1; 32]],
                 &transition,
                 "private document create from shielded pool",
-                Some(PrivateContactPayment {
+                Some(PaidContactRequest::Private(PrivateContactPayment {
                     sender: sender.to_buffer(),
                     recipient: recipient.to_buffer(),
                     account_reference: started.account_reference().unwrap(),
-                }),
+                })),
                 Some(&started),
                 0,
             )
@@ -7031,11 +7388,11 @@ impl ExpiryFixture {
                     vec![nullifier],
                     &transition,
                     "private document create from shielded pool",
-                    Some(PrivateContactPayment {
+                    Some(PaidContactRequest::Private(PrivateContactPayment {
                         sender: sender.to_buffer(),
                         recipient: recipient.to_buffer(),
                         account_reference: started.account_reference().unwrap(),
-                    }),
+                    })),
                     Some(&started),
                     anchor_height,
                 )
@@ -8462,6 +8819,11 @@ async fn should_report_why_a_restoration_failed_while_the_wallet_is_held() {
             .is_some_and(|reason| reason.contains("does not read back")),
         "{readiness:?}"
     );
+    let latest = wallet
+        .latest_contact_requests(&coordinator, &alice.id(), &bob.id())
+        .await
+        .unwrap();
+    assert_eq!(latest.rotation, crate::RotationReadiness::EarlierUnsettled);
     let public = view
         .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
@@ -8581,7 +8943,7 @@ async fn should_discharge_an_expired_private_payment_only_on_evidence_at_its_anc
                 vec![fixture.input.nullifier],
                 &private_contact_request_payment(entry.clone()),
                 "private document create from shielded pool",
-                Some(payment),
+                Some(PaidContactRequest::Private(payment)),
                 None,
                 height,
             )
@@ -9049,7 +9411,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
                 vec![[1; 32]],
                 &transition,
                 "private document create from shielded pool",
-                Some(payment),
+                Some(PaidContactRequest::Private(payment)),
                 Some(&started),
                 0,
             )
@@ -10913,6 +11275,769 @@ async fn publish_contact_info_as(alice: Identity) {
         format!("{published:?}").contains("BroadcastStateTransitionRequest"),
         "expected the mock's refusal of the one broadcast, got {published:?}"
     );
+    assert_eq!(
+        published.unwrap_err().payment_delivery(),
+        crate::PaymentDelivery::MaybeSent,
+        "a signed save may have reached Platform"
+    );
+}
+
+/// The privateData plaintext of a stored contactInfo document listing `accepted_accounts`.
+fn stored_contact_info(accepted_accounts: Vec<u32>) -> Vec<u8> {
+    encode_private_data(&ContactInfoPrivateData {
+        alias_name: Some("Bobby".to_string()),
+        note: None,
+        display_hidden: false,
+        accepted_accounts,
+    })
+}
+
+/// Alice, with Bob and Carol established (DIP-15 publishes contactInfo only from two
+/// contacts on), saves a note for Bob. With `stored_plaintext` she already holds a
+/// contactInfo document for Bob whose privateData seals it. Locally she holds the alias
+/// "Bobby" for him, hidden. Returns the save's result, every privateData plaintext the save
+/// sealed for publishing, and the alias, note and hidden flag she holds locally for Bob
+/// afterwards.
+async fn save_contact_info_for_bob(
+    stored_plaintext: Option<Vec<u8>>,
+) -> (
+    Result<ContactInfoPublishOutcome, PlatformWalletError>,
+    Vec<Vec<u8>>,
+    (Option<String>, Option<String>, bool),
+) {
+    let (_manager, alice_wallet) = alice_with_contact_info_for_bob(stored_plaintext).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let bob = identity(BOB_PHRASE, BOB);
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+
+    // The mock answers no broadcast, so a save that seals ends in an error.
+    let result = alice_wallet
+        .identity()
+        .dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &bob.id(),
+            Some("Bob".to_string()),
+            Some("met at the conference".to_string()),
+            false,
+            &signer(ALICE_PHRASE, &alice),
+            &alice_crypto,
+        )
+        .await;
+
+    let sealed = alice_crypto.sealed.lock().expect("sealed").clone();
+    (result, sealed, bob_held_by(&alice_wallet).await)
+}
+
+/// The alias, note and hidden flag Alice's wallet holds for Bob.
+async fn bob_held_by(alice_wallet: &PlatformWallet) -> (Option<String>, Option<String>, bool) {
+    managed(alice_wallet, ALICE, |managed| {
+        let bob = &managed.dashpay().established_contacts()[&Identifier::from(BOB)];
+        (bob.alias.clone(), bob.note.clone(), bob.is_hidden)
+    })
+    .await
+}
+
+/// Alice's wallet as [`save_contact_info_for_bob`] describes it, before the save.
+async fn alice_with_contact_info_for_bob(
+    stored_plaintext: Option<Vec<u8>>,
+) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+    alice_with_contact_infos_for_bob(stored_plaintext.into_iter().collect(), false).await
+}
+
+/// [`alice_with_contact_info_for_bob`] with one stored contactInfo document for Bob per
+/// plaintext, oldest first: the read answers them in that (`$updatedAt`) order. With
+/// `then_unusable`, a newest document follows whose root key index is out of the hardened
+/// range, so no key path can be built for it.
+async fn alice_with_contact_infos_for_bob(
+    stored_plaintexts: Vec<Vec<u8>>,
+    then_unusable: bool,
+) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+    use dash_sdk::query_types::Documents;
+
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let bob = identity(BOB_PHRASE, BOB);
+    let carol = identity(CAROL_PHRASE, CAROL);
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+    let (manager, alice_wallet) =
+        wallet(ALICE_PHRASE, &alice, &[&alice, &bob, &carol], vec![]).await;
+    {
+        let iw = alice_wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        let managed = wm
+            .get_wallet_info_mut(&alice_wallet.wallet_id())
+            .expect("wallet info")
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .expect("alice");
+        let request = |sender: &Identity, recipient: &Identity| {
+            ContactRequest::new(
+                sender.id(),
+                recipient.id(),
+                ENCRYPTION_KEY_ID,
+                DECRYPTION_KEY_ID,
+                0,
+                vec![7u8; 96],
+                100,
+                BLOCK_TIME_MS,
+            )
+        };
+        for contact in [&bob, &carol] {
+            let mut established = EstablishedContact::new(
+                contact.id(),
+                request(&alice, contact),
+                request(contact, &alice),
+            );
+            if contact.id() == bob.id() {
+                established.alias = Some("Bobby".to_string());
+                established.is_hidden = true;
+            }
+            managed.add_established_contact(established);
+        }
+    }
+    let mut stored = Documents::new();
+    for (slot, plaintext) in (0u8..).zip(stored_plaintexts) {
+        let root_path = identity_auth_derivation_path_for_type(
+            Network::Testnet,
+            key_wallet::bip32::KeyDerivationType::ECDSA,
+            0,
+            ENCRYPTION_KEY_ID,
+        )
+        .expect("the root path");
+        let sealed = alice_crypto
+            .inner
+            .contact_info_seal(
+                &root_path,
+                u32::from(slot),
+                &bob.id().to_buffer(),
+                &plaintext,
+                &[9u8; 16],
+            )
+            .await
+            .expect("the stored document seals");
+        let doc_id = Identifier::from([0xD0 + slot; 32]);
+        stored.insert(
+            doc_id,
+            Some(Document::V0(DocumentV0 {
+                id: doc_id,
+                owner_id: alice.id(),
+                properties: [
+                    (
+                        "encToUserId".to_string(),
+                        Value::Bytes32(sealed.enc_to_user_id),
+                    ),
+                    (
+                        "rootEncryptionKeyIndex".to_string(),
+                        Value::U32(ENCRYPTION_KEY_ID),
+                    ),
+                    (
+                        "derivationEncryptionKeyIndex".to_string(),
+                        Value::U32(u32::from(slot)),
+                    ),
+                    ("privateData".to_string(), Value::Bytes(sealed.private_data)),
+                ]
+                .into(),
+                revision: Some(1),
+                ..Default::default()
+            })),
+        );
+    }
+    if then_unusable {
+        let doc_id = Identifier::from([0xDF; 32]);
+        stored.insert(
+            doc_id,
+            Some(Document::V0(DocumentV0 {
+                id: doc_id,
+                owner_id: alice.id(),
+                properties: [
+                    ("encToUserId".to_string(), Value::Bytes32([0x11; 32])),
+                    ("rootEncryptionKeyIndex".to_string(), Value::U32(1 << 31)),
+                    ("derivationEncryptionKeyIndex".to_string(), Value::U32(0)),
+                    ("privateData".to_string(), Value::Bytes(vec![0x22; 64])),
+                ]
+                .into(),
+                revision: Some(1),
+                ..Default::default()
+            })),
+        );
+    }
+    let mut sdk = (*alice_wallet.identity().core.sdk).clone();
+    sdk.mock()
+        .expect_fetch_many::<Identifier, Document, _, Documents>(
+            contact_info_docs_query(&alice.id(), None).expect("the query"),
+            Some(stored),
+        )
+        .await
+        .expect("the contactInfo read");
+    (manager, alice_wallet)
+}
+
+/// An identity with no HD slot in the wallet (watch-only) cannot publish: the save stores the
+/// edit locally, seals nothing, and says it skipped the document.
+#[tokio::test]
+async fn should_store_a_watch_only_contact_info_save_locally() {
+    let (_manager, alice_wallet) = alice_with_contact_info_for_bob(None).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let bob = identity(BOB_PHRASE, BOB);
+    {
+        let iw = alice_wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        wm.info_mut(&alice_wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .expect("alice")
+            .identity_index = None;
+    }
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+
+    let outcome = alice_wallet
+        .test_dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &bob.id(),
+            Some("Bob".to_string()),
+            Some("met at the conference".to_string()),
+            false,
+            &signer(ALICE_PHRASE, &alice),
+            &alice_crypto,
+        )
+        .await;
+
+    assert_matches!(outcome, Ok(ContactInfoPublishOutcome::SkippedWatchOnly));
+    assert!(alice_crypto.sealed.lock().expect("sealed").is_empty());
+    assert_eq!(
+        bob_held_by(&alice_wallet).await,
+        (
+            Some("Bob".to_string()),
+            Some("met at the conference".to_string()),
+            false
+        )
+    );
+}
+
+/// Alice, whose identity `change` alters first, saves a note for Bob. Returns the refusal, once
+/// it is known that nothing was sealed and that the details Alice holds for Bob stayed as they
+/// were.
+async fn contact_info_save_refused_after(
+    change: impl FnOnce(&mut Identity),
+) -> PlatformWalletError {
+    let (_manager, alice_wallet) = alice_with_contact_info_for_bob(None).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    {
+        let iw = alice_wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        let managed = wm
+            .info_mut(&alice_wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .expect("alice");
+        change(&mut managed.identity);
+    }
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+
+    let refusal = alice_wallet
+        .test_dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &Identifier::from(BOB),
+            Some("Bob".to_string()),
+            None,
+            false,
+            &signer(ALICE_PHRASE, &alice),
+            &alice_crypto,
+        )
+        .await
+        .expect_err("the save is refused");
+
+    assert!(alice_crypto.sealed.lock().expect("sealed").is_empty());
+    assert_eq!(
+        bob_held_by(&alice_wallet).await,
+        (Some("Bobby".to_string()), None, true)
+    );
+    refusal
+}
+
+#[tokio::test]
+async fn should_report_a_contact_info_save_without_a_signing_key_as_not_sent() {
+    let refusal = contact_info_save_refused_after(|alice| {
+        alice.public_keys_mut().remove(&SIGNING_KEY_ID);
+    })
+    .await;
+
+    assert_matches!(
+        &refusal,
+        PlatformWalletError::NoUsableSigningKey { identity_id, .. }
+            if *identity_id == Identifier::from(ALICE)
+    );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+}
+
+#[tokio::test]
+async fn should_report_a_contact_info_save_without_an_encryption_key_as_not_sent() {
+    let refusal = contact_info_save_refused_after(|alice| {
+        alice.public_keys_mut().remove(&ENCRYPTION_KEY_ID);
+    })
+    .await;
+
+    assert_matches!(
+        refusal.dispatched_source(),
+        PlatformWalletError::InvalidIdentityData(message) if message.contains("encryption key")
+    );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+}
+
+/// The document to write is known when sealing fails, so the edit is kept locally.
+#[tokio::test]
+async fn should_report_a_contact_info_save_that_cannot_be_sealed_as_not_sent_and_keep_the_edit() {
+    let (_manager, alice_wallet) = alice_with_contact_info_for_bob(None).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+    alice_crypto
+        .refuses_contact_info_seal
+        .store(true, Ordering::SeqCst);
+
+    let refusal = alice_wallet
+        .test_dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &Identifier::from(BOB),
+            Some("Bob".to_string()),
+            None,
+            false,
+            &signer(ALICE_PHRASE, &alice),
+            &alice_crypto,
+        )
+        .await
+        .expect_err("sealing fails");
+
+    assert_matches!(
+        refusal.dispatched_source(),
+        PlatformWalletError::KeyDerivation(_)
+    );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert_eq!(
+        bob_held_by(&alice_wallet).await,
+        (Some("Bob".to_string()), None, false)
+    );
+}
+
+/// A save that started first and is still reading the stored document holds back a later
+/// one: the later edit is stored after it, so the wallet ends with the later edit, the one
+/// Platform takes last.
+#[tokio::test]
+async fn should_store_overlapping_contact_info_saves_in_the_order_they_started() {
+    let (_manager, alice_wallet) =
+        alice_with_contact_info_for_bob(Some(stored_contact_info(vec![3]))).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let bob = identity(BOB_PHRASE, BOB);
+    let alice_signer = signer(ALICE_PHRASE, &alice);
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut first_crypto = HookedCrypto::new(ALICE_PHRASE);
+    first_crypto.before_contact_info_open =
+        Some(pause_on_call(1, Arc::clone(&reached), Arc::clone(&release)));
+    let second_crypto = HookedCrypto::new(ALICE_PHRASE);
+    let (alice_id, bob_id) = (alice.id(), bob.id());
+    let view = alice_wallet.test_dashpay();
+    let save = |note: &str, crypto| {
+        view.set_contact_info_with_external_signer(
+            &alice_id,
+            &bob_id,
+            Some("Bob".to_string()),
+            Some(note.to_string()),
+            false,
+            &alice_signer,
+            crypto,
+        )
+    };
+
+    let first = async {
+        let first = save("first", &first_crypto).await;
+        // The turn lasts through the first save's publish: the second has sealed nothing yet.
+        assert!(
+            second_crypto.sealed.lock().expect("sealed").is_empty(),
+            "the second save sealed before the first finished publishing"
+        );
+        first
+    };
+    let second = async {
+        reached.notified().await;
+        let second = save("second", &second_crypto);
+        tokio::pin!(second);
+        // The first save is paused before it stores anything: the second must wait for it.
+        let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut second).await;
+        assert!(
+            early.is_err(),
+            "the second save ran while the first held its turn"
+        );
+        assert!(second_crypto.sealed.lock().expect("sealed").is_empty());
+        release.notify_one();
+        second.await
+    };
+    // Bounded: a first save that returns before opening the document never releases the second.
+    let (_, _) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(first, second)
+    })
+    .await
+    .expect("both contact-info saves should complete");
+
+    assert_eq!(
+        bob_held_by(&alice_wallet).await,
+        (Some("Bob".to_string()), Some("second".to_string()), false)
+    );
+    assert_eq!(first_crypto.sealed.lock().expect("sealed").len(), 1);
+    assert_eq!(second_crypto.sealed.lock().expect("sealed").len(), 1);
+}
+
+/// [`save_contact_info_for_bob`], returning the one privateData it sealed, decoded.
+async fn contact_info_saved_for_bob(stored_plaintext: Option<Vec<u8>>) -> ContactInfoPrivateData {
+    let (_, sealed, local) = save_contact_info_for_bob(stored_plaintext).await;
+    assert_eq!(sealed.len(), 1, "one contactInfo payload sealed");
+    assert_eq!(
+        local,
+        (
+            Some("Bob".to_string()),
+            Some("met at the conference".to_string()),
+            false
+        ),
+        "a save that reaches the broadcast keeps the edit locally"
+    );
+    decode_private_data(&sealed[0]).expect("the sealed payload decodes")
+}
+
+/// Saving a contact's alias and note over a contactInfo document another client wrote
+/// keeps the accounts that document accepted (#5657).
+#[tokio::test]
+async fn should_keep_stored_accepted_accounts_when_updating_contact_info() {
+    let saved = contact_info_saved_for_bob(Some(stored_contact_info(vec![3, 7]))).await;
+
+    assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+    assert_eq!(saved.note.as_deref(), Some("met at the conference"));
+    assert_eq!(saved.accepted_accounts, vec![3, 7]);
+}
+
+/// The first contactInfo document for a contact accepts no accounts.
+#[tokio::test]
+async fn should_write_no_accepted_accounts_on_a_new_contact_info() {
+    let saved = contact_info_saved_for_bob(None).await;
+
+    assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+    assert!(saved.accepted_accounts.is_empty());
+}
+
+/// A stored contactInfo document accepting no accounts is replaced by one accepting none.
+#[tokio::test]
+async fn should_keep_an_empty_stored_contact_info_accepted_accounts_list_empty() {
+    let saved = contact_info_saved_for_bob(Some(stored_contact_info(vec![]))).await;
+
+    assert_eq!(saved.note.as_deref(), Some("met at the conference"));
+    assert!(saved.accepted_accounts.is_empty());
+}
+
+/// The v0 fields of a stored contactInfo privateData (alias "Bobby", no note, not hidden,
+/// no accounts) under the 32-bit `version`, with nothing after them.
+fn contact_info_fields(version: u32) -> Vec<u8> {
+    let mut plaintext = version.to_le_bytes().to_vec();
+    plaintext.extend_from_slice(b"\x05Bobby\x00\x00\x00");
+    plaintext
+}
+
+/// Alice's save for Bob over a stored contactInfo whose privateData is `stored` refuses,
+/// for `reason`, before sealing or storing anything: the document on Platform and the
+/// details Alice holds for Bob stay as they were.
+async fn assert_contact_info_save_refused(stored: Vec<u8>, reason: UnreadableContactInfo) {
+    let (result, sealed, local) = save_contact_info_for_bob(Some(stored)).await;
+
+    assert!(sealed.is_empty(), "nothing sealed: {result:?}");
+    assert!(
+        matches!(
+            &result,
+            Err(PlatformWalletError::ContactInfoNotFullyReadable { contact_id, reason: got })
+                if *contact_id == Identifier::from(BOB) && *got == reason
+        ),
+        "{result:?}"
+    );
+    assert_eq!(local, (Some("Bobby".to_string()), None, true));
+}
+
+/// A stored contactInfo of a newer major format version is not replaced.
+#[tokio::test]
+async fn should_refuse_to_replace_a_contact_info_of_a_newer_major_version() {
+    let mut stored = contact_info_fields(1 << 16);
+    stored.resize(32, 0);
+    assert!(decode_private_data(&stored).is_err());
+
+    assert_contact_info_save_refused(
+        stored,
+        UnreadableContactInfo::UnsupportedVersion { major: 1, minor: 0 },
+    )
+    .await;
+}
+
+/// A stored contactInfo of a newer minor version, whose extra field this codec would skip,
+/// is not replaced.
+#[tokio::test]
+async fn should_refuse_to_replace_a_contact_info_of_a_newer_minor_version() {
+    let mut stored = contact_info_fields(1);
+    stored.extend_from_slice(&42u32.to_le_bytes());
+
+    assert_contact_info_save_refused(
+        stored,
+        UnreadableContactInfo::UnsupportedVersion { major: 0, minor: 1 },
+    )
+    .await;
+}
+
+/// A stored v0 contactInfo carrying data after its fields that is not padding is not
+/// replaced.
+#[tokio::test]
+async fn should_refuse_to_replace_a_contact_info_with_unknown_trailing_data() {
+    let mut stored = contact_info_fields(0);
+    stored.extend_from_slice(&[0xAB; 8]);
+
+    assert_contact_info_save_refused(
+        stored,
+        UnreadableContactInfo::UnknownTrailingData { len: 8 },
+    )
+    .await;
+}
+
+/// A stored contactInfo whose 253-byte nickname has the one-byte length older Dash Evo Tool
+/// versions wrote, which CompactSize reads as a marker, is not replaced.
+#[tokio::test]
+async fn should_refuse_to_replace_a_contact_info_with_a_one_byte_long_length() {
+    let mut stored = 0u32.to_le_bytes().to_vec();
+    stored.push(253);
+    stored.extend_from_slice(&[b'a'; 253]);
+    stored.extend_from_slice(&[0, 0, 0]);
+
+    assert_contact_info_save_refused(stored, UnreadableContactInfo::Malformed).await;
+}
+
+/// A stored v0 contactInfo zero-padded past this codec's own padding is read in full and
+/// replaced: DIP-15 v0 defines nothing after its fields, so zeros hide no data.
+#[tokio::test]
+async fn should_replace_a_contact_info_with_long_zero_padding() {
+    let mut stored = contact_info_fields(0);
+    stored.extend_from_slice(&[0; 40]);
+
+    let saved = contact_info_saved_for_bob(Some(stored)).await;
+
+    assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+}
+
+/// A stored v0 contactInfo whose zero padding ends in a non-zero byte is not replaced.
+#[tokio::test]
+async fn should_refuse_to_replace_a_contact_info_with_a_non_zero_byte_after_zeros() {
+    let mut stored = contact_info_fields(0);
+    stored.extend_from_slice(&[0; 40]);
+    stored.push(1);
+
+    assert_contact_info_save_refused(
+        stored,
+        UnreadableContactInfo::UnknownTrailingData { len: 41 },
+    )
+    .await;
+}
+
+/// A stored 16-byte contactInfo whose bytes after its fields start non-zero is not the older
+/// Dash Evo Tool padding, which starts with a zero byte, and is not replaced.
+#[tokio::test]
+async fn should_refuse_to_replace_a_16_byte_contact_info_whose_padding_starts_non_zero() {
+    let mut stored = contact_info_fields(0);
+    stored.extend_from_slice(&[0x11, 0x00, 0x00]);
+    assert_eq!(stored.len(), 16);
+
+    assert_contact_info_save_refused(
+        stored,
+        UnreadableContactInfo::UnknownTrailingData { len: 3 },
+    )
+    .await;
+}
+
+/// A stored contactInfo of a newer minor version is not replaced even when the bytes after
+/// the v0 fields are all zero: in that version they may be a field.
+#[tokio::test]
+async fn should_refuse_to_replace_a_zero_padded_contact_info_of_a_newer_minor_version() {
+    let mut stored = contact_info_fields(1);
+    stored.extend_from_slice(&[0; 4]);
+
+    assert_contact_info_save_refused(
+        stored,
+        UnreadableContactInfo::UnsupportedVersion { major: 0, minor: 1 },
+    )
+    .await;
+}
+
+/// Alice saves a note for Bob over the stored contactInfo documents `stored`, oldest first.
+/// Returns the save's result and every privateData plaintext it sealed.
+async fn save_over_contact_infos_for_bob(
+    stored: Vec<Vec<u8>>,
+    then_unusable: bool,
+) -> (
+    Result<ContactInfoPublishOutcome, PlatformWalletError>,
+    Vec<Vec<u8>>,
+) {
+    let (_manager, alice_wallet) = alice_with_contact_infos_for_bob(stored, then_unusable).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+    let result = alice_wallet
+        .test_dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &Identifier::from(BOB),
+            Some("Bob".to_string()),
+            None,
+            false,
+            &signer(ALICE_PHRASE, &alice),
+            &alice_crypto,
+        )
+        .await;
+    let sealed = alice_crypto.sealed.lock().expect("sealed").clone();
+    (result, sealed)
+}
+
+/// Of two stored documents for Bob, the save reads and replaces the newer, the one sync
+/// shows: an older one this wallet cannot read does not stop it, and the accounts kept are
+/// the newer one's.
+#[tokio::test]
+async fn should_replace_the_newest_contact_info_over_an_older_unreadable_one() {
+    let mut older = contact_info_fields(1 << 16);
+    older.resize(32, 0);
+
+    let (_, sealed) =
+        save_over_contact_infos_for_bob(vec![older, stored_contact_info(vec![5])], false).await;
+
+    assert_eq!(sealed.len(), 1, "one contactInfo payload sealed");
+    let saved = decode_private_data(&sealed[0]).expect("the sealed payload decodes");
+    assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+    assert_eq!(saved.accepted_accounts, vec![5]);
+}
+
+/// A stored document whose key path cannot be built, after Bob's, is skipped: the save still
+/// replaces Bob's document and keeps its accounts.
+#[tokio::test]
+async fn should_skip_a_contact_info_whose_key_path_cannot_be_built() {
+    let (_, sealed) =
+        save_over_contact_infos_for_bob(vec![stored_contact_info(vec![5])], true).await;
+
+    assert_eq!(sealed.len(), 1, "one contactInfo payload sealed");
+    let saved = decode_private_data(&sealed[0]).expect("the sealed payload decodes");
+    assert_eq!(saved.accepted_accounts, vec![5]);
+}
+
+/// Of two stored documents for Bob, a newer one this wallet cannot read is refused even
+/// though an older one reads in full: the newer one is what a replacement would drop.
+#[tokio::test]
+async fn should_refuse_a_newest_unreadable_contact_info_over_an_older_readable_one() {
+    let mut newer = contact_info_fields(1 << 16);
+    newer.resize(32, 0);
+
+    let (result, sealed) =
+        save_over_contact_infos_for_bob(vec![stored_contact_info(vec![5]), newer], false).await;
+
+    assert!(sealed.is_empty(), "nothing sealed: {result:?}");
+    assert_matches!(
+        result,
+        Err(PlatformWalletError::ContactInfoNotFullyReadable {
+            reason: UnreadableContactInfo::UnsupportedVersion { major: 1, minor: 0 },
+            ..
+        })
+    );
+}
+
+/// A stored contactInfo padded the way older Dash Evo Tool versions padded (a zero byte,
+/// then any bytes, to 16 in all) is read in full and replaced.
+#[tokio::test]
+async fn should_replace_a_contact_info_with_legacy_padding() {
+    let mut stored = contact_info_fields(0);
+    stored.extend_from_slice(&[0x00, 0x11, 0x22]);
+    assert_eq!(stored.len(), 16);
+
+    let saved = contact_info_saved_for_bob(Some(stored)).await;
+
+    assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+}
+
+/// When the kept accounts would take the replacement past the contract's privateData cap,
+/// the save refuses with the size error and seals nothing, rather than dropping them, and
+/// stores nothing locally: the alias, note and hidden flag are the ones from before the save.
+#[tokio::test]
+async fn should_refuse_a_contact_info_save_when_kept_accounts_exceed_the_private_data_cap() {
+    let (result, sealed, local) =
+        save_contact_info_for_bob(Some(stored_contact_info(vec![1; 500]))).await;
+
+    let refusal = result.expect_err("the save is refused");
+    assert!(
+        refusal
+            .to_string()
+            .contains("exceed the contract's 2048-byte cap"),
+        "{refusal:?}"
+    );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert!(sealed.is_empty(), "nothing sealed");
+    assert_eq!(local, (Some("Bobby".to_string()), None, true));
+}
+
+/// With one established contact DIP-15 defers the document, and the save stores the edit
+/// locally without reading Platform.
+#[tokio::test]
+async fn should_store_a_deferred_contact_info_save_locally() {
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let bob = identity(BOB_PHRASE, BOB);
+    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    {
+        let iw = alice_wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        let request = |sender: &Identity, recipient: &Identity| {
+            ContactRequest::new(
+                sender.id(),
+                recipient.id(),
+                ENCRYPTION_KEY_ID,
+                DECRYPTION_KEY_ID,
+                0,
+                vec![7u8; 96],
+                100,
+                BLOCK_TIME_MS,
+            )
+        };
+        wm.info_mut(&alice_wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .expect("alice")
+            .add_established_contact(EstablishedContact::new(
+                bob.id(),
+                request(&alice, &bob),
+                request(&bob, &alice),
+            ));
+    }
+
+    let outcome = alice_wallet
+        .identity()
+        .dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &bob.id(),
+            Some("Bob".to_string()),
+            None,
+            true,
+            &signer(ALICE_PHRASE, &alice),
+            &HookedCrypto::new(ALICE_PHRASE),
+        )
+        .await;
+
+    assert_matches!(
+        outcome,
+        Ok(ContactInfoPublishOutcome::DeferredUntilTwoContacts)
+    );
+    managed(&alice_wallet, ALICE, |managed| {
+        let bob = &managed.dashpay().established_contacts()[&bob.id()];
+        assert_eq!(
+            (bob.alias.as_deref(), bob.note.as_deref(), bob.is_hidden),
+            (Some("Bob"), None, true)
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -11612,6 +12737,657 @@ async fn should_keep_a_failed_store_read_possibly_sent_while_only_the_journal_ho
         assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
         assert_eq!(error.payment_delivery(), delivery, "{pair:?}");
     }
+}
+
+/// `phrase`'s identity as protocol version 16 registers one: the keys for key exchanges, and no
+/// classical DashPay pair.
+fn without_classical_pair(phrase: &str, id: [u8; 32]) -> Identity {
+    let identity = identity_with_key_exchange_keys(phrase, id);
+    without_key(
+        &without_key(&identity, ENCRYPTION_KEY_ID),
+        DECRYPTION_KEY_ID,
+    )
+}
+
+/// Tracks a request through a key exchange from `sender` to `recipient` in the wallet of `owner`,
+/// one of the two.
+async fn track_through_key_exchange(
+    wallet: &PlatformWallet,
+    owner: &Identity,
+    sender: &Identity,
+    recipient: &Identity,
+) {
+    let request = ContactRequest::new(
+        sender.id(),
+        recipient.id(),
+        0,
+        0,
+        0,
+        Vec::new(),
+        0,
+        BLOCK_TIME_MS,
+    );
+    assert!(request.came_through_key_exchange());
+    let iw = wallet.identity();
+    let mut wm = iw.core.wallet_manager.write().await;
+    let managed = wm
+        .info_mut(&wallet.wallet_id())
+        .identity_manager
+        .managed_identity_mut(&owner.id())
+        .unwrap();
+    if owner.id() == sender.id() {
+        managed.add_sent_contact_request(request, &iw.persister)
+    } else {
+        managed.add_incoming_contact_request(request, &iw.persister)
+    }
+    .unwrap();
+}
+
+/// Notes that the wallet has read `owner`'s requests through key exchanges, as its sync does.
+async fn note_key_exchange_requests_read(wallet: &PlatformWallet, owner: &Identity) {
+    let iw = wallet.identity();
+    let mut wm = iw.core.wallet_manager.write().await;
+    wm.info_mut(&wallet.wallet_id())
+        .identity_manager
+        .managed_identity_mut(&owner.id())
+        .unwrap()
+        .key_exchange_requests_read_mut()
+        .cover(ReadOf::Exchanges, 1);
+}
+
+/// At protocol version 16 every type of contact request is open, so the route follows the two
+/// identities' keys: an older type, which gives a key Core can pay, where both hold the
+/// classical pair, and a key exchange where one of them does not. A contact that takes only the
+/// older types is out of reach until the sender adds the pair.
+#[tokio::test]
+async fn should_route_a_request_by_the_keys_both_identities_hold() {
+    let latest = PlatformVersion::latest();
+    let (classical_alice, classical_bob) = participants();
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let new_alice = without_classical_pair(ALICE_PHRASE, ALICE);
+    let new_bob = without_classical_pair(BOB_PHRASE, BOB);
+
+    use ContactRequestRoute::{
+        Classical, ClassicalKeysMissing, KeyExchange, KeyExchangeKeysMissing,
+    };
+    let bob = identity_with_key_exchange_keys(BOB_PHRASE, BOB);
+    for (case, from, to, unknown_contact, known_contact) in [
+        (
+            "both hold the pair",
+            &alice,
+            &classical_bob,
+            Classical,
+            Classical,
+        ),
+        (
+            "the contact lacks it",
+            &alice,
+            &new_bob,
+            Classical,
+            KeyExchange,
+        ),
+        (
+            "the contact lacks it, the sender lacks the other keys",
+            &classical_alice,
+            &new_bob,
+            Classical,
+            KeyExchangeKeysMissing,
+        ),
+        (
+            "the sender lacks it",
+            &new_alice,
+            &bob,
+            KeyExchange,
+            KeyExchange,
+        ),
+        (
+            "the sender lacks it, the contact holds nothing else",
+            &new_alice,
+            &classical_bob,
+            KeyExchange,
+            ClassicalKeysMissing,
+        ),
+        (
+            "neither holds it",
+            &new_alice,
+            &new_bob,
+            KeyExchange,
+            KeyExchange,
+        ),
+    ] {
+        let (_manager, wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            from,
+            &[from, to],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let iw = wallet.identity();
+        assert_eq!(
+            iw.contact_request_route(&from.id(), None).await.unwrap(),
+            unknown_contact,
+            "{case}, contact not known"
+        );
+        assert_eq!(
+            iw.contact_request_route(&from.id(), Some(&to.id()))
+                .await
+                .unwrap(),
+            known_contact,
+            "{case}"
+        );
+    }
+}
+
+/// Which of a sender and a contact hold the keys for one kind of request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Both,
+    Sender,
+    Contact,
+    Neither,
+}
+
+impl Held {
+    const ALL: [Self; 4] = [Self::Both, Self::Sender, Self::Contact, Self::Neither];
+
+    fn by_sender(self) -> bool {
+        matches!(self, Self::Both | Self::Sender)
+    }
+
+    fn by_contact(self) -> bool {
+        matches!(self, Self::Both | Self::Contact)
+    }
+}
+
+/// `identity`, which has the classical DashPay pair and the two keys for key exchanges, with only
+/// those it is to hold.
+fn holding_keys(identity: &Identity, classical: bool, exchange: bool) -> Identity {
+    let mut identity = identity.clone();
+    for (held, key_ids) in [
+        (classical, [ENCRYPTION_KEY_ID, DECRYPTION_KEY_ID]),
+        (exchange, [KEY_EXCHANGE_KEY_ID, KEY_EXCHANGE_SIGNING_KEY_ID]),
+    ] {
+        if !held {
+            for key_id in key_ids {
+                identity = without_key(&identity, key_id);
+            }
+        }
+    }
+    identity
+}
+
+/// The route from `from` to `to` with the switch for paying address roots at
+/// `root_outputs_are_active`. `None` while the wallet has yet to read what `from` sent through key
+/// exchanges.
+async fn route_with_switch(
+    wallet: &PlatformWallet,
+    from: &Identity,
+    to: Option<&Identity>,
+    root_outputs_are_active: bool,
+) -> Option<ContactRequestRoute> {
+    let to = to.map(|to| to.id());
+    match wallet
+        .identity()
+        .route_to(&from.id(), to.as_ref(), root_outputs_are_active)
+        .await
+    {
+        Ok(route) => Some(route),
+        Err(PlatformWalletError::PrivateContactStoreNotRead(id)) if id == from.id() => None,
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+/// The route for every pair, in both positions of the switch (`ROOT_OUTPUTS_ARE_ACTIVE`): by who
+/// holds the classical pair, who holds the keys for key exchanges, whether a request through one
+/// went between the two, whether the network's DashPay takes the older types, and whether the wallet
+/// has read its requests through key exchanges.
+///
+/// The answers with the switch off are those the wallet gave before it had one. Where it is on, a
+/// pair that holds the keys for both kinds goes through a key exchange, and so does a sender that
+/// holds both while the contact is not known. Nothing else changes. The call hosts use follows
+/// `ROOT_OUTPUTS_ARE_ACTIVE`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn should_route_every_pair_by_its_keys_in_both_positions_of_the_switch() {
+    use ContactRequestRoute::{
+        Classical, ClassicalKeysMissing, KeyExchange, KeyExchangeKeysMissing,
+    };
+    // By who holds the classical pair, then by who holds the keys for key exchanges, both in the
+    // order of `Held::ALL`
+    const OFF: [[ContactRequestRoute; 4]; 4] = [
+        [Classical, Classical, Classical, Classical],
+        [
+            KeyExchange,
+            KeyExchange,
+            KeyExchangeKeysMissing,
+            KeyExchangeKeysMissing,
+        ],
+        [
+            KeyExchange,
+            ClassicalKeysMissing,
+            KeyExchangeKeysMissing,
+            ClassicalKeysMissing,
+        ],
+        [
+            KeyExchange,
+            KeyExchange,
+            KeyExchangeKeysMissing,
+            KeyExchangeKeysMissing,
+        ],
+    ];
+    let rows: Vec<_> = Held::ALL
+        .into_iter()
+        .zip(OFF)
+        .map(|(classical, answers)| tokio::spawn(check_routes(classical, answers)))
+        .collect();
+    for row in rows {
+        row.await.expect("every route of the row is as expected");
+    }
+}
+
+/// One row of the table: the pairs in which `classical` hold the classical pair, with the answers
+/// while the switch is off, by who holds the keys for key exchanges.
+async fn check_routes(classical: Held, off: [ContactRequestRoute; 4]) {
+    use ContactRequestRoute::{Classical, KeyExchange, KeyExchangeKeysMissing};
+    let latest = PlatformVersion::latest();
+    let dashpay = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        latest,
+    )
+    .unwrap();
+    let closed = dashpay_closing_the_older_request_types();
+    let full_alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let full_bob = identity_with_key_exchange_keys(BOB_PHRASE, BOB);
+
+    for (exchange, answer) in Held::ALL.into_iter().zip(off) {
+        let alice = holding_keys(&full_alice, classical.by_sender(), exchange.by_sender());
+        let bob = holding_keys(&full_bob, classical.by_contact(), exchange.by_contact());
+        let hold_both_kinds = classical == Held::Both && exchange == Held::Both;
+        let through_exchange = if exchange.by_sender() {
+            KeyExchange
+        } else {
+            KeyExchangeKeysMissing
+        };
+        for older_open in [true, false] {
+            for used in [None, Some((&alice, &bob)), Some((&bob, &alice))] {
+                let sdk = dashpay_sdk_serving(
+                    if older_open { &dashpay } else { &closed }.clone(),
+                    &[&alice, &bob],
+                    vec![],
+                    latest,
+                    Some(latest.protocol_version),
+                )
+                .await;
+                let (_manager, wallet) =
+                    wallet_with_sdk(sdk, Arc::new(NoPersistence), ALICE_PHRASE, &alice).await;
+                if let Some((sender, recipient)) = used {
+                    track_through_key_exchange(&wallet, &alice, sender, recipient).await;
+                }
+                for read in [false, true] {
+                    if read {
+                        note_key_exchange_requests_read(&wallet, &alice).await;
+                    }
+                    let case = format!(
+                        "classical pair: {classical:?}, exchange keys: {exchange:?}, older \
+                         types open: {older_open}, used: {}, read: {read}",
+                        used.is_some()
+                    );
+                    let (off, on) = if used.is_some() || !older_open {
+                        (Some(through_exchange), Some(through_exchange))
+                    } else if hold_both_kinds {
+                        (read.then_some(Classical), Some(KeyExchange))
+                    } else {
+                        (Some(answer), Some(answer))
+                    };
+                    assert_eq!(
+                        route_with_switch(&wallet, &alice, Some(&bob), false).await,
+                        off,
+                        "off, {case}"
+                    );
+                    assert_eq!(
+                        route_with_switch(&wallet, &alice, Some(&bob), true).await,
+                        on,
+                        "on, {case}"
+                    );
+                    let as_released = wallet
+                        .identity()
+                        .contact_request_route(&alice.id(), Some(&bob.id()))
+                        .await
+                        .ok();
+                    let switched = if ROOT_OUTPUTS_ARE_ACTIVE { on } else { off };
+                    assert_eq!(as_released, switched, "as released, {case}");
+
+                    let goes_older = older_open && classical.by_sender();
+                    let unknown_contact = if goes_older {
+                        Classical
+                    } else {
+                        through_exchange
+                    };
+                    assert_eq!(
+                        route_with_switch(&wallet, &alice, None, false).await,
+                        Some(unknown_contact),
+                        "off, contact not known, {case}"
+                    );
+                    let unknown_contact = if exchange.by_sender() {
+                        KeyExchange
+                    } else {
+                        unknown_contact
+                    };
+                    assert_eq!(
+                        route_with_switch(&wallet, &alice, None, true).await,
+                        Some(unknown_contact),
+                        "on, contact not known, {case}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// An identity that can use key exchanges, by the route's own test, shows a code that holds a key
+/// for a request through one, and no private key. Any other shows the code every release so far
+/// does: one that lacks a key for exchanges, and any on a network without them. Where the network
+/// does not say, the wallet's copy of the identity does.
+#[tokio::test]
+async fn should_show_a_private_key_only_in_the_code_of_an_identity_without_key_exchanges() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let (classical, _) = participants();
+    let both = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let new = without_classical_pair(ALICE_PHRASE, ALICE);
+    use ContactCodeKind::{KeyExchangeRequest, OlderRequest};
+    for (case, identity, network, kind) in [
+        ("both kinds of keys", &both, latest, KeyExchangeRequest),
+        ("only those for exchanges", &new, latest, KeyExchangeRequest),
+        ("none for exchanges", &classical, latest, OlderRequest),
+        ("a network without exchanges", &both, 15, OlderRequest),
+    ] {
+        let version = PlatformVersion::get(network).unwrap();
+        let (_manager, wallet) =
+            wallet_proved_at(ALICE_PHRASE, identity, &[identity], version, network).await;
+        let crypto = crypto_for(ALICE_PHRASE);
+        let shown = wallet
+            .test_dashpay()
+            .show_contact_code(&identity.id(), "alice", &crypto)
+            .await
+            .expect("a code");
+        // This wallet has no shielded store to record a code in
+        assert_eq!((shown.kind, shown.recorded), (kind, false), "{case}");
+        let code = shown.code;
+        assert_eq!(contact_code_kind(&code).unwrap(), kind, "{case}");
+        assert_eq!(contact_code_username(&code).unwrap(), "alice");
+
+        let (_, blob) = parse_dashpay_contact_uri(&code).unwrap();
+        let expiry = u32::from_be_bytes(blob[1..5].try_into().unwrap());
+        assert_eq!(expiry, shown.valid_until, "{case}");
+        assert!(u64::from(expiry) > now_secs() + 3_000, "{case}");
+        let path = auto_accept_derivation_path(wallet.network(), expiry).unwrap();
+        let private_key = crypto.export_auto_accept_private_key(&path).await.unwrap();
+        let shows_it = blob[6..] == private_key.to_bytes()[..];
+        assert_eq!(shows_it, kind == OlderRequest, "{case}");
+        if !shows_it {
+            let key = crypto.auto_accept_key(&path, &identity.id()).await.unwrap();
+            assert_eq!(blob, key.to_code(expiry).to_vec(), "{case}");
+        }
+    }
+
+    // A network whose version is not proved
+    for (identity, kind) in [(&both, KeyExchangeRequest), (&classical, OlderRequest)] {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .build()
+            .unwrap();
+        let (_manager, wallet) =
+            wallet_with_sdk(sdk, Arc::new(NoPersistence), ALICE_PHRASE, identity).await;
+        let shown = wallet
+            .test_dashpay()
+            .show_contact_code(&identity.id(), "alice", &crypto_for(ALICE_PHRASE))
+            .await
+            .expect("a code without a connection");
+        assert_eq!(contact_code_kind(&shown.code).unwrap(), kind);
+    }
+}
+
+/// A provider that does not say how it derives the key of a code for key exchanges is refused, with
+/// its private key not asked for. The code of the older types needs nothing new of it.
+#[tokio::test]
+async fn should_not_ask_a_provider_for_a_private_key_in_place_of_the_code_key() {
+    let latest = PlatformVersion::latest();
+    let (classical, _) = participants();
+    let both = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    for (identity, exported) in [(&both, false), (&classical, true)] {
+        let version = latest.protocol_version;
+        let (_manager, wallet) =
+            wallet_proved_at(ALICE_PHRASE, identity, &[identity], latest, version).await;
+        let crypto = HookedCrypto::new(ALICE_PHRASE);
+        let shown = wallet
+            .test_dashpay()
+            .show_contact_code(&identity.id(), "alice", &crypto)
+            .await;
+        assert_eq!(shown.is_ok(), exported, "{shown:?}");
+        assert_eq!(crypto.exported.load(Ordering::SeqCst), exported);
+        if let Err(error) = shown {
+            assert!(error.to_string().contains("not supported"), "{error}");
+        }
+    }
+}
+
+/// Below protocol version 16 there is no key exchange to go through: the older send names the
+/// key that is missing.
+#[tokio::test]
+async fn should_route_every_request_the_older_way_where_there_are_no_key_exchanges() {
+    let (alice, _) = participants();
+    let new_bob = without_classical_pair(BOB_PHRASE, BOB);
+    let (_manager, wallet) = wallet_proved_at(
+        ALICE_PHRASE,
+        &alice,
+        &[&alice, &new_bob],
+        PlatformVersion::get(15).unwrap(),
+        15,
+    )
+    .await;
+
+    let route = wallet
+        .identity()
+        .contact_request_route(&alice.id(), Some(&new_bob.id()))
+        .await;
+
+    assert_matches!(route, Ok(ContactRequestRoute::Classical));
+}
+
+/// Where DashPay closes the older types, the classical pair of both identities is of no use.
+#[tokio::test]
+async fn should_route_through_a_key_exchange_where_dashpay_closes_the_older_types() {
+    let latest = PlatformVersion::latest();
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let (_, bob) = participants();
+    let sdk = dashpay_sdk_serving(
+        dashpay_closing_the_older_request_types(),
+        &[&alice, &bob],
+        vec![],
+        latest,
+        Some(latest.protocol_version),
+    )
+    .await;
+    let (_manager, wallet) =
+        wallet_with_sdk(sdk, Arc::new(NoPersistence), ALICE_PHRASE, &alice).await;
+
+    let route = wallet
+        .identity()
+        .contact_request_route(&alice.id(), Some(&bob.id()))
+        .await;
+
+    assert_matches!(route, Ok(ContactRequestRoute::KeyExchange));
+}
+
+/// Two identities with a request through a key exchange between them, in either direction, stay
+/// with key exchanges though both hold the classical pair: an older request after one sent would be
+/// passed over, and one received is answered the way it came.
+#[tokio::test]
+async fn should_stay_with_key_exchanges_once_a_request_went_through_one() {
+    let latest = PlatformVersion::latest();
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let (_, bob) = participants();
+    for (sender, recipient) in [(&alice, &bob), (&bob, &alice)] {
+        let (_manager, wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &alice,
+            &[&alice, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        track_through_key_exchange(&wallet, &alice, sender, recipient).await;
+
+        let route = wallet
+            .identity()
+            .contact_request_route(&alice.id(), Some(&bob.id()))
+            .await;
+
+        assert_matches!(route, Ok(ContactRequestRoute::KeyExchange));
+    }
+}
+
+/// A wallet restored from its seed, or on another device, may have sent the contact a request
+/// through a key exchange it has not read yet. Where the two hold keys for one, the route names no
+/// older type and the older sends sign nothing, until those requests are read.
+#[tokio::test]
+async fn should_wait_for_the_requests_through_key_exchanges_before_an_older_one() {
+    let latest = PlatformVersion::latest();
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let bob = identity_with_key_exchange_keys(BOB_PHRASE, BOB);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, wallet) = wallet_proved_at(
+        ALICE_PHRASE,
+        &alice,
+        &[&alice, &bob],
+        latest,
+        latest.protocol_version,
+    )
+    .await;
+    let iw = wallet.identity();
+    let (alice_id, bob_id) = (alice.id(), bob.id());
+    let route = || iw.contact_request_route(&alice_id, Some(&bob_id));
+
+    let unread = route().await.expect_err("not read");
+    assert_matches!(unread, PlatformWalletError::PrivateContactStoreNotRead(id) if id == alice.id());
+    assert!(unread.is_retryable());
+    let view = wallet.test_dashpay();
+    let private = view
+        .send_private(
+            &alice,
+            &bob,
+            &signer,
+            &alice_crypto,
+            |_entry: BinaryData, _started: PaymentStarted| async { panic!("nothing is paid for") },
+        )
+        .await
+        .expect_err("not read");
+    let public = view
+        .send_public(&alice, &bob, &signer, &alice_crypto)
+        .await
+        .expect_err("not read");
+    for refused in [private, public] {
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::PrivateContactStoreNotRead(id) if *id == alice.id()
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+    }
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+
+    note_key_exchange_requests_read(&wallet, &alice).await;
+    assert_matches!(route().await, Ok(ContactRequestRoute::Classical));
+}
+
+/// While a request through a key exchange to the contact is paid for and not read back, an older one
+/// is neither signed nor paid for: once the other lands, the contact passes over it.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_refuse_an_older_request_while_one_through_a_key_exchange_is_pending() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, wallet) = alice_on_the_latest_dashpay(&alice, &bob).await;
+    {
+        let iw = wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        wm.info_mut(&wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .unwrap()
+            .claim_key_exchange_request(bob.id(), [7; 32])
+            .expect("free");
+    }
+    let view = wallet.test_dashpay();
+    assert!(view
+        .private_pair_held(&alice.id(), &bob.id())
+        .await
+        .unwrap());
+
+    let private = view
+        .send_private(
+            &alice,
+            &bob,
+            &signer,
+            &alice_crypto,
+            |_entry: BinaryData, _started: PaymentStarted| async { panic!("nothing is paid for") },
+        )
+        .await
+        .expect_err("held");
+    let public = view
+        .send_public(&alice, &bob, &signer, &alice_crypto)
+        .await
+        .expect_err("held");
+    for refused in [private, public] {
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::PrivateContactRequestPending(id) if *id == bob.id()
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+    }
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+}
+
+/// The contact would pass over an older request sent after one through a key exchange
+/// (`freshness`), so neither older type is signed, and nothing is paid for.
+#[tokio::test]
+async fn should_refuse_an_older_request_after_one_through_a_key_exchange() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, wallet) = alice_on_the_latest_dashpay(&alice, &bob).await;
+    track_through_key_exchange(&wallet, &alice, &alice, &bob).await;
+    let view = wallet.test_dashpay();
+
+    let private = view
+        .send_private(
+            &alice,
+            &bob,
+            &signer,
+            &alice_crypto,
+            |_entry: BinaryData, _started: PaymentStarted| async { panic!("nothing is paid for") },
+        )
+        .await;
+    assert_matches!(
+        source_of(&private),
+        Err(PlatformWalletError::InvalidParameter(message))
+            if message.contains("through a key exchange")
+    );
+    let public = view.send_public(&alice, &bob, &signer, &alice_crypto).await;
+    assert_matches!(
+        source_of(&public),
+        Err(PlatformWalletError::PrivateContactRequestNeedsPrivateReply(
+            _
+        ))
+    );
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+    managed(&wallet, ALICE, |managed| {
+        let sent = managed.dashpay().outgoing_request(&bob.id()).unwrap();
+        assert!(sent.came_through_key_exchange());
+        assert!(!managed.dashpay().private_reply_pending(&bob.id()));
+    })
+    .await;
 }
 
 #[tokio::test]

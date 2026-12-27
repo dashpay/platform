@@ -443,8 +443,9 @@ impl From<IdentityCreateKeysError> for WasmSdkError {
             unknown @ IdentityCreateKeysError::UnknownProtocolVersion { .. } => {
                 Self::new(WasmSdkErrorKind::Config, unknown.to_string(), None, false)
             }
-            not_active @ IdentityCreateKeysError::NotActive { .. } => {
-                Self::invalid_argument(not_active.to_string())
+            refused @ (IdentityCreateKeysError::NotActive { .. }
+            | IdentityCreateKeysError::DisabledKey { .. }) => {
+                Self::invalid_argument(refused.to_string())
             }
         }
     }

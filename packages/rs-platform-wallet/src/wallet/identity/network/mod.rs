@@ -23,6 +23,8 @@ mod batch;
 mod test_versions;
 #[cfg(feature = "shielded")]
 pub(crate) use batch::is_pool_deposit;
+#[cfg(feature = "shielded")]
+pub(crate) use batch::ConfiguredBatchStore;
 pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
@@ -63,6 +65,8 @@ mod identity_provisioning;
 pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
 mod key_admission;
 pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
+mod key_disable;
+pub use key_disable::KeyDisableRefusal;
 mod key_limits;
 mod key_selection;
 mod latest_key_expiry;
@@ -122,7 +126,12 @@ pub(crate) use withdrawal::{
     SentWithdrawal,
 };
 
+// Asking for the pages of a private store's buckets together.
+mod bucket_pages;
 mod contact_claim;
+// The contact code (QR) an identity shows, what a scan of one sends, and which requests came from one.
+mod contact_code;
+pub use contact_code::ShownContactCode;
 mod contact_info;
 mod contact_requests;
 mod contact_shielded_address;
@@ -138,8 +147,8 @@ pub use invitation::{
 // the signer.
 mod key_exchanges;
 pub use key_exchanges::{
-    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
-    KeyExchangeWrappingKey,
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeReadDisposition,
+    KeyExchangeSent, KeyExchangeSyncReport, KeyExchangeWrappingKey,
 };
 // Writing one: everything up to the sealed entry, which `PlatformWallet` pays for.
 mod key_exchange_send;
@@ -156,6 +165,24 @@ mod key_exchange_wrap;
 // DashPay's private contact requests through a key exchange, read under the kept exchanges.
 mod private_contact_requests_v2;
 pub use private_contact_requests_v2::PrivateContactRequestV2SyncReport;
+// Writing one, under an exchange kept or together with a new one.
+#[cfg(feature = "shielded")]
+mod private_contact_request_v2_send;
+#[cfg(feature = "shielded")]
+pub(crate) use private_contact_request_v2_send::{
+    KeyExchangeRequestClaim, KeyExchangeRequestVerdict, RequestAskedFor, RequestEvidence,
+    RequestPlace,
+};
+#[cfg(feature = "shielded")]
+pub use private_contact_request_v2_send::{
+    KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
+    LatestContactRequests, RotationReadiness,
+};
+#[cfg(feature = "shielded")]
+pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
+// Which kind of request an identity sends to a contact.
+mod contact_request_route;
+pub use contact_request_route::ContactRequestRoute;
 // The contact requests and contacts those make.
 mod key_exchange_contacts;
 mod payment_handler;
@@ -170,10 +197,14 @@ pub use tokens::TokenConfigUpdateOutcome;
 mod private_contact_requests;
 #[cfg(feature = "shielded")]
 pub(crate) use private_contact_requests::{
-    restore_journaled_private_payments, JournaledPrivatePayment,
+    restore_journaled_private_payments, JournaledPrivatePayment, SavedKeyExchangeRequest,
 };
 pub use private_contact_requests::{
     PaymentStarted, PrivateContactReadiness, PrivateContactSyncReport,
+};
+#[cfg(feature = "shielded")]
+pub(crate) use private_contact_requests::{
+    POST_SEND_READ_BACK_ATTEMPTS, POST_SEND_READ_BACK_RETRY_DELAY,
 };
 mod private_documents;
 pub use private_documents::{
@@ -200,6 +231,9 @@ pub(crate) use signing_key::credit_signing_key;
 mod tokens;
 
 pub use contact_info::ContactInfoPublishOutcome;
+pub(crate) use contact_requests::drop_replaced_accounts_of_broken_channels;
+#[cfg(feature = "shielded")]
+pub(crate) use contact_requests::ReplyOutcome;
 #[cfg(test)]
 pub(crate) use contact_requests::SeedCryptoProvider;
 pub use contact_requests::{

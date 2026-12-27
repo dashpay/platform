@@ -2551,6 +2551,13 @@ class PlatformWalletManager(
      * SQLite handle can't be repointed mid-flight). Must run before any
      * [bindShielded]. Only meaningful on a shielded build ([Sdk.hasShielded]);
      * the native entry point is absent otherwise and this throws.
+     *
+     * The same file keeps the atomic batches the manager's wallets sign. From
+     * this call on `executeBatch`, `listPendingBatches`, `retryPendingBatch` and
+     * `resolvePendingBatch` work for every wallet of the manager, the ones
+     * created or loaded later included, with no [bindShielded] and no seed.
+     * Before it they fail with native code 110
+     * (`DashSdkError.PlatformWallet.PendingBatchStoreUnavailable`).
      */
     suspend fun configureShielded(dbPath: String) = withContext(Dispatchers.IO) {
         require(dbPath.isNotBlank()) { "dbPath must not be blank" }
@@ -4464,7 +4471,14 @@ class PlatformWalletManager(
      * either as a reason to read again after an unlock.
      *
      * Throws [DashSdkError.PlatformWallet.ProtocolVersionNotActive] below
-     * protocol version 16. What was tracked before an error stays tracked.
+     * protocol version 16, and
+     * [DashSdkError.PlatformWallet.SigningKeyUnavailable] when no recovery
+     * phrase of the wallet is stored on this device: the wallet knows the
+     * requests it sent by a key that comes from it, so reading again does not
+     * help. What was tracked before an error stays tracked, the requests
+     * received included. An identity whose request was not saved
+     * ([Dashpay.KeyExchangeContactSyncResult.unpersistedIdentityCount]) counts
+     * as not read.
      * Port of Swift's
      * `ManagedPlatformWallet.syncKeyExchangeContactRequests(secretStore:)`,
      * here on the manager so the key is only ever kept in the storage

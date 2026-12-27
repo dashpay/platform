@@ -84,6 +84,11 @@ fn should_name_each_refusal_of_a_new_identitys_keys_by_its_own_error() {
         refused.dispatched_source(),
         PlatformWalletError::NewIdentityKeysRefused(message) if message.contains("would refuse")
     );
+    let disabled = refusal(IdentityCreateKeysError::DisabledKey { key_id: 1 });
+    assert_matches!(
+        disabled.dispatched_source(),
+        PlatformWalletError::NewIdentityKeysRefused(message) if message.contains("key 1 is disabled")
+    );
     // A check that failed is no verdict on the keys.
     let failed = refusal(IdentityCreateKeysError::Check(Box::new(
         dpp::ProtocolError::Generic("tables".into()),
@@ -104,7 +109,7 @@ fn should_name_each_refusal_of_a_new_identitys_keys_by_its_own_error() {
         dash_sdk::Error::Generic("offline".into()),
     )));
     assert_matches!(unproved.dispatched_source(), PlatformWalletError::Sdk(_));
-    for error in [not_active, refused, failed, unknown, unproved] {
+    for error in [not_active, refused, disabled, failed, unknown, unproved] {
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 }
