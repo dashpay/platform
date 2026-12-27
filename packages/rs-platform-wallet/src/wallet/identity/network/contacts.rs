@@ -526,10 +526,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
             Some(contact) => {
                 let mut bound = contact.clone();
-                // In the account's round, so that a restart never finds the account beside a
-                // channel still marked broken.
-                bound.payment_channel_broken = false;
+                // Elsewhere the store may keep this row and reject the account, and a restart would
+                // find the previous account beside a channel no longer marked broken. There the
+                // caller clears the mark once the account is stored.
                 if binds_marker {
+                    bound.payment_channel_broken = false;
                     bound.external_account_reference =
                         Some(contact.incoming_request.account_reference);
                 }

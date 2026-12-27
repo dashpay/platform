@@ -3839,8 +3839,10 @@ async fn outbound_markers_stay_in_memory_where_the_account_is_not_durably_writte
         info.add_owner(owner, wallet_id, &p);
         let outgoing = fixtures::request(owner, contact, 100, 0);
         let incoming = ContactRequest::new(contact, owner, 0, 0, 8, payload.clone(), 100, 0);
+        let mut established = EstablishedContact::new(contact, outgoing, incoming);
+        established.payment_channel_broken = true;
         info.managed_mut(&owner)
-            .apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
+            .apply_established_contact(established);
     }
     persister.stores.lock().unwrap().clear();
     assert_eq!(
@@ -3855,9 +3857,23 @@ async fn outbound_markers_stay_in_memory_where_the_account_is_not_durably_writte
             .unwrap(),
         ExternalAccountRegistration::Built
     );
+    // This store may keep the contact's row of a round whose account it rejected. The row must not
+    // say the channel works before the account is stored.
+    let clears_the_mark = |persister: &RecordingPersister| {
+        persister
+            .stores
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(_, cs)| cs.contacts.as_ref())
+            .flat_map(|contacts| contacts.established.values())
+            .any(|row| !row.payment_channel_broken)
+    };
+    assert!(!clears_the_mark(&persister));
     iw.dashpay()
         .note_external_account_registered(&owner, &contact, &payload)
         .await;
+    assert!(clears_the_mark(&persister));
 
     let established = {
         let wm = manager.wallet_manager.read().await;

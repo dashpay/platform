@@ -352,7 +352,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         break 'load;
                     }
                 }
-                drop_replaced_accounts_of_broken_channels(&mut wallet, &mut platform_info);
+                let dropped_accounts =
+                    drop_replaced_accounts_of_broken_channels(&mut wallet, &mut platform_info);
+                if dropped_accounts > 0 {
+                    tracing::info!(
+                        wallet_id = %hex::encode(expected_wallet_id),
+                        dropped_accounts,
+                        "load: dropped payment accounts of requests the contacts replaced"
+                    );
+                }
                 let queued = DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(
                     &mut platform_info,
                 );
