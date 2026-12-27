@@ -7,7 +7,7 @@ use lazy_static::lazy_static;
 use std::collections::HashMap;
 
 lazy_static! {
-    /// The Core reward halving distribution table for 100 years
+    /// The Core reward halving distribution table for 200 years
     /// Yearly decline of production by ~7.1% per year, projected ~18M coins max by year 2050+.
     pub static ref CORE_HALVING_DISTRIBUTION: HashMap<u16, Credits> = {
         let mut distribution = CORE_GENESIS_BLOCK_SUBSIDY;
@@ -74,16 +74,16 @@ pub(super) fn epoch_core_reward_credits_for_distribution_v0(
         let block_count = core_reward_year_end_block - core_reward_year_start_block;
 
         // Fetch the core block distribution for the corresponding epoch from the distribution table
-        // Default to 0 if the core reward year is more than 100 years in the future
+        // Default to 0 if the core reward year is past the table: regtest gets there after 30,000 blocks,
+        // mainnet after about 200 years. This cannot change a committed block in any protocol version,
+        // because it used to be an error that failed the block
         let core_block_distribution_ratio = CORE_HALVING_DISTRIBUTION
             .get(&core_reward_epoch)
-            .ok_or(ProtocolError::NotSupported(format!(
-                "having distribution not supported for core reward epoch {}",
-                core_reward_epoch
-            )))?;
+            .copied()
+            .unwrap_or_default();
 
         // Calculate the core rewards for this epoch and add to the total
-        total_core_rewards += block_count as Credits * *core_block_distribution_ratio;
+        total_core_rewards += block_count as Credits * core_block_distribution_ratio;
     }
 
     Ok(total_core_rewards)
@@ -196,5 +196,23 @@ mod tests {
         .unwrap();
 
         assert_eq!(result, 62183484655);
+    }
+
+    #[test]
+    fn should_pay_only_for_the_blocks_before_the_end_of_the_table() {
+        // The table ends with year 199, whose last block is 200 * 150
+        let result = epoch_core_reward_credits_for_distribution_v0(29_951, 30_050, 150).unwrap();
+
+        assert!(CORE_HALVING_DISTRIBUTION[&199] > 0);
+        assert_eq!(result, CORE_HALVING_DISTRIBUTION[&199] * 50);
+    }
+
+    #[test]
+    fn should_pay_nothing_for_blocks_past_the_table() {
+        for (from, to) in [(30_001, 30_001), (30_001, 30_150), (30_100, 60_000)] {
+            let result = epoch_core_reward_credits_for_distribution_v0(from, to, 150).unwrap();
+
+            assert_eq!(result, 0, "{from} to {to}");
+        }
     }
 }

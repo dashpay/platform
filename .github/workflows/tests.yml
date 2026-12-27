@@ -46,6 +46,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' }}
 
+# A fetch that stalls for a minute fails, and actions/checkout tries again. Git
+# otherwise waits until the time limit of the job.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   check-secrets:
     name: Check secret availability
@@ -104,6 +110,7 @@ jobs:
       arm64-image-changed: ${{ steps.filter-runner-images.outputs.arm64-image }}
       runner-image-changed: ${{ steps.filter-runner-images.outputs.runner-image }}
       rust-x64: ${{ steps.rust-x64.outputs.labels }}
+      rust-runner: ${{ steps.rust-runner.outputs.labels }}
       rs-scope: ${{ steps.rs-scope.outputs.scope }}
       doctests-changed: ${{ steps.filter-doctests.outputs.doctests-changed }}
       swift-sdk-changed: ${{ steps.plan.outputs.swift-sdk-changed }}
@@ -199,6 +206,20 @@ jobs:
             (github.event.pull_request.head.repo.full_name == github.repository ||
              github.event.pull_request.head.repo.owner.login == 'thepastaclaw')))
         run: python3 .github/scripts/runner-image.py ordinary --kind rust --arch X64
+
+      # Without a change to either image manifest there is no candidate to wait
+      # for, and the Rust tests need no selection job of their own, which would
+      # queue for the light pool a second time. Empty makes them start one.
+      - name: Resolve the installed Rust image for the Rust tests
+        id: rust-runner
+        if: >-
+          github.repository == 'dashpay/platform' &&
+          (github.event_name != 'pull_request' ||
+           (steps.filter-runner-images.outputs.runner-image == 'false' &&
+            steps.filter-runner-images.outputs.arm64-image == 'false' &&
+            (github.event.pull_request.head.repo.full_name == github.repository ||
+             github.event.pull_request.head.repo.owner.login == 'thepastaclaw')))
+        run: python3 .github/scripts/runner-image.py ordinary --kind rust
 
       - name: Check for doctest changes
         id: filter-doctests
@@ -350,7 +371,9 @@ jobs:
         run: node scripts/release/lint_release_keys.mjs
 
       - name: Test the Dashmate release scripts
-        run: python3 -m unittest discover -s .github/scripts/tests/release -v
+        run: |
+          python3 .github/scripts/run-tests-parallel.py .github/scripts/tests/release \
+            --alone test_dashmate_apt_hook.AptHookFrontEndTests.test_should_answer_a_run_without_dashmate_quickly
 
   dashmate-debian-installer:
     name: Dashmate Debian installer (${{ matrix.distro }})
@@ -467,6 +490,7 @@ jobs:
       doctests-changed: ${{ needs.changes.outputs.doctests-changed == 'true' }}
       base: ${{ needs.changes.outputs.base }}
       full: ${{ needs.changes.outputs.full == 'true' }}
+      runner-labels: ${{ needs.changes.outputs.rust-runner }}
       # Fails safe: anything but an explicit 'false' keeps runner selection on
       # a GitHub-hosted runner, where it may wait for a candidate.
       runner-image-changed: ${{ needs.changes.outputs.runner-image-changed != 'false' }}
@@ -516,6 +540,7 @@ jobs:
     secrets: inherit
     uses: ./.github/workflows/tests-rs-wallet.yml
     with:
+      runner-labels: ${{ needs.changes.outputs.rust-runner }}
       doctests-changed: ${{ needs.changes.outputs.doctests-changed == 'true' }}
       runner-image-changed: ${{ needs.changes.outputs.runner-image-changed != 'false' }}
 
