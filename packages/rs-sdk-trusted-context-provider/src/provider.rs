@@ -970,7 +970,8 @@ impl ContextProvider for TrustedHttpContextProvider {
         quorum_hash: QuorumHash,
         _core_chain_locked_height: CoreBlockHeight,
     ) -> Option<QuorumKeyFuture> {
-        if self.refuse_other_quorum_type(quorum_type).is_err() {
+        if let Err(error) = self.refuse_other_quorum_type(quorum_type) {
+            debug!("{error}");
             return None;
         }
         // With refetching on, `get_quorum_public_key` has already fetched on

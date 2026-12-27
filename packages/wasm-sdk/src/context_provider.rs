@@ -930,7 +930,7 @@ mod wasm_tests {
         );
 
         let result = context
-            .fetch_quorum_public_key(6, [0x11; 32], 1)
+            .fetch_quorum_public_key(106, [0x11; 32], 1)
             .expect("the trusted context fetches keys")
             .await;
 
