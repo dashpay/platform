@@ -63,7 +63,7 @@ class DashShieldedModule(
                 ensureDocumentDirectory()
                 promise.resolve(block())
             } catch (error: DashException.NotSent) {
-                promise.reject(NOT_SENT, error.reason, error)
+                promise.reject(if (error.retryable) NOT_SENT_RETRYABLE else NOT_SENT, error.reason, error)
             } catch (error: DashException.MaybeSent) {
                 promise.reject(MAYBE_SENT, error.reason, error)
             } catch (error: DashException.Internal) {
@@ -238,6 +238,7 @@ class DashShieldedModule(
 
     companion object {
         const val NOT_SENT = "NOT_SENT"
+        const val NOT_SENT_RETRYABLE = "NOT_SENT_RETRYABLE"
         const val MAYBE_SENT = "MAYBE_SENT"
         const val SHIELDED_ERROR = "SHIELDED_ERROR"
 

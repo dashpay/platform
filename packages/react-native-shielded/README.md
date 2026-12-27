@@ -87,8 +87,9 @@ and a host must act on it instead of guessing:
 | `MAYBE_SENT` | The spend may have been sent and may still execute. Wait for it to appear in the history, and do not send it a second time. |
 | `SHIELDED_ERROR` | Any other failure, and every failure of a call that moves no value. |
 
-After `NOT_SENT` from `createTransfer`, make a new proposal: the usual reason is
-that the wallet's notes changed since the quote.
+With `NOT_SENT`, `retryable` says whether the same call can still go through. A
+`createTransfer` that is not retryable needs a new proposal: usually the wallet's
+notes changed since the quote.
 
 ### After a spend
 

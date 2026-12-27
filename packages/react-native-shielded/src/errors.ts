@@ -11,18 +11,25 @@
  */
 export type DashShieldedErrorCode = 'NOT_SENT' | 'MAYBE_SENT' | 'SHIELDED_ERROR';
 
-const CODES: readonly string[] = ['NOT_SENT', 'MAYBE_SENT', 'SHIELDED_ERROR'];
+const CODES: readonly DashShieldedErrorCode[] = ['NOT_SENT', 'MAYBE_SENT', 'SHIELDED_ERROR'];
 
 export class DashShieldedError extends Error {
   readonly code: DashShieldedErrorCode;
 
+  /**
+   * Whether the same call can still go through, as the wallet judges it. Only ever true with
+   * `NOT_SENT`. A `createTransfer` that is not retryable needs a new proposal.
+   */
+  readonly retryable: boolean;
+
   /** What the native call rejected with. */
   readonly cause?: unknown;
 
-  constructor(code: DashShieldedErrorCode, message: string, cause?: unknown) {
+  constructor(code: DashShieldedErrorCode, message: string, retryable = false, cause?: unknown) {
     super(message);
     this.name = 'DashShieldedError';
     this.code = code;
+    this.retryable = retryable;
     this.cause = cause;
   }
 
@@ -42,10 +49,13 @@ export function toDashShieldedError(error: unknown): DashShieldedError {
     return error;
   }
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  const known = typeof code === 'string' && CODES.includes(code);
+  // A rejection carries one code, so native folds the wallet's retry answer into it.
+  const retryable = code === 'NOT_SENT_RETRYABLE';
+  const known = retryable ? 'NOT_SENT' : CODES.find((name) => name === code);
   return new DashShieldedError(
-    known ? (code as DashShieldedErrorCode) : 'SHIELDED_ERROR',
+    known ?? 'SHIELDED_ERROR',
     typeof message === 'string' ? message : String(error),
+    retryable,
     error,
   );
 }

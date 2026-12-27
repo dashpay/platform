@@ -46,10 +46,7 @@ export interface ProposalSuccess {
 }
 
 export interface SpendSuccess {
-  /**
-   * The id the history lists the transfer under. Empty when the wallet could make no history
-   * entry for it: the transfer is sent either way.
-   */
+  /** The id the history lists the transfer under. */
   txid: string;
   amountCredits: string;
   feeCredits: string;

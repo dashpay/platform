@@ -147,17 +147,20 @@ describe('Synchronizer spends', () => {
   });
 
   it.each([
-    ['NOT_SENT', false],
-    ['MAYBE_SENT', true],
-  ] as const)('should reject a failed spend with code %s', async (code, maybeSent) => {
-    nativeModule.createTransfer.mockRejectedValue(Object.assign(new Error('refused'), { code }));
+    ['NOT_SENT', 'NOT_SENT', false, false],
+    ['NOT_SENT_RETRYABLE', 'NOT_SENT', false, true],
+    ['MAYBE_SENT', 'MAYBE_SENT', true, false],
+  ] as const)('should reject a spend that failed natively with %s', async (native, code, maybeSent, retryable) => {
+    nativeModule.createTransfer.mockRejectedValue(Object.assign(new Error('refused'), { code: native }));
 
     const error = await synchronizer
       .createTransfer({ proposalId: 'p-1', mnemonicSeed: 'words' })
       .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(DashShieldedError);
-    expect(error).toMatchObject({ code, maybeSent, message: 'refused' });
+    expect(error).toMatchObject({
+      code, maybeSent, retryable, message: 'refused',
+    });
   });
 
   it('should reject with SHIELDED_ERROR when the rejection carries no known code', async () => {

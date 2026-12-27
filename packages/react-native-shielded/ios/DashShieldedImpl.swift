@@ -272,8 +272,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
                     let arguments = try arguments.get()
                     try documentDirectory.ensure()
                     resolve(try body(arguments))
-                } catch DashError.NotSent(let reason) {
-                    reject("NOT_SENT", reason, nil)
+                } catch DashError.NotSent(let reason, let retryable) {
+                    reject(retryable ? "NOT_SENT_RETRYABLE" : "NOT_SENT", reason, nil)
                 } catch DashError.MaybeSent(let reason) {
                     reject("MAYBE_SENT", reason, nil)
                 } catch DashError.Internal(let reason) {

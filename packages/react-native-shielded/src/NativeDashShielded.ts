@@ -6,8 +6,8 @@
  * `libdashshielded` (`packages/rs-shielded-wallet-ffi`).
  *
  * Amounts are decimal strings of credits. Every promise rejects with one of
- * the codes of `errors.ts`: `NOT_SENT` and `MAYBE_SENT` from a call that
- * spends, `SHIELDED_ERROR` otherwise.
+ * the codes `errors.ts` reads: `NOT_SENT`, `NOT_SENT_RETRYABLE` and
+ * `MAYBE_SENT` from a call that spends, `SHIELDED_ERROR` otherwise.
  */
 import type { TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
