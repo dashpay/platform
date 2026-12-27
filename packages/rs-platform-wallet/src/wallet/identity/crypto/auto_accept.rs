@@ -28,9 +28,10 @@
 //!
 //! All of the above is for DashPay's older request types. A request through a key exchange has a
 //! code and a proof of its own, both 38 bytes that start with `0x80`: a key derived from the private
-//! key at the same path for the one identity that shows the code, and an HMAC keyed with it (`platform_encryption::AutoAcceptKey`). A code holds
-//! one kind of key ([`ContactCodeKind`]), and neither kind of proof is taken on the other kind of
-//! request.
+//! key at the hardened child `0'` of that path ([`contact_code_key_derivation_path`]) for the one
+//! identity that shows the code, and an HMAC keyed with it (`platform_encryption::AutoAcceptKey`). A
+//! code holds one kind of key ([`ContactCodeKind`]), and neither kind of proof is taken on the other
+//! kind of request.
 
 use crate::WalletResult;
 use dashcore::crypto::ecdsa::{
@@ -44,7 +45,7 @@ use key_wallet::dip9::{
 };
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
-use platform_encryption::{AutoAcceptKey, AUTO_ACCEPT_KEY_TYPE};
+use platform_encryption::{AutoAcceptKey, AUTO_ACCEPT_KEY_CHILD, AUTO_ACCEPT_KEY_TYPE};
 
 use crate::error::PlatformWalletError;
 
@@ -103,6 +104,21 @@ pub fn auto_accept_derivation_path(network: Network, expiry: u32) -> WalletResul
                 PlatformWalletError::InvalidIdentityData(format!("Invalid expiry index: {}", e))
             })?,
     ]))
+}
+
+/// The path of the private key that the key of a contact code for requests through a key exchange is
+/// made from: `m/9'/coin'/16'/expiry'/0'`, the hardened child [`AUTO_ACCEPT_KEY_CHILD`] of
+/// [`auto_accept_derivation_path`].
+///
+/// An older code of the same wallet and expiry gives away the private key one step above. That does not
+/// lead here: a hardened child needs the chain code of its parent too, which no code holds and the
+/// wallet gives nobody.
+pub fn contact_code_key_derivation_path(
+    network: Network,
+    expiry: u32,
+) -> WalletResult<DerivationPath> {
+    let child = ChildNumber::Hardened(ChildIndex::new_const(AUTO_ACCEPT_KEY_CHILD));
+    Ok(auto_accept_derivation_path(network, expiry)?.into_child(child))
 }
 
 /// Derive the auto-accept private key at `m/9'/coin'/16'/timestamp'`.

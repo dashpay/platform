@@ -7,8 +7,8 @@ use super::*;
 use crate::changeset::PendingContactCryptoOp;
 use crate::util::now_secs;
 use crate::wallet::identity::crypto::auto_accept::{
-    encode_auto_accept_key_blob, encode_dashpay_contact_uri, read_contact_code,
-    sign_auto_accept_proof, ContactCodeKey,
+    auto_accept_derivation_path, contact_code_key_derivation_path, encode_auto_accept_key_blob,
+    encode_dashpay_contact_uri, read_contact_code, sign_auto_accept_proof, ContactCodeKey,
 };
 use crate::{contact_code_kind, ContactCodeKind};
 
@@ -46,8 +46,13 @@ async fn append_request(chain: &Chain, to: &Party, from: &Party, proof: Vec<u8>,
 impl Sender {
     /// Records that `identity` showed the code of [`key_of`] on this device.
     async fn showed_a_code(&self, identity: &Identifier) {
+        self.showed_the_code_of(identity, &key_of(identity)).await;
+    }
+
+    /// Records that `identity` showed the code of `key`, valid until [`EXPIRY`], on this device.
+    async fn showed_the_code_of(&self, identity: &Identifier, key: &AutoAcceptKey) {
         let store = self.coordinator.store().read().await;
-        let code = key_of(identity).to_code(EXPIRY);
+        let code = key.to_code(EXPIRY);
         store
             .record_shown_contact_code(
                 self.wallet.wallet_id(),
@@ -194,6 +199,32 @@ async fn should_tell_a_request_that_came_from_a_code_shown_on_this_device() {
         owner.senders_with_a_code().await.is_empty(),
         "a contact, not a request"
     );
+}
+
+/// A code recorded before its key had a path of its own, made from the private key at the older code's
+/// path, still marks its request, also after a restart: the proof is checked against the record, and no
+/// key is derived again.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_tell_a_request_from_a_code_recorded_with_a_key_of_the_former_path() {
+    let owner = Sender::new().await;
+    let me = owner.alice.id;
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let former = auto_accept_derivation_path(Network::Testnet, EXPIRY).unwrap();
+    let private_key = owner.crypto.export_auto_accept_private_key(&former).await;
+    let key = AutoAcceptKey::derive(&private_key.unwrap().to_bytes(), me.as_bytes());
+    let now = contact_code_key_derivation_path(Network::Testnet, EXPIRY).unwrap();
+    let key_now = owner.crypto.auto_accept_key(&now, &me).await.unwrap();
+    assert_ne!(*key.to_code(EXPIRY), *key_now.to_code(EXPIRY));
+
+    owner.showed_the_code_of(&me, &key).await;
+    let chain = Chain::new(&[&owner.alice, &xavier]);
+    let proof = proof_with(&key, &xavier.id, &me);
+    append_request(&chain, &owner.alice, &xavier, proof, IN_TIME_MS).await;
+    owner.sync(&chain).await;
+    assert_eq!(owner.senders_with_a_code().await, [xavier.id]);
+    let owner = owner.restarted(&[]).await;
+    owner.sync(&chain).await;
+    assert_eq!(owner.senders_with_a_code().await, [xavier.id]);
 }
 
 /// A proof that does not verify, one from a code sent too late, and one of a code this device has no

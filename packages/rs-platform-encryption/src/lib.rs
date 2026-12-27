@@ -48,8 +48,8 @@ pub use contact_info::{
     decrypt_enc_to_user_id, decrypt_private_data, encrypt_enc_to_user_id, encrypt_private_data,
 };
 pub use contact_request_v2::{
-    auto_accept_proof_expiry, AutoAcceptKey, ContactRequestV2Keys, AUTO_ACCEPT_KEY_TYPE,
-    AUTO_ACCEPT_LEN,
+    auto_accept_proof_expiry, AutoAcceptKey, ContactRequestV2Keys, AUTO_ACCEPT_KEY_CHILD,
+    AUTO_ACCEPT_KEY_TYPE, AUTO_ACCEPT_LEN,
 };
 pub use ecdh::derive_shared_key_ecdh;
 pub use error::CryptoError;

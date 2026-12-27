@@ -114,6 +114,7 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> Result<EcdsaSecretKey, PlatformWalletError> {
+        assert_eq!(path.len(), 4, "the signer exports no key at {path}");
         let xprv = self.wallet.derive_extended_private_key(path).map_err(
             PlatformWalletError::identity_failure("test export auto-accept"),
         )?;
@@ -126,9 +127,11 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         path: &key_wallet::bip32::DerivationPath,
         owner_id: &Identifier,
     ) -> Result<AutoAcceptKey, PlatformWalletError> {
-        let private_key = self.export_auto_accept_private_key(path).await?;
+        let xprv = self.wallet.derive_extended_private_key(path).map_err(
+            PlatformWalletError::identity_failure("test auto-accept key"),
+        )?;
         Ok(AutoAcceptKey::derive(
-            &private_key.to_bytes(),
+            &xprv.private_key.to_bytes(),
             owner_id.as_bytes(),
         ))
     }

@@ -19,9 +19,9 @@
 //!   salt  = HMAC(key, exchange id || u8(bucket) || u64le(counter) || H(payload))[..16]
 //! ```
 //!
-//! For a contact code, `P` is the private key at `m/9'/coin_type'/16'/expiry'` of the identity
-//! that shows it, `expiry` the Unix time in seconds it is valid until, `sender` who scanned it and
-//! sends the request, and `recipient` who showed it:
+//! For a contact code, `P` is the private key at `m/9'/coin_type'/16'/expiry'/0'`
+//! ([`AUTO_ACCEPT_KEY_CHILD`]) of the wallet that shows it, `expiry` the Unix time in seconds it is
+//! valid until, `sender` who scanned it and sends the request, and `recipient` who showed it:
 //!
 //! ```text
 //! code key          = HMAC(H("Dash/DashPay/v2/auto-accept-key" || P), recipient id)
@@ -51,6 +51,11 @@
 //! under says that. The code key is one-way from `P`, which the code does not give away. It belongs
 //! to the one identity that showed the code, whose id goes into it.
 //!
+//! **Why `P` is a child of its own.** DIP-15's code holds the private key at
+//! `m/9'/coin_type'/16'/expiry'` itself. A hardened child cannot be computed from that key alone: it
+//! takes the chain code beside it, which no code holds. So the DIP-15 code of a wallet does not give
+//! away the key of its other code for the same second.
+//!
 //! No cryptographer has reviewed any of these formulas.
 
 use hmac::{Hmac, Mac};
@@ -74,6 +79,9 @@ const ADDRESS_ROOTS: usize = 16;
 /// The first byte of a contact code's key and of a proof made with it. Those of DIP-15, a
 /// secp256k1 private key and a signature, start with 0.
 pub const AUTO_ACCEPT_KEY_TYPE: u8 = 0x80;
+/// The hardened child of DIP-15's auto-accept path, `m/9'/coin_type'/16'/expiry'`, whose private key a
+/// contact code's key is made from.
+pub const AUTO_ACCEPT_KEY_CHILD: u32 = 0;
 /// The length of a contact code's key with its type and expiry, and of a proof made with it.
 pub const AUTO_ACCEPT_LEN: usize = 38;
 const AUTO_ACCEPT_BODY_LEN: usize = 32;
@@ -232,7 +240,7 @@ impl std::fmt::Debug for AutoAcceptKey {
 
 impl AutoAcceptKey {
     /// The key of the code that the identity `owner_id` shows, from the private key at
-    /// `m/9'/coin_type'/16'/expiry'`.
+    /// `m/9'/coin_type'/16'/expiry'/0'`.
     pub fn derive(private_key: &[u8; 32], owner_id: &[u8; 32]) -> Self {
         let of_the_wallet = labelled_key(DOMAIN_AUTO_ACCEPT_KEY, private_key);
         Self(Zeroizing::new(hmac_sha256(&of_the_wallet, &[owner_id])))
