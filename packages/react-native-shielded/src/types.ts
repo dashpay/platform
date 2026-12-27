@@ -72,14 +72,22 @@ export interface StatusEvent {
 export interface ShieldedTransaction {
   /** The id of the history entry, as hex. */
   txid: string;
-  blockTimeInSeconds: number;
-  /** 0 while the entry is not in a block. */
-  minedHeight: number;
+  /** Absent when unknown: an entry restored by a scan carries no date. */
+  blockTimeInSeconds?: number;
+  /** Absent until the entry is seen in a block. */
+  minedHeight?: number;
+  /** `SELF` is a move within the wallet. */
+  direction: 'IN' | 'OUT' | 'SELF';
   value: string;
   fee?: string;
   /** The destination of an outgoing entry: a shielded, Platform or Core chain address. */
   toAddress?: string;
   memos: string[];
+  /**
+   * Only `CONFIRMED` is a payment that happened. `UNKNOWN`: the wallet gave up finding out, so
+   * it may have.
+   */
+  status: 'PENDING' | 'CONFIRMED' | 'FAILED' | 'UNKNOWN';
 }
 
 export interface TransactionEvent {

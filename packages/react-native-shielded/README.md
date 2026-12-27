@@ -83,7 +83,7 @@ and a host must act on it instead of guessing:
 
 | `code` | Meaning |
 |---|---|
-| `NOT_SENT` | Nothing was sent. The same spend may be tried again. |
+| `NOT_SENT` | Nothing was sent, so trying again cannot pay twice. |
 | `MAYBE_SENT` | The spend may have been sent and may still execute. Wait for it to appear in the history, and do not send it a second time. |
 | `SHIELDED_ERROR` | Any other failure, and every failure of a call that moves no value. |
 
@@ -150,6 +150,8 @@ copy of either should check for duplicate symbols.
   on every poll. A failed sync pass arrives through `onError`.
 - `scanProgress` is the share of the sync pass's commitments already in the
   wallet's tree.
+- A history entry has a `status` and a `direction`. Its `blockTimeInSeconds` and
+  `minedHeight` are absent when unknown, where Edge's were 0.
 - A history entry's `toAddress` is an address of its kind: shielded for a
   transfer, Platform for an unshield, Core chain for a withdrawal.
 - `initialize` fails when the stored wallet cannot be loaded, and refuses a

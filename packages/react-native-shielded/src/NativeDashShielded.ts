@@ -20,12 +20,14 @@ export type NativeAddresses = {
 /** Plain shape of `ShieldedTransaction`. */
 export type NativeTransaction = {
   txid: string;
-  blockTimeInSeconds: number;
-  minedHeight: number;
+  blockTimeInSeconds: number | null;
+  minedHeight: number | null;
+  direction: string;
   value: string;
   fee: string | null;
   toAddress: string | null;
   memos: string[];
+  status: string;
 };
 
 /** What one `poll` returns: sync state, balance and history. */

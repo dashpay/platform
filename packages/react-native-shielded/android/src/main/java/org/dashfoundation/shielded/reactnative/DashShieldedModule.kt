@@ -205,18 +205,23 @@ class DashShieldedModule(
         uniffi.dash.isProverReady()
     }
 
+    private fun WritableMap.putOptional(key: String, value: Long?) =
+        if (value == null) putNull(key) else putDouble(key, value.toDouble())
+
     private fun pollMap(poll: Poll): WritableMap {
         val transactions = Arguments.createArray()
         poll.transactions.forEach { transaction ->
             transactions.pushMap(
                 Arguments.createMap().apply {
                     putString("txid", transaction.txid)
-                    putDouble("blockTimeInSeconds", transaction.blockTimeInSeconds.toDouble())
-                    putDouble("minedHeight", transaction.minedHeight.toDouble())
+                    putOptional("blockTimeInSeconds", transaction.blockTimeInSeconds)
+                    putOptional("minedHeight", transaction.minedHeight)
+                    putString("direction", transaction.direction)
                     putString("value", transaction.value)
                     putString("fee", transaction.fee)
                     putString("toAddress", transaction.toAddress)
                     putArray("memos", Arguments.fromList(transaction.memos))
+                    putString("status", transaction.status)
                 },
             )
         }

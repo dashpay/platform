@@ -41,11 +41,17 @@ async function call<T>(run: () => Promise<T>): Promise<T> {
 function toTransaction(native: NativeTransaction): ShieldedTransaction {
   const transaction: ShieldedTransaction = {
     txid: native.txid,
-    blockTimeInSeconds: native.blockTimeInSeconds,
-    minedHeight: native.minedHeight,
+    direction: native.direction as ShieldedTransaction['direction'],
     value: native.value,
     memos: native.memos,
+    status: native.status as ShieldedTransaction['status'],
   };
+  if (native.blockTimeInSeconds != null) {
+    transaction.blockTimeInSeconds = native.blockTimeInSeconds;
+  }
+  if (native.minedHeight != null) {
+    transaction.minedHeight = native.minedHeight;
+  }
   if (native.fee != null) {
     transaction.fee = native.fee;
   }

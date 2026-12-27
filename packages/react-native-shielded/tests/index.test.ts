@@ -17,11 +17,13 @@ const SNAPSHOT = {
 const ENTRY = {
   txid: 'ab',
   blockTimeInSeconds: 10,
-  minedHeight: 5,
+  minedHeight: null,
+  direction: 'IN',
   value: '700',
   fee: null,
   toAddress: null,
   memos: ['hello'],
+  status: 'PENDING',
 };
 
 function callbacks(): jest.Mocked<SynchronizerCallbacks> {
@@ -205,10 +207,10 @@ describe('Synchronizer subscription', () => {
     expect(listener.onUpdate).toHaveBeenCalledTimes(1);
     expect(listener.onBalanceChanged).toHaveBeenCalledTimes(2);
     expect(listener.onTransactionsChanged).toHaveBeenCalledTimes(2);
-    // A fee and a destination the entry does not have are left out, not null.
+    // A height, fee and destination the entry does not have are left out, not null.
     expect(listener.onTransactionsChanged).toHaveBeenLastCalledWith({
       transactions: [{
-        txid: 'ab', blockTimeInSeconds: 10, minedHeight: 5, value: '700', memos: ['hello'],
+        txid: 'ab', blockTimeInSeconds: 10, direction: 'IN', value: '700', memos: ['hello'], status: 'PENDING',
       }],
     });
     synchronizer.unsubscribe();

@@ -3,7 +3,7 @@
  * (`createTransfer`, `unshield`, `shieldedWithdraw`) it says whether the
  * payment can still happen, which a host must never guess:
  *
- * - `NOT_SENT`: nothing was sent. The same spend may be tried again.
+ * - `NOT_SENT`: nothing was sent, so trying again cannot pay twice.
  * - `MAYBE_SENT`: the spend may have been sent and may still execute. Wait
  *   for it to appear in the history, and do not send it a second time.
  * - `SHIELDED_ERROR`: any other failure, and every failure of a call that

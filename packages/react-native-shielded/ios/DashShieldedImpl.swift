@@ -340,16 +340,18 @@ public final class DashShieldedImpl: NSObject, Sendable {
         ]
     }
 
-    /// The shape of `NativeTransaction`: an absent fee or address is `null`.
+    /// The shape of `NativeTransaction`: an absent value is `null`.
     private static func dictionary(_ transaction: Transaction) -> [String: Any] {
         [
             "txid": transaction.txid,
-            "blockTimeInSeconds": transaction.blockTimeInSeconds,
-            "minedHeight": transaction.minedHeight,
+            "blockTimeInSeconds": transaction.blockTimeInSeconds ?? NSNull(),
+            "minedHeight": transaction.minedHeight ?? NSNull(),
+            "direction": transaction.direction,
             "value": transaction.value,
             "fee": transaction.fee ?? NSNull(),
             "toAddress": transaction.toAddress ?? NSNull(),
             "memos": transaction.memos,
+            "status": transaction.status,
         ]
     }
 }
