@@ -1125,6 +1125,16 @@ fn should_let_an_update_add_a_temporary_key_within_its_bounds() {
 }
 
 #[test]
+fn should_refuse_to_add_a_disabled_key() {
+    let (most, longest) = temporary_key_bounds();
+    let mut key = limited_key(Some(most), Some(PROVED_TIME + longest));
+    key.set_disabled_at(1);
+
+    let result = refused_added(key, Some(PROVED_TIME), PlatformVersion::latest());
+    assert_keys_update_refused(&result, "is disabled");
+}
+
+#[test]
 fn should_refuse_to_add_a_key_type_the_network_no_longer_takes() {
     let result = refused_added(hash160_key(), Some(PROVED_TIME), PlatformVersion::latest());
     assert_keys_update_refused(

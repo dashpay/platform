@@ -16,6 +16,7 @@ use crate::state_transition::identity_create_transition::methods::IdentityCreate
 use crate::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use crate::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
 use crate::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::ProtocolError;
 use platform_value::BinaryData;
 use platform_version::version::PlatformVersion;
@@ -154,5 +155,30 @@ async fn should_refuse_adding_a_disabled_key_in_an_identity_update() {
             None,
         )
         .await,
+    );
+}
+
+/// The helpers that sign one key for a caller that puts the transition together itself.
+#[tokio::test]
+async fn should_refuse_to_sign_the_proof_of_possession_of_a_disabled_key() {
+    let platform_version = PlatformVersion::latest();
+    assert_refused(
+        IdentityPublicKeyInCreation::from_public_key_signed_external(
+            disabled_key(),
+            b"signable bytes",
+            &UnaskedSigner,
+            platform_version,
+        )
+        .await,
+    );
+    // Not a private key: signing with it would give another error
+    assert_refused(
+        IdentityPublicKeyInCreation::from_public_key_signed_with_private_key(
+            disabled_key(),
+            b"signable bytes",
+            &[],
+            &NativeBlsModule,
+            platform_version,
+        ),
     );
 }

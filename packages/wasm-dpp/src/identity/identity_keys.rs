@@ -10,11 +10,13 @@
 //! (`rs-platform-wallet`) uses too, so one mnemonic gives the same keys in every client. These
 //! functions only convert their arguments, results and errors.
 
+use dpp::consensus::signature::SignatureError;
 use dpp::dashcore::Network;
 use dpp::identity::identity_public_key::hardened_derivation::derive_hardened_identity_private_key;
 use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use js_sys::Uint8Array;
@@ -171,7 +173,8 @@ pub fn is_unique_key_type(
 /// Checks the keys an identity create (`inCreateIdentity`) or an identity update adds as
 /// Platform at `protocolVersion` checks their structure
 /// (`IdentityPublicKeyInCreation::validate_identity_public_keys_structure`), so a caller can
-/// refuse keys before it pays for anything.
+/// refuse keys before it pays for anything. A disabled key is refused too: the transition would
+/// register it enabled.
 ///
 /// The keys are given serialized, as `IdentityPublicKey#toBuffer()` gives them, one key per
 /// element, and decoded here with dpp's exact decoder, which refuses bytes left over after the
@@ -201,9 +204,21 @@ pub fn validate_identity_public_keys_structure(
             })?;
             let key = IdentityPublicKey::deserialize_from_bytes_untrusted_exact(&bytes.to_vec())
                 .map_err(|e| JsError::new(&format!("public key {index} cannot be decoded: {e}")))?;
-            Ok(IdentityPublicKeyInCreation::from(key))
+            Ok(key)
         })
         .collect::<Result<Vec<_>, JsValue>>()?;
+    let keys = match IdentityPublicKeyInCreation::from_enabled_keys(&keys) {
+        Ok(keys) => keys,
+        Err(ProtocolError::PublicKeyIsDisabledError(error)) => {
+            let result = SimpleConsensusValidationResult::new_with_error(
+                SignatureError::PublicKeyIsDisabledError(error).into(),
+            );
+            return Ok(result.map(|_| JsValue::undefined()).into());
+        }
+        Err(e) => {
+            return Err(JsError::new(&format!("could not check the identity keys: {e}")).into())
+        }
+    };
 
     let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
         &keys,

@@ -300,12 +300,15 @@ fn validate_temporary_key_limits(
     Ok(())
 }
 
-/// Check the limits of keys added by an identity update before requesting a nonce or signing.
-/// Only an expiring key can need the network's current limits and proved time.
+/// Check the keys an identity update adds before requesting a nonce or signing: none is
+/// disabled, as the update would add it enabled, and their limits. Only an expiring key can need
+/// the network's current limits and proved time.
 pub async fn check_added_key_limits_now(
     sdk: &Sdk,
     keys: &[IdentityPublicKey],
 ) -> Result<(), Error> {
+    keys.iter()
+        .try_for_each(IdentityPublicKeyInCreation::refuse_disabled)?;
     if !keys.iter().any(|key| key.expires_at().is_some()) {
         return Ok(());
     }
