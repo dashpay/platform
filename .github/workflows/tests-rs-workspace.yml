@@ -665,15 +665,6 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
 
-      - name: Run native WASM SDK regression tests
-        if: >-
-          steps.coverage-cache.outputs.reuse == 'false'
-          && (steps.scope.outputs.full == 'true' || contains(steps.scope.outputs.crates, '|wasm-sdk|'))
-        run: cargo test -p wasm-sdk --lib --locked -j 2
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
-
       # dpp's own tests always build it with `validation` (its dev-dependency
       # on itself turns the feature on), and so does every invocation above,
       # where other packages ask for it: cargo builds one dpp per invocation,
@@ -783,6 +774,18 @@ jobs:
       - name: Generate shielded coverage report
         if: inputs.coverage && steps.shielded-tests.outcome == 'success'
         run: cargo llvm-cov report --lcov --output-path lcov-shielded.info
+
+      # After the phases that share a build. dash-sdk is also a cdylib, of which
+      # cargo keeps one copy whatever its features, and wasm-sdk asks for others:
+      # before them, this rebuilt dash-sdk and the nine crates on top of it.
+      - name: Run native WASM SDK regression tests
+        if: >-
+          steps.coverage-cache.outputs.reuse == 'false'
+          && (steps.scope.outputs.full == 'true' || contains(steps.scope.outputs.crates, '|wasm-sdk|'))
+        run: cargo test -p wasm-sdk --lib --locked -j 2
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
 
       # The marker means "this exact tree passed the COMPLETE suite in a
       # plain run", so it is written only when the scope was the whole

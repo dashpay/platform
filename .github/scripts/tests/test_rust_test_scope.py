@@ -178,6 +178,13 @@ class WorkflowScopeTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 3 if selected else 0, result.stderr)
                 self.assertEqual("ran shield" in result.stdout, selected)
 
+    def test_should_build_wasm_sdk_after_the_phases_that_share_a_build(self):
+        """It builds dash-sdk with other features over the copy those phases use."""
+        order = [self.workflow.index(f"      - name: {name}") for name in (
+            "Run non-shielded tests with nextest", "Run full chain-simulation suite", "Run shielded tests with cargo test",
+            "Run native WASM SDK regression tests", "Record tests tree hash")]
+        self.assertEqual(order, sorted(order))
+
     def test_should_run_everything_when_the_scope_is_full(self):
         """Each condition on the scope lets a full run through."""
         conditions = re.findall(r"^        if: (?:>-\n((?:          .*\n)+)|(.*)\n)", self.workflow, re.MULTILINE)
