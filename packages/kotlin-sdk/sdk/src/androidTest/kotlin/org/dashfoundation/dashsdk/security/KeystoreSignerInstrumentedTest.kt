@@ -130,8 +130,8 @@ class KeystoreSignerInstrumentedTest {
             }
 
             // ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ECDSA_P384,
-            // ML_DSA_65_ECDSA_P384, ML_DSA_44.
-            for (keyType in listOf(5, 8, 9, 10, 11, 12)) {
+            // ML_DSA_65_ECDSA_P384, ML_DSA_44, ML_DSA_65_ECDSA_P384_HASH256.
+            for (keyType in listOf(5, 8, 9, 10, 11, 12, 14)) {
                 assertTrue("key type $keyType", signer.canSignWith(publicKey, keyType))
             }
             // Signing decrypts the auth-gated entry, which the CI emulator allows only within
