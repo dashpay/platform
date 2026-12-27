@@ -28,6 +28,10 @@
 on:
   workflow_call:
     inputs:
+      runner-labels:
+        description: JSON labels of the runner the caller chose; empty selects one in a job of its own
+        type: string
+        default: ''
       doctests-changed:
         description: Whether doc comments with code examples have changed
         type: boolean
@@ -43,9 +47,10 @@ jobs:
   select-runner:
     name: Select compatible runner image
     if: >-
-      github.event_name != 'pull_request'
+      inputs.runner-labels == ''
+      && (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
-      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
     # Light pool unless this job may wait for a candidate image; see
     # tests-rs-workspace.yml.
     runs-on: ${{ !inputs.runner-image-changed && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
@@ -70,11 +75,13 @@ jobs:
   test-mac:
     name: Wallet tests (Linux image)
     needs: select-runner
-    runs-on: ${{ fromJSON(needs.select-runner.outputs.labels) }}
+    runs-on: ${{ fromJSON(inputs.runner-labels || needs.select-runner.outputs.labels) }}
     if: >-
-      github.event_name != 'pull_request'
+      !cancelled()
+      && (inputs.runner-labels != '' || needs.select-runner.result == 'success')
+      && (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
-      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
     # Matches the full workspace job: after a disk prune deletes target/, the
     # scoped build still cold-compiles ~77% of the workspace dependency graph
     # (dpp, dash-sdk, drive, dashcore, the orchard/halo2 stack) in two profiles.
