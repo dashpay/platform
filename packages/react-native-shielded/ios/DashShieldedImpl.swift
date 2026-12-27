@@ -61,31 +61,31 @@ public final class DashShieldedImpl: NSObject, Sendable {
 
     @objc(stop:resolve:reject:)
     public func stop(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) {
-            try DashShieldedReactNative.stop(alias: $0)
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
+            try DashShieldedReactNative.stop(owner: owner, alias: $0)
         }
     }
 
     @objc(startSync:resolve:reject:)
     public func startSync(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) {
-            try DashShieldedReactNative.startSync(alias: $0)
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
+            try DashShieldedReactNative.startSync(owner: owner, alias: $0)
             return nil
         }
     }
 
     @objc(stopSync:resolve:reject:)
     public func stopSync(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) {
-            try DashShieldedReactNative.stopSync(alias: $0)
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
+            try DashShieldedReactNative.stopSync(owner: owner, alias: $0)
             return nil
         }
     }
 
     @objc(poll:resolve:reject:)
     public func poll(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) {
-            Self.dictionary(try DashShieldedReactNative.poll(alias: $0))
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
+            Self.dictionary(try DashShieldedReactNative.poll(owner: owner, alias: $0))
         }
     }
 
@@ -95,8 +95,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
     public func deriveShieldedAddress(
         _ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject
     ) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) {
-            let addresses = try DashShieldedReactNative.deriveShieldedAddress(alias: $0)
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [owner] in
+            let addresses = try DashShieldedReactNative.deriveShieldedAddress(owner: owner, alias: $0)
             return ["shieldedAddress": addresses.shieldedAddress]
         }
     }
@@ -108,8 +108,8 @@ public final class DashShieldedImpl: NSObject, Sendable {
         let arguments = Result {
             (alias: try Self.string(alias, "alias"), account: try Self.index(account, "account"))
         }
-        Self.run(arguments, resolve, reject) {
-            try DashShieldedReactNative.platformReceiveAddress(alias: $0.alias, account: $0.account)
+        Self.run(arguments, resolve, reject) { [owner] in
+            try DashShieldedReactNative.platformReceiveAddress(owner: owner, alias: $0.alias, account: $0.account)
         }
     }
 
@@ -126,8 +126,9 @@ public final class DashShieldedImpl: NSObject, Sendable {
              toAddress: try Self.string(toAddress, "toAddress"),
              memo: try Self.optionalString(memo, "memo"))
         }
-        Self.run(arguments, resolve, reject) {
+        Self.run(arguments, resolve, reject) { [owner] in
             let proposal = try DashShieldedReactNative.proposeTransfer(
+                owner: owner,
                 alias: $0.alias, amountCredits: $0.amountCredits, toAddress: $0.toAddress, memo: $0.memo
             )
             return ["proposalId": proposal.proposalId, "feeCredits": proposal.feeCredits]
@@ -146,8 +147,9 @@ public final class DashShieldedImpl: NSObject, Sendable {
         }
         // Unplaced, a transfer is not known to be unsent: an earlier call with this proposal may
         // have sent it, before the app was last started.
-        Self.run(arguments, resolve, reject, unplaced: "MAYBE_SENT", unclassed: "MAYBE_SENT") {
+        Self.run(arguments, resolve, reject, unplaced: "MAYBE_SENT", unclassed: "MAYBE_SENT") { [owner] in
             let spend = try DashShieldedReactNative.createTransfer(
+                owner: owner,
                 alias: $0.alias, proposalId: $0.proposalId, mnemonicSeed: $0.mnemonicSeed
             )
             return [
@@ -170,8 +172,9 @@ public final class DashShieldedImpl: NSObject, Sendable {
              amountCredits: try Self.string(amountCredits, "amountCredits"),
              mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"))
         }
-        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") {
+        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") { [owner] in
             try DashShieldedReactNative.unshield(
+                owner: owner,
                 alias: $0.alias,
                 toAddress: $0.toAddress,
                 amountCredits: $0.amountCredits,
@@ -192,8 +195,9 @@ public final class DashShieldedImpl: NSObject, Sendable {
              coreFeePerByte: try Self.index(coreFeePerByte, "coreFeePerByte"),
              mnemonicSeed: try Self.string(mnemonicSeed, "mnemonicSeed"))
         }
-        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") {
+        Self.run(arguments, resolve, reject, unplaced: "NOT_SENT", unclassed: "MAYBE_SENT") { [owner] in
             try DashShieldedReactNative.shieldedWithdraw(
+                owner: owner,
                 alias: $0.alias,
                 toCoreAddress: $0.toCoreAddress,
                 amountCredits: $0.amountCredits,

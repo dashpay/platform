@@ -141,31 +141,31 @@ class DashShieldedModule(
     }
 
     override fun stop(alias: String, promise: Promise) = run(promise) {
-        uniffi.dash.stop(alias)
+        uniffi.dash.stop(owner, alias)
     }
 
     override fun startSync(alias: String, promise: Promise) = run(promise) {
-        uniffi.dash.startSync(alias)
+        uniffi.dash.startSync(owner, alias)
         null
     }
 
     override fun stopSync(alias: String, promise: Promise) = run(promise) {
-        uniffi.dash.stopSync(alias)
+        uniffi.dash.stopSync(owner, alias)
         null
     }
 
     override fun deriveShieldedAddress(alias: String, promise: Promise) = run(promise) {
         Arguments.createMap().apply {
-            putString("shieldedAddress", uniffi.dash.deriveShieldedAddress(alias).shieldedAddress)
+            putString("shieldedAddress", uniffi.dash.deriveShieldedAddress(owner, alias).shieldedAddress)
         }
     }
 
     override fun platformReceiveAddress(alias: String, account: Double, promise: Promise) = run(promise) {
-        uniffi.dash.platformReceiveAddress(alias, index(account, "account"))
+        uniffi.dash.platformReceiveAddress(owner, alias, index(account, "account"))
     }
 
     override fun poll(alias: String, promise: Promise) = run(promise) {
-        pollMap(uniffi.dash.poll(alias))
+        pollMap(uniffi.dash.poll(owner, alias))
     }
 
     override fun proposeTransfer(
@@ -175,7 +175,7 @@ class DashShieldedModule(
         memo: String?,
         promise: Promise,
     ) = run(promise) {
-        val proposal = uniffi.dash.proposeTransfer(alias, amountCredits, toAddress, memo)
+        val proposal = uniffi.dash.proposeTransfer(owner, alias, amountCredits, toAddress, memo)
         Arguments.createMap().apply {
             putString("proposalId", proposal.proposalId)
             putString("feeCredits", proposal.feeCredits)
@@ -193,7 +193,7 @@ class DashShieldedModule(
         promise,
         unplaced = MAYBE_SENT,
         prepare = {},
-        call = { uniffi.dash.createTransfer(alias, proposalId, mnemonicSeed) },
+        call = { uniffi.dash.createTransfer(owner, alias, proposalId, mnemonicSeed) },
         result = { spend ->
             Arguments.createMap().apply {
                 putString("txid", spend.txid)
@@ -214,7 +214,7 @@ class DashShieldedModule(
         promise,
         unplaced = NOT_SENT,
         prepare = {},
-        call = { uniffi.dash.unshield(alias, toAddress, amountCredits, mnemonicSeed) },
+        call = { uniffi.dash.unshield(owner, alias, toAddress, amountCredits, mnemonicSeed) },
         result = { it },
     )
 
@@ -229,7 +229,7 @@ class DashShieldedModule(
         promise,
         unplaced = NOT_SENT,
         prepare = { index(coreFeePerByte, "coreFeePerByte") },
-        call = { rate -> uniffi.dash.shieldedWithdraw(alias, toCoreAddress, amountCredits, rate, mnemonicSeed) },
+        call = { rate -> uniffi.dash.shieldedWithdraw(owner, alias, toCoreAddress, amountCredits, rate, mnemonicSeed) },
         result = { it },
     )
 
