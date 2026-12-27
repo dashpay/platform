@@ -11,11 +11,10 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Seed;
 use key_wallet::Wallet;
 
-use crate::changeset::traits::{PersistenceErrorKind, StoreAndCommitError};
+use crate::changeset::traits::PersistenceErrorKind;
 use crate::changeset::{
-    AccountRegistrationEntry, ClientStartState, PersistenceCapabilities, PersistenceError,
-    PlatformAddressChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
-    WalletMetadataEntry,
+    AccountRegistrationEntry, ClientStartState, PersistenceCapabilities, PlatformAddressChangeSet,
+    PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
 };
 use crate::masternode::{PlatformKeySnapshot, TrackedMasternode, TrackedMasternodeSnapshot};
 use crate::wallet::persister::WalletPersister;
@@ -41,9 +40,8 @@ pub trait ConformanceBackend {
         Expectations::default()
     }
 
-    /// Make the next write of `persister` to its storage fail with `kind`: the next `flush`, or the
-    /// next `store` of a backend that writes in it. `false`, the default, when the backend cannot
-    /// be made to fail; the obligations about failed writes are then not checked.
+    /// Make the next `store` of `persister` fail with `kind`. `false`, the default, when the
+    /// backend cannot be made to fail; the obligations about failed writes are then not checked.
     fn fail_next_write(&self, persister: &Self::Persister, kind: PersistenceErrorKind) -> bool {
         let _ = (persister, kind);
         false
@@ -241,18 +239,6 @@ fn skipped(obligation: &str, why: &str) {
     eprintln!("persistence conformance: `{obligation}` is not checked: {why}");
 }
 
-fn write<P: PlatformWalletPersistence>(
-    persister: &P,
-    wallet_id: WalletId,
-    changeset: PlatformWalletChangeSet,
-) -> Result<(), PersistenceError> {
-    persister.store(wallet_id, changeset)?;
-    if persister.store_commits_inline() {
-        return Ok(());
-    }
-    persister.flush(wallet_id)
-}
-
 fn check_round_trip<B: ConformanceBackend>(
     backend: &B,
     persister: &B::Persister,
@@ -283,15 +269,10 @@ pub fn should_attest_only_declared_capabilities_and_the_same_after_a_restart<
 ) {
     fn attestations<P: PlatformWalletPersistence>(
         persister: &P,
-    ) -> (PersistenceCapabilities, [bool; 4]) {
+    ) -> (PersistenceCapabilities, bool) {
         (
             persister.persistence_capabilities(),
-            [
-                persister.store_commits_inline(),
-                persister.offers_store_and_commit(),
-                persister.store_transient_is_reissuable(),
-                persister.stores_dashpay_backfill(),
-            ],
+            persister.stores_dashpay_backfill(),
         )
     }
 
@@ -324,12 +305,6 @@ pub fn should_attest_capabilities_that_depend_on_atomic_changesets_only_with_it<
             "the private contact request scan state is attested without atomic changesets"
         );
     }
-    if persister.store_transient_is_reissuable() {
-        assert!(
-            atomic,
-            "a store is attested reissuable after a transient failure without atomic changesets"
-        );
-    }
 }
 
 /// A backend that has stored nothing loads an empty start state.
@@ -343,7 +318,9 @@ pub fn should_load_an_empty_state_from_a_fresh_store<B: ConformanceBackend>(back
 pub fn should_leave_what_it_does_not_restore_empty<B: ConformanceBackend>(backend: &B) {
     let wallet = FixtureWallet::new(0x06);
     let persister = backend.open();
-    write(&persister, wallet.id, wallet.write(CURSOR)).expect("the changeset is written");
+    persister
+        .store(wallet.id, wallet.write(CURSOR))
+        .expect("the changeset is written");
 
     let persister = restart(backend, persister);
     let state = loaded(&persister);
@@ -366,7 +343,9 @@ pub fn should_leave_what_it_does_not_restore_empty<B: ConformanceBackend>(backen
 pub fn should_restore_the_wallet_when_it_attests_it<B: ConformanceBackend>(backend: &B) {
     let wallet = FixtureWallet::new(0x07);
     let persister = backend.open();
-    write(&persister, wallet.id, wallet.registration.clone()).expect("the registration is written");
+    persister
+        .store(wallet.id, wallet.registration.clone())
+        .expect("the registration is written");
 
     let persister = restart(backend, persister);
     let restored = wallet.restored_in(&loaded(&persister));
@@ -381,7 +360,9 @@ pub fn should_restore_the_platform_address_cursor_when_it_attests_it<B: Conforma
 ) {
     let wallet = FixtureWallet::new(0x08);
     let persister = backend.open();
-    write(&persister, wallet.id, wallet.write(CURSOR)).expect("the cursor is written");
+    persister
+        .store(wallet.id, wallet.write(CURSOR))
+        .expect("the cursor is written");
 
     let persister = restart(backend, persister);
     let found = cursor_in(&loaded(&persister), &wallet.id);
@@ -434,122 +415,23 @@ pub fn should_restore_the_tracked_masternodes_when_it_attests_them<B: Conformanc
     );
 }
 
-/// A successful store is durable before any flush when the backend says its
-/// stores commit inline.
-pub fn should_make_a_store_durable_when_it_says_it_does<B: ConformanceBackend>(backend: &B) {
+/// A successful store is durable.
+pub fn should_make_a_store_durable<B: ConformanceBackend>(backend: &B) {
     let wallet = FixtureWallet::new(0x10);
     let persister = backend.open();
-    let inline = persister.store_commits_inline();
     persister
         .store(wallet.id, wallet.write(CURSOR))
         .expect("the changeset is stored");
 
     let persister = restart(backend, persister);
-    let found = backend.durable_cursor(&persister, &wallet.id);
-    if inline {
-        assert_eq!(
-            found,
-            Some(CURSOR),
-            "a store that commits inline is durable without a flush"
-        );
-        return;
-    }
-    assert!(
-        found.is_none() || found == Some(CURSOR),
-        "what is durable before a flush is what was stored"
-    );
-
-    persister
-        .store(wallet.id, wallet.write(CURSOR))
-        .expect("the changeset is stored again");
-    persister.flush(wallet.id).expect("the buffer is flushed");
-    let persister = restart(backend, persister);
     assert_eq!(
         backend.durable_cursor(&persister, &wallet.id),
         Some(CURSOR),
-        "a flushed store is durable"
+        "a store that succeeded is durable"
     );
 }
 
-/// A flush with nothing buffered succeeds, and a flush of one wallet neither
-/// writes nor drops what another wallet has buffered.
-pub fn should_flush_one_wallet_without_another<B: ConformanceBackend>(backend: &B) {
-    let flushed = FixtureWallet::new(0x12);
-    let left = FixtureWallet::new(0x13);
-    let persister = backend.open();
-    persister
-        .flush(flushed.id)
-        .expect("a flush with nothing buffered succeeds");
-
-    if persister.store_commits_inline() {
-        skipped(
-            "a flush of one wallet writes nothing of another",
-            "the backend's stores commit inline",
-        );
-        return;
-    }
-    for wallet in [&flushed, &left] {
-        persister
-            .store(wallet.id, wallet.write(CURSOR))
-            .expect("the changeset is stored");
-    }
-    let buffers = backend.durable_cursor(&persister, &left.id).is_none();
-    persister.flush(flushed.id).expect("one wallet is flushed");
-    assert_eq!(
-        backend.durable_cursor(&persister, &flushed.id),
-        Some(CURSOR),
-        "a flush that returned wrote its wallet"
-    );
-    if buffers {
-        assert_eq!(
-            backend.durable_cursor(&persister, &left.id),
-            None,
-            "the flush of one wallet wrote what another had buffered"
-        );
-    }
-    persister.flush(left.id).expect("the other is flushed");
-
-    let persister = restart(backend, persister);
-    assert_eq!(
-        backend.durable_cursor(&persister, &flushed.id),
-        Some(CURSOR)
-    );
-    assert_eq!(
-        backend.durable_cursor(&persister, &left.id),
-        Some(CURSOR),
-        "the flush of one wallet dropped what another had buffered"
-    );
-}
-
-/// `store_and_commit` leaves the changeset durable when the backend offers
-/// the step, and refuses it without staging anything when it does not.
-pub fn should_answer_for_the_one_step_commit_as_it_attests<B: ConformanceBackend>(backend: &B) {
-    let wallet = FixtureWallet::new(0x14);
-    let persister = backend.open();
-    let offered = persister.offers_store_and_commit();
-    let outcome = persister.store_and_commit(wallet.id, wallet.write(CURSOR));
-
-    if offered {
-        outcome.expect("the offered step commits the changeset");
-    } else {
-        assert!(
-            matches!(outcome, Err(StoreAndCommitError::NotStaged(_))),
-            "a step that is not offered refuses the changeset before staging it"
-        );
-        persister
-            .flush(wallet.id)
-            .expect("a flush after the refusal succeeds");
-    }
-
-    let persister = restart(backend, persister);
-    assert_eq!(
-        backend.durable_cursor(&persister, &wallet.id),
-        offered.then_some(CURSOR)
-    );
-}
-
-/// What `WalletPersister::store_durably` reports durable is there after a
-/// restart, whichever way the backend makes a store durable.
+/// What a wallet's handle reports stored is there after a restart.
 pub fn should_report_a_store_durable_only_when_it_survives_a_restart<B: ConformanceBackend>(
     backend: &B,
 ) {
@@ -557,7 +439,7 @@ pub fn should_report_a_store_durable_only_when_it_survives_a_restart<B: Conforma
     let persister: Arc<dyn PlatformWalletPersistence> = Arc::new(backend.open());
     let handle = WalletPersister::new(wallet.id, Arc::clone(&persister));
     handle
-        .store_durably(wallet.write(CURSOR))
+        .store(wallet.write(CURSOR))
         .expect("the changeset is reported durable");
     drop(handle);
     drop(persister);
@@ -579,107 +461,78 @@ pub fn should_report_a_store_durable_only_when_it_survives_a_restart<B: Conforma
     }
 }
 
-/// A write that failed for good leaves none of its changeset behind, neither at once nor at a later
-/// flush, and a backend that counts the buffers it drops counts this one.
-pub fn should_keep_nothing_of_a_write_that_failed_for_good<B: ConformanceBackend>(backend: &B) {
-    let wallet = FixtureWallet::new(0x16);
-    let persister = backend.open();
-    if !backend.fail_next_write(&persister, PersistenceErrorKind::Fatal) {
-        skipped(
-            "a write that failed for good leaves nothing",
-            "the backend cannot be made to fail",
-        );
-        return;
-    }
-    let dropped_before = persister.buffered_writes_dropped(wallet.id);
+/// A store that failed leaves none of its changeset behind, neither at once nor with a later store.
+pub fn should_keep_nothing_of_a_store_that_failed<B: ConformanceBackend>(backend: &B) {
+    let later = FixtureWallet::new(0x18);
+    for (seed, kind) in [
+        (0x16, PersistenceErrorKind::Fatal),
+        (0x17, PersistenceErrorKind::Transient),
+    ] {
+        let wallet = FixtureWallet::new(seed);
+        let persister = backend.open();
+        if !backend.fail_next_write(&persister, kind) {
+            skipped(
+                "a store that failed leaves nothing",
+                "the backend cannot be made to fail",
+            );
+            return;
+        }
 
-    let failure =
-        write(&persister, wallet.id, wallet.write(CURSOR)).expect_err("the armed write fails");
-    assert_ne!(failure.kind(), Some(PersistenceErrorKind::Transient));
-    persister
-        .flush(wallet.id)
-        .expect("a flush after the buffer was dropped has nothing to write");
-    if let (Some(before), Some(after)) =
-        (dropped_before, persister.buffered_writes_dropped(wallet.id))
-    {
-        assert!(after > before, "the dropped buffer is counted");
-    }
+        let failure = persister
+            .store(wallet.id, wallet.write(CURSOR))
+            .expect_err("the armed store fails");
+        assert_eq!(failure.kind(), Some(kind));
+        persister
+            .store(later.id, later.write(CURSOR))
+            .expect("a later store is not affected");
+        persister
+            .store(wallet.id, PlatformWalletChangeSet::default())
+            .expect("a later store of the same wallet is not affected");
 
-    let persister = restart(backend, persister);
-    assert_eq!(backend.durable_cursor(&persister, &wallet.id), None);
-    assert!(!loaded(&persister).wallets.contains_key(&wallet.id));
+        let persister = restart(backend, persister);
+        assert_eq!(backend.durable_cursor(&persister, &wallet.id), None);
+        assert!(!loaded(&persister).wallets.contains_key(&wallet.id));
+    }
 }
 
-/// A backend that does not take a changeset again after a transient failure
-/// keeps it: the next flush writes it.
-pub fn should_keep_a_write_that_failed_transiently_for_the_next_flush<B: ConformanceBackend>(
-    backend: &B,
-) {
-    let wallet = FixtureWallet::new(0x17);
-    let persister = backend.open();
-    if persister.store_transient_is_reissuable() {
-        skipped(
-            "a transiently failed write is kept for the next flush",
-            "the backend takes the changeset again instead",
-        );
-        return;
+/// A changeset whose store failed without being refused for good is taken when it is issued again.
+pub fn should_take_a_changeset_again_after_a_transient_failure<B: ConformanceBackend>(backend: &B) {
+    for (seed, kind) in [
+        (0x19, PersistenceErrorKind::Transient),
+        (0x1b, PersistenceErrorKind::Unsettled),
+    ] {
+        let wallet = FixtureWallet::new(seed);
+        let persister = backend.open();
+        if !backend.fail_next_write(&persister, kind) {
+            skipped(
+                "a changeset is taken again after a failure that may pass",
+                "the backend cannot be made to fail so",
+            );
+            continue;
+        }
+
+        let failure = persister
+            .store(wallet.id, wallet.write(CURSOR))
+            .expect_err("the armed store fails");
+        assert_eq!(failure.kind(), Some(kind));
+        assert!(failure.is_reissuable());
+        persister
+            .store(wallet.id, wallet.write(CURSOR))
+            .expect("the same changeset is taken");
+
+        let persister = restart(backend, persister);
+        assert_eq!(backend.durable_cursor(&persister, &wallet.id), Some(CURSOR));
     }
-    if !backend.fail_next_write(&persister, PersistenceErrorKind::Transient) {
-        skipped(
-            "a transiently failed write is kept for the next flush",
-            "the backend cannot be made to fail",
-        );
-        return;
-    }
-
-    let failure =
-        write(&persister, wallet.id, wallet.write(CURSOR)).expect_err("the armed write fails");
-    assert_eq!(failure.kind(), Some(PersistenceErrorKind::Transient));
-    persister
-        .flush(wallet.id)
-        .expect("the next flush writes what was kept");
-
-    let persister = restart(backend, persister);
-    assert_eq!(backend.durable_cursor(&persister, &wallet.id), Some(CURSOR));
-}
-
-/// A backend that attests a store may be issued again after a transient
-/// failure takes the same changeset again.
-pub fn should_take_a_changeset_again_after_a_transient_store_failure<B: ConformanceBackend>(
-    backend: &B,
-) {
-    let wallet = FixtureWallet::new(0x18);
-    let persister = backend.open();
-    if !persister.store_transient_is_reissuable() {
-        skipped(
-            "a changeset is taken again after a transient store failure",
-            "the backend does not attest it",
-        );
-        return;
-    }
-    if !backend.fail_next_write(&persister, PersistenceErrorKind::Transient) {
-        skipped(
-            "a changeset is taken again after a transient store failure",
-            "the backend cannot be made to fail",
-        );
-        return;
-    }
-
-    let failure =
-        write(&persister, wallet.id, wallet.write(CURSOR)).expect_err("the armed write fails");
-    assert_eq!(failure.kind(), Some(PersistenceErrorKind::Transient));
-    write(&persister, wallet.id, wallet.write(CURSOR)).expect("the same changeset is taken");
-
-    let persister = restart(backend, persister);
-    assert_eq!(backend.durable_cursor(&persister, &wallet.id), Some(CURSOR));
 }
 
 /// Storing a changeset a second time leaves what storing it once leaves.
 pub fn should_store_a_changeset_twice_as_once<B: ConformanceBackend>(backend: &B) {
-    let wallet = FixtureWallet::new(0x19);
+    let wallet = FixtureWallet::new(0x1a);
     let persister = backend.open();
     for _ in 0..2 {
-        write(&persister, wallet.id, wallet.write(CURSOR)).expect("the changeset is written");
+        persister
+            .store(wallet.id, wallet.write(CURSOR))
+            .expect("the changeset is written");
     }
 
     let persister = restart(backend, persister);
@@ -707,13 +560,10 @@ macro_rules! persistence_conformance_tests {
             should_restore_the_wallet_when_it_attests_it,
             should_restore_the_platform_address_cursor_when_it_attests_it,
             should_restore_the_tracked_masternodes_when_it_attests_them,
-            should_make_a_store_durable_when_it_says_it_does,
-            should_flush_one_wallet_without_another,
-            should_answer_for_the_one_step_commit_as_it_attests,
+            should_make_a_store_durable,
             should_report_a_store_durable_only_when_it_survives_a_restart,
-            should_keep_nothing_of_a_write_that_failed_for_good,
-            should_keep_a_write_that_failed_transiently_for_the_next_flush,
-            should_take_a_changeset_again_after_a_transient_store_failure,
+            should_keep_nothing_of_a_store_that_failed,
+            should_take_a_changeset_again_after_a_transient_failure,
             should_store_a_changeset_twice_as_once,
         );
     };

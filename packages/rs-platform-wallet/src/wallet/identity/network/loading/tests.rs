@@ -95,11 +95,11 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
     }
 }
 
-/// A backend that does not commit on store never reports how far its scan position has moved, so
-/// each account must bring its own rewind: the second identity is found after the scan the first
-/// one started has finished.
+/// The scan's position in memory runs ahead of the stored one until an advance is stored, so the
+/// stored one is no reason to leave a rewind out. Each account must bring its own: the second
+/// identity is found after the scan the first one started has finished.
 #[tokio::test]
-async fn should_store_the_rewound_scan_with_every_top_up_account_on_a_buffered_backend() {
+async fn should_store_the_rewound_scan_with_every_top_up_account() {
     let mut sdk = dash_sdk::Sdk::new_mock();
     for (index, id) in [(0, 0x65), (1, 0x66)] {
         expect_index_lookups(
@@ -115,7 +115,6 @@ async fn should_store_the_rewound_scan_with_every_top_up_account_on_a_buffered_b
         .await;
     }
     let (wallet, store) = restored_wallet(sdk).await;
-    assert!(!store.store_commits_inline());
 
     for index in [0, 1] {
         wallet
@@ -726,7 +725,7 @@ async fn should_check_a_key_again_when_storing_its_slot_failed() {
         .expect_fetch(id, Some(updated.clone()))
         .await
         .unwrap();
-    let host = Arc::new(RecordingPersister::new().committing_inline());
+    let host = Arc::new(RecordingPersister::new());
     let manager = PlatformWalletManager::new(Arc::new(sdk), host.clone(), Arc::new(Events));
     let wallet = manager.seeded_wallet(NETWORK, &SEED).await;
     let wallet = wallet.identity();

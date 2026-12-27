@@ -66,6 +66,17 @@ class VotingArgsTest {
     }
 
     @Test
+    fun shouldRefuseAnOffsetAboveZeroAndSayHowToPage() {
+        args().refuseOffset("page by startAfter")
+        args("offset", null).refuseOffset("page by startAfter")
+        args("offset", 0.0).refuseOffset("page by startAfter")
+        assertEquals(
+            "args.offset is not supported; page by startAfter",
+            refusal { args("offset", 1.0).refuseOffset("page by startAfter") },
+        )
+    }
+
+    @Test
     fun shouldReadPercentagesFromZeroTo255AndRefuseTheRestByName() {
         assertEquals(0, args("passPercent", 0.0).percent("passPercent"))
         assertEquals(60, args("passPercent", 60.0).percent("passPercent"))

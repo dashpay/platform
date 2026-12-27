@@ -1,5 +1,8 @@
 //! Per-identity DashPay social state.
 
+#[cfg(feature = "shielded")]
+use super::contact_requests::{predates, same_request};
+use super::requests_read::KeyExchangeRequestsRead;
 use crate::wallet::identity::{
     ContactProfileEntry, ContactRequest, DashPayProfile, EstablishedContact, PaymentEntry,
 };
@@ -7,6 +10,10 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
 use key_wallet::bip32::ExtendedPubKey;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "shielded")]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(feature = "shielded")]
+use std::sync::Arc;
 
 /// How an identity and a contact exchanged private contact requests (protocol
 /// version 15), and what those carry beyond what a [`ContactRequest`] holds.
@@ -46,6 +53,56 @@ pub(crate) struct UnconfirmedPublicRequest {
     pub(crate) account_reference: u32,
     pub(crate) account_index: u32,
     pub(crate) contact_xpub: ExtendedPubKey,
+}
+
+/// The request through a key exchange to one recipient that is being paid for, or was and is not
+/// read back: the attempt that holds the recipient and the hash of its entry, by which a read of
+/// DashPay's store settles it.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingKeyExchangeRequest {
+    #[cfg(feature = "shielded")]
+    pub(crate) attempt: u64,
+    pub(crate) entry_hash: [u8; 32],
+    #[cfg(feature = "shielded")]
+    pub(crate) payment: Arc<HeldPayment>,
+}
+
+/// What a hold knows of the payment it stands for, shared with the call that makes it.
+#[cfg(feature = "shielded")]
+#[derive(Debug, Default)]
+pub(crate) struct HeldPayment {
+    /// Whether the call has ended. While it runs, its spend may be about to be saved.
+    ended: AtomicBool,
+    settled_at: AtomicU64,
+}
+
+#[cfg(feature = "shielded")]
+impl HeldPayment {
+    /// One whose call ended before this process: only its saved spend is known.
+    pub(crate) fn restored() -> Self {
+        Self {
+            ended: AtomicBool::new(true),
+            settled_at: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn end(&self) {
+        self.ended.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
+
+    /// Notes the block the payment was proved settled at.
+    pub(crate) fn settle_at(&self, height: u64) {
+        self.settled_at.fetch_max(height, Ordering::AcqRel);
+    }
+
+    /// That block, 0 where it is not known.
+    pub(crate) fn settled_at(&self) -> u64 {
+        self.settled_at.load(Ordering::Acquire)
+    }
 }
 
 /// DashPay social state carried by one [`ManagedIdentity`](super::ManagedIdentity).
@@ -88,6 +145,14 @@ pub struct DashPayState {
     pub(super) private_shielded_addresses: BTreeMap<Identifier, [u8; 43]>,
 
     pub(super) pending_private_replies: BTreeMap<Identifier, PendingPrivateReply>,
+
+    /// The recipients of a request through a key exchange that is being paid for, or was and is
+    /// not read back. After a restart it is restored from the saved spends, whose records name the
+    /// two (`PaidContactRequest::ThroughKeyExchange`). One whose record a scan dropped, because the
+    /// spend was seen to execute, is not (dashpay/platform#7030).
+    pub(super) pending_key_exchange_requests: BTreeMap<Identifier, PendingKeyExchangeRequest>,
+
+    pub(super) key_exchange_requests_read: KeyExchangeRequestsRead,
 
     pub(super) public_contact_request_claims: BTreeMap<Identifier, u64>,
 
@@ -261,6 +326,38 @@ impl DashPayState {
         self.pending_private_replies.contains_key(contact)
     }
 
+    /// Whether a request through a key exchange to `contact` is being paid for, or was paid for
+    /// and is not yet read back from DashPay's store.
+    pub fn key_exchange_request_pending(&self, contact: &Identifier) -> bool {
+        self.pending_key_exchange_requests.contains_key(contact)
+    }
+
+    /// Whether `sent`, a request of this identity that a read found, takes the place of an earlier one
+    /// through a key exchange to the same contact. With none tracked before, nobody was shown an
+    /// older one.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn is_rotation(&self, sent: &ContactRequest) -> bool {
+        sent.came_through_key_exchange()
+            && self
+                .outgoing_request(&sent.recipient_id)
+                .is_some_and(|tracked| {
+                    tracked.came_through_key_exchange()
+                        && !same_request(tracked, sent)
+                        && !predates(sent, tracked)
+                })
+    }
+
+    /// The holds whose call has ended and left the payment's outcome open, each with its recipient.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn key_exchange_requests_paid_for(
+        &self,
+    ) -> impl Iterator<Item = (Identifier, &PendingKeyExchangeRequest)> {
+        self.pending_key_exchange_requests
+            .iter()
+            .filter(|(_, hold)| hold.payment.has_ended())
+            .map(|(recipient, hold)| (*recipient, hold))
+    }
+
     #[cfg(feature = "shielded")]
     pub(crate) fn private_replies_pending(&self) -> bool {
         !self.pending_private_replies.is_empty()
@@ -269,12 +366,14 @@ impl DashPayState {
     /// A recipient this identity holds a contact request in flight to, if any: a private request it
     /// is paying for or has not read back ([`Self::private_reply_pending`]), or a public one
     /// claimed and not yet recorded ([`Self::public_contact_request_claimed`]) or unconfirmed
-    /// ([`Self::public_contact_request_unconfirmed`]).
+    /// ([`Self::public_contact_request_unconfirmed`]), or one through a key exchange
+    /// ([`Self::key_exchange_request_pending`]).
     pub fn contact_request_in_flight(&self) -> Option<Identifier> {
         self.pending_private_replies
             .keys()
             .chain(self.public_contact_request_claims.keys())
             .chain(self.unconfirmed_public_requests.keys())
+            .chain(self.pending_key_exchange_requests.keys())
             .next()
             .copied()
     }

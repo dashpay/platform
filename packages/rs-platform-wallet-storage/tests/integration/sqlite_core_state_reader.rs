@@ -324,7 +324,7 @@ fn b4_empty_core_state_is_ok() {
     assert_eq!(core.last_processed_height, None);
 }
 
-/// `last_applied_chain_lock` persists through flush → reopen → `load_state`
+/// `last_applied_chain_lock` persists through store → reopen → `load_state`
 /// and through the higher-level `PlatformWalletPersistence::load()` path.
 ///
 /// Adversarial confirmation: the assertion at the end fails if the reader
@@ -346,7 +346,6 @@ fn b5_last_applied_chain_lock_round_trips() {
         signature: [0xBBu8; 96].into(),
     };
 
-    // Persist via the normal store → flush path.
     let cs = PlatformWalletChangeSet {
         core: Some(CoreChangeSet {
             last_applied_chain_lock: Some(cl.clone()),
@@ -356,7 +355,6 @@ fn b5_last_applied_chain_lock_round_trips() {
         ..Default::default()
     };
     persister.store(w, cs).expect("store");
-    PlatformWalletPersistence::flush(&persister, w).expect("flush");
     drop(persister);
 
     // Reopen and read via `core_state::load_state` directly.
@@ -429,7 +427,6 @@ fn chain_lock_does_not_regress_on_lower_height_update() {
             ..Default::default()
         };
         persister.store(w, cs).expect("store");
-        PlatformWalletPersistence::flush(&persister, w).expect("flush");
     };
     store_cl(high.clone());
     store_cl(low); // out-of-order, lower height — must not win
@@ -833,7 +830,6 @@ fn should_lower_the_synced_height_only_for_a_rewind() {
             ..Default::default()
         };
         persister.store(w, changeset).expect("store");
-        PlatformWalletPersistence::flush(&persister, w).expect("flush");
         rusqlite::Connection::open(&path)
             .expect("open")
             .query_row(

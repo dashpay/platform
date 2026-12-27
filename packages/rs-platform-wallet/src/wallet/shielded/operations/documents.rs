@@ -1,9 +1,88 @@
 use super::*;
 
-/// Append `entries` to the store of the private document type
-/// `document_type_name` of `data_contract_id` (`PrivateDocumentCreateFromShieldedPool`,
+/// What a private document create appends, and with which version of the transition.
+#[derive(Clone, Debug)]
+pub(in crate::wallet) enum PrivateDocumentAppend {
+    /// Entries of one type, appended to its bucket 0, the one store a type without buckets has:
+    /// version 0 of the transition.
+    ToType {
+        data_contract_id: Identifier,
+        document_type_name: String,
+        entries: Vec<BinaryData>,
+    },
+    /// Entries of one or several stores, each named with its bucket, which land in one block or
+    /// not at all: version 1, from protocol version 16 (the builder refuses it before). The
+    /// buckets are bound into the bundle's sighash.
+    ToTargets(Vec<PrivateDocumentEntriesTarget>),
+}
+
+impl PrivateDocumentAppend {
+    fn entries(&self) -> impl Iterator<Item = &BinaryData> {
+        let (of_type, targets) = match self {
+            Self::ToType { entries, .. } => (entries.as_slice(), &[][..]),
+            Self::ToTargets(targets) => (&[][..], targets.as_slice()),
+        };
+        of_type
+            .iter()
+            .chain(targets.iter().flat_map(|target| &target.entries))
+    }
+
+    /// The contract the spend's activity row names: the last store's, the one an exchange
+    /// written together with a document is written for.
+    fn data_contract_id(&self) -> Identifier {
+        match self {
+            Self::ToType {
+                data_contract_id, ..
+            } => *data_contract_id,
+            Self::ToTargets(targets) => targets
+                .last()
+                .map_or_else(Identifier::default, |target| target.data_contract_id),
+        }
+    }
+
+    pub(in crate::wallet::shielded) fn fee_kind(&self) -> WalletResult<ShieldedFeeKind> {
+        let of_one_store = |entries: &[BinaryData]| ShieldedFeeKind::PrivateDocumentCreate {
+            entry_count: entries.len(),
+            entry_size: entries.first().map_or(0, |entry| entry.len() as u32),
+        };
+        match self {
+            Self::ToType { entries, .. } => Ok(of_one_store(entries)),
+            Self::ToTargets(targets) => match targets.as_slice() {
+                [target] => Ok(of_one_store(&target.entries)),
+                targets => PrivateDocumentTargetSizes::new(targets.iter().map(|target| {
+                    let (entry_count, entry_size) = target.fee_input();
+                    (entry_count as u32, entry_size)
+                }))
+                .map(ShieldedFeeKind::PrivateDocumentCreateForTargets)
+                .ok_or_else(|| {
+                    PlatformWalletError::ShieldedBuildError(format!(
+                        "a private document create does not append to {} stores",
+                        targets.len()
+                    ))
+                }),
+            },
+        }
+    }
+
+    pub(in crate::wallet::shielded) fn spend(&self) -> PoolSpend<'_> {
+        match self {
+            Self::ToType {
+                document_type_name,
+                entries,
+                ..
+            } => PoolSpend::Document {
+                name: document_type_name,
+                bucket: None,
+                entries,
+            },
+            Self::ToTargets(targets) => PoolSpend::DocumentTargets(targets),
+        }
+    }
+}
+
+/// Append `append`'s entries to their stores (`PrivateDocumentCreateFromShieldedPool`,
 /// type 29), paying the fee from `account`'s notes, the change going back to
-/// the account. Nothing but the fee leaves the pool. Every entry must take the
+/// the account. Nothing but the fee leaves the pool. Every entry must take its
 /// type's `entrySize`, as `platform_encryption::seal_private_document_entry`
 /// builds them.
 ///
@@ -15,13 +94,6 @@ use super::*;
 /// ([`record_pending_private_document_create`]) and, for a private contact
 /// request, the payment its journal records are kept for
 /// ([`PrivateDocumentPurpose::journaled_payment`]).
-///
-/// The entries go to bucket `bucket` of the type when one is named: version 1
-/// of the transition, which names the bucket and binds it into the bundle's
-/// sighash, from protocol version 16 (the builder refuses it before). `None`
-/// builds version 0, which appends to bucket 0, the one store a type without
-/// buckets has. Reserve the fee for the selected encoding, including the
-/// bucket when present.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     S: ShieldedStore,
@@ -33,22 +105,19 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     wallet_id: WalletId,
     keys: &OrchardKeySet,
     account: u32,
-    data_contract_id: Identifier,
-    document_type_name: &str,
-    bucket: Option<u16>,
-    entries: Vec<BinaryData>,
+    append: PrivateDocumentAppend,
     purpose: PrivateDocumentPurpose,
     payment_started: &PaymentStarted,
     prover: &P,
 ) -> WalletResult<ResponseMetadata> {
-    let private_contact = purpose.journaled_payment();
+    let private_contact = purpose.paid_contact_request();
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
-    let fee_kind = ShieldedFeeKind::PrivateDocumentCreate {
-        entry_count: entries.len(),
-        entry_size: entries.first().map_or(0, |entry| entry.len() as u32),
-    };
+    let data_contract_id = append.data_contract_id();
+    let fee_kind = append
+        .fee_kind()
+        .map_err(PlatformWalletError::before_dispatch)?;
 
     let platform_version = sdk.version();
     ensure_version_unchanged(sdk, platform_version, None)
@@ -58,14 +127,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
         id,
         0,
         2,
-        SelectionFee(
-            fee_kind,
-            Some(PoolSpend::Document {
-                name: document_type_name,
-                bucket,
-                entries: &entries,
-            }),
-        ),
+        SelectionFee(fee_kind, Some(append.spend())),
         platform_version,
     )
     .await?;
@@ -73,17 +135,16 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     info!(
         account,
         fee = exact_fee,
-        entries = entries.len(),
+        entries = append.entries().count(),
         inputs = selected_notes.len(),
         total_input,
         data_contract = %data_contract_id,
-        document_type = document_type_name,
         "PrivateDocumentCreateFromShieldedPool"
     );
 
-    let journaled = private_contact.map(|_| {
-        entries
-            .iter()
+    let journaled = purpose.journaled_payment().map(|_| {
+        append
+            .entries()
             .filter_map(|entry| {
                 entry
                     .as_slice()
@@ -96,11 +157,15 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
         let (spends, anchor, anchor_height) =
             extract_spends_and_recorded_anchor(sdk, store, &selected_notes).await?;
         ensure_version_unchanged(sdk, platform_version, None)?;
-        let (state_transition, fee_used) = match bucket {
-            None => build_private_document_create_from_shielded_pool_transition(
+        let (state_transition, fee_used) = match append {
+            PrivateDocumentAppend::ToType {
+                data_contract_id,
+                document_type_name,
+                entries,
+            } => build_private_document_create_from_shielded_pool_transition(
                 spends,
                 data_contract_id,
-                document_type_name.to_string(),
+                document_type_name,
                 entries,
                 &change_addr,
                 &keys.full_viewing_key,
@@ -109,19 +174,18 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
                 prover,
                 platform_version,
             ),
-            Some(bucket) => build_private_document_create_from_shielded_pool_transition_in_bucket(
-                spends,
-                data_contract_id,
-                document_type_name.to_string(),
-                bucket,
-                entries,
-                &change_addr,
-                &keys.full_viewing_key,
-                &keys.spend_auth_key,
-                anchor,
-                prover,
-                platform_version,
-            ),
+            PrivateDocumentAppend::ToTargets(targets) => {
+                build_private_document_create_from_shielded_pool_transition_for_targets(
+                    spends,
+                    targets,
+                    &change_addr,
+                    &keys.full_viewing_key,
+                    &keys.spend_auth_key,
+                    anchor,
+                    prover,
+                    platform_version,
+                )
+            }
         }
         .map_err(PlatformWalletError::shielded_build)?;
         ensure_version_unchanged(sdk, platform_version, None)?;
@@ -202,9 +266,30 @@ pub(in crate::wallet) enum PrivateDocumentPurpose {
         recipient: Identifier,
         account_reference: Option<u32>,
     },
+    /// A DashPay contact request through a key exchange from `sender` to `recipient`, or the one
+    /// sent back to accept one. Not journaled: the saved spend holds the pair.
+    ContactRequestThroughKeyExchange {
+        sender: Identifier,
+        recipient: Identifier,
+    },
 }
 
 impl PrivateDocumentPurpose {
+    /// The contact request the spend's saved record is to name.
+    pub(super) fn paid_contact_request(self) -> Option<PaidContactRequest> {
+        match self {
+            Self::ContactRequestThroughKeyExchange { sender, recipient } => {
+                Some(PaidContactRequest::ThroughKeyExchange(ContactRequestPair {
+                    sender: sender.to_buffer(),
+                    recipient: recipient.to_buffer(),
+                }))
+            }
+            Self::Entry | Self::ContactRequest { .. } => {
+                self.journaled_payment().map(PaidContactRequest::Private)
+            }
+        }
+    }
+
     pub(super) fn journaled_payment(self) -> Option<PrivateContactPayment> {
         match self {
             Self::ContactRequest {
@@ -216,7 +301,9 @@ impl PrivateDocumentPurpose {
                 recipient: recipient.to_buffer(),
                 account_reference,
             }),
-            Self::Entry | Self::ContactRequest { .. } => None,
+            Self::Entry
+            | Self::ContactRequest { .. }
+            | Self::ContactRequestThroughKeyExchange { .. } => None,
         }
     }
 
@@ -225,7 +312,8 @@ impl PrivateDocumentPurpose {
         data_contract_id: Identifier,
     ) -> (ShieldedActivityKind, Identifier) {
         match self {
-            Self::ContactRequest { recipient, .. } => {
+            Self::ContactRequest { recipient, .. }
+            | Self::ContactRequestThroughKeyExchange { recipient, .. } => {
                 (ShieldedActivityKind::PrivateContactRequest, recipient)
             }
             Self::Entry => (
@@ -282,7 +370,7 @@ pub(super) struct PrivateDocumentSubmission<'a, S: ShieldedStore> {
     pub(super) state_transition: StateTransition,
     pub(super) anchor: [u8; 32],
     pub(super) anchor_height: u64,
-    pub(super) private_contact: Option<PrivateContactPayment>,
+    pub(super) private_contact: Option<PaidContactRequest>,
     pub(super) journaled: Option<&'a [[u8; 32]]>,
     pub(super) payment_started: &'a PaymentStarted,
 }
@@ -312,7 +400,8 @@ where
         journaled,
         payment_started,
     } = submission;
-    let mut pair_hold = JournaledPairHold::note(persister, private_contact, journaled);
+    let payment = private_contact.and_then(PaidContactRequest::journaled);
+    let mut pair_hold = JournaledPairHold::note(persister, payment, journaled);
     let result = async {
         let anchored = arm_spend_record(
             store,
@@ -585,7 +674,7 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
             state_transition,
             anchor: [7; 32],
             anchor_height: 0,
-            private_contact: Some(private_contact),
+            private_contact: Some(PaidContactRequest::Private(private_contact)),
             journaled: Some(&journaled),
             payment_started,
         },

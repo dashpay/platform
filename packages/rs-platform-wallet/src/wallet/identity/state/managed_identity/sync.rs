@@ -3,7 +3,7 @@
 use super::ManagedIdentity;
 use crate::changeset::{IdentityKeysChangeSet, PersistenceError, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
-use crate::wallet::persister::{NotDurable, WalletPersister};
+use crate::wallet::persister::WalletPersister;
 use crate::BlockTime;
 use crate::WalletResult;
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
@@ -71,18 +71,9 @@ impl ManagedIdentity {
             return Ok(());
         }
         let (balance, block_time) = self.balance_snapshot_for_persistence();
-        let store_is_the_commit = persister.store_commits_inline();
         persister
-            .store_durably(self.snapshot_changeset().into())
-            .map_err(|not_durable| match not_durable {
-                NotDurable::Store(_) => persister.classify_not_durable(not_durable),
-                NotDurable::Flush(_) if store_is_the_commit => {
-                    persister.classify_not_durable(not_durable)
-                }
-                NotDurable::Flush(_) | NotDurable::Lost | NotDurable::OtherFlushUnsettled => {
-                    PlatformWalletError::Persistence(not_durable.to_string())
-                }
-            })?;
+            .store(self.snapshot_changeset().into())
+            .map_err(PlatformWalletError::from_store_failure)?;
         self.identity.set_balance(balance);
         self.last_updated_balance_block_time = block_time;
         self.pending_balance_snapshot = None;
@@ -100,15 +91,15 @@ impl ManagedIdentity {
     pub(crate) fn store_keys_and_balance(
         &mut self,
         keys_cs: IdentityKeysChangeSet,
-        persister: &WalletPersister,
+        store: impl FnOnce(PlatformWalletChangeSet) -> Result<(), PersistenceError>,
     ) -> Result<(), PersistenceError> {
         let (balance, block_time) = self.balance_snapshot_for_persistence();
-        persister.store(PlatformWalletChangeSet {
+        store(PlatformWalletChangeSet {
             identities: Some(self.snapshot_changeset()),
             identity_keys: Some(keys_cs),
             ..Default::default()
         })?;
-        if self.pending_balance_snapshot.is_some() && persister.store_commits_inline() {
+        if self.pending_balance_snapshot.is_some() {
             self.identity.set_balance(balance);
             self.last_updated_balance_block_time = block_time;
             self.pending_balance_snapshot = None;
@@ -161,7 +152,7 @@ impl ManagedIdentity {
     ) {
         self.last_updated_balance_block_time = Some(block_time);
         let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
@@ -176,7 +167,7 @@ impl ManagedIdentity {
     ) {
         self.last_synced_keys_block_time = Some(block_time);
         let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }

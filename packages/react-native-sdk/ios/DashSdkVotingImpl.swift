@@ -970,17 +970,21 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkVotingObject.of(args, "args")
+            try given.refuseOffset("to page, pass the last vote's vote_poll_id as startAfter")
             return (
                 manager: try DashSdkArguments.string(managerId, "managerId"),
                 identity: try given.string("identityId"),
                 limit: try given.optionalNumber("limit"),
-                offset: try given.optionalNumber("offset"),
+                startAfter: try given.optionalString("startAfter"),
                 ascending: try given.boolean("orderAscending"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let sdk = try DashSdkCalls.entry(input.manager).sdk
             return try DashSdkVotingMarshal.jsonText(try await sdk.getContestedResourceIdentityVotes(
-                identityId: input.identity, limit: input.limit, offset: input.offset, orderAscending: input.ascending))
+                identityId: input.identity,
+                limit: input.limit,
+                startAfter: input.startAfter,
+                orderAscending: input.ascending))
         }
     }
 
@@ -990,12 +994,12 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkVotingObject.of(args, "args")
+            try given.refuseOffset("to page, move startTimeMs or endTimeMs to the last timestamp")
             return (
                 manager: try DashSdkArguments.string(managerId, "managerId"),
                 start: try given.optionalUInt64("startTimeMs"),
                 end: try given.optionalUInt64("endTimeMs"),
                 limit: try given.optionalNumber("limit"),
-                offset: try given.optionalNumber("offset"),
                 ascending: try given.boolean("orderAscending"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
@@ -1004,7 +1008,6 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
                 startTimeMs: input.start,
                 endTimeMs: input.end,
                 limit: input.limit,
-                offset: input.offset,
                 orderAscending: input.ascending))
         }
     }

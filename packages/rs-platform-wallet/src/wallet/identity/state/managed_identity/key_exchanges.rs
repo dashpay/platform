@@ -25,6 +25,7 @@ use std::sync::Arc;
 use dash_sdk::platform::dashpay::PrivateContactRequestV2;
 use dpp::identity::KeyID;
 use dpp::prelude::{Identifier, TimestampMillis};
+use platform_encryption::{ContactRequestV2Keys, PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN};
 
 /// The bytes of a wrapped key exchange secret: a format version, a 12-byte nonce, the 32-byte
 /// secret encrypted and a 16-byte tag.
@@ -241,14 +242,34 @@ pub struct StoredPrivateContactRequestV2 {
     /// The SHA-256 of the entry's bytes: a byte-identical copy appended later, at another
     /// position, is the same request and is not kept again.
     pub entry_hash: [u8; 32],
+    /// The entry's clear salt. With `payload_hash` it tells an entry the identity wrote from one
+    /// the counterparty wrote in its direction (`ContactRequestV2Keys::entry_salt`).
+    pub entry_salt: [u8; PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN],
+    /// The SHA-256 of what the entry opened to, as it was read: a request encoded again could
+    /// differ from it.
+    pub payload_hash: [u8; 32],
 }
 
 impl StoredPrivateContactRequestV2 {
     /// Whether it came in `owner_id`'s own direction, the one its own requests take. It is not
-    /// proof that `owner_id` wrote it ([`Self::writer_id`]): a wallet that wants that checks its
-    /// own record of what it sent.
+    /// proof that `owner_id` wrote it ([`Self::writer_id`]): only its salt is
+    /// ([`Self::is_written_with`]).
     pub fn is_outgoing(&self, owner_id: &Identifier) -> bool {
         self.writer_id == *owner_id
+    }
+
+    /// Where its entry stands among all of an identity's, the one appended last greatest.
+    pub(crate) fn appended(&self) -> (u64, u16, u64) {
+        (self.block_height, self.bucket, self.position)
+    }
+
+    /// Whether the identity whose `keys` these are wrote it: its entry carries the salt only that
+    /// identity can compute for its place and contents.
+    pub fn is_written_with(&self, keys: &ContactRequestV2Keys) -> bool {
+        u8::try_from(self.bucket).is_ok_and(|bucket| {
+            let salt = keys.entry_salt(&self.exchange_id, bucket, self.counter, &self.payload_hash);
+            salt == self.entry_salt
+        })
     }
 }
 

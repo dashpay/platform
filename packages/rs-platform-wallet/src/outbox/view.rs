@@ -5,7 +5,10 @@
 
 use dpp::prelude::Identifier;
 
-use super::kind::OperationKind;
+use super::kind::{
+    OperationKind, KIND_IDENTITY_CREATE_FROM_ASSET_LOCK, KIND_IDENTITY_CREDIT_WITHDRAWAL,
+    KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
+};
 use super::policy::ResumePolicy;
 use super::record::{OperationState, OperationSummary};
 use crate::wallet::platform_wallet::WalletId;
@@ -37,11 +40,34 @@ pub enum PendingOperationKind {
         /// The identity the credits are withdrawn from.
         identity_id: Identifier,
     },
+    /// A registration of an identity paid by an asset lock.
+    IdentityCreateFromAssetLock {
+        /// The identity it creates.
+        identity_id: Identifier,
+    },
     /// A kind this build does not know, stored under this tag.
     Unknown {
         /// The stored tag of the kind.
         tag: u16,
     },
+}
+
+impl PendingOperationKind {
+    /// The tag the kind is stored under.
+    pub fn stored_tag(&self) -> u16 {
+        match self {
+            PendingOperationKind::IdentityTopUpFromAddresses { .. } => {
+                KIND_IDENTITY_TOP_UP_FROM_ADDRESSES
+            }
+            PendingOperationKind::IdentityCreditWithdrawal { .. } => {
+                KIND_IDENTITY_CREDIT_WITHDRAWAL
+            }
+            PendingOperationKind::IdentityCreateFromAssetLock { .. } => {
+                KIND_IDENTITY_CREATE_FROM_ASSET_LOCK
+            }
+            PendingOperationKind::Unknown { tag } => *tag,
+        }
+    }
 }
 
 /// Where a pending operation stands.
@@ -138,6 +164,11 @@ impl PendingOperationInfo {
             Some(OperationKind::IdentityCreditWithdrawal(withdrawal)) => {
                 PendingOperationKind::IdentityCreditWithdrawal {
                     identity_id: withdrawal.identity_id,
+                }
+            }
+            Some(OperationKind::IdentityCreateFromAssetLock(create)) => {
+                PendingOperationKind::IdentityCreateFromAssetLock {
+                    identity_id: create.identity_id(),
                 }
             }
             #[cfg(any(test, feature = "test-utils"))]
