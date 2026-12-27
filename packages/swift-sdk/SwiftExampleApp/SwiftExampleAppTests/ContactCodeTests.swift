@@ -1,5 +1,6 @@
 import DashSDKFFI
 import SwiftData
+import UIKit
 import XCTest
 @testable import SwiftDashSDK
 @testable import SwiftExampleApp
@@ -17,10 +18,10 @@ final class ContactCodeTests: XCTestCase {
 
     // MARK: - The owner
 
-    private func shown(_ kind: ContactCodeKind, recorded: Bool) -> ShownContactCode {
-        ShownContactCode(
-            code: "dash:?du=bob&dapk=x", validUntil: Date(timeIntervalSince1970: 1_800_000_000), kind: kind,
-            recorded: recorded)
+    private func shown(
+        _ kind: ContactCodeKind, recorded: Bool, until: Date = Date(timeIntervalSince1970: 1_800_000_000)
+    ) -> ShownContactCode {
+        ShownContactCode(code: "dash:?du=bob&dapk=x", validUntil: until, kind: kind, recorded: recorded)
     }
 
     func testShouldSayUntilWhenACodeIsValidAndWhatItsRequestsBecome() throws {
@@ -38,6 +39,45 @@ final class ContactCodeTests: XCTestCase {
             ContactCodeTexts.requestsNote(of: shown(.keyExchangeRequest, recorded: false)),
             "This device could not note this code, so requests from it will arrive as ordinary ones here. The "
                 + "code works all the same.")
+    }
+
+    /// The text on screen is shortened, and there is no camera to scan the image with:
+    /// the button is how a code is passed on, of either kind.
+    func testShouldCopyTheWholeCode() {
+        let text = "dash:?du=bob&dapk=" + String(repeating: "x", count: 52)
+        for kind in [ContactCodeKind.keyExchangeRequest, .olderRequest] {
+            let pasteboard = UIPasteboard.withUniqueName()
+            defer { UIPasteboard.remove(withName: pasteboard.name) }
+            let until = Date().addingTimeInterval(3_600)
+            let code = ShownContactCode(code: text, validUntil: until, kind: kind, recorded: false)
+
+            let note = code.copy(to: pasteboard)
+            XCTAssertEqual(pasteboard.string, text)
+            XCTAssertEqual(pasteboard.numberOfItems, 1)
+            XCTAssertEqual(note, "Copied. It can be pasted on this device until \(AppDate.formatted(until)).")
+        }
+    }
+
+    /// The copy ends with the code: at a time before the code's end, but with an end
+    /// that is long over, nothing is left on the pasteboard.
+    func testShouldEndTheCopyWithTheCode() {
+        let pasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let code = shown(.keyExchangeRequest, recorded: true, until: Date(timeIntervalSince1970: 2_000))
+        _ = code.copy(to: pasteboard, at: Date(timeIntervalSince1970: 1_000))
+        XCTAssertNil(pasteboard.string)
+    }
+
+    /// "Copied" would be untrue then, and what was copied before stays.
+    func testShouldNotCopyACodeThatHasExpired() {
+        let pasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        pasteboard.string = "before"
+        let code = shown(.keyExchangeRequest, recorded: true, until: Date(timeIntervalSince1970: 2_000))
+        XCTAssertEqual(
+            code.copy(to: pasteboard, at: Date(timeIntervalSince1970: 2_000)),
+            "This code has expired. Close this page and open it again for a new one.")
+        XCTAssertEqual(pasteboard.string, "before")
     }
 
     /// The other kind has no record on any device, which is no failure to speak of.

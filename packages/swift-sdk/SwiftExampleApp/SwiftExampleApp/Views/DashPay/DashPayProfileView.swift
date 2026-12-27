@@ -18,6 +18,8 @@ struct DashPayProfileView: View {
     /// The contact code shown (made on appear, once), and its image.
     @State private var qrImage: UIImage?
     @State private var shownCode: ShownContactCode?
+    /// What the last tap on **Copy code** came to.
+    @State private var copyNote: String?
     @State private var qrError: String?
     @State private var showTipSheet = false
 
@@ -121,8 +123,22 @@ struct DashPayProfileView: View {
                                 .foregroundColor(.secondary)
                                 .lineLimit(2)
                                 .truncationMode(.middle)
-                                .textSelection(.enabled)
                                 .accessibilityIdentifier("dashpay.profile.qrURI")
+                            Button {
+                                copyNote = shownCode.copy(to: .general)
+                            } label: {
+                                Label("Copy code", systemImage: "doc.on.doc")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("dashpay.profile.copyCode")
+                            if let copyNote {
+                                Text(copyNote)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .accessibilityIdentifier("dashpay.profile.copyCode.note")
+                            }
                         }
                         .frame(maxWidth: .infinity)
                     } else if let qrError {
