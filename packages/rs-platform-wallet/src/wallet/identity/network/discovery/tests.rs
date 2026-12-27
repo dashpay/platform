@@ -415,19 +415,6 @@ fn scan_that_never_reached_platform_is_not_trustworthy() {
     assert!(!tally.is_trustworthy());
 }
 
-/// An index used by someone else's identity goes on with the search, and does not make a scan
-/// that got no answer elsewhere one that found the wallet has no identity.
-#[test]
-fn should_not_trust_a_scan_for_an_index_someone_else_uses() {
-    let mut tally = ScanTally::default();
-    tally.record_miss();
-    tally.record_used_by_another();
-    assert_eq!(tally.consecutive_misses, 0);
-    assert!(tally.is_trustworthy());
-    tally.record_failure(2, probe_failure());
-    assert!(!tally.is_trustworthy());
-}
-
 #[test]
 fn a_scan_that_found_something_despite_a_failed_probe_is_trustworthy_but_incomplete() {
     let tally = run_scan(5, [Ok(Some(())), Err(()), Ok(None), Ok(None), Ok(None)]);
@@ -859,6 +846,38 @@ async fn should_discover_an_identity_that_holds_hashes_of_the_seeds_keys() {
         })
     };
     assert_eq!(derived_at, vec![at(0), at(1)]);
+}
+
+/// Someone else's identity at index 0 goes on with the search, and is no sighting that lets a scan
+/// with an unanswered lookup, here of index 1, say that the wallet has no identity.
+#[tokio::test]
+async fn should_not_trust_a_scan_for_an_index_someone_else_uses() {
+    const SEED: [u8; 64] = [7; 64];
+    let network = Network::Testnet;
+    let planted = planted_hash160_identity(&SEED, network, 0, 0x02);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_hash160_holders_at_index(&mut sdk, &SEED, network, 0, &[planted]).await;
+    let (wallet, _) = restored_wallet(sdk, &SEED, network).await;
+
+    let scan = wallet
+        .identity()
+        .discover_from_seed(
+            IdentityDiscoveryOptions {
+                start_index: None,
+                gap_limit: 1,
+            },
+            &SEED,
+        )
+        .await;
+
+    assert_matches!(
+        scan,
+        Err(PlatformWalletError::IdentityDiscoveryIncomplete {
+            probed: 2,
+            failed_probes: 1,
+            ..
+        })
+    );
 }
 
 #[tokio::test]
