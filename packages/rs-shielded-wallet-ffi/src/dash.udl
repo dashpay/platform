@@ -5,11 +5,14 @@
 
 // `NotSent` and `MaybeSent` come only from a call that spends: nothing was sent and the spend may
 // be tried again, or the spend may still execute and must not be sent a second time.
+//
+// The field is `reason`, not `message`: in Kotlin a field of that name collides with
+// `Throwable.message`.
 [Error]
 interface DashError {
-  Internal(string message);
-  NotSent(string message);
-  MaybeSent(string message);
+  Internal(string reason);
+  NotSent(string reason);
+  MaybeSent(string reason);
 };
 
 dictionary Addresses {

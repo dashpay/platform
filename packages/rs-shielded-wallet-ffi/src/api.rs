@@ -15,29 +15,32 @@ static RUNTIME: LazyLock<Result<Runtime, String>> =
 
 /// A failed call, as UniFFI hands it to Kotlin and Swift. The variant is the wallet's class of
 /// the failure; see [`SessionError`].
+///
+/// The field is `reason`, not `message`: UniFFI's Kotlin gives each variant a property of the
+/// field's name, and one named `message` collides with `Throwable.message`.
 #[derive(Debug, thiserror::Error)]
 pub enum DashError {
-    #[error("{message}")]
-    Internal { message: String },
-    #[error("{message}")]
-    NotSent { message: String },
-    #[error("{message}")]
-    MaybeSent { message: String },
+    #[error("{reason}")]
+    Internal { reason: String },
+    #[error("{reason}")]
+    NotSent { reason: String },
+    #[error("{reason}")]
+    MaybeSent { reason: String },
 }
 
 impl From<SessionError> for DashError {
     fn from(error: SessionError) -> Self {
         match error {
-            SessionError::Failed(message) => Self::Internal { message },
-            SessionError::NotSent(message) => Self::NotSent { message },
-            SessionError::MaybeSent(message) => Self::MaybeSent { message },
+            SessionError::Failed(reason) => Self::Internal { reason },
+            SessionError::NotSent(reason) => Self::NotSent { reason },
+            SessionError::MaybeSent(reason) => Self::MaybeSent { reason },
         }
     }
 }
 
 fn block_on<T>(future: impl Future<Output = SessionResult<T>>) -> Result<T, DashError> {
-    let runtime = RUNTIME.as_ref().map_err(|message| DashError::Internal {
-        message: message.clone(),
+    let runtime = RUNTIME.as_ref().map_err(|reason| DashError::Internal {
+        reason: reason.clone(),
     })?;
     Ok(runtime.block_on(future)?)
 }
