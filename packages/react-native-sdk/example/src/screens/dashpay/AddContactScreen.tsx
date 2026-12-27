@@ -51,6 +51,7 @@ import {
   saysThatOneMayBeSent,
   runningMessage,
   useContactRequests,
+  untilDeleted,
 } from './contactRequests';
 import {
   isAskedBy,
@@ -145,12 +146,13 @@ export function AddContactScreen() {
       contactRequests.forget(key);
     }
     setRoute({ kind: 'loading' });
+    const isSameWallet = untilDeleted(walletId);
     const read = await readContactRequestRoute(pair);
-    const isAsked = isAskedBy(read);
+    const isAsked = () => isAskedBy(read) && isSameWallet();
     const since = readsOf(contactRequests.current(), managerId, walletId);
     // After the route: the read before it may have ended a hold.
-    await contactRequests.readHolds(pair, isAsked);
-    if (before !== undefined && (isAsked || !saysInFlight)) {
+    await contactRequests.readHolds(pair, isAsked());
+    if (before !== undefined && (isAsked() || !saysInFlight)) {
       // Unless that read found that it arrived, which is said now.
       contactRequests.forget(key, before);
     }

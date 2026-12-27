@@ -48,6 +48,7 @@ import {
   pairKey,
   runningMessage,
   useContactRequests,
+  untilDeleted,
 } from './contactRequests';
 import {
   isAskedBy,
@@ -104,10 +105,11 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     contactRequests.forget(key);
     setIsChecking(true);
     try {
+      const isSameWallet = untilDeleted(pair.walletId);
       const route = await readContactRequestRoute(pair);
       const theirs =
         route.kind === 'failed' ? 'waiting' : await requestFrom(pair);
-      await contactRequests.readHolds(pair, isAskedBy(route));
+      await contactRequests.readHolds(pair, isAskedBy(route) && isSameWallet());
       if (!isMounted.current) {
         return;
       }

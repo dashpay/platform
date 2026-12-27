@@ -3693,6 +3693,150 @@ describe('the same two identities in another wallet', () => {
     expect(isOff('dashpay.addContact.send')).toBe(false);
   });
 
+  test('should list no contact where the wallet was deleted before a refresh loaded the stored requests', async () => {
+    nativeModule.inMemoryIdentityIds.mockResolvedValue([OURS]);
+    nativeModule.dashPayContactRequests.mockResolvedValue([
+      storedRequest(BOB, true),
+      storedRequest(BOB, false),
+    ]);
+    const requests = deferred<unknown>();
+    nativeModule.syncKeyExchangeContactRequests.mockReturnValueOnce(
+      requests.promise,
+    );
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+    await open('wallet');
+    await press('deleteWallet-button');
+    await settle(() => requests.resolve(COMPLETE));
+
+    await open('dashpay-contact-list');
+    expect(isShown('contacts-row-0')).toBe(false);
+  });
+
+  /** What was asked for the deleted wallet, by where the deletion falls into it. */
+  const asks: [string, () => Promise<() => Promise<void>>][] = [
+    [
+      'a refresh of the lists, at the contact before',
+      async () => {
+        nativeModule.inMemoryIdentityIds.mockResolvedValue([OURS]);
+        const first = deferred<unknown>();
+        nativeModule.latestContactRequests.mockReturnValueOnce(first.promise);
+        await open('dashpay-contact-list');
+        await press('contactRequests-refresh-button');
+        return () =>
+          settle(() =>
+            first.resolve({
+              sent: 'none',
+              received: 'none',
+              rotation: 'nothingToFollow',
+            }),
+          );
+      },
+    ],
+    ...[
+      ['Sync private requests', 'dashpay.addContact.syncPrivate'],
+      ['Check', 'dashpay.addContact.check'],
+    ].map(([name, button]): [string, () => Promise<() => Promise<void>>] => [
+      `${name}, at the read before the wallet is asked`,
+      async () => {
+        const requests = deferred<unknown>();
+        nativeModule.syncKeyExchangeContactRequests.mockReturnValueOnce(
+          requests.promise,
+        );
+        await open('dashpay-add-contact');
+        await press(button);
+        return () => settle(() => requests.resolve(COMPLETE));
+      },
+    ]),
+  ];
+
+  test.each(asks)(
+    'should not end what may be paid for by what the deleted wallet was asked: %s',
+    async (_name, ask) => {
+      await open('dashpay-add-contact');
+      await type('dashpay.addContact.idInput', '33'.repeat(32));
+      await press('dashpay.addContact.check');
+      nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+        mayLand(rejection(18, 'maybeSent')),
+      );
+      await openAddContact();
+      await press('dashpay.addContact.send');
+      await press('dashpay.addContact.submitted.done');
+      const goOn = await ask();
+      await open('wallet');
+      await press('deleteWallet-button');
+      latestRequest('none');
+      await goOn();
+      expect(contactRequests.current().unsettled.has(KEY)).toBe(true);
+
+      await open('dashpay-add-contact');
+      expect(isOff('dashpay.addContact.send')).toBe(true);
+      await press('dashpay.addContact.check');
+      expect(contactRequests.current().unsettled.has(KEY)).toBe(false);
+      expect(isOff('dashpay.addContact.send')).toBe(false);
+    },
+  );
+
+  test('should not end a rotation that may be paid for by what the deleted wallet was asked before an accept', async () => {
+    freeWallet({ sentBefore: true });
+    requestWaits();
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+      rejection(18, 'maybeSent'),
+    );
+    await openRotation();
+    await rotate();
+    expect(contactRequests.current().unsettledRotations.has(KEY)).toBe(true);
+    await openRequest();
+    const requests = deferred<unknown>();
+    nativeModule.syncKeyExchangeContactRequests.mockReturnValueOnce(
+      requests.promise,
+    );
+    await press('dashpay.request.accept');
+    await open('wallet');
+    await press('deleteWallet-button');
+    await settle(() => requests.resolve(COMPLETE));
+    expect(contactRequests.current().unsettledRotations.has(KEY)).toBe(true);
+  });
+
+  test('should offer no Send for a restored wallet by the read made as a request of the deleted one ended', async () => {
+    await openAddContact();
+    nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+      rejection(6, 'notSent'),
+    );
+    isUnsettled();
+    const held = deferred<boolean>();
+    nativeModule.privatePairHeld.mockReturnValueOnce(held.promise);
+    await press('dashpay.addContact.send');
+    await open('wallet');
+    await press('deleteWallet-button');
+    await settle(() => held.resolve(false));
+
+    await open('dashpay-add-contact');
+    expect(isOff('dashpay.addContact.send')).toBe(true);
+    await press('dashpay.addContact.check');
+    expect(isOff('dashpay.addContact.send')).toBe(false);
+  });
+
+  test('should not end an accept that may be paid for by what the deleted wallet was asked', async () => {
+    requestWaits();
+    nativeModule.acceptContactRequestThroughKeyExchange.mockImplementationOnce(
+      mayLand(rejection(18, 'maybeSent')),
+    );
+    await openRequest();
+    await press('dashpay.request.accept');
+    await press('dashpay.request.keyExchange.accept');
+    const requests = deferred<unknown>();
+    nativeModule.syncKeyExchangeContactRequests.mockReturnValueOnce(
+      requests.promise,
+    );
+    await press('dashpay.request.syncPrivate');
+    await open('wallet');
+    await press('deleteWallet-button');
+    latestRequest('none');
+    await settle(() => requests.resolve(COMPLETE));
+    expect(contactRequests.current().unsettled.has(KEY)).toBe(true);
+  });
+
   test('should offer no Send for a restored wallet by a read of the holds that began before the deletion', async () => {
     const held = deferred<boolean>();
     isUnsettled();
@@ -3825,6 +3969,63 @@ describe('the older calls while a request to the contact is not settled', () => 
       await tap();
       expect(nativeCalls()[call]).toBeUndefined();
       expect(text(`${call}-output`)).toMatch(says);
+    },
+  );
+
+  test.each([
+    ['a rotation', 'rotation'],
+    ['a first request', 'first'],
+  ])(
+    'should make no call for %s from its own button while the page says that a rotation may be paid for, held as it ended and free in a sync that failed',
+    async (_name, intent) => {
+      freeWallet({ sentBefore: true });
+      nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+        async () => {
+          heldThroughKeyExchange();
+          throw rejection(18, 'maybeSent');
+        },
+      );
+      await openRotation();
+      await rotate();
+      latestRequest('keyExchange');
+      nativeModule.syncPrivateContactRequests.mockRejectedValueOnce(
+        new Error('stopping'),
+      );
+      await press('dashpay.detail.rotate.sync');
+      expect(isOff('dashpay.detail.rotate')).toBe(true);
+
+      const again = async () => {
+        await open('contacts');
+        await type('sendKeyExchangeContactRequest-recipientId-input', BOB);
+        await press(`sendKeyExchangeContactRequest-intent-${intent}`);
+        await press('sendKeyExchangeContactRequest-button');
+      };
+      await again();
+      expect(sends()).toHaveLength(1);
+      expect(text('sendKeyExchangeContactRequest-output')).toContain(
+        'A new private address',
+      );
+
+      await openRotation();
+      expect(isOff('dashpay.detail.rotate')).toBe(false);
+      await again();
+      expect(sends()).toHaveLength(2);
+    },
+  );
+
+  test.each(calls)(
+    'should not say at %s that a rotation may be paid for, where it was refused for another request',
+    async (call, tap) => {
+      freeWallet({ sentBefore: true });
+      nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(
+        rejection(71, 'notSent'),
+      );
+      await openRotation();
+      await rotate();
+      await tap();
+      expect(nativeCalls()[call]).toBeUndefined();
+      expect(text(`${call}-output`)).toContain('Another private request');
+      expect(text(`${call}-output`)).not.toContain('A new private address');
     },
   );
 

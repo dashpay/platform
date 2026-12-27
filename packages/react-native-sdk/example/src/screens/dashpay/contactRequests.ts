@@ -129,8 +129,10 @@ let state = initial;
 const changes = new Map<string, number>();
 /** Counts the reads of holds: one that began before another whose answer is shown says nothing new. */
 let readCount = 0;
-/** The last read whose answer counts, by pair, and by wallet the last one before it was deleted. */
+/** The last read whose answer counts, by pair. */
 const lastReads = new Map<string, number>();
+/** Counts the deletions of each wallet (`untilDeleted`). */
+const deletions = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 function update(
@@ -171,8 +173,17 @@ export function pairKey(
     .join('|');
 }
 
-const walletOf = (pair: Pick<ContactPair, 'walletId'>) =>
-  pair.walletId.trim().toLowerCase();
+/**
+ * To be called before something is asked of a wallet over several calls. What it
+ * returns says whether the wallet is still the same one: one restored from the same
+ * phrase has the id of the deleted one, and what that one was asked or read says
+ * nothing of it.
+ */
+export function untilDeleted(walletId: string): () => boolean {
+  const wallet = walletId.trim().toLowerCase();
+  const before = deletions.get(wallet);
+  return () => deletions.get(wallet) === before;
+}
 
 /** An id left empty names no pair. The module refuses such a call before it asks the wallet. */
 const namesPair = (pair: Pick<ContactPair, 'identityId' | 'contactId'>) =>
@@ -345,6 +356,18 @@ function settledByRead(
     : current;
 }
 
+/** Whether a rotation may be paid for, or was refused for another request that may be on its way. */
+function isRotationUnsettled(
+  current: ContactRequestsState,
+  key: string,
+): boolean {
+  const last = current.ended[key];
+  return (
+    current.unsettledRotations.has(key) ||
+    (last?.request.kind === 'rotation' && saysThatOneMayBeSent(last))
+  );
+}
+
 export interface RequestOffers {
   /** A first request or an accept. */
   submit: boolean;
@@ -376,11 +399,7 @@ export function offersOf(
     submit:
       isFree && held === null && (refused === null || refused === 'rotation'),
     retry: held !== null && allowsKeyExchangeRetry(holds),
-    rotation:
-      isFree &&
-      canRotate(holds) &&
-      !(last?.request.kind === 'rotation' && saysThatOneMayBeSent(last)) &&
-      !current.unsettledRotations.has(key),
+    rotation: isFree && canRotate(holds) && !isRotationUnsettled(current, key),
   };
 }
 
@@ -432,15 +451,15 @@ function whyBusy(key: string): string | null {
       'contact on DashPay > Add contact, and ask the wallet again there.'
     );
   }
-  if (state.unsettledRotations.has(key)) {
+  const last = state.ended[key];
+  if (last?.end.kind === 'failed' && isRefusedForAnother(last)) {
+    return last.end.text;
+  }
+  if (isRotationUnsettled(state, key)) {
     return (
       'A new private address for this contact may already be paid for, so nothing new was sent. ' +
       "Another one can be sent once the wallet says so: press Check on the contact's page."
     );
-  }
-  const last = state.ended[key];
-  if (last?.end.kind === 'failed' && isRefusedForAnother(last)) {
-    return last.end.text;
   }
   // What the wallet was last seen to hold is asked about again only where the
   // user confirms it. It stands after a read that failed, as on the screens.
@@ -575,10 +594,12 @@ export const contactRequests = {
       // Read before it counts as ended: whether the wallet holds the pair
       // decides what is offered next.
       const before = holdsOf(state, key);
-      const holds = await readPairHolds(
+      const isSameWallet = untilDeleted(request.pair.walletId);
+      const read = await readPairHolds(
         request.pair,
         end.kind === 'failed' ? withOutcome(before, end.outcome) : before,
       );
+      const holds = isSameWallet() ? read : NO_HOLDS_READ;
       if (end.kind === 'failed') {
         end = { ...end, isHeld: isKnownToHold(holds) };
       }
@@ -649,11 +670,13 @@ export const contactRequests = {
     const at = changes.get(key);
     readCount += 1;
     const read = readCount;
+    const isSameWallet = untilDeleted(pair.walletId);
     const holds = await readPairHolds(pair, holdsOf(state, key));
-    const isLast = [key, walletOf(pair)].every(
-      of => read > (lastReads.get(of) ?? 0),
-    );
-    if (isLast && changes.get(key) === at) {
+    if (
+      read > (lastReads.get(key) ?? 0) &&
+      changes.get(key) === at &&
+      isSameWallet()
+    ) {
       lastReads.set(key, read);
       update(current => {
         const next = settledByRead(
@@ -698,12 +721,13 @@ export const contactRequests = {
   /**
    * After a refresh for the identity: reads again what the wallet holds for the
    * pairs it was read for. What a refusal said of another request is over where
-   * the refresh read all requests (`readAll`). `isAsked` as for `readHolds`.
+   * the refresh read all requests (`readAll`). `isAsked` as for `readHolds`, asked
+   * at each step.
    */
   async refreshed(
     ours: Omit<ContactPair, 'contactId'>,
     readAll: boolean,
-    isAsked: boolean,
+    isAsked: () => boolean,
   ): Promise<void> {
     const prefix = pairKey({ ...ours, contactId: '' });
     const known = Object.keys(state.holds).filter(key =>
@@ -714,9 +738,9 @@ export const contactRequests = {
       // First what the wallet holds: it may have the request by now.
       await contactRequests.readHolds(
         { ...ours, contactId: key.slice(prefix.length) },
-        isAsked,
+        isAsked(),
       );
-      if (readAll && isAsked && isRefusedAsPending(before)) {
+      if (readAll && isAsked() && isRefusedAsPending(before)) {
         contactRequests.forget(key, before);
       }
     }
@@ -767,7 +791,8 @@ export const contactRequests = {
       0,
       -1,
     );
-    lastReads.set(walletOf({ walletId }), readCount);
+    const wallet = walletId.trim().toLowerCase();
+    deletions.set(wallet, (deletions.get(wallet) ?? 0) + 1);
     update(current => ({
       ...current,
       holds: Object.fromEntries(
@@ -782,6 +807,7 @@ export const contactRequests = {
   reset(): void {
     changes.clear();
     lastReads.clear();
+    deletions.clear();
     update(() => initial);
   },
 };

@@ -14,7 +14,7 @@ import {
 } from '@dashevo/react-native-sdk';
 import type { StoredContactRequest } from '@dashevo/react-native-sdk';
 import { errorText } from './contactRequestOutcomes';
-import { contactRequests } from './contactRequests';
+import { contactRequests, untilDeleted } from './contactRequests';
 import {
   BLOCKED_MESSAGE,
   dashPayPassEnd,
@@ -199,9 +199,6 @@ export function readStateOf(
     : { kind: 'notRead' };
 }
 
-/** Counts the deletions of each wallet: a read that began before one says nothing of the wallet restored since. */
-const deletions = new Map<string, number>();
-
 function setRunning(wallet: string, by: 1 | -1): void {
   update(current => ({
     ...current,
@@ -236,10 +233,9 @@ export const contactRequestReads = {
     walletId: string,
     identityId: string,
   ): Promise<void> {
-    const wallet = walletKey(managerId, walletId);
-    const deleted = deletions.get(wallet);
+    const isSameWallet = untilDeleted(walletId);
     const rows = await dashPayContactRequests(managerId, identityId);
-    if (deletions.get(wallet) !== deleted) {
+    if (!isSameWallet()) {
       return;
     }
     contactRequestReads.setRows(
@@ -264,7 +260,7 @@ export const contactRequestReads = {
     identityId: string,
   ): Promise<Record<string, unknown>> {
     const wallet = walletKey(managerId, walletId);
-    const deleted = deletions.get(wallet);
+    const isSameWallet = untilDeleted(walletId);
     setRunning(wallet, 1);
     const calls: Record<string, unknown> = {};
     const unread: (UnreadContactRequests | null)[] = [];
@@ -315,6 +311,9 @@ export const contactRequestReads = {
         ![older.outcome, throughKeyExchanges.outcome].some(hasFailed);
 
       for (const owner of new Set([...readFor, identityId.toLowerCase()])) {
+        if (!isSameWallet()) {
+          break;
+        }
         const stored = await outcomeOfRead(() =>
           contactRequestReads.loadRows(managerId, walletId, owner),
         );
@@ -330,7 +329,7 @@ export const contactRequestReads = {
       }
     } finally {
       const read = { readFor, missing: incompleteOf(unread), missingOf };
-      if (deletions.get(wallet) === deleted) {
+      if (isSameWallet()) {
         update(current => ({
           ...current,
           last: { ...current.last, [wallet]: read },
@@ -338,14 +337,11 @@ export const contactRequestReads = {
       }
       setRunning(wallet, -1);
     }
-    if (deletions.get(wallet) !== deleted) {
-      return calls;
-    }
     await contactRequests.refreshed(
       { managerId, walletId, identityId },
       incompleteOf(unread) === null &&
         missingOf[identityId.toLowerCase()] === undefined,
-      isAsked,
+      () => isAsked && isSameWallet(),
     );
     return calls;
   },
@@ -353,7 +349,6 @@ export const contactRequestReads = {
   /** Forgets a wallet that was deleted: nothing was read for one restored in its place. */
   forgetWallet(managerId: string, walletId: string): void {
     const wallet = walletKey(managerId, walletId);
-    deletions.set(wallet, (deletions.get(wallet) ?? 0) + 1);
     update(current => ({
       running: current.running,
       last: Object.fromEntries(
@@ -369,7 +364,6 @@ export const contactRequestReads = {
 
   /** Back to the state of an app just started, for tests. */
   reset(): void {
-    deletions.clear();
     update(() => initial);
   },
 };

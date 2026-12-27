@@ -28,6 +28,7 @@ import {
   pairKey,
   readsOf,
   useContactRequests,
+  untilDeleted,
 } from './contactRequests';
 import type { ContactPair } from './contactRequestRoutes';
 import { idInText } from './contactRequestRuns';
@@ -289,13 +290,14 @@ export function useRequestSync(pair: ContactPair): {
     setSyncing(count => count + 1);
     setLast(null);
     const before = contactRequests.current().ended[key];
+    const isSameWallet = untilDeleted(pair.walletId);
     const { notice, isAsked } = await settleRequests(
       pair.managerId,
       pair.walletId,
     );
     // First what the wallet holds: it may have the request by now.
-    await contactRequests.readHolds(pair, isAsked);
-    if (isAsked && notice === null && before !== undefined) {
+    await contactRequests.readHolds(pair, isAsked && isSameWallet());
+    if (isAsked && isSameWallet() && notice === null && before !== undefined) {
       contactRequests.forget(key, before);
     }
     await contactRequestReads
