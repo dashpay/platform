@@ -288,6 +288,10 @@ impl<C: CoreRPCLike + Send + Sync + 'static> Checker for DriveChecker<C> {
             .map_err(|status| status.message().to_string())?;
         convert(&response.into_inner())
     }
+
+    fn party(&self, transaction: &[u8]) -> Option<[u8; 32]> {
+        self.platform.payer(transaction)
+    }
 }
 
 fn chain_lock(lock: CoreChainLock) -> Result<ChainLock, String> {

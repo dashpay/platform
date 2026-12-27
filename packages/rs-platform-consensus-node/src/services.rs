@@ -23,7 +23,7 @@ use tracing::{debug, warn};
 use crate::evidence::pending_evidence;
 use crate::gossip::Budget;
 use crate::inbox::Item;
-use crate::mempool::{Admission, Checker, Dropped, Mempool, WitnessError};
+use crate::mempool::{Admission, Checker, Dropped, Mempool, WitnessError, AFTER_ALL_OTHERS};
 use crate::pair::Route;
 
 /// The channel of addresses.
@@ -217,9 +217,14 @@ impl TransactionGate {
         let checked = spawn_blocking(move || {
             let _place = place;
             let answer = gate.checker.check(&offered, false);
+            let is_behind = answer
+                .as_ref()
+                .is_ok_and(|answer| answer.priority == AFTER_ALL_OTHERS);
+            let party = is_behind.then(|| gate.checker.party(&offered.transaction));
+            let party = party.flatten();
             let is_in = gate
                 .mempool
-                .insert(offered, peer, answer.clone(), gate.now());
+                .insert_of(party, offered, peer, answer.clone(), gate.now());
             (answer, is_in)
         });
         let (answer, is_in) = checked.await.map_err(failed)?;

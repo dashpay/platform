@@ -16,7 +16,20 @@ use crate::space::{Candidate, Space};
 pub trait Checker: Send + Sync {
     /// Checks a transaction with its witness, again when `is_again` says so.
     fn check(&self, transaction: &Witnessed, is_again: bool) -> Result<ResponseCheckTx, String>;
+
+    /// Who stands behind a transaction of the lowest priority, if anybody. The room for these is shared
+    /// among them.
+    fn party(&self, _transaction: &[u8]) -> Option<Hash> {
+        None
+    }
 }
+
+/// The priority of transactions that nobody might pay for.
+pub(crate) const AFTER_ALL_OTHERS: i64 = i64::MIN;
+
+/// The part of the mempool, one of so many, for transactions of the lowest priority. It may cost
+/// nothing to send them, so they must not keep each other out for ever.
+const BEHIND_SHARE: usize = 8;
 
 /// How much waits at most, and how fast it is passed on. The times are in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -240,6 +253,7 @@ struct Waiting {
     priority: i64,
     gas: i64,
     sender: String,
+    party: Option<Hash>,
     /// The peers that have it.
     peers: BTreeSet<u64>,
     height: i64,
@@ -248,6 +262,13 @@ struct Waiting {
     refusals: u32,
     /// The height until which it comes after all others.
     behind_until: i64,
+}
+
+impl Waiting {
+    /// Whether it has the lowest priority.
+    fn is_last(&self) -> bool {
+        self.priority == AFTER_ALL_OTHERS
+    }
 }
 
 #[derive(Debug, Default)]
@@ -380,6 +401,31 @@ impl State {
         self.waiting.len() < settings.max_transactions && self.bytes + size <= settings.max_bytes
     }
 
+    /// Makes room among the transactions of the lowest priority. When these have their share of the
+    /// mempool, whoever has the most of them makes way for those who have fewer.
+    fn make_room_behind(&mut self, party: Option<Hash>, settings: &MempoolSettings) -> bool {
+        let mut parties: HashMap<Option<Hash>, (usize, u64)> = HashMap::new();
+        let mut count = 0;
+        for (number, waiting) in self.waiting.iter().filter(|(_, one)| one.is_last()) {
+            count += 1;
+            let (own, last) = parties.entry(waiting.party).or_default();
+            *own += 1;
+            *last = *number;
+        }
+        if count < (settings.max_transactions / BEHIND_SHARE).max(1) {
+            return true;
+        }
+        let own = parties.get(&party).map_or(0, |(own, _)| *own);
+        let most = parties
+            .into_values()
+            .max()
+            .filter(|(most, _)| *most > own + 1);
+        if let Some((_, last)) = most {
+            self.remove_and_forget(last);
+        }
+        most.is_some()
+    }
+
     /// Drops transactions of a lower priority until there is room. Drops none when that would
     /// not do.
     fn make_room(&mut self, size: usize, priority: i64, settings: &MempoolSettings) -> bool {
@@ -477,6 +523,18 @@ impl Mempool {
         answer: Result<ResponseCheckTx, String>,
         now: i64,
     ) -> Result<bool, Dropped> {
+        self.insert_of(None, offered, peer, answer, now)
+    }
+
+    /// Does the same for one behind which somebody stands.
+    pub(crate) fn insert_of(
+        &self,
+        party: Option<Hash>,
+        offered: Witnessed,
+        peer: Option<u64>,
+        answer: Result<ResponseCheckTx, String>,
+        now: i64,
+    ) -> Result<bool, Dropped> {
         let (hash, size) = (hash(&offered.transaction), size_of(&offered));
         let mut state = self.state();
         let answer = match answer {
@@ -516,7 +574,9 @@ impl Mempool {
             }
             return Err(error);
         }
-        if !state.make_room(size, answer.priority, &self.settings) {
+        let has_share =
+            answer.priority > AFTER_ALL_OTHERS || state.make_room_behind(party, &self.settings);
+        if !has_share || !state.make_room(size, answer.priority, &self.settings) {
             state.forget(&hash);
             return Err(Dropped::Full {
                 count: state.waiting.len(),
@@ -540,6 +600,7 @@ impl Mempool {
                 priority: answer.priority,
                 gas: answer.gas_wanted,
                 sender: answer.sender,
+                party,
                 peers: peer.into_iter().collect(),
                 height,
                 since: now,
@@ -1104,6 +1165,51 @@ mod tests {
         assert_eq!(mempool.size().0, 2);
         mempool.follow_params(&params(0));
         assert_eq!(list(&mempool), [b"plain"]);
+    }
+
+    /// Nobody pays for sure for those of the lowest priority, so they could wait in any number.
+    #[test]
+    fn should_share_a_part_of_the_room_among_those_who_may_not_pay() {
+        let settings = MempoolSettings {
+            max_transactions: 40,
+            ..MempoolSettings::default()
+        };
+        let mempool = Mempool::new(settings, 1);
+        let add_of = |party: u8, name: &str| {
+            let answer = ResponseCheckTx {
+                priority: AFTER_ALL_OTHERS,
+                sender: name.to_string(),
+                ..Default::default()
+            };
+            let offered = Witnessed::from(name.as_bytes().to_vec());
+            assert_eq!(mempool.admit(&offered, None), Admission::Check);
+            mempool.insert_of(Some([party; 32]), offered, None, Ok(answer), 0) == Ok(true)
+        };
+        let waiting = || -> Vec<_> {
+            let names = list(&mempool).into_iter().map(String::from_utf8);
+            names.map(Result::unwrap).collect()
+        };
+        for name in ["a1", "a2", "a3", "a4", "a5"] {
+            assert!(add_of(1, name));
+        }
+        assert!(!add_of(1, "a6"), "that is an eighth");
+        // Somebody else takes the place of the last ones, until both have as many.
+        assert!(add_of(2, "b1") && add_of(2, "b2") && !add_of(2, "b3"));
+        assert_eq!(waiting(), ["a1", "a2", "a3", "b1", "b2"]);
+        assert!(add_of(3, "c1"));
+        assert_eq!(waiting(), ["a1", "a2", "b1", "b2", "c1"]);
+        assert!(!add_of(1, "a6"));
+        // The others have nothing to do with it, and may come again.
+        for number in 0..35 {
+            assert!(add(&mempool, format!("sure{number}").as_bytes(), 0));
+        }
+        assert!(add(&mempool, b"d1", AFTER_ALL_OTHERS));
+        assert_eq!(mempool.size().0, 40);
+        assert!(
+            add(&mempool, b"last", 0),
+            "one that may not be paid for goes"
+        );
+        assert_eq!(mempool.size().0, 40);
     }
 
     #[test]
