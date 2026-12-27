@@ -1227,12 +1227,16 @@ class Dashpay internal constructor(private val walletHandle: Long,
 
     /**
      * Set the owner-private contactInfo (alias / note / [displayHidden])
-     * for `(identityId, contactId)`. Local state ALWAYS updates; the
-     * encrypted on-chain publish is DIP-15-gated — the returned
+     * for `(identityId, contactId)`. Every returned outcome means local state
+     * updated; the encrypted on-chain publish is DIP-15-gated — the returned
      * [ContactInfoPublishOutcome] tells the UI whether the change is
      * cross-device yet ([ContactInfoPublishOutcome.DEFERRED_UNTIL_TWO_CONTACTS]
      * means local-only until a second contact establishes; surface that,
-     * matching iOS). ← Swift `setDashPayContactInfo`.
+     * matching iOS). A thrown error refused before the document to write was
+     * known changes nothing locally: notably
+     * [DashSdkError.PlatformWallet.ContactInfoNotFullyReadable], where the
+     * contact's saved details hold data this wallet cannot read in full.
+     * Nothing is queued: the edit is not saved. ← Swift `setDashPayContactInfo`.
      */
     @Suppress("LongParameterList")
     suspend fun setContactInfo(

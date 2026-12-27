@@ -1540,6 +1540,19 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorContactInfoNotFullyReadable` (native code 129). Saving a
+         * contact's nickname, note or hidden flag left the contact's details
+         * on Platform as they were: they hold data this wallet cannot read in
+         * full (a newer format, or data it does not understand), and saving
+         * over them would lose it. Nothing was sent and the local copy was not
+         * changed; it is not retryable as it is. The message names the contact
+         * and the reason.
+         * ← Swift `PlatformWalletError.contactInfoNotFullyReadable`.
+         */
+        class ContactInfoNotFullyReadable(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorIdentityUpdateKeysAlreadyHeld` (native code 106). An identity
          * update would add keys that conflict with keys the identity
          * [identityId] (base58) already holds: by key id, or as the same key
@@ -2100,6 +2113,7 @@ sealed class DashSdkError(
             126 -> PlatformWallet.KeyExchangeReadNotSettled(message, cause)
             127 -> PlatformWallet.KeyExchangeSigningTurnedOff(message, cause)
             128 -> PlatformWallet.KeyExchangeRequestsUsedUp(message, cause)
+            129 -> PlatformWallet.ContactInfoNotFullyReadable(message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.
