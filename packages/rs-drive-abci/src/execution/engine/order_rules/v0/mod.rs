@@ -1,17 +1,18 @@
 mod cost;
-mod ledger;
+pub(super) mod ledger;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::engine::order_rules::bill::Bill;
+use crate::execution::engine::order_rules::run_cost::{usual_limit, RunCost};
 use crate::execution::engine::order_rules::{
-    BlockOrder, OrderChoice, OrderDraft, OrderPick, OrderSpace, Party, Standing,
+    BlockOrder, Length, OrderChoice, OrderDraft, OrderPick, OrderSpace, Party, Shortage, Standing,
 };
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
-use cost::static_cost;
+pub(crate) use cost::static_cost;
 use dpp::dashcore::ChainLock;
 use dpp::state_transition::split_form::{
     DecodedStateTransition, RawStateTransition, SplitStateTransition, StateTransitionForm,
@@ -32,7 +33,7 @@ const DOUBTFUL_SHARE: u64 = 8;
 /// The part of what an order may cost, one of so many, up to which a transition that nobody might
 /// pay for finds a place kept free, one in each order. Payments, token actions and documents of up
 /// to 48 kB are below it; contracts and proofs are not.
-const KEPT_SHARE: u64 = 32;
+const KEPT_SHARE: u64 = 24;
 
 /// The part of an order, one of so many, that one signer gets while others wait. Nobody can tell for
 /// sure that somebody pays for a transition, so nobody may fill an order alone.
@@ -45,8 +46,12 @@ const MOST_TRIES: usize = 2;
 /// else may have made them many, and the time for an order is short.
 const MOST_BLAMED: usize = 256;
 
+/// One in so many orders has a transition in it that takes nearly all the time that an order may, or
+/// more. It can take that of several blocks, so most of the orders are for all others.
+const LONG_TURNS: u64 = 8;
+
 /// A transition that waits: its place there, what it costs, its bill, and the work of its draws.
-type Offer = (usize, StateTransition, u64, Option<Arc<Bill>>, u32);
+type Offer = (usize, StateTransition, RunCost, Option<Arc<Bill>>, u32);
 
 impl<C: CoreRPCLike> Platform<C> {
     pub(super) fn check_order_v0(
@@ -162,20 +167,39 @@ impl<C: CoreRPCLike> Platform<C> {
                 sponsor.map_or(1, |sponsor| count((None, Some(sponsor)))),
             )
         };
+        if draft.height.is_multiple_of(LONG_TURNS) {
+            let long = self.long_one(
+                &draft,
+                &tries,
+                &mut ledger,
+                space,
+                &mut choices,
+                draw_limit,
+                platform_version,
+            )?;
+            if let Some((index, own, draws)) = long {
+                choices[index] = OrderChoice::Taken;
+                cost = own;
+                draw_work = draws;
+            }
+        }
         // One of these has a place in each order, however many others pay for sure. It goes after
         // those all the same.
-        let place = self.kept_place(
-            &draft,
-            &tries,
-            &mut ledger,
-            space,
-            &mut choices,
-            platform_version,
-        )?;
+        let place = match cost + limit / KEPT_SHARE <= limit {
+            true => self.kept_place(
+                &draft,
+                &tries,
+                &mut ledger,
+                space,
+                &mut choices,
+                platform_version,
+            )?,
+            false => None,
+        };
         let (kept, room) = match &place {
             Some((index, transition, own, bill, _)) => {
                 rank(transition, bill.as_deref(), false);
-                (Some(*index), limit - own)
+                (Some(*index), limit - own.total())
             }
             None => (None, limit),
         };
@@ -185,7 +209,7 @@ impl<C: CoreRPCLike> Platform<C> {
             if cost >= room || is_late || space.is_over() {
                 break;
             }
-            if kept == Some(index) {
+            if waiting.is_long || kept == Some(index) {
                 continue;
             }
             let tries = tries.get(waiting.transaction).copied().unwrap_or_default();
@@ -193,6 +217,11 @@ impl<C: CoreRPCLike> Platform<C> {
             let Some(transition) = transition.filter(|one| self.is_sound(one, platform_version))
             else {
                 choices[index] = OrderChoice::Refused;
+                continue;
+            };
+            let size = waiting.transaction.len() + waiting.witness.len();
+            let own = self.run_cost_v0(&transition, size, None, platform_version);
+            let Some(own) = tolerate(own)?.filter(|own| !own.is_long(&costs)) else {
                 continue;
             };
             // The block would leave out what the next one has no room to draw.
@@ -205,8 +234,6 @@ impl<C: CoreRPCLike> Platform<C> {
             if draws > 0 && draw_work + draws > draw_limit {
                 continue;
             }
-            let size = waiting.transaction.len() + waiting.witness.len();
-            let own = static_cost(&transition, size, &costs);
             let bill = self.bills.get(&hash_single(waiting.transaction));
             // Nobody knows whether the room was missing or somebody who pays.
             if tries > 0 && draws > 0 {
@@ -217,7 +244,7 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             let signer = signer(&transition);
             let share = signer.and_then(|signer| shares.get(&signer).copied());
-            if share.is_some_and(|share| share + own > limit / SIGNER_SHARE) {
+            if share.is_some_and(|share| share + own.total() > limit / SIGNER_SHARE) {
                 crowded.push((index, transition, own, bill, draws));
                 continue;
             }
@@ -229,13 +256,13 @@ impl<C: CoreRPCLike> Platform<C> {
                     doubtful.push((rank, (index, transition, own, bill, draws)));
                 }
                 Verdict::Funded(booking) => {
-                    if (cost == 0 || cost + own <= room) && space.take(index) {
+                    if cost + own.total() <= room && space.take(index) {
                         ledger.enter(booking);
-                        cost += own;
+                        cost += own.total();
                         draw_work += draws;
                         choices[index] = OrderChoice::Taken;
                         if let Some(signer) = signer {
-                            *shares.entry(signer).or_default() += own;
+                            *shares.entry(signer).or_default() += own.total();
                         }
                     }
                 }
@@ -255,6 +282,7 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             // One that is larger than the share could never be ordered otherwise. It goes alone, or
             // with the one that has the place.
+            let own = own.total();
             let is_in_share = doubtful_cost + own <= share || own > share && !has_others;
             let is_drawn = draws == 0 || draw_work + draws <= draw_limit;
             let is_too_much = cost > 0 && cost + own > limit;
@@ -282,6 +310,95 @@ impl<C: CoreRPCLike> Platform<C> {
         Ok(OrderPick {
             choices,
             chain_lock: chain_lock.filter(|lock| lock.block_height > draft.core_height),
+        })
+    }
+
+    /// Takes the first one of those that take long, if somebody pays for it for sure. Gives its place,
+    /// how much of the room it needs, and the work of its draws. What can never go is refused.
+    /// Whoever pays for one that was ordered waits behind the others with the next one, which is for
+    /// the mempool to see to.
+    #[allow(clippy::too_many_arguments)]
+    fn long_one(
+        &self,
+        draft: &OrderDraft<'_>,
+        tries: &BTreeMap<&[u8], usize>,
+        ledger: &mut Ledger<'_>,
+        space: &mut dyn OrderSpace,
+        choices: &mut [OrderChoice],
+        draw_limit: u32,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<(usize, u64, u32)>, Error> {
+        let costs = costs(platform_version)?;
+        let waiting = draft.waiting.iter().enumerate();
+        for (index, waiting) in waiting.filter(|(_, one)| one.is_long) {
+            if space.is_over() || space.is_quarter_over() {
+                break;
+            }
+            if tries.contains_key(waiting.transaction) {
+                continue;
+            }
+            let transition = decode(waiting.transaction, Some(waiting.witness), platform_version)
+                .filter(|one| self.is_sound(one, platform_version));
+            let Some(transition) = transition else {
+                choices[index] = OrderChoice::Refused;
+                continue;
+            };
+            let size = waiting.transaction.len() + waiting.witness.len();
+            let own = self.run_cost_v0(&transition, size, None, platform_version);
+            let Some(own) = tolerate(own)?.filter(|own| !own.is_too_long(&costs)) else {
+                choices[index] = OrderChoice::Refused;
+                continue;
+            };
+            let draws = self.draw_work_of(&transition, platform_version)?;
+            if draws > draw_limit {
+                continue;
+            }
+            let bill = self.bills.get(&hash_single(waiting.transaction));
+            let booking = match judge(ledger, &transition, bill.as_deref())? {
+                Verdict::Funded(booking) => booking,
+                Verdict::Refused => {
+                    choices[index] = OrderChoice::Refused;
+                    continue;
+                }
+                Verdict::Doubtful(_) => continue,
+            };
+            if space.take(index) {
+                ledger.enter(booking);
+                // The others run beside it as if it cost no more than it seems to.
+                let needs = match own.is_long(&costs) {
+                    true => own.stated,
+                    false => own.total(),
+                };
+                return Ok(Some((index, needs, draws)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn length_v0(
+        &self,
+        raw: &RawStateTransition,
+        platform_version: &PlatformVersion,
+    ) -> Result<Length, Error> {
+        let costs = costs(platform_version)?;
+        let witness = raw.witness.as_deref();
+        let Some(transition) = decode(&raw.transaction, witness, platform_version) else {
+            return Ok(Length::Usual);
+        };
+        let size = raw.transaction.len() + witness.map_or(0, <[u8]>::len);
+        let own = self.run_cost_v0(&transition, size, None, platform_version)?;
+        Ok(if own.is_too_long(&costs) {
+            Length::TooLong {
+                cost_us: own.total(),
+                longest_us: costs.longest.into(),
+            }
+        } else if own.is_long(&costs) {
+            Length::Long {
+                cost_us: own.total(),
+                usual_us: usual_limit(&costs),
+            }
+        } else {
+            Length::Usual
         })
     }
 
@@ -348,10 +465,13 @@ impl<C: CoreRPCLike> Platform<C> {
         transition: &StateTransition,
         size: usize,
         platform_version: &PlatformVersion,
-    ) -> Result<Option<u64>, Error> {
+    ) -> Result<Option<RunCost>, Error> {
         let costs = costs(platform_version)?;
-        let own = static_cost(transition, size, &costs);
-        let is_small = own <= u64::from(costs.limit) / KEPT_SHARE;
+        let own = self.run_cost_v0(transition, size, None, platform_version);
+        let Some(own) = tolerate(own)? else {
+            return Ok(None);
+        };
+        let is_small = own.total() <= u64::from(costs.limit) / KEPT_SHARE;
         // Draws have a room of their own.
         let fits = is_small && self.draw_work_of(transition, platform_version)? == 0;
         Ok(fits.then_some(own))
@@ -383,14 +503,28 @@ impl<C: CoreRPCLike> Platform<C> {
         platform_version: &PlatformVersion,
     ) -> Result<Standing, Error> {
         if bill.is_tight {
-            return Ok(Standing::Doubtful);
+            return Ok(match bill.is_long {
+                true => Standing::Refused(None),
+                false => Standing::Doubtful,
+            });
         }
         for owed in bill.owed.iter().chain(&bill.refusal) {
-            if owed.payer.balance(&self.drive, platform_version)? < owed.needs {
-                return Ok(Standing::Doubtful);
+            let balance = owed.payer.balance(&self.drive, platform_version)?;
+            if balance < owed.needs {
+                return Ok(match bill.is_long {
+                    true => Standing::Refused(Some(Shortage {
+                        payer: owed.payer.id(),
+                        balance,
+                        needs: owed.needs,
+                    })),
+                    false => Standing::Doubtful,
+                });
             }
         }
-        Ok(Standing::Funded)
+        Ok(match bill.is_long {
+            true => Standing::Long,
+            false => Standing::Funded,
+        })
     }
 
     /// How much work the draws may take that a block asks the next one for, when the state is that of
@@ -468,7 +602,7 @@ fn tolerate<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
     }
 }
 
-fn costs(platform_version: &PlatformVersion) -> Result<OrderCosts, Error> {
+pub(super) fn costs(platform_version: &PlatformVersion) -> Result<OrderCosts, Error> {
     let ordering = platform_version.consensus.ordering;
     let ordering = ordering.ok_or(ExecutionError::CorruptedCodeExecution(
         "a version with rules for orders has no parameters for them",
@@ -477,7 +611,7 @@ fn costs(platform_version: &PlatformVersion) -> Result<OrderCosts, Error> {
 }
 
 /// The state transition in some bytes. One in the split form can come without its witness.
-fn decode(
+pub(super) fn decode(
     transaction: &[u8],
     witness: Option<&[u8]>,
     platform_version: &PlatformVersion,

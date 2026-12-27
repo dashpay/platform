@@ -6,13 +6,17 @@ use dpp::version::OrderCosts;
 
 /// The longest that a transition of `size` bytes, with its witness, can take to run, in
 /// microseconds. It follows from what the transition says, so that every voter finds the same.
-pub(super) fn static_cost(transition: &StateTransition, size: usize, costs: &OrderCosts) -> u64 {
+pub(crate) fn static_cost(transition: &StateTransition, size: usize, costs: &OrderCosts) -> u64 {
     let part = |count: usize, cost: u32| count as u64 * u64::from(cost);
     let own = match transition {
         StateTransition::Batch(batch) => part(batch.transitions_len(), costs.batch_member),
         StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_) => {
             u64::from(costs.contract) + part(size.div_ceil(1024), costs.contract_kilobyte)
         }
+        // It writes a document.
+        StateTransition::IdentityCreditWithdrawal(_)
+        | StateTransition::AddressCreditWithdrawal(_)
+        | StateTransition::ShieldedWithdrawal(_) => costs.batch_member.into(),
         _ => 0,
     };
     let bundles = shielded_bundle_sizes(transition);

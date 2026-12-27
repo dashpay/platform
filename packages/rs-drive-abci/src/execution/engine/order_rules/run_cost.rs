@@ -1,0 +1,914 @@
+//! What the transitions of an order may cost when a block runs them.
+//!
+//! Voters judge an order by what its transitions say. That tells nothing about the contract that a
+//! document belongs to, and there a type can ask for thousands of index levels. So the block that
+//! runs an order adds up the rest from its own state, where all nodes find the same, and leaves out
+//! what does not fit. Whoever makes an order adds up the same beforehand.
+
+use super::v0::ledger::new_keys;
+use super::v0::{costs, decode, static_cost};
+use super::BlockOrder;
+use crate::error::Error;
+use crate::execution::validation::state_transition::check_tx_verification::{
+    named_by_document_type, role_leaves,
+};
+use crate::platform_types::platform::Platform;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::{
+    DocumentPropertyReferenceTarget, DocumentTypeRef, ReferenceHolder,
+};
+use dpp::data_contract::DataContract;
+use dpp::moderation_charter::MODERATION_CHARTERS_CONTRACT_ID;
+use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
+use dpp::platform_value::{Identifier, Value};
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::{
+    DocumentTransition, DocumentTransitionV0Methods,
+};
+use dpp::state_transition::batch_transition::batched_transition::token_transition::{
+    TokenTransition, TokenTransitionV0Methods,
+};
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
+use dpp::state_transition::batch_transition::document_replace_transition::v0::v0_methods::DocumentReplaceTransitionV0Methods;
+use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
+use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
+use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
+use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
+use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
+use dpp::state_transition::StateTransition;
+use dpp::version::{OrderCosts, PlatformVersion};
+use dpp::voting::vote_polls::VotePoll;
+use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
+use dpp::voting::votes::Vote;
+use drive::drive::contract::DataContractFetchInfo;
+use drive::drive::document::index_levels::{values_of, IndexLevels};
+use drive::grovedb::TransactionArg;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// What a transition may cost, in microseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RunCost {
+    /// What anybody can tell from the transition.
+    pub(crate) stated: u64,
+    /// What the contracts add that it has to do with.
+    pub(crate) read: u64,
+}
+
+impl RunCost {
+    pub(crate) fn total(&self) -> u64 {
+        self.stated.saturating_add(self.read)
+    }
+
+    /// Whether it takes nearly all the time that an order may, or more. Few orders have room for one.
+    pub(crate) fn is_long(&self, costs: &OrderCosts) -> bool {
+        self.total() > usual_limit(costs)
+    }
+
+    /// Whether no block runs it, as all others would wait for it.
+    pub(crate) fn is_too_long(&self, costs: &OrderCosts) -> bool {
+        self.total() > costs.longest.into()
+    }
+}
+
+/// The most that a transition of the usual kind may cost.
+pub(super) fn usual_limit(costs: &OrderCosts) -> u64 {
+    let limit = u64::from(costs.limit);
+    limit - limit / u64::from(costs.rest_share).max(1)
+}
+
+/// What the contracts add to a transition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReadCost {
+    /// All of it.
+    pub(crate) total: u64,
+    /// What it took to load them, which has happened once this is known.
+    pub(crate) loaded: u64,
+}
+
+/// What becomes of a transition in the run of an order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Runs,
+    /// There is no room for it.
+    LeftOut,
+}
+
+/// What is left of the time that the run of an order may take.
+#[derive(Debug)]
+pub(crate) struct RunRoom {
+    costs: OrderCosts,
+    cost: u64,
+    has_long: bool,
+}
+
+impl RunRoom {
+    pub(crate) fn new(costs: OrderCosts) -> Self {
+        Self {
+            costs,
+            cost: 0,
+            has_long: false,
+        }
+    }
+
+    /// What becomes of a transition that seems to cost so much. `read` tells what the contracts add,
+    /// and may stop when that is more than it is given. It is asked only when that can matter, and
+    /// what it loads counts even if the transition stays out, so nobody can make a block load more
+    /// contracts than it has time for.
+    ///
+    /// A long one runs beside all others, or its document could never be written, but only one of
+    /// these does.
+    pub(crate) fn enter<E>(
+        &mut self,
+        stated: u64,
+        read: impl FnOnce(u64) -> Result<ReadCost, E>,
+    ) -> Result<Entry, E> {
+        let limit = u64::from(self.costs.limit);
+        let left = limit.saturating_sub(self.cost);
+        if self.cost > 0 && stated > left {
+            self.cost = self.cost.saturating_add(stated);
+            return Ok(Entry::LeftOut);
+        }
+        let most = match self.has_long {
+            true => left,
+            false => self.costs.longest.into(),
+        };
+        let read = read(most.saturating_sub(stated))?;
+        let one = RunCost {
+            stated,
+            read: read.total,
+        };
+        let (entry, counted) = match one.is_long(&self.costs) {
+            true if !self.has_long && !one.is_too_long(&self.costs) => {
+                self.has_long = true;
+                (Entry::Runs, stated)
+            }
+            false if one.total() <= left => (Entry::Runs, one.total()),
+            _ => (Entry::LeftOut, stated.saturating_add(read.loaded)),
+        };
+        self.cost = self.cost.saturating_add(counted);
+        Ok(entry)
+    }
+}
+
+/// What the contracts add to a part of a transition. Reading them takes its time too, so it ends when
+/// there is `most` of it.
+struct Reads<'a, C> {
+    platform: &'a Platform<C>,
+    transaction: TransactionArg<'a, 'a>,
+    costs: &'a OrderCosts,
+    platform_version: &'a PlatformVersion,
+    cost: u64,
+    loaded: u64,
+    most: u64,
+}
+
+impl<C> Reads<'_, C> {
+    fn add(&mut self, count: u64, cost: u32) {
+        self.cost = self.cost.saturating_add(part(count, cost));
+    }
+
+    fn add_load(&mut self, count: u64, cost: u32) {
+        self.add(count, cost);
+        self.loaded = self.loaded.saturating_add(part(count, cost));
+    }
+
+    fn add_levels(&mut self, levels: IndexLevels) {
+        self.add(levels.written, self.costs.index_level_written);
+        self.add(levels.removed, self.costs.index_level_removed);
+    }
+
+    /// The contract that a transition belongs to. It stays in the cache for the run.
+    fn own(&mut self, id: Identifier) -> Result<Option<Arc<DataContractFetchInfo>>, Error> {
+        let contract = self.platform.drive.get_contract_with_fetch_info(
+            id.to_buffer(),
+            true,
+            self.transaction,
+            self.platform_version,
+        )?;
+        let kilobytes = contract.as_ref().map_or(0, |one| one.loaded_kilobytes());
+        self.add_load(kilobytes, self.costs.contract_loaded_kilobyte);
+        Ok(contract)
+    }
+
+    /// Other contracts that it names.
+    fn others(&mut self, ids: BTreeSet<Identifier>) -> Result<(), Error> {
+        for id in ids {
+            if self.cost > self.most {
+                break;
+            }
+            self.add_load(1, self.costs.contract_loaded);
+            self.own(id)?;
+        }
+        Ok(())
+    }
+
+    fn document(&mut self, transition: &DocumentTransition) -> Result<(), Error> {
+        let limits = &self.platform_version.system_limits;
+        let base = transition.base();
+        let Some(contract) = self.own(base.data_contract_id())? else {
+            return Ok(());
+        };
+        let contract = &contract.contract;
+        let name = base.document_type_name();
+        let Some(document_type) = contract.document_type_optional_for_name(name) else {
+            return Ok(());
+        };
+        self.add_levels(levels_of(transition, contract, document_type));
+        let data = match transition {
+            DocumentTransition::Create(create) => Some((create.data(), true)),
+            DocumentTransition::Replace(replace) => Some((replace.data(), false)),
+            DocumentTransition::Erase(_) => {
+                let revisions = limits.max_document_revisions_erased_per_transition;
+                self.add(revisions.unwrap_or_default().into(), self.costs.reference);
+                None
+            }
+            DocumentTransition::Delete(_)
+            | DocumentTransition::IndexOnlyDelete(_)
+            | DocumentTransition::Transfer(_)
+            | DocumentTransition::UpdatePrice(_)
+            | DocumentTransition::Purchase(_) => None,
+        };
+        self.add(role_leaves(document_type), self.costs.reference);
+        let mut others = named_by_document_type(document_type);
+        // A change to a team of moderators reads the contract that they moderate.
+        if contract.id() == MODERATION_CHARTERS_CONTRACT_ID {
+            self.add_load(1, self.costs.contract_loaded);
+        }
+        if let Some((data, is_create)) = data {
+            let candidates = match is_create {
+                true => u64::from(limits.max_choose_first_candidates),
+                false => 0,
+            };
+            let lookups = lookups_of(document_type, candidates, |path| count_at(data, path));
+            self.add(lookups.references, self.costs.reference);
+            self.add(lookups.candidates, self.costs.candidate_compared);
+            others.extend(named_by_values(document_type, data));
+        }
+        others.remove(&contract.id());
+        self.others(others)
+    }
+
+    fn token(&mut self, transition: &TokenTransition) -> Result<(), Error> {
+        let contract = self.own(transition.data_contract_id())?;
+        // It stores the whole contract again.
+        if let (TokenTransition::ConfigUpdate(_), Some(contract)) = (transition, contract) {
+            self.add(contract.loaded_kilobytes(), self.costs.contract_kilobyte);
+            self.add(1, self.costs.contract);
+        }
+        Ok(())
+    }
+}
+
+impl<C> Platform<C> {
+    /// Which transactions of an order, by their places, its block had no room for. That is no fault
+    /// of whoever sent them.
+    pub(super) fn crowded_out_v0(
+        &self,
+        order: &BlockOrder<'_>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<usize>, Error> {
+        let costs = costs(platform_version)?;
+        let mut room = RunRoom::new(costs);
+        let mut crowded_out = Vec::new();
+        for (place, transaction) in order.transactions.iter().enumerate() {
+            let witness = order.witnesses.get(place).map(Vec::as_slice);
+            let Some(transition) = decode(transaction, None, platform_version) else {
+                continue;
+            };
+            let size = transaction.len() + witness.map_or(0, <[u8]>::len);
+            let stated = static_cost(&transition, size, &costs);
+            let entry = room.enter(stated, |most| {
+                self.read_cost_v0(&transition, most, None, &costs, platform_version)
+            })?;
+            if entry == Entry::LeftOut {
+                crowded_out.push(place);
+            }
+        }
+        Ok(crowded_out)
+    }
+
+    /// What a transition of `size` bytes, with its witness, may cost. If that is more than any block
+    /// runs, it may be more still. A document of a type that does not exist is refused, which costs no
+    /// more than anybody can tell.
+    pub(super) fn run_cost_v0(
+        &self,
+        state_transition: &StateTransition,
+        size: usize,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<RunCost, Error> {
+        let costs = &costs(platform_version)?;
+        let stated = static_cost(state_transition, size, costs);
+        let most = u64::from(costs.longest).saturating_sub(stated);
+        let read =
+            self.read_cost_v0(state_transition, most, transaction, costs, platform_version)?;
+        Ok(RunCost {
+            stated,
+            read: read.total,
+        })
+    }
+
+    /// The part of it that only the state tells. Ends when it is more than `most`.
+    pub(super) fn read_cost_v0(
+        &self,
+        state_transition: &StateTransition,
+        most: u64,
+        transaction: TransactionArg,
+        costs: &OrderCosts,
+        platform_version: &PlatformVersion,
+    ) -> Result<ReadCost, Error> {
+        let mut reads = Reads {
+            platform: self,
+            transaction,
+            costs,
+            platform_version,
+            cost: 0,
+            loaded: 0,
+            most,
+        };
+        match state_transition {
+            StateTransition::Batch(batch) => {
+                // What every member is stated to cost covers as much of this.
+                let covered = u64::from(costs.batch_member);
+                let mut read = 0_u64;
+                for transition in batch.transitions_iter() {
+                    reads.cost = 0;
+                    reads.most = most.saturating_sub(read).saturating_add(covered);
+                    match transition {
+                        BatchedTransitionRef::Document(transition) => reads.document(transition)?,
+                        BatchedTransitionRef::Token(transition) => reads.token(transition)?,
+                    }
+                    read = read.saturating_add(reads.cost.saturating_sub(covered));
+                    if read > most {
+                        break;
+                    }
+                }
+                reads.cost = read;
+            }
+            StateTransition::ContractUserModeration(moderation) => {
+                if let Some(contract) = reads.own(moderation.data_contract_id())? {
+                    let contract = &contract.contract;
+                    reads.add_levels(levels_of_moderation(contract, moderation.action()));
+                }
+            }
+            StateTransition::ContractFeeClaim(claim) => {
+                reads.own(claim.data_contract_id())?;
+            }
+            StateTransition::MasternodeVote(vote) => {
+                if let Vote::ResourceVote(vote) = vote.vote() {
+                    if let VotePoll::ContestedDocumentResourceVotePoll(poll) = vote.vote_poll() {
+                        reads.own(poll.contract_id)?;
+                    }
+                }
+            }
+            StateTransition::IdentityCreate(_)
+            | StateTransition::IdentityCreateFromAddresses(_)
+            | StateTransition::IdentityCreateFromShieldedPool(_)
+            | StateTransition::IdentityUpdate(_) => {
+                let bounds = new_keys(state_transition).iter();
+                let bounds = bounds.filter_map(|key| key.contract_bounds());
+                reads.others(bounds.map(|bounds| *bounds.identifier()).collect())?;
+            }
+            // How many contracts these name is not counted: each costs a fee for its registration.
+            StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_) => {}
+            // These have nothing to do with a contract, or only append to one tree.
+            StateTransition::IdentityTopUp(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+            | StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::IdentityTopUpFromAddresses(_)
+            | StateTransition::AddressFundsTransfer(_)
+            | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::AddressCreditWithdrawal(_)
+            | StateTransition::Shield(_)
+            | StateTransition::ShieldedTransfer(_)
+            | StateTransition::Unshield(_)
+            | StateTransition::ShieldFromAssetLock(_)
+            | StateTransition::ShieldedWithdrawal(_)
+            | StateTransition::ShieldFromIdentity(_)
+            | StateTransition::IdentityTopUpFromShieldedPool(_)
+            | StateTransition::IdentityKeyLimitsUpdate(_)
+            | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+            | StateTransition::TokenUnshieldWithShieldedFee(_)
+            | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
+        }
+        Ok(ReadCost {
+            total: reads.cost,
+            loaded: reads.loaded,
+        })
+    }
+}
+
+fn part(count: u64, cost: u32) -> u64 {
+    count.saturating_mul(cost.into())
+}
+
+/// The index levels that a transition may have to write and remove.
+fn levels_of(
+    transition: &DocumentTransition,
+    contract: &DataContract,
+    document_type: DocumentTypeRef<'_>,
+) -> IndexLevels {
+    match transition {
+        DocumentTransition::Create(create) => {
+            IndexLevels::of_new_document(contract, document_type, |path| {
+                count_at(create.data(), path)
+            })
+        }
+        DocumentTransition::Delete(_)
+        | DocumentTransition::IndexOnlyDelete(_)
+        | DocumentTransition::Erase(_) => IndexLevels::of_removed_document(document_type),
+        DocumentTransition::Replace(replace) => {
+            IndexLevels::of_changed_document(document_type, |path| count_at(replace.data(), path))
+        }
+        DocumentTransition::Transfer(_)
+        | DocumentTransition::UpdatePrice(_)
+        | DocumentTransition::Purchase(_) => {
+            IndexLevels::of_changed_document(document_type, |_| None)
+        }
+    }
+}
+
+/// What moderators do to documents writes to their indexes just as their owners do.
+fn levels_of_moderation(
+    contract: &DataContract,
+    action: &ContractUserModerationAction,
+) -> IndexLevels {
+    let of_type = |name: &str, levels: fn(DocumentTypeRef<'_>) -> IndexLevels| {
+        let document_type = contract.document_type_optional_for_name(name);
+        document_type.map_or(IndexLevels::default(), levels)
+    };
+    match action {
+        ContractUserModerationAction::DeleteDocument {
+            document_type_name, ..
+        }
+        | ContractUserModerationAction::DeleteSettledDocument {
+            document_type_name, ..
+        } => of_type(document_type_name, IndexLevels::of_removed_document),
+        ContractUserModerationAction::ChangeDocumentFields {
+            document_type_name, ..
+        } => of_type(document_type_name, |document_type| {
+            IndexLevels::of_changed_document(document_type, |_| None)
+        }),
+        ContractUserModerationAction::RestoreDocument {
+            document_type_name, ..
+        } => contract
+            .document_type_optional_for_name(document_type_name)
+            .map_or(IndexLevels::default(), |document_type| {
+                IndexLevels::of_new_document(contract, document_type, |_| None)
+            }),
+        // The last approval deletes a document, and the approval does not tell of which type.
+        ContractUserModerationAction::ApproveTeamAction { .. } => contract
+            .document_types()
+            .values()
+            .map(|document_type| IndexLevels::of_removed_document(document_type.as_ref()))
+            .max_by_key(|levels| levels.removed)
+            .unwrap_or_default(),
+        ContractUserModerationAction::Ban { .. }
+        | ContractUserModerationAction::Unban { .. }
+        | ContractUserModerationAction::Suspend { .. }
+        | ContractUserModerationAction::Unsuspend { .. }
+        | ContractUserModerationAction::Warn { .. }
+        | ContractUserModerationAction::ClearWarnings { .. } => IndexLevels::default(),
+    }
+}
+
+/// How much a new document or a changed one may have to look up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Lookups {
+    references: u64,
+    /// The documents among which it has to be the first.
+    candidates: u64,
+}
+
+/// Those of the references of a type, each of which may have to be compared with so many documents.
+/// `counts` tells how many values a list has.
+fn lookups_of(
+    document_type: DocumentTypeRef<'_>,
+    most_candidates: u64,
+    counts: impl Fn(&str) -> Option<u64>,
+) -> Lookups {
+    let mut lookups = Lookups::default();
+    for (holder, reference) in document_type.reference_declarations() {
+        let values = values_of(holder, &reference, &counts);
+        let leaves = reference.target().map(|target| target.leaves());
+        let leaves = leaves.unwrap_or_default();
+        let each = values.saturating_mul(leaves.len().max(1) as u64);
+        lookups.references = lookups.references.saturating_add(each);
+        let chooses = |leaf: &&&DocumentPropertyReferenceTarget| {
+            let lookup = leaf.as_any_document_reference();
+            let lookup = lookup.and_then(|reference| reference.lookup);
+            lookup.is_some_and(|lookup| lookup.choose_first.is_some())
+        };
+        let choosing = leaves.iter().filter(chooses).count() as u64;
+        let candidates = choosing
+            .saturating_mul(values)
+            .saturating_mul(most_candidates);
+        lookups.candidates = lookups.candidates.saturating_add(candidates);
+    }
+    lookups
+}
+
+/// How many values a document has in a list. Nothing if there is no such list, or none that is known.
+fn count_at(data: &BTreeMap<String, Value>, path: &str) -> Option<u64> {
+    match data.get_optional_at_path(path) {
+        Ok(Some(Value::Array(values))) => Some(values.len() as u64),
+        _ => None,
+    }
+}
+
+/// The contracts that the values of a document name.
+fn named_by_values(
+    document_type: DocumentTypeRef<'_>,
+    data: &BTreeMap<String, Value>,
+) -> BTreeSet<Identifier> {
+    let mut named = BTreeSet::new();
+    for (holder, reference) in document_type.reference_declarations() {
+        let leaves = reference.target().map(|target| target.leaves());
+        for leaf in leaves.into_iter().flatten() {
+            let path = match (leaf, holder) {
+                (
+                    DocumentPropertyReferenceTarget::Contract { .. },
+                    ReferenceHolder::Property(path),
+                ) => path,
+                (DocumentPropertyReferenceTarget::DynamicDocument(dynamic), _) => {
+                    &dynamic.contract_id_property
+                }
+                _ => continue,
+            };
+            let values = match data.get_optional_at_path(path).ok().flatten() {
+                Some(Value::Array(values)) => values.iter().collect(),
+                value => Vec::from_iter(value),
+            };
+            named.extend(values.iter().filter_map(|value| value.to_identifier().ok()));
+        }
+    }
+    named
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+    use dpp::state_transition::batch_transition::batched_transition::{
+        DocumentPurchaseTransition, DocumentTransferTransition, DocumentUpdatePriceTransition,
+    };
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
+    use serde_json::json;
+
+    /// What contracts add that were in the cache.
+    fn adds(total: u64) -> Result<ReadCost, ()> {
+        Ok(ReadCost { total, loaded: 0 })
+    }
+
+    fn costs() -> OrderCosts {
+        PlatformVersion::latest().consensus.ordering.unwrap().costs
+    }
+
+    fn levels(written: u64, removed: u64) -> IndexLevels {
+        IndexLevels { written, removed }
+    }
+
+    /// Whoever wrote such a document before must be able to go on, by itself. This goes with the
+    /// numbers: when they rise, so has the longest.
+    #[test]
+    fn should_have_time_for_the_dearest_document_that_a_type_allows() {
+        let costs = costs();
+        let limits = &PlatformVersion::latest().system_limits;
+        // An index has ten properties at most.
+        let levels = u64::from(limits.max_index_entries_per_document.unwrap()) * 10;
+        let references = u64::from(limits.max_references_per_document);
+        // Those of its references and those of its roles.
+        let lookups = 2 * references * u64::from(costs.reference);
+        let contracts = 2 * references * u64::from(costs.contract_loaded);
+        let around = usual_limit(&costs) + lookups + contracts;
+        let written = levels * u64::from(costs.index_level_written);
+        let removed = levels * u64::from(costs.index_level_removed);
+        for (action, own) in [
+            ("create", written),
+            ("replace", written + removed),
+            ("delete", removed),
+        ] {
+            let most = around + own;
+            assert!(most <= costs.longest.into(), "{action}: {most}");
+        }
+    }
+
+    /// Posts with one index, likes with two preallocated ones of two levels and of one, and orders
+    /// that consume a voucher with two indexes of three levels in all.
+    fn shop() -> DataContract {
+        let id = |position: u8, target: serde_json::Value| {
+            json!({
+                "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier",
+                "position": position, "refersTo": target,
+            })
+        };
+        let tag = json!({ "type": "string", "minLength": 1, "maxLength": 63, "position": 0 });
+        let to_post = json!({
+            "type": "permanentDocument", "documentType": "post", "where": { "tag": "tag" },
+        });
+        let to_voucher = json!({
+            "type": "deletableDocument", "documentType": "voucher", "findBy": { "code": "." },
+            "where": { "$ownerId": "$ownerId" }, "constraints": { "minimumAgeBlocks": 1 },
+            "consume": true,
+        });
+        let mut code = id(0, json!(null));
+        code.as_object_mut().unwrap().remove("refersTo");
+        let mut each = id(0, to_voucher.clone());
+        each.as_object_mut().unwrap().remove("position");
+        let preallocated = |name: &str, properties: serde_json::Value| {
+            json!({
+                "name": name, "properties": properties, "terminal": "$ownerId",
+                "countable": "countable", "rangeCountable": true, "preallocated": true,
+            })
+        };
+        let content = json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([1; 32]),
+            "ownerId": Identifier::from([2; 32]),
+            "version": 1,
+            "documentSchemas": {
+                "post": {
+                    "type": "object", "documentsMutable": false, "canBeDeleted": false,
+                    "properties": { "tag": tag },
+                    "indices": [{ "name": "byTag", "properties": [{ "tag": "asc" }] }],
+                    "additionalProperties": false,
+                },
+                "like": {
+                    "type": "object", "indexOnly": true, "documentsMutable": false,
+                    "canBeDeleted": true,
+                    "properties": { "tag": tag, "postId": id(1, to_post) },
+                    "indices": [
+                        preallocated("byTagPost", json!([{ "tag": "asc" }, { "postId": "asc" }])),
+                        preallocated("byPost", json!([{ "postId": "asc" }])),
+                    ],
+                    "required": ["tag", "postId"],
+                    "additionalProperties": false,
+                },
+                "voucher": {
+                    "type": "object", "documentsMutable": false, "canBeDeleted": true,
+                    "properties": { "code": code },
+                    "indices": [
+                        { "name": "byCode", "properties": [{ "code": "asc" }], "unique": true },
+                        {
+                            "name": "byOwner",
+                            "properties": [{ "$ownerId": "asc" }, { "code": "asc" }],
+                        },
+                    ],
+                    "required": ["$createdAtBlockHeight", "code"],
+                    "additionalProperties": false,
+                },
+                "order": {
+                    "type": "object", "documentsMutable": false, "canBeDeleted": false,
+                    "properties": { "code": id(0, to_voucher.clone()) },
+                    "required": ["code"],
+                    "additionalProperties": false,
+                },
+                "orders": {
+                    "type": "object", "documentsMutable": false, "canBeDeleted": false,
+                    "properties": {
+                        "codes": {
+                            "type": "array", "maxItems": 5, "position": 0, "items": each,
+                        },
+                        "code": id(1, to_voucher),
+                    },
+                    "required": ["code", "codes"],
+                    "additionalProperties": false,
+                },
+            },
+        });
+        DataContract::from_json(content, true, PlatformVersion::latest()).unwrap()
+    }
+
+    #[test]
+    fn should_count_what_a_new_document_does_to_the_indexes_of_others() {
+        let shop = shop();
+        let of = |name: &str| {
+            let document_type = shop.document_type_for_name(name).unwrap();
+            IndexLevels::of_new_document(&shop, document_type, |_| None)
+        };
+        assert_eq!(of("post"), levels(1 + 2 + 1, 0), "those of its likes too");
+        assert_eq!(of("like"), levels(3, 0));
+        assert_eq!(of("voucher"), levels(3, 0));
+        assert_eq!(of("order"), levels(0, 3), "the voucher goes");
+        assert_eq!(of("orders"), levels(0, 5 * 3 + 3), "each voucher goes");
+        let orders = shop.document_type_for_name("orders").unwrap();
+        let of_two = |path: &str| (path == "codes").then_some(2);
+        let of_two = IndexLevels::of_new_document(&shop, orders, of_two);
+        assert_eq!(of_two, levels(0, 2 * 3 + 3), "it names no more");
+    }
+
+    #[test]
+    fn should_count_what_a_change_of_a_document_does_to_its_indexes() {
+        let shop = shop();
+        let changes = [
+            DocumentTransition::Transfer(DocumentTransferTransition::V0(Default::default())),
+            DocumentTransition::UpdatePrice(DocumentUpdatePriceTransition::V0(Default::default())),
+            DocumentTransition::Purchase(DocumentPurchaseTransition::V0(Default::default())),
+        ];
+        let voucher = shop.document_type_for_name("voucher").unwrap();
+        for change in changes {
+            assert_eq!(levels_of(&change, &shop, voucher), levels(3, 3));
+        }
+    }
+
+    #[test]
+    fn should_count_what_moderators_do_to_documents() {
+        let shop = shop();
+        let (name, id) = (|name: &str| name.to_string(), Identifier::default());
+        let delete = |of: &str| ContractUserModerationAction::DeleteDocument {
+            document_type_name: name(of),
+            document_id: id,
+            reason: Default::default(),
+        };
+        let settled = ContractUserModerationAction::DeleteSettledDocument {
+            document_type_name: name("voucher"),
+            document_id: id,
+            reason: Default::default(),
+        };
+        let change = ContractUserModerationAction::ChangeDocumentFields {
+            document_type_name: name("post"),
+            document_id: id,
+            fields: Default::default(),
+            reason: Default::default(),
+        };
+        let restore = ContractUserModerationAction::RestoreDocument {
+            document_type_name: name("post"),
+            document: Default::default(),
+        };
+        let approve = ContractUserModerationAction::ApproveTeamAction { action_id: id };
+        let unban = ContractUserModerationAction::Unban { identity_id: id };
+        let cases = [
+            (delete("post"), levels(0, 1)),
+            (delete("voucher"), levels(0, 3)),
+            (delete("unknown"), levels(0, 0)),
+            (settled, levels(0, 3)),
+            (change, levels(1, 1)),
+            (restore, levels(4, 0)),
+            (approve, levels(0, 3)),
+            (unban, levels(0, 0)),
+        ];
+        for (action, expected) in cases {
+            assert_eq!(levels_of_moderation(&shop, &action), expected, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn should_count_what_a_document_refers_to() {
+        let shop = shop();
+        let of = |name: &str| {
+            let document_type = shop.document_type_for_name(name).unwrap();
+            lookups_of(document_type, 1_000, |_| None).references
+        };
+        assert_eq!((of("post"), of("like"), of("order")), (0, 1, 1));
+
+        let property = |position: u8, target: serde_json::Value| {
+            json!({
+                "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier",
+                "position": position, "refersTo": target,
+            })
+        };
+        let elsewhere = json!({
+            "type": "permanentDocument", "documentType": "post",
+            "contractId": Identifier::from([9; 32]),
+        });
+        let content = json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([1; 32]),
+            "ownerId": Identifier::from([2; 32]),
+            "version": 1,
+            "documentSchemas": { "note": {
+                "type": "object",
+                "properties": {
+                    "who": property(0, json!({ "type": "identity" })),
+                    "contract": property(1, json!({ "type": "contract" })),
+                    "post": property(2, elsewhere),
+                },
+                "additionalProperties": false,
+            } },
+        });
+        let version = PlatformVersion::latest();
+        let contract = DataContract::from_json(content, false, version).unwrap();
+        let note = contract.document_type_for_name("note").unwrap();
+        assert_eq!(lookups_of(note, 1_000, |_| None).references, 3);
+        let named = Identifier::from([9; 32]);
+        assert_eq!(named_by_document_type(note), BTreeSet::from([named]));
+        let who = Identifier::from([7; 32]);
+        let other = Identifier::from([8; 32]);
+        let data = BTreeMap::from([
+            ("who".to_string(), Value::Identifier(who.to_buffer())),
+            ("contract".to_string(), Value::Identifier(other.to_buffer())),
+        ]);
+        assert_eq!(named_by_values(note, &data), BTreeSet::from([other]));
+        assert!(named_by_values(note, &BTreeMap::new()).is_empty());
+    }
+
+    /// Voters see to it that all together seem to cost no more than the limit.
+    #[test]
+    fn should_never_run_more_than_an_order_and_one_long_transition() {
+        let costs = costs();
+        let (limit, longest) = (u64::from(costs.limit), u64::from(costs.longest));
+        let mut random = StdRng::seed_from_u64(1);
+        for _ in 0..10_000 {
+            let mut room = RunRoom::new(costs);
+            // What contracts add is known piece by piece, the largest of which takes so long.
+            let piece = 30_000;
+            let (mut left, mut ran, mut long, mut looked_at) = (limit, 0, 0, 0);
+            let mut all = Vec::new();
+            loop {
+                let stated = random.gen_range(1..=limit / 4);
+                if stated > left {
+                    break;
+                }
+                left -= stated;
+                let read = match random.gen_range(0..4) {
+                    0 => random.gen_range(limit..=2 * longest),
+                    1 => random.gen_range(0..=limit),
+                    _ => 0,
+                };
+                let entry = room.enter(stated, |most| {
+                    let total = read.min(most + piece);
+                    looked_at += total;
+                    Ok::<_, ()>(ReadCost {
+                        total,
+                        loaded: total,
+                    })
+                });
+                if entry.unwrap() == Entry::LeftOut {
+                    continue;
+                }
+                all.push((stated, read));
+                match (RunCost { stated, read }).is_long(&costs) {
+                    true => {
+                        ran += stated;
+                        long += 1;
+                    }
+                    false => ran += stated + read,
+                }
+            }
+            assert!(long <= 1 && ran <= limit);
+            assert!(looked_at <= longest + limit + 2 * piece, "{looked_at}");
+
+            // Whichever of these a block has, it runs all of them again.
+            all.retain(|_| random.gen_bool(0.7));
+            let mut room = RunRoom::new(costs);
+            for (stated, read) in all {
+                assert_eq!(room.enter(stated, |_| adds(read)), Ok(Entry::Runs));
+            }
+        }
+    }
+
+    /// Whoever sees that there is no room any more reads no contract.
+    #[test]
+    fn should_not_ask_what_a_contract_adds_when_that_does_not_matter() {
+        let costs = costs();
+        let limit = u64::from(costs.limit);
+        let mut room = RunRoom::new(costs);
+        for _ in 0..2 {
+            let entry = room.enter(1, |_| adds(limit / 2 - 1));
+            assert_eq!(entry, Ok(Entry::Runs));
+        }
+        let asked = room.enter::<()>(1, |_| panic!("asked"));
+        assert_eq!(asked, Ok(Entry::LeftOut));
+    }
+
+    /// A block goes on after one that it has no room for.
+    #[test]
+    fn should_count_no_more_of_what_stays_out_than_it_took_to_look() {
+        let costs = costs();
+        let limit = u64::from(costs.limit);
+        let mut room = RunRoom::new(costs);
+        for (read, loaded, entry) in [
+            (limit, 0, Entry::Runs),
+            (limit, 5_000, Entry::LeftOut),
+            (limit / 2, 0, Entry::Runs),
+            (limit / 2, 0, Entry::LeftOut),
+            (limit / 2 - 5_100, 0, Entry::Runs),
+            (1, 0, Entry::Runs),
+            (100, 0, Entry::LeftOut),
+        ] {
+            let total = read;
+            let found = room.enter(1, |_| Ok::<_, ()>(ReadCost { total, loaded }));
+            assert_eq!(found, Ok(entry), "{read}");
+        }
+    }
+
+    #[test]
+    fn should_run_what_comes_alone_unless_all_would_wait_for_it() {
+        let costs = costs();
+        let (limit, longest) = (u64::from(costs.limit), u64::from(costs.longest));
+        let runs = |stated, read| {
+            let mut room = RunRoom::new(costs);
+            room.enter(stated, |_| adds(read)) == Ok(Entry::Runs)
+        };
+        assert!(runs(limit, 0) && runs(limit + 1, 0) && runs(1, limit) && runs(1, longest - 1));
+        assert!(!runs(1, longest));
+    }
+}

@@ -8,6 +8,7 @@ use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock};
 use dpp::tokens::calculate_token_id;
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy::ContractOwner;
+use dpp::util::hash::hash_single;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -77,6 +78,13 @@ fn room_for(game: &Sponsorship, offered: &[Vec<u8>]) -> Vec<bool> {
     tests::picks(&game.platform, offered, &[], &[])
 }
 
+/// How many of these the share of an order holds that goes to those whom nobody might pay for.
+fn share(game: &Sponsorship, one: &[u8]) -> usize {
+    let share = tests::cost_limit() / 8 / tests::run_cost(&game.platform, one).total();
+    assert_eq!(share, 2, "of cards with their references");
+    share as usize
+}
+
 fn count(picks: &[bool]) -> usize {
     picks.iter().filter(|taken| **taken).count()
 }
@@ -95,7 +103,7 @@ async fn payments(from: &Sender, to: Identifier, nonces: Range<u64>) -> Vec<Vec<
 async fn should_order_few_transitions_of_one_sponsor_whose_signers_cannot_pay_for_a_refusal() {
     let mut game = sponsored_game();
     let poor = strangers(&mut game, 10..20, 0).await;
-    assert_eq!(count(&picks(&game, &poor, &[])), 8);
+    assert_eq!(count(&picks(&game, &poor, &[])), share(&game, &poor[0]));
     let rich = strangers(&mut game, 20..30, RICH).await;
     assert_eq!(count(&picks(&game, &rich, &[])), 10);
 }
@@ -106,7 +114,8 @@ async fn should_order_several_transitions_of_one_signer_that_a_sponsor_pays_for(
     let mut game = sponsored_game();
     let stranger = player(&mut game, 100, 0);
     let offered = cards(&game, &stranger, 0, 10, ContractOwner).await;
-    assert_eq!(count(&picks(&game, &offered, &[])), 8);
+    let share = share(&game, &offered[0]);
+    assert_eq!(count(&picks(&game, &offered, &[])), share);
 }
 
 #[tokio::test]
@@ -122,7 +131,8 @@ async fn should_not_let_refused_strangers_shut_out_a_sponsor() {
         "the owner and signers who can pay for a refusal have nothing to do with it"
     );
     let poor = strangers(&mut game, 30..34, 0).await;
-    assert_eq!(count(&picks(&game, &poor, &refused)), 4);
+    let share = share(&game, &poor[0]);
+    assert_eq!(count(&picks(&game, &poor, &refused)), share.min(4));
 }
 
 #[tokio::test]
@@ -181,6 +191,51 @@ async fn should_tell_transitions_that_nobody_might_pay_for_from_others() {
     assert_eq!(standing(&poor), Standing::Doubtful);
     assert_eq!(standing(&rich), Standing::Funded);
     assert_eq!(standing(&payment), Standing::Funded);
+}
+
+/// Most documents are not long.
+#[tokio::test]
+async fn should_run_a_sponsored_document_of_a_signer_without_credits() {
+    let mut game = sponsored_game();
+    let poor = strangers(&mut game, 10..11, 0).await;
+    assert_eq!(tests::order_and_run(&game.platform, &poor, 0), (1, 0));
+}
+
+/// A sponsor pays when all goes well, and nobody for a refusal. That is worth no more than a small
+/// part of an order, so one that takes longer needs a signer who could pay for it.
+#[tokio::test]
+async fn should_refuse_what_takes_long_of_a_sponsored_signer_who_cannot_pay_for_a_refusal() {
+    let mut game = sponsored_game();
+    let poor = strangers(&mut game, 10..11, 0).await;
+    let rich = strangers(&mut game, 20..21, RICH).await;
+    let version = PlatformVersion::latest();
+    let standing_of_long = |one: &[u8]| {
+        assert_eq!(tests::check(&game.platform, one, false).0, 0);
+        let mut bill = (*game.platform.bills.get(&hash_single(one)).unwrap()).clone();
+        bill.is_long = true;
+        let standing = game.platform.standing(one, Some(bill), version);
+        standing.unwrap()
+    };
+    let signer = tests::decoded(&poor[0]).owner_id().unwrap();
+    let Standing::Refused(Some(missing)) = standing_of_long(&poor[0]) else {
+        panic!("nobody might pay for it");
+    };
+    assert_eq!((missing.payer, missing.balance), (signer.to_buffer(), 0));
+    assert_eq!(standing_of_long(&rich[0]), Standing::Long);
+    // Nor if it is the sponsor who has too little.
+    let sponsor = game.contract_owner.id();
+    change_balance(&game, sponsor, -((RICH - 1000) as SignedCredits));
+    let bill = game.platform.bills.get(&hash_single(&rich[0])).unwrap();
+    let standing = game
+        .platform
+        .standing(&rich[0], Some((*bill).clone()), version);
+    let Standing::Refused(Some(missing)) = standing.unwrap() else {
+        panic!("nobody might pay for it");
+    };
+    assert_eq!(
+        (missing.payer, missing.balance),
+        (sponsor.to_buffer(), 1000)
+    );
 }
 
 /// Somebody with these credits and enough gold for all its cards.
@@ -354,14 +409,31 @@ async fn should_order_nothing_that_insists_on_a_sponsor_without_credits() {
 #[tokio::test]
 async fn should_order_the_first_doubtful_transition_of_everybody_first() {
     let mut game = sponsored_game();
+    let user = player(&mut game, 1000, 0);
+    let mut offered = cards(&game, &user, 0, 20, ContractOwner).await;
+    let others = share(&game, &offered[0]) - 1;
+    offered.extend(strangers(&mut game, 10..10 + others as u64, 0).await);
+    let taken = picks(&game, &offered, &[]);
+    assert_eq!((count(&taken[..20]), count(&taken[20..])), (1, others));
+}
+
+/// The one of them that has more to send gets no second turn before the others had their first.
+#[tokio::test]
+async fn should_order_one_of_each_who_sends_many_that_nobody_might_pay_for() {
+    let mut game = sponsored_game();
     let mut offered = Vec::new();
     for seed in 1000..1004 {
         let user = player(&mut game, seed * 10, 0);
         offered.extend(cards(&game, &user, 0, 20, ContractOwner).await);
     }
-    offered.extend(strangers(&mut game, 10..12, 0).await);
+    let share = share(&game, &offered[0]);
     let taken = picks(&game, &offered, &[]);
-    assert_eq!((count(&taken[..80]), count(&taken[80..])), (6, 2));
+    let of_users: Vec<_> = taken.chunks(20).map(count).collect();
+    assert_eq!(count(&taken), share);
+    assert!(
+        share <= 4 && of_users.iter().all(|count| *count <= 1),
+        "{of_users:?}"
+    );
 }
 
 /// A refusal costs what was read before it, and a type can have many references. So whoever could
@@ -370,7 +442,8 @@ async fn should_order_the_first_doubtful_transition_of_everybody_first() {
 async fn should_order_few_of_strangers_with_some_credits() {
     let mut game = sponsored_game();
     let strangers = strangers(&mut game, 10..30, 100_000_000).await;
-    assert_eq!(count(&picks(&game, &strangers, &[])), 8);
+    let share = share(&game, &strangers[0]);
+    assert_eq!(count(&picks(&game, &strangers, &[])), share);
 }
 
 #[tokio::test]

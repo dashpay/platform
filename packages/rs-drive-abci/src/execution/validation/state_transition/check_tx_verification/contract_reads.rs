@@ -97,12 +97,37 @@ fn read_by_contract(
     Ok(others.len().saturating_add(of_tokens))
 }
 
+/// The contracts that the declarations of a document type name: its references, its roles and its
+/// prices.
+pub(in crate::execution) fn named_by_document_type(
+    document_type: DocumentTypeRef<'_>,
+) -> BTreeSet<Identifier> {
+    let mut named = named_by_type(document_type);
+    let tokens = document_type.all_external_token_costs_contract_tokens();
+    named.extend(tokens.into_keys());
+    named
+}
+
+/// How many look-ups it may take to tell which roles somebody has for a document of this type.
+pub(in crate::execution) fn role_leaves(document_type: DocumentTypeRef<'_>) -> u64 {
+    let permissions = document_type.permissions().into_iter();
+    let roles = permissions.flat_map(|permissions| permissions.roles.values());
+    roles
+        .map(|role| role.leaves_with_paths().len() as u64)
+        .sum()
+}
+
+fn named_by_type(document_type: DocumentTypeRef<'_>) -> BTreeSet<Identifier> {
+    let mut named: BTreeSet<_> = named_by_references(document_type).collect();
+    if let Some(permissions) = document_type.permissions() {
+        named.extend(permissions.roles.values().flat_map(named_by_role));
+    }
+    named
+}
+
 /// How many contracts a block reads for a document of a type in a contract.
 fn read_by_document_of(document_type: DocumentTypeRef<'_>, contract: Identifier) -> usize {
-    let mut others: BTreeSet<_> = named_by_references(document_type).collect();
-    if let Some(permissions) = document_type.permissions() {
-        others.extend(permissions.roles.values().flat_map(named_by_role));
-    }
+    let mut others = named_by_type(document_type);
     others.remove(&contract);
     let tokens = document_type.all_external_token_costs_contract_tokens();
     // Whoever writes a document names the contracts that these refer to.
@@ -261,6 +286,15 @@ mod tests {
         assert_eq!(count("note"), 4 + 1 + 1);
         assert_eq!(count("other"), 2 + 1);
         assert_eq!(count("member"), 0);
+        let of = |name| {
+            let document_type = contract.document_type_for_name(name).unwrap();
+            let named = named_by_document_type(document_type);
+            (named, role_leaves(document_type))
+        };
+        let ids = |ids: &[u8]| ids.iter().map(|byte| id(*byte)).collect();
+        assert_eq!(of("note"), (ids(&[1, 2, 3, 5, 6, 9]), 1));
+        assert_eq!(of("other"), (ids(&[2, 5, 6]), 1));
+        assert_eq!(of("member"), (ids(&[]), 0));
         let member = contract.document_type_for_name("member").unwrap();
         let of_a_team = read_by_document_of(member, MODERATION_CHARTERS_CONTRACT_ID);
         assert_eq!(of_a_team, 1);

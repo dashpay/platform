@@ -22,6 +22,8 @@ pub enum NotExecutedReason {
     ProposerRewindCapReached,
     /// The run of an order was told to leave it out, or to end before it.
     LeftOutOfOrder,
+    /// Those before it in its order take all the time that the run of an order may take.
+    OrderCostsTooMuch,
     /// The state transition creates documents with values to draw at random, whose draw takes
     /// more work than the block has left for the next one. A proposer keeps it for a later
     /// block; a validator meets it only in a block it refuses.

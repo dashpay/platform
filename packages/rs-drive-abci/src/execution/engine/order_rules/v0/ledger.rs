@@ -811,7 +811,9 @@ fn nullifiers(transition: &StateTransition) -> Vec<(Option<Identifier>, [u8; 32]
 }
 
 /// The keys that a transition registers, each of which an identity can have for itself.
-fn new_keys(transition: &StateTransition) -> &[IdentityPublicKeyInCreation] {
+pub(in crate::execution::engine::order_rules) fn new_keys(
+    transition: &StateTransition,
+) -> &[IdentityPublicKeyInCreation] {
     match transition {
         StateTransition::IdentityCreate(one) => one.public_keys(),
         StateTransition::IdentityCreateFromAddresses(one) => one.public_keys(),

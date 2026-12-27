@@ -8076,11 +8076,13 @@ mod token_pool_outputs_only_copy_tests {
                 purchase.0.serialize_to_bytes().unwrap()
             })
             .collect();
-        assert_eq!(
-            picks(&platform, &purchases, &[], &[]),
-            [true, true, false, false, false],
-            "there is room for two of them"
-        );
+        // An order has time for the proofs of one. There are tokens for two.
+        let next = |ordered: usize| {
+            let (open, waiting) = purchases.split_at(ordered);
+            let taken = picks(&platform, waiting, open, &[]);
+            taken.iter().filter(|taken| **taken).count()
+        };
+        assert_eq!([0, 1, 2].map(next), [1, 1, 0]);
         let mint = BatchTransition::new_token_mint_transition(
             token_id,
             seller.id(),
@@ -8199,20 +8201,18 @@ mod token_pool_outputs_only_copy_tests {
         let offered = [empty.clone(), purchases.clone()].concat();
         assert_eq!(
             picks(&platform, &offered, &[], &[]),
-            [true, true, true, true, true, false, false, false]
+            [true, true, true, true, false, false, false, false]
         );
+        let open = [&empty[..], &purchases[..1]].concat();
         assert_eq!(
-            picks(&platform, &purchases, &empty, &[]),
-            [true, true, false, false, false]
+            picks(&platform, &purchases[1..], &open, &[]),
+            [true, false, false, false]
         );
 
         // Nobody pays for what is left out, so the contract gets few chances after that.
         let refused = &purchases[1..];
         assert_eq!(standing(&platform, &purchases[0]), Standing::Funded);
-        assert_eq!(
-            picks(&platform, &purchases, &[], refused),
-            [true, false, false, false, false]
-        );
+        assert_eq!(first_of(&platform, &waiting, &[], refused), 1);
         // They are nobody's fault any more once the credits that they spend are gone.
         // The same goes for notes of the token.
         for (number, purchase) in refused.iter().enumerate() {
@@ -8241,10 +8241,7 @@ mod token_pool_outputs_only_copy_tests {
                 )
                 .unwrap();
         }
-        assert_eq!(
-            picks(&platform, &purchases, &[], refused),
-            [true, true, false, false, false]
-        );
+        assert_eq!(first_of(&platform, &waiting, &[], refused), 0);
     }
 
     fn purchase_v0(purchase: &StateTransition) -> &TokenPurchaseFromShieldedPoolTransitionV0 {

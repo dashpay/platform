@@ -71,17 +71,26 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
             message_delay_ms: 800,
             precision_ms: 100,
             batch_rewind_limit: 8,
-            // Provisional: nobody has measured these on a slow evonode with cold caches yet.
+            // Provisional. Measured on 4 cores at 2.6 GHz with 8 GB and cold caches, where full orders
+            // stay within the limit.
             costs: OrderCosts {
                 limit: 150_000,
-                transition: 700,
+                rest_share: 8,
+                longest: 6_000_000,
+                transition: 900,
                 kilobyte: 50,
                 signature: 100,
-                batch_member: 1_500,
+                batch_member: 2_250,
+                index_level_written: 700,
+                index_level_removed: 1_000,
+                reference: 600,
+                contract_loaded: 900,
+                contract_loaded_kilobyte: 30,
+                candidate_compared: 20,
                 contract: 20_000,
                 contract_kilobyte: 550,
-                bundle: 10_000,
-                bundle_action: 2_000,
+                bundle: 24_500,
+                bundle_action: 9_400,
             },
         }),
         ..PLATFORM_V17.consensus

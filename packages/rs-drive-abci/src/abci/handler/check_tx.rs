@@ -3,7 +3,7 @@ use crate::abci::handler::error::HandlerError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::check_tx::CheckTxInput;
-use crate::execution::engine::order_rules::Standing;
+use crate::execution::engine::order_rules::{Length, Standing};
 use crate::metrics::{
     check_tx_proof_admission_refused, LABEL_ABCI_RESPONSE_CODE, LABEL_CHECK_TX_MODE,
     LABEL_STATE_TRANSITION_NAME,
@@ -11,7 +11,9 @@ use crate::metrics::{
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
+use dpp::consensus::basic::state_transition::StateTransitionTakesTooLongError;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::fee::SignedCredits;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
@@ -20,6 +22,10 @@ use tenderdash_abci::proto::abci as proto;
 
 /// The priority of transactions that nobody might pay for. The others have none so low.
 const AFTER_ALL_OTHERS: i64 = i64::MIN;
+
+/// The priority of those that few orders have room for, however long they are waited for. It is just
+/// above the one of those that nobody might pay for.
+const FOR_FEW_ORDERS: i64 = i64::MIN + 1;
 
 pub fn check_tx<C>(
     platform: &Platform<C>,
@@ -61,7 +67,7 @@ where
 
     validation_result
         .and_then(|validation_result| {
-            let (mut check_tx_result, errors) =
+            let (mut check_tx_result, mut errors) =
                 validation_result.into_data_and_errors().map_err(|_| {
                     Error::Execution(ExecutionError::CorruptedCodeExecution(
                         "validation result should contain check tx result",
@@ -70,10 +76,40 @@ where
 
             let mut priority = check_tx_result.priority;
             if errors.is_empty() {
-                let bill = check_tx_result.bill.take();
+                let mut bill = check_tx_result.bill.take();
+                let length = match bill {
+                    Some(_) => platform.length(&raw, platform_version)?,
+                    None => Length::Usual,
+                };
+                if let Some(bill) = &mut bill {
+                    bill.is_long = matches!(length, Length::Long { .. });
+                }
                 let standing = platform.standing(&raw.transaction, bill, platform_version)?;
-                if standing == Standing::Doubtful {
-                    priority = AFTER_ALL_OTHERS;
+                match (length, standing) {
+                    (
+                        Length::TooLong {
+                            cost_us,
+                            longest_us,
+                        },
+                        _,
+                    ) => errors
+                        .push(StateTransitionTakesTooLongError::new(cost_us, longest_us).into()),
+                    (_, Standing::Refused(Some(missing))) => errors.push(
+                        IdentityInsufficientBalanceError::new(
+                            missing.payer.into(),
+                            missing.balance,
+                            missing.needs,
+                        )
+                        .into(),
+                    ),
+                    (Length::Long { cost_us, usual_us }, Standing::Refused(None)) => {
+                        errors.push(StateTransitionTakesTooLongError::new(cost_us, usual_us).into())
+                    }
+                    // Found long at an earlier check.
+                    (Length::Usual, Standing::Refused(None)) => priority = AFTER_ALL_OTHERS,
+                    (_, Standing::Funded) => {}
+                    (_, Standing::Long) => priority = FOR_FEW_ORDERS,
+                    (_, Standing::Doubtful) => priority = AFTER_ALL_OTHERS,
                 }
             }
 

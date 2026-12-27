@@ -1,4 +1,5 @@
 mod bill;
+mod run_cost;
 mod v0;
 
 use crate::error::execution::ExecutionError;
@@ -7,12 +8,18 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::ChainLock;
+use dpp::fee::Credits;
 use dpp::prelude::TimestampMillis;
+use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
-use dpp::version::{PlatformVersion, ProtocolVersion};
+use dpp::version::{OrderCosts, PlatformVersion, ProtocolVersion};
+use drive::grovedb::TransactionArg;
 
 pub use bill::Bill;
 pub(crate) use bill::Bills;
+pub(crate) use run_cost::{Entry, ReadCost, RunRoom};
+pub(crate) use v0::static_cost;
 
 /// The order of a block that nobody ran yet.
 #[derive(Debug, Clone, Copy)]
@@ -54,6 +61,9 @@ pub struct WaitingTransaction<'a> {
     /// Whether it may have the place that each order keeps for one that nobody might pay for, as far
     /// as `check_tx` found. Of these the first ones have waited longest.
     pub may_have_place: bool,
+    /// Whether it takes nearly all the time that an order may, or more, as far as `check_tx` found. Of
+    /// these too the first ones have waited longest.
+    pub is_long: bool,
 }
 
 /// The room in a new order.
@@ -79,7 +89,7 @@ pub trait OrderSpace {
 pub struct EarlierOrders<'a> {
     /// The transactions that are ordered and may not have run yet.
     pub open: &'a [&'a [u8]],
-    /// Those that the last blocks left out, as nobody paid for them.
+    /// Those that the last blocks left out, although they had room for them. Nobody paid.
     pub left_out: &'a [Vec<u8>],
 }
 
@@ -88,10 +98,27 @@ pub struct EarlierOrders<'a> {
 pub enum Standing {
     /// Somebody does.
     Funded,
+    /// Somebody does, and it takes nearly all the time that an order may, or more. Few orders have
+    /// room for one.
+    Long,
     /// Nobody might: whoever is to pay has little more than the fee, or a sponsor pays as long as
     /// nothing goes wrong, and its signer could not pay for a refusal. Such transactions make way for
     /// all others.
     Doubtful,
+    /// Nobody might pay for one that takes nearly all the time that an order may, or more. It would
+    /// never be ordered. Names who has too little, unless what is paid in with it is.
+    Refused(Option<Shortage>),
+}
+
+/// How much somebody lacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shortage {
+    /// Who has too little.
+    pub payer: [u8; 32],
+    /// What that one has.
+    pub balance: Credits,
+    /// What it needs.
+    pub needs: Credits,
 }
 
 /// Who stands behind a transaction that nobody might pay for.
@@ -123,6 +150,53 @@ pub struct OrderPick {
     pub choices: Vec<OrderChoice>,
     /// The newest chain lock of Dash Core, if it is newer than the last one.
     pub chain_lock: Option<ChainLock>,
+}
+
+/// Whether orders have room for a transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Length {
+    /// Each has room for one or more.
+    Usual,
+    /// It takes nearly all the time that an order may, or more. Few have room for one.
+    Long {
+        /// What it may cost, in microseconds.
+        cost_us: u64,
+        /// The most that one of the usual kind may cost.
+        usual_us: u64,
+    },
+    /// None has, as all others would have to wait for it.
+    TooLong {
+        /// What it may cost, or more, in microseconds.
+        cost_us: u64,
+        /// The most that one may cost.
+        longest_us: u64,
+    },
+}
+
+impl<C> Platform<C> {
+    /// What the contracts add to what a transition states to cost. It is what makes a block leave
+    /// transitions out.
+    ///
+    /// # Arguments
+    ///
+    /// * `state_transition`: The transition.
+    /// * `most`: How much of it matters. When there is more, the answer may be too small.
+    /// * `costs`: What the parts cost.
+    pub(crate) fn read_cost(
+        &self,
+        state_transition: &StateTransition,
+        most: u64,
+        transaction: TransactionArg,
+        costs: &OrderCosts,
+        platform_version: &PlatformVersion,
+    ) -> Result<ReadCost, Error> {
+        match platform_version.drive_abci.methods.engine.order_rules {
+            Some(0) => {
+                self.read_cost_v0(state_transition, most, transaction, costs, platform_version)
+            }
+            version => Err(unknown_version("read_cost", version)),
+        }
+    }
 }
 
 impl<C: CoreRPCLike> Platform<C> {
@@ -199,6 +273,38 @@ impl<C: CoreRPCLike> Platform<C> {
         }
     }
 
+    /// Which transactions of an order, by their places, its block had no room for. What else a block
+    /// lacks was left out as nobody paid for it.
+    ///
+    /// # Arguments
+    ///
+    /// * `order`: The order.
+    pub fn crowded_out(&self, order: BlockOrder<'_>) -> Result<Vec<usize>, Error> {
+        let platform_version = PlatformVersion::get(order.protocol_version)?;
+        match platform_version.drive_abci.methods.engine.order_rules {
+            Some(0) => self.crowded_out_v0(&order, platform_version),
+            version => Err(unknown_version("crowded_out", version)),
+        }
+    }
+
+    /// Whether orders have room for a transition. Before blocks are ordered ahead, that does not
+    /// matter.
+    ///
+    /// # Arguments
+    ///
+    /// * `raw`: The transition, with its witness if it has one.
+    pub(crate) fn length(
+        &self,
+        raw: &RawStateTransition,
+        platform_version: &PlatformVersion,
+    ) -> Result<Length, Error> {
+        match platform_version.drive_abci.methods.engine.order_rules {
+            None => Ok(Length::Usual),
+            Some(0) => self.length_v0(raw, platform_version),
+            version => Err(unknown_version("length", version)),
+        }
+    }
+
     /// Who stands behind a transaction that `check_tx` found valid, and that nobody might pay for.
     ///
     /// # Arguments
@@ -233,13 +339,12 @@ fn unknown_version(method: &str, version: Option<u16>) -> Error {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::run_cost::RunCost;
     use super::*;
     use crate::abci::check_tx;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use dpp::block::block_info::BlockInfo;
-    use dpp::fee::Credits;
     use dpp::state_transition::split_form::{DecodedStateTransition, RawStateTransition};
-    use dpp::state_transition::StateTransition;
     use tenderdash_abci::proto::abci::{RequestCheckTx, ResponseCheckTx};
 
     /// An order of any size.
@@ -353,12 +458,15 @@ pub(crate) mod tests {
         waiting: &[(&[u8], bool)],
         earlier: EarlierOrders<'_>,
     ) -> Vec<OrderChoice> {
+        let ordering = PlatformVersion::latest().consensus.ordering;
+        let costs = ordering.unwrap().costs;
         let waiting = waiting
             .iter()
             .map(|(transaction, may_have_place)| WaitingTransaction {
                 transaction,
                 witness: &[],
                 may_have_place: *may_have_place,
+                is_long: run_cost(platform, transaction).is_long(&costs),
             });
         let draft = OrderDraft {
             protocol_version: PlatformVersion::latest().protocol_version,
@@ -426,6 +534,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// What a transaction costs the run of an order.
+    pub(crate) fn run_cost<C: CoreRPCLike>(platform: &Platform<C>, transaction: &[u8]) -> RunCost {
+        let (transition, size) = (decoded(transaction), transaction.len());
+        let cost = platform.run_cost_v0(&transition, size, None, PlatformVersion::latest());
+        cost.unwrap()
+    }
+
+    /// The most that an order may cost.
+    pub(crate) fn cost_limit() -> u64 {
+        let ordering = PlatformVersion::latest().consensus.ordering;
+        ordering.unwrap().costs.limit.into()
+    }
+
     /// Whether somebody pays for a valid transaction.
     pub(crate) fn standing<C: CoreRPCLike>(platform: &Platform<C>, transaction: &[u8]) -> Standing {
         check(platform, transaction, false);
@@ -485,6 +606,7 @@ pub(crate) mod tests {
             transaction,
             witness: &[],
             may_have_place: false,
+            is_long: false,
         });
         let draft = OrderDraft {
             protocol_version: PlatformVersion::latest().protocol_version,

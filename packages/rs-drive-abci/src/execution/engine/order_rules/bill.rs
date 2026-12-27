@@ -96,6 +96,8 @@ pub struct Bill {
     pub(super) is_tight: bool,
     /// From when on its key signs nothing any more.
     pub(super) expires_at: Option<TimestampMillis>,
+    /// Whether it takes nearly all the time that an order may, or more.
+    pub(crate) is_long: bool,
 }
 
 impl Bill {
@@ -219,6 +221,7 @@ impl Bill {
                     refusal,
                     is_tight: false,
                     expires_at: key.expires_at,
+                    is_long: false,
                     owed,
                 }
             }

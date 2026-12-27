@@ -196,6 +196,7 @@ impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
             transaction: &one.offered.transaction,
             witness: &one.offered.witness,
             may_have_place: one.may_have_place,
+            is_long: one.is_for_few,
         });
         let offered: Vec<_> = offered.collect();
         let open = earlier.open.iter().map(Vec::as_slice);
@@ -249,6 +250,22 @@ impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
         };
         let is_good = self.platform.check_order(&self.core, order, lock.as_ref());
         is_good.map_err(|error| error.to_string())
+    }
+
+    fn crowded_out(
+        &self,
+        app_version: u64,
+        transactions: &[Vec<u8>],
+        witnesses: &[Vec<u8>],
+    ) -> Result<Vec<usize>, String> {
+        let version = u32::try_from(app_version);
+        let crowded_out = self.platform.crowded_out(BlockOrder {
+            protocol_version: version.map_err(|error| error.to_string())?,
+            core_height: 0,
+            transactions,
+            witnesses,
+        });
+        crowded_out.map_err(|error| error.to_string())
     }
 }
 

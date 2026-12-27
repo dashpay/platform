@@ -7,6 +7,7 @@ use super::test_fault_injection;
 use super::v0::token_shielded_pools_touched;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::engine::order_rules::{static_cost, Entry, RunRoom};
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, SplitStateTransitionAuthorization, StateTransitionAuthorization, WitnessOmitted,
@@ -71,6 +72,12 @@ impl<C: CoreRPCLike> Platform<C> {
         let mut has_run = false;
         let random_draw_work_limit = random_draw_work_limit(state, platform_version)?;
         let mut random_draw_work: u32 = 0;
+        let costs = platform_version
+            .consensus
+            .ordering
+            .map(|orders| orders.costs);
+        let costs = costs.filter(|_| block.ordered.is_some());
+        let mut room = costs.map(|costs| (RunRoom::new(costs), costs));
         for (index, tx) in block.txs.iter().enumerate() {
             if let Some(run) = block.ordered {
                 let is_left_out = run.without.contains(&index);
@@ -132,6 +139,24 @@ impl<C: CoreRPCLike> Platform<C> {
                 DecodedStateTransition::Legacy(st) => st,
                 DecodedStateTransition::Split(SplitStateTransition::V0(split)) => &split.transition,
             };
+            // What the types of documents cost is in no order, so nobody could judge it before.
+            if let Some((room, costs)) = &mut room {
+                let size = tx.len() + entry.len();
+                let stated = static_cost(transition, size, costs);
+                let entry = room.enter(stated, |most| {
+                    self.read_cost(transition, most, Some(transaction), costs, platform_version)
+                });
+                let entry = entry.map_err(|error| match error.is_local_failure() {
+                    true => run_ended(OrderedRunEnd::Failed(index)),
+                    false => error,
+                })?;
+                if entry == Entry::LeftOut {
+                    results.add(StateTransitionExecutionResult::NotExecuted(
+                        NotExecutedReason::OrderCostsTooMuch,
+                    ))?;
+                    continue;
+                }
+            }
             // Before the state transition is executed, by a proposer and a validator alike
             // (see `random_draws`)
             let random_draws = if random_draw_work_limit.is_some() {

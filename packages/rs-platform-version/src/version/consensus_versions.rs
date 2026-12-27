@@ -59,6 +59,11 @@ pub struct ConsensusOrderingParams {
 pub struct OrderCosts {
     /// The most that an order may cost. A transition that costs more by itself has to come alone.
     pub limit: u32,
+    /// The part of that, one of so many, that has to be left beside a transition of the usual kind. One
+    /// that leaves less counts as long: only one runs in a block, beside others up to the limit.
+    pub rest_share: u32,
+    /// The most that a transition may cost at all.
+    pub longest: u32,
     /// Any transition.
     pub transition: u32,
     /// Each kilobyte of a transition and its witness, or a part of one.
@@ -67,6 +72,20 @@ pub struct OrderCosts {
     pub signature: u32,
     /// Each document or token transition of a batch.
     pub batch_member: u32,
+    /// Each level of each index entry that a document may have to write. This and the next six only
+    /// count as far as they are more than the above, and only a block that knows the contract can
+    /// tell.
+    pub index_level_written: u32,
+    /// Each level of each index entry that may have to go.
+    pub index_level_removed: u32,
+    /// Each reference or role that a document may have to look up.
+    pub reference: u32,
+    /// Each other contract that a transition may have to load.
+    pub contract_loaded: u32,
+    /// Each kilobyte of any contract that it may have to load, its own included.
+    pub contract_loaded_kilobyte: u32,
+    /// Each document that a reference may have to be compared with to find the first one.
+    pub candidate_compared: u32,
     /// A transition that registers or changes a contract.
     pub contract: u32,
     /// Each kilobyte of such a one, on top of the above. Its rules may take long to compile.
