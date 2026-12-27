@@ -73,6 +73,9 @@ struct ContactRequestsView: View {
 
     @ObservedObject private var reads = ContactRequestReads.shared
 
+    /// Which of the senders sent theirs from a code this identity showed.
+    @StateObject private var fromCode = RequestsFromCode()
+
     init(identity: PersistentIdentity, optimisticSentIds: Binding<Set<Data>>) {
         self.identity = identity
         _optimisticSentIds = optimisticSentIds
@@ -99,11 +102,12 @@ struct ContactRequestsView: View {
         })
     }
 
-    /// Incoming-only pairs, minus the optimistic-removal overlay.
+    /// Incoming-only pairs, minus the optimistic-removal overlay. Those that came
+    /// from the identity's code first.
     private var incomingPending: [PersistentDashpayContactRequest] {
         // An accept that ended while this screen was left hid no row here
         let accepted = activity.successes(of: identity.identityId, at: .requests)
-        return rowsByContact.compactMap { contactId, rows -> PersistentDashpayContactRequest? in
+        let incoming = rowsByContact.compactMap { contactId, rows -> PersistentDashpayContactRequest? in
             guard !removedOverlayIds.contains(contactId), accepted[contactId] == nil,
                   !rows.contains(where: { $0.isOutgoing }),
                   let incoming = rows.first(where: { !$0.isOutgoing }) else {
@@ -111,7 +115,7 @@ struct ContactRequestsView: View {
             }
             return incoming
         }
-        .sorted { $0.createdAtMillis > $1.createdAtMillis }
+        return incomingRequestsInOrder(incoming, fromCode: fromCode.senders)
     }
 
     /// Outgoing-only pairs.
@@ -165,6 +169,7 @@ struct ContactRequestsView: View {
                                 // contact is accepted (established rows load it normally).
                                 avatarUrl: nil,
                                 createdAtMillis: row.createdAtMillis,
+                                isFromCode: fromCode.senders.contains(row.contactIdentityId),
                                 state: state(of: row.contactIdentityId),
                                 onRetryHeld: { retryHeldRequest(contactId: row.contactIdentityId) },
                                 onAccept: { accept(contactId: row.contactIdentityId) },
@@ -297,8 +302,10 @@ struct ContactRequestsView: View {
     /// not restored, and the readiness shown is read after that), then which
     /// incoming rows' pairs it holds for a private request or for a public
     /// request awaiting its outcome, and keep refreshing on a timer while the
-    /// payments stay unrestored.
+    /// payments stay unrestored. Which requests came from a code is asked again too:
+    /// it runs when the list is shown, when its rows change and after every sync.
     private func reloadPendingReplies() {
+        reloadRequestsFromCode()
         let contactIds = incomingPending.map(\.contactIdentityId)
         let wallet = try? requireWallet()
         let identityId = identity.identityId
@@ -318,6 +325,14 @@ struct ContactRequestsView: View {
             readinessRechecks += 1
         } else if walletPending.readiness?.privatePaymentsRestored == true {
             readinessRechecks = 0
+        }
+    }
+
+    private func reloadRequestsFromCode() {
+        Task {
+            await fromCode.ask {
+                try await requireWallet().contactRequestsFromCode(identityId: identity.identityId)
+            }
         }
     }
 
@@ -402,9 +417,7 @@ struct ContactRequestsView: View {
                 }
                 sendingOn = route
                 // Sent now, or found: this app may have paid for it before
-                _ = try await walletManager.sendContactRequestThroughKeyExchange(
-                    wallet: wallet, from: identity.identityId, to: contactId, intent: .first,
-                    accountLabel: held.accountLabel)
+                _ = try await walletManager.sendThroughKeyExchange(held, wallet: wallet, of: pair)
                 activity.keep(.init(text: held.sentText, isSuccess: true), of: pair, at: .requests)
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
@@ -596,6 +609,8 @@ struct IncomingRequestRow: View {
     let displayName: String
     let avatarUrl: String?
     let createdAtMillis: UInt64
+    /// Whether it came from a contact code this identity showed.
+    var isFromCode = false
     let state: IncomingRequestState
     /// Asks the wallet again about a held reply.
     let onRetryHeld: () -> Void
@@ -612,6 +627,12 @@ struct IncomingRequestRow: View {
                     RelativeTimestampText(millis: createdAtMillis)
                         .font(.caption2)
                         .foregroundColor(.secondary)
+                    if isFromCode {
+                        Label(ContactCodeTexts.requestMark, systemImage: "qrcode")
+                            .font(.caption)
+                            .foregroundColor(.blue)
+                            .accessibilityIdentifier("dashpay.request.fromCode")
+                    }
                 }
                 Spacer()
             }

@@ -926,3 +926,43 @@ async fn should_not_write_a_document_no_transition_could_carry() {
         call.failure()
     );
 }
+
+/// The platform writes the properties a type generates into a document of a contract as into one of
+/// a user, and holds them to the same limit.
+#[tokio::test]
+async fn should_refuse_a_document_that_leaves_out_more_generated_text_than_the_limit() {
+    const DOCUMENT_GENERATED_PROPERTIES_TOO_LARGE: u32 = 10435;
+
+    let world = World::new().await;
+    let write = |text: &str| HostRequest::CreateDocument {
+        document_type: ECHO.to_string(),
+        properties: self::text(text),
+        storage_payer: StoragePayer::Call,
+    };
+    let HostResponse::Id(id) = world.ask(write("Ab")).await else {
+        panic!("expected the id of a document");
+    };
+    let read = HostRequest::GetDocument {
+        contract_id: None,
+        document_type: ECHO.to_string(),
+        id,
+    };
+    let HostResponse::Document(Some(document)) = world.ask(read).await else {
+        panic!("expected the document");
+    };
+    let last = format!("echo{}", ECHOES - 1);
+    assert_eq!(
+        document.properties.get(&last),
+        Some(&Value::Text("ab".to_string()))
+    );
+
+    let call = world
+        .call(run(&[Step::Ask(write(&"A".repeat(PAGE_BYTES)))]))
+        .await;
+    assert_eq!(
+        call.failure(),
+        ContractCallFailure::Refused {
+            code: DOCUMENT_GENERATED_PROPERTIES_TOO_LARGE
+        }
+    );
+}

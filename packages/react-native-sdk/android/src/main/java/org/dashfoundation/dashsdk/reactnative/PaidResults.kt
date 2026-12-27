@@ -56,15 +56,35 @@ internal inline fun <I : AutoCloseable, T> payingWith(
     closeReporting(input, report)
 }
 
+/**
+ * What [read] gives of the result of a paying call besides its outcome, or null where
+ * that fails, which is only reported as [failed]: it says nothing against the outcome.
+ */
+internal inline fun <T : Any> orNullReporting(
+    failed: String,
+    noinline report: (String, Throwable) -> Unit,
+    read: () -> T,
+): T? = try {
+    read()
+} catch (failure: Throwable) {
+    reportSafely(failed, failure, report)
+    null
+}
+
 /** Closes [closeable]. Throws nothing, not even where the failure cannot be reported. */
 internal fun closeReporting(closeable: AutoCloseable, report: (String, Throwable) -> Unit) {
     try {
         closeable.close()
     } catch (failure: Throwable) {
-        try {
-            report("Could not close what a paying call used", failure)
-        } catch (_: Throwable) {
-            // The outcome of the payment matters more than the log.
-        }
+        reportSafely("Could not close what a paying call used", failure, report)
+    }
+}
+
+/** The outcome of the payment matters more than the log. */
+internal fun reportSafely(message: String, failure: Throwable, report: (String, Throwable) -> Unit) {
+    try {
+        report(message, failure)
+    } catch (_: Throwable) {
+        // Nothing is left to tell it to.
     }
 }

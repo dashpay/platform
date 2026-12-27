@@ -20,6 +20,8 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::Network;
 
+use crate::wallet::identity::crypto::contact_info::UnreadableContactInfo;
+
 use crate::changeset::PersistenceError;
 use crate::spv::MasternodeListNotCurrentError;
 
@@ -104,6 +106,19 @@ pub enum PlatformWalletError {
     /// subject ("Failed to put document to platform: ...", "Invalid documents JSON: ...").
     #[error("{0}")]
     InvalidIdentityData(String),
+
+    /// A save of a contact's nickname, note or hidden flag would replace that contact's
+    /// `contactInfo` document on Platform, which this wallet cannot read in full: rewriting it
+    /// would drop what it cannot read. The document was left as it is, nothing was sent, and the
+    /// local copy was not changed.
+    #[error(
+        "the details saved on Platform for contact {contact_id} were not changed: {reason}, \
+         so saving over them would lose data"
+    )]
+    ContactInfoNotFullyReadable {
+        contact_id: Identifier,
+        reason: UnreadableContactInfo,
+    },
 
     /// No key of the identity can sign `transition`: none has one of `purposes`, one of
     /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
@@ -1472,6 +1487,20 @@ pub enum PlatformWalletError {
         /// The identity the caller expected the name to belong to.
         expected: Identifier,
         /// The identity the name resolves to.
+        resolved: Identifier,
+    },
+
+    /// A contact request was to be sent from a scanned contact code to `expected`, the identity its
+    /// user was asked about, and the code's username resolves to `resolved` instead. Nothing was
+    /// sent, paid or recorded. The user is asked again, about the identity the name belongs to now.
+    #[error(
+        "The username of this contact code now belongs to identity {resolved}, not to the expected \
+         identity {expected}; the contact request was not sent"
+    )]
+    ContactCodeRecipientMismatch {
+        /// The identity the caller expected the code's username to belong to.
+        expected: Identifier,
+        /// The identity the username resolves to.
         resolved: Identifier,
     },
 

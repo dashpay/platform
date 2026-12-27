@@ -203,7 +203,10 @@ pub struct DocumentTypeMethodVersions {
     /// created or replaced document leaves out, generated from its params,
     /// before anything reads the document's data. `None` on versions that predate the
     /// keyword: the method leaves the data untouched there, so the shipped action
-    /// transformers and proof verification that call it are inert.
+    /// transformers and proof verification that call it are inert. Generation 0 writes every
+    /// left-out value. Generation 1 (protocol version 16) writes them only when together they
+    /// take at most `max_document_generated_bytes` bytes, and otherwise writes nothing and
+    /// refuses the document.
     pub fill_generated_properties: OptionalFeatureVersion,
     /// `validate_generated_from_properties`: refuses a document whose
     /// `generatedFrom` property is not what its function generates from its

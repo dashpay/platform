@@ -406,6 +406,13 @@ paths = ['''^packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/d
 regexes = ['''^key = "111Pb2N2pVA4Sx1kzBmXDkMG8baEwv3aGSFaLQAMaaqxqYFK3v"$''']
 
 [[rules.allowlists]]
+description = "Contact code test key: the check value of book/src/dashpay/contacts.md in base58"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest\.kt$''']
+regexes = ['''^throughKeyExchange = "Kzp4YSCoMM7Kw5FaHefUG6QoygkWs4pQfaQi69SG9a2TkmJDr1re"$''']
+
+[[rules.allowlists]]
 description = "The ML_KEM_768_ECDH_P384 key type name: an exact public identifier repeated across bindings and tests, so not path-scoped"
 regexTarget = "secret"
 regexes = ['''^ML_KEM_768_ECDH_P384$''']

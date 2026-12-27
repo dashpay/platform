@@ -126,6 +126,9 @@ pub(crate) use withdrawal::{
 // Asking for the pages of a private store's buckets together.
 mod bucket_pages;
 mod contact_claim;
+// The contact code (QR) an identity shows, what a scan of one sends, and which requests came from one.
+mod contact_code;
+pub use contact_code::ShownContactCode;
 mod contact_info;
 mod contact_requests;
 mod contact_shielded_address;

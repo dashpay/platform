@@ -9,6 +9,7 @@ use dashvm::abi::host::{
 use dashvm::abi::value::{Properties, Value as GuestValue};
 use dashvm::abi::Id;
 use dashvm::Budget;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV1Getters;
 use dpp::data_contract::document_type::methods::{DocumentTypeBasicMethods, DocumentTypeV0Methods};
@@ -453,9 +454,13 @@ impl Session<'_, '_> {
         };
         let mut data = properties_from_guest(properties)?;
         let left = charge(contract.units_to_generate_properties(document_type, &data, version))?;
-        document_type
+        let refusal = document_type
             .fill_generated_properties(&mut data, version)
             .map_err(|error| Interrupt::Fault(error.into()))?;
+        if let Some(refusal) = refusal {
+            let code = refusal.code();
+            return Err(Interrupt::Failure(ContractCallFailure::Refused { code }));
+        }
         let to_check = contract
             .units_to_check_document(document_type, &data, left, version)
             .map_err(|error| Interrupt::Fault(error.into()))?;

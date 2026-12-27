@@ -728,9 +728,10 @@ fn should_leave_the_value_to_the_platform_on_a_client() {
     assert_eq!(properties, data(vec![("tokenId", token(5))]));
 
     // The fill on arrival leaves it to the state read
-    document_type
+    assert!(document_type
         .fill_generated_properties(&mut properties, platform_version)
-        .expect("the fill runs");
+        .expect("the fill runs")
+        .is_none());
     assert_eq!(properties, data(vec![("tokenId", token(5))]));
 
     // The document check does not refuse it left out, and still refuses it without its token

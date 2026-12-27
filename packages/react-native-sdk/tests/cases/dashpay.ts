@@ -149,6 +149,15 @@ export const cases: ForwardCase[] = [
     [M, W, I, 'dash:?du=bob&dapk=ef'],
     undefined,
   ),
+  forward('showContactCode', [M, W, I, 'alice'], 'showContactCode', [M, W, I, 'alice'], {
+    code: 'dash:?du=alice&dapk=abcd',
+    kind: 'keyExchangeRequest',
+    validUntil: 1798243200,
+    recorded: true,
+  }),
+  forward('contactRequestsFromCode', [M, W, I], 'contactRequestsFromCode', [M, W, I], [C]),
+  forward('contactCodeUsername', ['dash:?du=bob&dapk=ef'], 'contactCodeUsername', ['dash:?du=bob&dapk=ef'], 'bob'),
+  forward('contactCodeKind', ['dash:?du=bob&dapk=ef'], 'contactCodeKind', ['dash:?du=bob&dapk=ef'], 'olderRequest'),
 
   // Contacts and requests
   forward('dashPayContactRequests', [M, I], 'dashPayContactRequests', [M, I], [storedRequest]),
@@ -235,6 +244,13 @@ export const cases: ForwardCase[] = [
     [M, W, { account: 1, senderId: I, recipientId: C, intent: 'rotation' }],
     'alreadySent',
     'a rotation, no label',
+  ),
+  forward(
+    'sendKeyExchangeContactRequestFromCode',
+    [M, W, { account: 0, senderId: I, recipientId: C, code: 'dash:?du=bob&dapk=ef' }],
+    'sendKeyExchangeContactRequestFromCode',
+    [M, W, { account: 0, senderId: I, recipientId: C, code: 'dash:?du=bob&dapk=ef' }],
+    { outcome: 'sent', hasContactCodeProof: null },
   ),
   forward(
     'acceptContactRequestThroughKeyExchange',

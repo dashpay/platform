@@ -84,6 +84,19 @@ export function groupContactRequests(
   return groups;
 }
 
+/** `requests` with the ones of `senders` (lowercase) first. Among those, and among the others, the order stays. */
+export function fromCodeFirst(
+  requests: readonly ContactRow[],
+  senders: ReadonlySet<string>,
+): ContactRow[] {
+  const isFrom = ({ contactIdentityId }: ContactRow) =>
+    senders.has(contactIdentityId.toLowerCase());
+  return [
+    ...requests.filter(isFrom),
+    ...requests.filter(request => !isFrom(request)),
+  ];
+}
+
 /** Whether a contact matches the search text: its alias or id, ignoring case. */
 export function matchesSearch(contact: ContactRow, search: string): boolean {
   const needle = search.trim().toLowerCase();

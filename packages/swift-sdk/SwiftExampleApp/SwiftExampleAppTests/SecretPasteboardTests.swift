@@ -13,6 +13,14 @@ final class SecretPasteboardTests: XCTestCase {
         XCTAssertEqual(options[.expirationDate] as? Date, Date(timeIntervalSince1970: 1_060))
     }
 
+    func testShouldExpireASecretThatEndsByItselfWhenItDoes() {
+        let expiry = Date(timeIntervalSince1970: 3_600)
+        let options = UIPasteboard.secretOptions(until: expiry)
+
+        XCTAssertEqual(options[.localOnly] as? Bool, true)
+        XCTAssertEqual(options[.expirationDate] as? Date, expiry)
+    }
+
     func testShouldPasteTheCopiedSecretUnchanged() {
         let pasteboard = UIPasteboard.withUniqueName()
         defer { UIPasteboard.remove(withName: pasteboard.name) }

@@ -127,6 +127,10 @@ const LABEL: &str = "label";
 const BULK: &str = "bulk";
 const BULK_PAGES: usize = 14;
 const PAGE_BYTES: usize = 5_000;
+/// Documents whose text the platform copies in lowercase into many properties, which together can
+/// take more than it writes into one document.
+const ECHO: &str = "echo";
+const ECHOES: usize = 14;
 
 /// One thing the puppet does.
 enum Step {
@@ -499,6 +503,26 @@ fn contract_of(owner_id: Identifier, identity_nonce: u64) -> DataContract {
         "properties": Value::from(serde_json::Value::Object(pages)),
         "additionalProperties": false
     });
+    let echoes = (0..ECHOES).map(|echo| {
+        let echo_schema = serde_json::json!({
+            "type": "string",
+            "maxLength": PAGE_BYTES,
+            "generatedFrom": {
+                "function": "sys.stringTransformations.lowercase",
+                "params": ["text"]
+            },
+            "position": echo + 1
+        });
+        (format!("echo{echo}"), echo_schema)
+    });
+    let text = serde_json::json!({ "type": "string", "maxLength": PAGE_BYTES, "position": 0 });
+    let echoes: serde_json::Map<_, _> = echoes.chain([("text".to_string(), text)]).collect();
+    let echo = platform_value!({
+        "type": "object",
+        "properties": Value::from(serde_json::Value::Object(echoes)),
+        "required": ["text"],
+        "additionalProperties": false
+    });
     let pass = platform_value!({
         "type": "object",
         "canBeDeleted": true,
@@ -517,6 +541,9 @@ fn contract_of(owner_id: Identifier, identity_nonce: u64) -> DataContract {
     contract
         .set_document_schema(BULK, bulk, true, &mut vec![], platform_version)
         .expect("expected a document type with many texts");
+    contract
+        .set_document_schema(ECHO, echo, true, &mut vec![], platform_version)
+        .expect("expected a document type with generated texts");
     written_for_protocol_version(contract, platform_version)
         .expect("expected the contract to name its integer types")
 }
