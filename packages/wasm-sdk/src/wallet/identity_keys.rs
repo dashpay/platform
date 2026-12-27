@@ -360,8 +360,7 @@ impl WasmSdk {
     /// finds an identity, it is looked up by the MASTER keys other tools registered: the
     /// uncompressed secp256k1 key, its hash (`ECDSA_HASH160`, older versions of Dash Evo Tool)
     /// and `ML_DSA_65_HASH256`. Anyone can register an identity naming a hash, so one found by
-    /// a hash is returned only when the seed gives every key that may act for it without a
-    /// limit; its index counts as used either way. Resolves to the identities found, in index order, each with its index. Identities registered at
+    /// a hash is returned only when the seed gives every key that can sign for it; its index counts as used either way. Resolves to the identities found, in index order, each with its index. Identities registered at
     /// the same index with MASTER keys of different types are all returned, under that index.
     ///
     /// Finding an identity is not having its keys: `identitySignerFromSeed` signs with the keys

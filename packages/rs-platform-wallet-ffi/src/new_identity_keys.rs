@@ -1837,6 +1837,32 @@ mod tests {
                         ))
                         .expect("the slot lookup");
                 }
+                for asked in dash_sdk::platform::identity_keys::rare_master_key_hashes(
+                    seed,
+                    dashcore::Network::Testnet,
+                    slot,
+                )
+                .expect("the rare master key hashes")
+                {
+                    let none: Option<dpp::identity::Identity> = None;
+                    let mut mock = sdk.mock();
+                    let answered = if asked.key_type.is_unique_key_type() {
+                        let query = dash_sdk::platform::types::identity::PublicKeyHash(asked.hash);
+                        runtime()
+                            .block_on(mock.expect_fetch(query, none))
+                            .map(|_| ())
+                    } else {
+                        let query =
+                            dash_sdk::platform::types::identity::NonUniquePublicKeyHashQuery {
+                                key_hash: asked.hash,
+                                after: None,
+                            };
+                        runtime()
+                            .block_on(mock.expect_fetch(query, none))
+                            .map(|_| ())
+                    };
+                    answered.expect("the slot lookup");
+                }
             }
         }
         let manager = mock_manager_over(sdk, noop_persister());

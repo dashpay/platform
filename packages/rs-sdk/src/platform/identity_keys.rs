@@ -378,12 +378,14 @@ mod derivation {
         KeyDerivationType,
     };
     use dpp::prelude::Identifier;
+    use dpp::prelude::TimestampMillis;
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use dpp::util::ml_kem_768_ecdh_p384;
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
     use futures::future::join_all;
     use std::cmp::Reverse;
+    use std::collections::BTreeSet;
     use zeroize::Zeroizing;
 
     use super::{
@@ -407,7 +409,7 @@ mod derivation {
 
     /// How many identities holding the same hash-only MASTER key a lookup reads. Anyone can
     /// register an identity naming a hash, so the answers do not end by themselves.
-    const HASH_ONLY_MASTER_KEY_MAX_IDENTITIES: usize = 100;
+    pub(super) const HASH_ONLY_MASTER_KEY_MAX_IDENTITIES: usize = 100;
 
     /// The path of the sender recovery secret of the identity at `identity_index` on `network`:
     /// `m/9'/coin_type'/5'/8'/identity_index'`, every level hardened, the coin type 5 on
@@ -514,7 +516,7 @@ mod derivation {
         /// The hashes Platform gave no answer for, by key type, each with its error.
         pub unanswered: Vec<(KeyType, Error)>,
         /// Identities whose hash-only MASTER key the seed gives, but which hold another key the
-        /// seed does not give and that may act for them without a limit. Anyone can register an
+        /// seed does not give and that can sign for them. Anyone can register an
         /// identity naming the hash of someone else's key, so such an identity is not taken for
         /// the seed's ([`look_up_seed_identity_index`]).
         pub unverified: Vec<Identifier>,
@@ -1053,25 +1055,19 @@ mod derivation {
         network: Network,
         identity_index: u32,
     ) -> Result<Vec<MasterKeyHash>, Error> {
-        let compressed = bip32_master_public_key_data(seed, network, identity_index)?;
-        let uncompressed = {
-            let derived = bip32_identity_key(seed, network, identity_index, MASTER_KEY_ID)?;
-            ExtendedPubKey::from_priv(&derived)
-                .public_key
-                .to_uncompressed()
-                .to_vec()
-        };
+        let derived = bip32_identity_key(seed, network, identity_index, MASTER_KEY_ID)?;
+        let public_key = ExtendedPubKey::from_priv(&derived).public_key;
         let secp256k1_hash = |data: Vec<u8>| -> Result<[u8; 20], Error> {
             Ok(master_key(KeyType::ECDSA_SECP256K1, data).public_key_hash()?)
         };
         Ok(vec![
             MasterKeyHash {
                 key_type: KeyType::ECDSA_SECP256K1,
-                hash: secp256k1_hash(uncompressed)?,
+                hash: secp256k1_hash(public_key.to_uncompressed().to_vec())?,
             },
             MasterKeyHash {
                 key_type: KeyType::ECDSA_HASH160,
-                hash: secp256k1_hash(compressed)?,
+                hash: secp256k1_hash(public_key.to_compressed().to_vec())?,
             },
             MasterKeyHash {
                 key_type: KeyType::ML_DSA_65_HASH256,
@@ -1186,7 +1182,7 @@ mod derivation {
     /// answered and none finds an identity, by the [`rare_master_key_hashes`].
     ///
     /// An identity found by a hash-only MASTER key counts as the seed's only when the seed gives
-    /// every key that may act for it without a limit ([`IdentityIndexLookup::unverified`] has
+    /// every key that can sign for it ([`IdentityIndexLookup::unverified`] has
     /// the others). Of several, the one with the most credits comes first, since a wallet that
     /// holds one identity at an index takes the first.
     pub async fn look_up_seed_identity_index(
@@ -1211,11 +1207,16 @@ mod derivation {
                 .map(|asked| identities_naming_master_key(sdk, asked)),
         )
         .await;
-        let mut verified: Vec<IdentityFoundByMasterKey> = Vec::new();
         for (asked, (identities, error)) in hash_only.iter().zip(answers) {
             for (identity, metadata) in identities {
-                if gives_every_unlimited_key(seed, network, identity_index, &identity) {
-                    verified.push(IdentityFoundByMasterKey {
+                if gives_every_signing_key(
+                    seed,
+                    network,
+                    identity_index,
+                    &identity,
+                    metadata.time_ms,
+                ) {
+                    lookup.found.push(IdentityFoundByMasterKey {
                         key_type: asked.key_type,
                         identity,
                         metadata,
@@ -1228,13 +1229,13 @@ mod derivation {
                 .unanswered
                 .extend(error.map(|error| (asked.key_type, error)));
         }
-        verified.sort_by_key(|found| Reverse(found.identity.balance()));
-        for found in verified {
-            let id = found.identity.id();
-            if !lookup.found.iter().any(|known| known.identity.id() == id) {
-                lookup.found.push(found);
-            }
-        }
+        lookup
+            .found
+            .sort_by_key(|found| Reverse(found.identity.balance()));
+        let mut seen = BTreeSet::new();
+        lookup
+            .found
+            .retain(|found| seen.insert(found.identity.id()));
         Ok(lookup)
     }
 
@@ -1246,7 +1247,8 @@ mod derivation {
     ) -> (Vec<(Identity, ResponseMetadata)>, Option<Error>) {
         let mut identities = Vec::new();
         let mut after = None;
-        for _ in 0..HASH_ONLY_MASTER_KEY_MAX_IDENTITIES {
+        // One query more than the identities read: it tells the last one from a list that goes on
+        for _ in 0..=HASH_ONLY_MASTER_KEY_MAX_IDENTITIES {
             let query = NonUniquePublicKeyHashQuery {
                 key_hash: asked.hash,
                 after,
@@ -1269,22 +1271,25 @@ mod derivation {
         (identities, Some(error))
     }
 
-    /// Whether the seed gives, at `identity_index`, every enabled key of `identity` that may act
-    /// for it without a limit. Left out: a key with a budget, an expiry or contract bounds, as an
-    /// app's login key has, and a key that only encrypts or decrypts.
-    fn gives_every_unlimited_key(
+    /// Whether the seed gives, at `identity_index`, every key of `identity` that can sign for it
+    /// at `now_ms`, the time of the block that proves it. A budget or contract bounds do not excuse
+    /// a key: its holder chose them, and can spend what the wallet adds to the identity by buying
+    /// from a contract of their own. Nor does `read_only`, which Platform does not enforce. Only a
+    /// disabled or expired key and one that encrypts or decrypts are left out; just the MASTER key,
+    /// which the seed gives, can extend an expiry.
+    pub(super) fn gives_every_signing_key(
         seed: &[u8; 64],
         network: Network,
         identity_index: u32,
         identity: &Identity,
+        now_ms: TimestampMillis,
     ) -> bool {
         identity
             .public_keys()
             .values()
             .filter(|key| {
                 key.disabled_at().is_none()
-                    && !key.has_limits()
-                    && key.contract_bounds().is_none()
+                    && !key.is_expired_at(now_ms)
                     && !matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION)
             })
             .all(|key| gives_identity_key(seed, network, identity_index, key))
@@ -1306,10 +1311,20 @@ mod derivation {
             key_type => derive_identity_key(seed, network, key_type, identity_index, key.id())
                 .map(|derived| derived.private_key),
         };
-        private_key.is_ok_and(|private_key: Zeroizing<Vec<u8>>| {
-            key.validate_private_key_slice(&private_key, network)
-                .unwrap_or(false)
-        })
+        // A key type or id the seed derives no key for: the key is from elsewhere.
+        let Ok(private_key) = private_key else {
+            return false;
+        };
+        key.validate_private_key_slice(&private_key, network)
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    key_id = key.id(),
+                    key_type = %key.key_type(),
+                    %error,
+                    "could not compare an identity key with the seed's"
+                );
+                false
+            })
     }
 
     /// The identities a wallet's seed registered, found by the hash of their MASTER key, a
@@ -2227,11 +2242,15 @@ mod tests {
         feature = "mocks"
     ))]
     mod search {
+        use super::super::derivation::{
+            gives_every_signing_key, HASH_ONLY_MASTER_KEY_MAX_IDENTITIES,
+        };
         use super::super::*;
         use crate::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
         use crate::SdkBuilder;
         use dpp::dashcore::Network;
         use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::identity::contract_bounds::ContractBounds;
         use dpp::identity::identity_public_key::accessors::v0::{
             IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
         };
@@ -2533,32 +2552,69 @@ mod tests {
                 .is_empty());
         }
 
-        /// A key that was disabled, that has limits or contract bounds, or that only encrypts
-        /// does not speak against the identity: a login key given to an app is one.
+        /// A foreign key that can no longer sign, or that only encrypts or decrypts, does not
+        /// speak against the identity.
         #[tokio::test]
-        async fn should_find_an_identity_that_gave_an_app_a_key_with_limits() {
+        async fn should_find_an_identity_whose_foreign_keys_cannot_sign() {
             let mut disabled = foreign_key(2);
             disabled.set_disabled_at(1);
-            let limited = foreign_key(3).with_limits(Some(1_000), None);
-            let mut encryption = foreign_key(4);
-            encryption.set_purpose(Purpose::ENCRYPTION);
             let mut own = hash160_identity(0x02, 5);
-            for key in [disabled, limited, encryption] {
-                own.public_keys_mut().insert(key.id(), key);
+            own.public_keys_mut().insert(2, disabled);
+            for (key_id, purpose) in [(3, Purpose::ENCRYPTION), (4, Purpose::DECRYPTION)] {
+                let mut key = foreign_key(key_id);
+                key.set_purpose(purpose);
+                own.public_keys_mut().insert(key_id, key);
             }
             let sdk = sdk_with_rare(&[(KeyType::ECDSA_HASH160, vec![own.clone()])]).await;
             assert_eq!(found_ids(&look_up_index_0(&sdk).await), vec![own.id()]);
+
+            let expired = foreign_key(5).with_limits(None, Some(10));
+            own.public_keys_mut().insert(5, expired);
+            let gives_all_at =
+                |now_ms| gives_every_signing_key(&seed(), Network::Testnet, 0, &own, now_ms);
+            assert!(gives_all_at(10));
+            assert!(!gives_all_at(9));
+        }
+
+        /// Whoever planted the identity chose the key's limits, bounds and flags, so none of them
+        /// excuses it.
+        #[tokio::test]
+        async fn should_not_excuse_a_foreign_key_for_its_limits_bounds_or_read_only_flag() {
+            let limited = foreign_key(2).with_limits(Some(u64::MAX), Some(u64::MAX));
+            let mut bound = foreign_key(2);
+            let IdentityPublicKey::V0(key) = &mut bound else {
+                panic!("the fixture builds version 0 keys");
+            };
+            key.contract_bounds = Some(ContractBounds::SingleContract {
+                id: Identifier::new([9; 32]),
+            });
+            let mut read_only = foreign_key(2);
+            read_only.set_read_only(true);
+            for foreign in [limited, bound, read_only] {
+                let mut planted = hash160_identity(0x01, 0);
+                planted.public_keys_mut().insert(2, foreign);
+                let id = planted.id();
+                let sdk = sdk_with_rare(&[(KeyType::ECDSA_HASH160, vec![planted])]).await;
+                let lookup = look_up_index_0(&sdk).await;
+                assert!(lookup.found.is_empty());
+                assert_eq!(lookup.unverified, vec![id]);
+            }
         }
 
         #[tokio::test]
         async fn should_put_the_identity_with_the_most_credits_first() {
             let poor = hash160_identity(0x01, 5);
             let rich = hash160_identity(0x02, 1_000);
-            let holders = vec![poor.clone(), rich.clone()];
-            let sdk = sdk_with_rare(&[(KeyType::ECDSA_HASH160, holders)]).await;
+            let master = secp256k1_key(0, KeyType::ECDSA_SECP256K1, SecurityLevel::MASTER);
+            let uncompressed = identity_of(0x03, 50, vec![master]);
+            let sdk = sdk_with_rare(&[
+                (KeyType::ECDSA_SECP256K1, vec![uncompressed.clone()]),
+                (KeyType::ECDSA_HASH160, vec![poor.clone(), rich.clone()]),
+            ])
+            .await;
             assert_eq!(
                 found_ids(&look_up_index_0(&sdk).await),
-                vec![rich.id(), poor.id()]
+                vec![rich.id(), uncompressed.id(), poor.id()]
             );
         }
 
@@ -2578,6 +2634,22 @@ mod tests {
             let lookup = look_up_index_0(&sdk).await;
             assert_eq!(found_ids(&lookup), vec![own.id()]);
             assert_eq!(lookup.unanswered[0].0, KeyType::ECDSA_HASH160);
+        }
+
+        /// As many identities as a lookup reads are all found; with one more, the reading is
+        /// reported as unfinished.
+        #[tokio::test]
+        async fn should_tell_a_full_list_of_holders_from_one_that_goes_on() {
+            let holders = |count: usize| -> Vec<Identity> {
+                (0..count).map(|id| hash160_identity(id as u8, 0)).collect()
+            };
+            let max = HASH_ONLY_MASTER_KEY_MAX_IDENTITIES;
+            for (count, unanswered) in [(max, 0), (max + 1, 1)] {
+                let sdk = sdk_with_rare(&[(KeyType::ECDSA_HASH160, holders(count))]).await;
+                let lookup = look_up_index_0(&sdk).await;
+                assert!(lookup.found.len() >= max);
+                assert_eq!(lookup.unanswered.len(), unanswered);
+            }
         }
 
         fn mock_sdk() -> crate::Sdk {
