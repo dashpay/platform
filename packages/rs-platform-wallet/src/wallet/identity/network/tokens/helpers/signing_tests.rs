@@ -1,15 +1,14 @@
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::signing::{
+    assert_no_usable_key, assert_sent_once_with_the_next_key, identity as identity_with_keys,
+    lock_checking_signer, wallet_with_identity, wallet_with_identity_on, wallet_with_signing_keys,
+    wallet_with_signing_keys_on, KeyFilter, MismatchedStoredKeys,
+};
 use crate::{
     error::{PaymentDelivery, SIGNER_KEY_UNAVAILABLE_PREFIX},
-    wallet::identity::network::{
-        key_selection::tests::{bound_key, identity, key, refused_purposes, signature_refusal_of},
-        signing_key::tests::{
-            assert_no_usable_key, assert_sent_once_with_the_next_key,
-            identity as identity_with_keys, lock_checking_signer, wallet_with_identity,
-            wallet_with_identity_on, wallet_with_signing_keys, wallet_with_signing_keys_on,
-            KeyFilter, MismatchedStoredKeys,
-        },
+    wallet::identity::network::key_selection::tests::{
+        bound_key, identity, key, refused_purposes, signature_refusal_of,
     },
 };
 use dash_sdk::query_types::IdentityContractNonceFetcher;
@@ -452,9 +451,7 @@ async fn should_prefer_an_authentication_key_over_a_transfer_key_for_a_lone_toke
 
 #[tokio::test]
 async fn should_sign_a_token_operation_with_a_key_of_a_type_no_emergency_switch_stops() {
-    use crate::wallet::identity::network::signing_key::tests::{
-        sdk_stopping, wallet_with_identity_on,
-    };
+    use crate::test_support::signing::{sdk_stopping, wallet_with_identity_on};
 
     let keys = || {
         identity(vec![
@@ -1123,7 +1120,7 @@ async fn should_end_a_token_operation_on_a_failed_groups_read_after_passing_keys
 
 #[tokio::test]
 async fn should_end_with_the_signers_report_when_the_refused_key_stops_being_eligible() {
-    use crate::wallet::identity::network::signing_key::tests::DisablesAKeyWhileRefusingKey1;
+    use crate::test_support::signing::DisablesAKeyWhileRefusingKey1;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 
     let wallet = token_wallet().await;

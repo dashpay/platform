@@ -18,7 +18,13 @@ concurrency:
 jobs:
   preview:
     name: Build book preview
-    runs-on: ubuntu-24.04
+    # Same fork policy as `changes` in tests.yml: mdBook can run commands that the
+    # pull request's book.toml names.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
+      && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     steps:
       - name: Checkout PR
         uses: actions/checkout@v4

@@ -602,8 +602,11 @@ extension ManagedPlatformWallet {
     ///
     /// Pass `identityId` to filter to one wallet identity, or `nil` for
     /// every identity in the wallet. Reads the in-memory working set: no
-    /// network round-trip, so this is the cheap read behind a "my names"
-    /// screen. Refresh it with ``syncDpnsMarketplace()``.
+    /// network round-trip, but it is empty after a restart until the next
+    /// sync, which does not bring sold and transferred names back. A "my
+    /// names" screen reads the stored rows instead
+    /// (`PersistentDPNSName.trackedPredicate(identityId:network:)`).
+    /// Refresh both with ``syncDpnsMarketplace()``.
     public func myDpnsMarketplaceNames(
         identityId: Data? = nil
     ) async throws -> [DpnsNameStateRow] {

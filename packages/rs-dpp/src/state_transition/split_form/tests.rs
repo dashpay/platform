@@ -540,13 +540,21 @@ fn should_read_v0_but_never_write_it_in_place_of_an_unsupported_default() {
 }
 
 #[test]
-fn should_leave_the_split_form_disabled_at_every_network_version() {
+fn should_admit_the_split_form_starting_at_protocol_version_16() {
     let st = transfer();
     let raw = split(&st);
     for version in PLATFORM_VERSIONS {
         assert!(version.system_limits.max_witness_size.is_none());
-        assert!(RawStateTransition::split(&st, None, version).is_err());
-        assert!(raw.decode(None, version).is_err());
+        if version.protocol_version < 16 {
+            assert!(RawStateTransition::split(&st, None, version).is_err());
+            assert!(raw.decode(None, version).is_err());
+        } else {
+            assert_eq!(RawStateTransition::split(&st, None, version).unwrap(), raw);
+            assert!(matches!(
+                raw.decode(None, version).unwrap(),
+                DecodedStateTransition::Split(_)
+            ));
+        }
     }
 }
 

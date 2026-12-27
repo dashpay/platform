@@ -389,12 +389,13 @@ The three calls of
 import { parseShieldedTipAmount, reviewShieldedTip, sendShieldedTip } from '@dashevo/react-native-sdk';
 
 const amount = await parseShieldedTipAmount(manager, typedText); // DASH as typed, to credits
-const review = await reviewShieldedTip(manager, walletId, 'alice');
+const source = { kind: 'account', account: 0 } as const; // or { kind: 'identity', identityId }
+const review = await reviewShieldedTip(manager, walletId, source, 'alice');
 // Show amount, review.recipient and review.change, and wait for the user to confirm.
 
 await sendShieldedTip(manager, {
   walletId,
-  source: { kind: 'account', account: 0 }, // or { kind: 'identity', identityId }
+  source, // the payer the review read
   username: 'alice',
   expectedRecipient: review.recipient, // unchanged
   amount,
@@ -403,14 +404,17 @@ await sendShieldedTip(manager, {
 ```
 
 - Show the parsed amount in the confirmation, not the typed text.
+- Review from the payer that will send: each payer (account, or the identity's own account)
+  has its own history of recipients, so a review from another payer reads the wrong one.
 - `review.recipient` is the identity id and the 43-byte address. `review.change.kind` is
-  `new`, `unchanged`, or `changed` with the `previous` recipient. Show a change plainly.
-  `unchanged` does not mean the name was paid before: the SDK records the recipient when a
-  send starts.
+  `new`, `unchanged`, `changed` with the `previous` recipient, or `maybePaid` with the
+  `recipient` an earlier tip from this payer may have paid. Show a change plainly; for
+  `maybePaid`, show that the earlier tip may have gone and send only on the user's
+  confirmation. A recipient is confirmed once a tip to it executed.
 - `review.unresolved` is `true` when a saved payment to this recipient may still execute, so
   a send now would be refused. `false` does not mean an earlier payment failed.
 - For a tip that starts from a saved contact, pass the contact's identity id to both calls:
-  as the fourth argument of `reviewShieldedTip` and as `contactIdentityId` of
+  as the fifth argument of `reviewShieldedTip` and as `contactIdentityId` of
   `sendShieldedTip`.
 - `sendShieldedTip` resolves the name once more and refuses when the recipient differs from
   `expectedRecipient`.
@@ -441,9 +445,7 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
 
 - `prepareShieldedIdentityAddress(manager, walletId, identityId)` prepares the identity's
   dedicated shielded account, adds it to the scan and returns the 43-byte address to publish
-  in its profile. It reads the stored mnemonic. Until
-  [#6651](https://github.com/dashpay/platform/issues/6651) it refuses identities created at
-  protocol version 16, and the module itself cannot publish the profile.
+  in its profile. It reads the stored mnemonic.
 - `shieldedIdentityBalance(manager, walletId, identityId)` is `unverified` until
   `prepareShieldedIdentityAddress` has proved in this session which account is the
   identity's, `unavailable` (not a zero) while that account's ledger is not established, and
@@ -453,20 +455,26 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
 
 ## Contacts
 
-The flow of [Contacts](contacts.md) at protocol version 15, with private requests.
+The flow of [Contacts](contacts.md), with private requests of protocol version 15 and the
+requests through a key exchange of version 16.
 
 | Step | Call |
 |---|---|
-| Fetch incoming requests | `syncContactRequests(manager, walletId)` or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read |
+| Fetch incoming requests | `syncContactRequests(manager, walletId)`, `syncContactRequestsReporting(manager, walletId)`, which names the identities it did not cover, or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read. At protocol version 16 also `syncKeyExchangeContactRequests(manager, walletId)`, for those that came through a key exchange |
 | Read the lists | `contactLists(manager, walletId, identityId)`: the identity ids of `incoming`, `outgoing` and `established` contacts |
 | Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, accountLabel, autoAcceptProof })` |
 | Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, account, accountLabel, autoAcceptProof })` |
 | Accept a request | `acceptContactRequest(manager, walletId, ourIdentityId, senderIdentityId, account)` |
+| Ask which kind of request goes to a contact now | `contactRequestRoute(manager, walletId, identityId, contactId)`, after `syncKeyExchangeContactRequests` |
+| Send, or rotate, through a key exchange | `sendKeyExchangeContactRequest(manager, walletId, { account, senderId, recipientId, intent, accountLabel })` |
+| Accept through a key exchange | `acceptContactRequestThroughKeyExchange(manager, walletId, ourIdentityId, senderIdentityId, account)` |
 | Read how a contact was made, and its shielded address | `privateContact(manager, walletId, ourIdentityId, contactIdentityId)` |
 | Get the next Core address to pay a contact | `reserveContactPaymentAddress(manager, walletId, fromIdentityId, toContactIdentityId)` |
 
-- `sendContactRequest` needs the sender's classical DashPay keys, which identities created at
-  protocol version 16 do not have. `accountLabel` and `autoAcceptProof` are optional.
+- `sendContactRequest` needs both identities' classical DashPay keys. An identity created at
+  protocol version 16 has none until it adds them: pass the rows of
+  `prepareClassicalDashPayKeys(manager, walletId, identityId)` to `updateIdentity` unchanged
+  (`[]` means it needs none). `accountLabel` and `autoAcceptProof` are optional.
 - `sendPrivateContactRequest` is paid from the shielded account `account`.
 - `acceptContactRequest` replies the way the request came: privately, paid from the shielded
   account `account`, to a private request, and with a `contactRequest` otherwise. When the
@@ -474,6 +482,26 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
   sends nothing.
 - `syncPrivateContactRequests` reads at most `maxPages` pages (omitted: to the end) and
   returns a report. When its `complete` is false, sync again.
+- `syncKeyExchangeContactRequests` finds requests only for an identity that holds the keys
+  for key exchanges. One created before protocol version 16 adds them as it adds the
+  classical pair, with `prepareKeyExchangeKeys(manager, walletId, identityId)` and
+  `updateIdentity`. Add one kind, then prepare the other: until one update has landed both
+  are given the same key ids. On a network below version 16 the sync rejects with `wallet`
+  code 70. Its report's `disposition` says whether anything is left: `'complete'`,
+  `'readAgain'`, or `'blocked'` where another read right now would not help.
+- **Through a key exchange** (protocol version 16). Before each send or accept run
+  `syncKeyExchangeContactRequests`, then `contactRequestRoute`, and follow it:
+  `'keyExchange'` names the two calls above, `'classical'` the older ones, and the other two
+  answers name keys the identity has to add first. Both calls are paid from the shielded
+  account and take a minute or two, so keep them running when the user leaves the screen, and
+  start no second one for the pair meanwhile. `intent` is the user's:
+  - `'first'`: the first one through a key exchange to the contact. One already sent that way
+    is the answer (`'alreadySent'`), and nothing is paid for it again. So is one of an older
+    type that the wallet finds only while this call waits. One of an older type it knew before
+    is replaced, and that is paid for.
+  - `'rotation'` gives the contact a new shielded address and can pay on every call. Offer it
+    only where `latestContactRequests(manager, walletId, identityId, contactId)` answers
+    `rotation: 'possible'`.
 - **A contact's Core address.** `reserveContactPaymentAddress` returns the next address as
   text and consumes it for good, so call it only once the user has confirmed the payment.
   The wallet then pays it with its own Core transaction.
@@ -548,7 +576,8 @@ Every function rejects with a `DashSdkError` for an error the SDK or the module 
 | `code` | The Rust code for `wallet` and `sdk`, as Rust numbers it, and `null` for `keystore` and `bridge`. For an error an SDK raised before calling Rust: `null` on Android, the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering, see [Error Codes](../error-handling/error-codes.md)), and `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state`, or `unknown` (Android only). `null` when `consensusCode` is `null` |
-| `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and always for `keystore` and `bridge` |
+| `documentActionNotPermitted` | For code 40156 with a typed refusal, `documentId` and `actorId` in lowercase hex, `documentTypeName`, `action` and `reason` (`FieldsNotGranted` or `NotPermitted`). Otherwise `null`, including when either ID cannot be decoded as 32 bytes. |
+| `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and for every `keystore` and `bridge` error, but for the two calls that pay for a contact request through a key exchange: every rejection of those by the module carries one |
 | `retryable` | Whether the SDK says the same call may be made again. Always `false` for `keystore` and `bridge` |
 | `message` | For people. Never branch on it |
 
@@ -559,8 +588,9 @@ are the SDKs' own; the package does not map them.
 
 `delivery` is passed on with every `wallet` error Rust classified, but it is about money only
 on a call that pays: `sendShieldedTip`, `shieldedTransfer`, `shieldFromPlatformAddress`,
-`shieldFromIdentity`, `sendContactRequest`, `sendPrivateContactRequest` and
-`acceptContactRequest`. On those calls:
+`shieldFromIdentity`, `sendContactRequest`, `sendPrivateContactRequest`,
+`acceptContactRequest`, `sendKeyExchangeContactRequest` and
+`acceptContactRequestThroughKeyExchange`. On those calls:
 
 - **`maybeSent`**: the payment may have left and may still execute. Show it as pending and
   never send it again. How it settles depends on what was sent:
@@ -573,6 +603,12 @@ on a call that pays: `sendShieldedTip`, `shieldedTransfer`, `shieldFromPlatformA
     request sync (`syncContactRequests` or the DashPay sync) settles it with a proved read,
     and until then refuses any other request to the same recipient, public or private, with
     wallet code 76 (`PublicContactRequestUnconfirmed`).
+  - A request through a key exchange is settled by `syncKeyExchangeContactRequests`, which
+    reads it back. One whose payment never lands is given up only by a shielded sync
+    (`syncShieldedNow`): run it before that read, then ask `latestContactRequests`. A first
+    request or an accept may be asked for once more on the user's word:
+    the wallet finds one that arrived and pays only once the earlier payment cannot land. A
+    rotation must never be repeated so.
 - **`notSent`**: this call sent nothing.
 
 **Wallet code 85 (`shieldedTipPending`)** is a refusal with `notSent`: this call sent
@@ -593,6 +629,11 @@ wallet's own earlier attempts to pay this recipient:
 
 `reviewShieldedTip`'s `unresolved` is not part of that rule: `false` does not cover a tip
 that is still being sent.
+
+**Wallet codes 86, 95, 96 and 97** refuse the recipient of a tip, also with `notSent`: the
+contact's name belongs to another identity (86), the name does not exist (95), no valid
+shielded address is published for it (96), or it no longer resolves to the reviewed
+recipient (97, from `sendShieldedTip` only: review again).
 
 ```typescript
 import { isDashSdkError, sendShieldedTip } from '@dashevo/react-native-sdk';
@@ -668,9 +709,9 @@ The module passes the differences between the two SDKs on rather than hiding the
   reserved one, with its own Core code.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no DAPI configuration
   at construction yet.
-- **Contacts for identities created at protocol version 16.** They need the post-quantum
-  contact flow, which the SDKs do not have yet
-  (see [Protocol version 16](contacts.md#protocol-version-16)).
+- **A contact code answered through a key exchange.** `sendContactRequestFromQr` sends the older
+  public request only. For a contact reached through a key exchange, resolve the code's name
+  with `resolveName` and send to the identity ([Contacts](#contacts)); its owner accepts by hand.
 
 ## More
 

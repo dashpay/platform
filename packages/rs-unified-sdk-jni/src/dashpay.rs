@@ -52,7 +52,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr;
 
-fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]> {
+pub(crate) fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]> {
     // throw_sdk_exception hits DashSDKException's (Int, String) ctor — a
     // bare throw_new would look for a (String) ctor that does not exist
     // and surface as NoSuchMethodError instead of a DashSdkError.
@@ -1000,7 +1000,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_setCont
 /// pathological non-null input into a null pointer would wipe (contact
 /// info) or drop (profile merge) existing metadata instead of failing the
 /// write. `field` names the argument in the thrown message.
-fn opt_jstring_to_cstring(
+pub(crate) fn opt_jstring_to_cstring(
     env: &mut JNIEnv,
     field: &str,
     s: &JString,
@@ -1063,6 +1063,37 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_buildAu
         }
         let value = unsafe { opt_cstr(uri) }.unwrap_or_default();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(uri) };
+        new_jstring(env, value)
+    })
+}
+
+/// The username the scanned contact code `code` names (bridges
+/// `platform_wallet_contact_code_username`): it signs, sends and looks up
+/// nothing. Throws for a text that is no contact code.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contactCodeUsername(
+    mut env: JNIEnv,
+    _class: JClass,
+    code: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let code = match opt_jstring_to_cstring(env, "code", &code) {
+            Ok(Some(code)) => code,
+            Ok(None) => {
+                throw_sdk_exception(env, 1, "code must not be null");
+                return ptr::null_mut();
+            }
+            Err(()) => return ptr::null_mut(),
+        };
+        let mut username: *mut std::os::raw::c_char = ptr::null_mut();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_contact_code_username(code.as_ptr(), &mut username)
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let value = unsafe { opt_cstr(username) }.unwrap_or_default();
+        unsafe { platform_wallet_ffi::platform_wallet_string_free(username) };
         new_jstring(env, value)
     })
 }
@@ -1594,7 +1625,9 @@ fn private_contact_sync_longs(requests: usize, report: &PrivateContactSyncReport
 /// # Safety
 /// `array` must come from a platform-wallet-ffi enumerator and not yet be
 /// freed.
-unsafe fn release_contact_request_handles(array: &mut ContactRequestHandleArray) -> usize {
+pub(crate) unsafe fn release_contact_request_handles(
+    array: &mut ContactRequestHandleArray,
+) -> usize {
     let count = array.count;
     if !array.handles.is_null() && count > 0 {
         for handle in std::slice::from_raw_parts(array.handles, count) {
@@ -1718,8 +1751,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_managed
 /// Whether a contact request from `senderId`, one of the wallet's identities,
 /// to `recipientId`, public or private, is held for a private one, as a send
 /// decides it (bridges `platform_wallet_get_private_pair_held`): a private
-/// request in flight, paid and not yet read back, or kept by the shielded
-/// store's journal. A journal record discharged since is applied first.
+/// request, one through a key exchange included, in flight, paid and not yet
+/// read back, or kept by the shielded store's journal. A journal record
+/// discharged since is applied first.
 /// Throws on an unknown wallet or sender, returning false.
 /// ← Swift `ManagedPlatformWallet.privatePairHeld(senderId:recipientId:)`.
 #[no_mangle]

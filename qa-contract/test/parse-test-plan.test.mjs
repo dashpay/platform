@@ -159,7 +159,7 @@ test('should keep all v5.2 and updated recovery row descriptions below the 2048-
     const { path, platform } = testPlanFor(app.name);
     const rows = parseTestPlan(path, undefined, { platform });
     for (const row of rows) {
-      const isV52 = /^(ACL|DM|MNP2SH|BATCH|SW|SP)-/.test(row.testId) || checkedRows.has(row.testId);
+      const isV52 = /^(ACL|DM|MNP2SH|BATCH|SW|SP|TD|DOCF|FEE|PRF|PRIV)-/.test(row.testId) || checkedRows.has(row.testId);
       if (!isV52) continue;
       assert.ok(
         !(row.description || '').endsWith('…'),

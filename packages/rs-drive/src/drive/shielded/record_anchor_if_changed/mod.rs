@@ -8,7 +8,7 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use dpp::version::PlatformVersion;
-use grovedb::{Transaction, TransactionArg};
+use grovedb::Transaction;
 
 impl Drive {
     /// Records the current shielded pool anchor if the commitment tree changed
@@ -81,33 +81,6 @@ impl Drive {
             }
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "record_token_shielded_pool_anchor_if_changed".to_string(),
-                known_versions: vec![0],
-                received: version,
-            })),
-        }
-    }
-
-    /// Reads the latest anchor recorded for a TOKEN shielded pool (`None` before the first
-    /// block-end record). Same versioning as [`Drive::record_shielded_pool_anchor_if_changed`].
-    pub fn read_latest_recorded_token_shielded_pool_anchor(
-        &self,
-        token_id: [u8; 32],
-        transaction: TransactionArg,
-        platform_version: &PlatformVersion,
-    ) -> Result<Option<[u8; 32]>, Error> {
-        match platform_version
-            .drive
-            .methods
-            .shielded
-            .record_anchor_if_changed
-        {
-            0 => self.read_latest_recorded_pool_anchor_v0(
-                &token_shielded_pool_latest_recorded_anchor_path_query(token_id),
-                transaction,
-                &platform_version.drive,
-            ),
-            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-                method: "read_latest_recorded_token_shielded_pool_anchor".to_string(),
                 known_versions: vec![0],
                 received: version,
             })),

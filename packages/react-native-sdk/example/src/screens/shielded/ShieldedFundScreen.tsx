@@ -35,21 +35,25 @@ import type {
 import { Action } from '../../components/Action';
 import { Button, ChoiceField, Section, TextField } from '../../components/fields';
 import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
+import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
+import { StartSpv } from '../sync/StartSpv';
 import { drainStore, newOperationId } from './shieldedLogic';
 import { IdText } from '../../components/identified';
+import { platformRefusalNote } from '../../format';
 
 const PREVIEW_STATUSES: readonly WalletDrainPreviewStatus[] = [
   'ready',
   'insufficientFunds',
   'inputLimitMayBeExceeded',
 ];
-const NETWORKS: readonly Network[] = ['testnet', 'mainnet'];
 
 /**
  * What a failed funding left behind, from the error's delivery class, as the
- * reference apps word it (`PaymentFailure.swift`, `PaymentFailure.kt`).
+ * reference apps word it (`PaymentFailure.swift`, `PaymentFailure.kt`). A
+ * `maybeSent` one the package marked as Platform's refusal says so instead
+ * of "may still execute".
  */
 export function fundingFailure(error: unknown): string {
   if (!isDashSdkError(error)) {
@@ -58,8 +62,12 @@ export function fundingFailure(error: unknown): string {
   switch (error.delivery) {
     case 'lockHeld':
       return 'failed: an asset lock is held. Resume it from Pending fundings; do not fund again.';
-    case 'maybeSent':
-      return 'failed, but it may still execute: do not fund again. A later sync shows the note.';
+    case 'maybeSent': {
+      const refusal = platformRefusalNote(error);
+      return refusal === null
+        ? 'failed, but it may still execute: do not fund again. A later sync shows the note.'
+        : `failed: ${refusal}`;
+    }
     case 'notSent':
       return 'failed: nothing was sent.';
     default:
@@ -154,6 +162,8 @@ export function ShieldedFundScreen() {
 
   return (
     <>
+      <StartSpv name="shieldedFund" managerId={managerId} />
+
       <Section
         title="From an asset lock"
         note="The lock pays the recipient its value less the pool fee: the wallet's own address, or anyone's shielded address. Reads the stored mnemonic. The ChainLock wait has no deadline."

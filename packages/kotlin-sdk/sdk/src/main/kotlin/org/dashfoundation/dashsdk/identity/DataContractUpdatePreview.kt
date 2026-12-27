@@ -12,6 +12,7 @@ import kotlinx.serialization.json.longOrNull
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 
 /**
  * What a data contract update would change, read against the contract as Platform holds it.
@@ -108,8 +109,10 @@ data class DataContractUpdateSource(
          *
          * @throws DashSdkError the wallet's refusal.
          */
-        fun split(text: String): DataContractUpdateSource =
-            fromJson(mapNativeErrors { ContractUpdateNative.splitContractUpdateSource(text) })
+        fun split(text: String): DataContractUpdateSource {
+            NativeLoader.ensureLoaded()
+            return fromJson(mapNativeErrors { ContractUpdateNative.splitContractUpdateSource(text) })
+        }
 
         /** Decode the JSON `platform_wallet_split_contract_update_source` writes. */
         internal fun fromJson(json: String): DataContractUpdateSource = with(UpdateJson) {

@@ -546,19 +546,30 @@ describe('Verified state transition waits', () => {
         try {
           expect(attempts).to.have.lengthOf(1);
           const [attempt] = attempts;
-          const bytes = transition.toBytes();
           expect(attempt).to.be.instanceOf(sdk.RawStateTransition);
-          expect(attempt.transaction).to.deep.equal(bytes);
-          expect(attempt.witness).to.equal(undefined);
+          const { signature } = transition;
+          if (!signature) {
+            throw new Error('Expected a signed document transition');
+          }
+          expect(signature).to.have.lengthOf(65);
+          expect(transition.signaturePublicKeyId).to.equal(1);
+          const witness = Uint8Array.of(signature.length, ...signature);
+          expect(attempt.witness).to.deep.equal(witness);
+          const witnessHash = new Uint8Array(await crypto.subtle.digest('SHA-256', witness));
+          // This document has one identity slot (kind 0) for signing key 1.
+          const transaction = Uint8Array.from([
+            0xff, 1, ...witnessHash, 0, ...transition.getSignableBytes(), 1, 0, 1,
+          ]);
+          expect(attempt.transaction).to.deep.equal(transaction);
           expect(attempt.id()).to.deep.equal(
-            new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes))),
+            new Uint8Array(await crypto.subtle.digest('SHA-256', transaction)),
           );
         } finally {
           attempts.forEach((attempt) => attempt.free());
           transition.free();
         }
         await intent.submitWithBeforeFallbackSend(() => {
-          throw new Error('A legacy first attempt has no fallback to persist');
+          throw new Error('An accepted split attempt must not trigger a legacy fallback');
         });
         const wait = await intent.wait();
         const { result, metadata } = wait;

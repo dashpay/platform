@@ -1,9 +1,7 @@
-use super::super::{
-    decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner},
-    signing_key::tests::{lock_checking_signer, wallet_with_signing_keys_on},
-};
+use super::super::decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner};
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::signing::{lock_checking_signer, wallet_with_signing_keys_on};
 use dash_sdk::{
     drive::query::{OrderClause, WhereClause, WhereOperator},
     error::StateTransitionBroadcastError,
@@ -538,9 +536,7 @@ fn should_keep_platforms_refusal_of_a_pot_already_claimed_this_epoch() {
 
 #[tokio::test]
 async fn should_claim_with_the_next_key_the_signer_holds() {
-    use super::super::signing_key::tests::{
-        assert_sent_once_with_the_next_key, MismatchedStoredKeys,
-    };
+    use crate::test_support::signing::{assert_sent_once_with_the_next_key, MismatchedStoredKeys};
 
     let mut contract = contract_with(Some(ContractModerators::ContractOwner));
     contract.set_owner_id(owner());

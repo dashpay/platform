@@ -19,11 +19,13 @@ import { monospace, usePalette } from '../theme';
 export function Section({
   title,
   note,
+  noteColor,
   children,
   testID,
 }: {
   title: string;
   note?: string;
+  noteColor?: string;
   children?: ReactNode;
   testID?: string;
 }) {
@@ -40,7 +42,9 @@ export function Section({
         {title}
       </Text>
       {note === undefined ? null : (
-        <Text style={[styles.note, { color: palette.muted }]}>{note}</Text>
+        <Text style={[styles.note, { color: noteColor ?? palette.muted }]}>
+          {note}
+        </Text>
       )}
       {children}
     </View>
@@ -197,20 +201,24 @@ export function Button({
   testID,
   title,
   onPress,
+  disabled = false,
 }: {
   testID: string;
   title: string;
   onPress: () => void;
+  disabled?: boolean;
 }) {
   const palette = usePalette();
   return (
     <Pressable
       testID={testID}
       accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        { backgroundColor: palette.accent, opacity: pressed ? 0.7 : 1 },
+        { backgroundColor: disabled ? palette.idle : palette.accent, opacity: pressed ? 0.7 : 1 },
       ]}
     >
       <Text style={[styles.buttonText, { color: palette.accentText }]}>

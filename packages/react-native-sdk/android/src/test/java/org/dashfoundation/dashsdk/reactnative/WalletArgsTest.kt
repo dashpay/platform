@@ -170,20 +170,6 @@ class WalletArgsTest {
         }
     }
 
-    /** `storedTransactions` reads in batches under SQLite's 999-variable limit, each id once. */
-    @Test
-    fun shouldBatchTheIdsOfOneReadWithoutRepeats() {
-        val ids = (0 until 1_001).map { index -> byteArrayOf((index shr 8).toByte(), index.toByte()) }
-        val repeated = ids + listOf(byteArrayOf(0, 7), byteArrayOf(3, 232.toByte()))
-        val chunks = WalletArgs.distinctChunks(repeated)
-        assertEquals(listOf(500, 500, 1), chunks.map { it.size })
-        assertTrue(chunks.all { it.size <= WalletArgs.ID_CHUNK })
-        val flattened = chunks.flatten()
-        assertEquals(ids.size, flattened.size)
-        ids.zip(flattened).forEach { (expected, actual) -> assertArrayEquals(expected, actual) }
-        assertEquals(emptyList<List<ByteArray>>(), WalletArgs.distinctChunks(emptyList()))
-    }
-
     /** The SDK keys an identity's public key rows by this text. */
     @Test
     fun shouldEncodeBase58AsTheSdkStoresIdentityIds() {

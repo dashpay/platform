@@ -11,7 +11,7 @@
 //! its own configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dpp::balances::credits::TokenAmount;
@@ -25,9 +25,9 @@ use dash_sdk::platform::FetchMany;
 
 use dash_async::ThreadRegistry;
 
-use crate::changeset::{PlatformWalletPersistence, TokenBalanceChangeSet};
+use crate::changeset::{CommitQueue, TokenBalanceChangeSet, WalletCommits};
 use crate::manager::sync_loop::{
-    start_sync_loop, sync_controls, Admission, SyncCoordinator, SyncLoop,
+    start_sync_loop, sync_controls, Admission, StreamTrigger, SyncCoordinator, SyncLoop,
 };
 use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::identity::BlockTime;
@@ -149,39 +149,79 @@ impl IdentitySyncPassSummary {
     }
 }
 
-/// Periodic per-identity token state sync coordinator.
-pub struct IdentitySyncManager<P>
-where
-    P: PlatformWalletPersistence + 'static,
-{
-    sdk: Arc<dash_sdk::Sdk>,
-    persister: Arc<P>,
-    sync: SyncLoop,
-    state: RwLock<BTreeMap<Identifier, IdentityTokenSyncState>>,
+/// What the state transition watch asks of the token coordinator, whatever it persists to.
+pub(crate) trait TokenReadsOnDemand: Send + Sync {
+    /// The trigger of the coordinator's loop.
+    fn trigger(&self) -> &StreamTrigger;
+
+    /// [`IdentitySyncManager::mark_tokens_due`].
+    fn mark_tokens_due(&self, identity_id: Identifier, changed_at: u64);
 }
 
-impl<P> IdentitySyncManager<P>
-where
-    P: PlatformWalletPersistence + 'static,
-{
-    /// Construct a new manager. Pass an SDK handle (for token-balance fetches) and a persister
-    /// handle (for `TokenBalanceChangeSet` writes). The registry starts empty — call
+impl TokenReadsOnDemand for IdentitySyncManager {
+    fn trigger(&self) -> &StreamTrigger {
+        self.sync.trigger()
+    }
+
+    fn mark_tokens_due(&self, identity_id: Identifier, changed_at: u64) {
+        IdentitySyncManager::mark_tokens_due(self, identity_id, changed_at);
+    }
+}
+
+/// Periodic per-identity token state sync coordinator.
+pub struct IdentitySyncManager {
+    sdk: Arc<dash_sdk::Sdk>,
+    /// Token balances are stored under no wallet.
+    commits: Arc<WalletCommits>,
+    sync: SyncLoop,
+    state: RwLock<BTreeMap<Identifier, IdentityTokenSyncState>>,
+    /// The identities whose token balances a state transition match said may have changed, and
+    /// the block of the latest such match, until a pass reads them proved at that block or
+    /// above. Several matches of one identity make one entry, and so one read.
+    tokens_due: std::sync::Mutex<BTreeMap<Identifier, u64>>,
+}
+
+impl IdentitySyncManager {
+    /// Construct a new manager. Pass an SDK handle (for token-balance fetches) and the queue
+    /// its writes go through (for `TokenBalanceChangeSet` writes). The registry starts empty — call
     /// [`register_identity`](Self::register_identity) before [`start`](Self::start).
-    pub fn new(
+    pub(crate) fn new(
         sdk: Arc<dash_sdk::Sdk>,
-        persister: Arc<P>,
+        commits: Arc<CommitQueue>,
         registry: Arc<ThreadRegistry<WalletWorker>>,
     ) -> Self {
         Self {
             sdk,
-            persister,
+            commits: commits.register(WalletId::default()),
             sync: SyncLoop::new(
                 WalletWorker::IdentitySync,
                 registry,
                 DEFAULT_SYNC_INTERVAL_SECS,
             ),
             state: RwLock::new(BTreeMap::new()),
+            tokens_due: Default::default(),
         }
+    }
+
+    fn tokens_due(&self) -> std::sync::MutexGuard<'_, BTreeMap<Identifier, u64>> {
+        self.tokens_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ask for a read of the token balances `identity_id` watches, outside the timed pass: the
+    /// caller then wakes the loop with [`StreamTrigger::wake_for_due`]. A state transition match
+    /// asks, with the block it is of. A read proved below that block has not seen what the match
+    /// reported and stays owed. An identity that is not registered is not marked.
+    pub(crate) fn mark_tokens_due(&self, identity_id: Identifier, changed_at: u64) {
+        let mut due = self.tokens_due();
+        let latest = due.entry(identity_id).or_insert(changed_at);
+        *latest = (*latest).max(changed_at);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tokens_marked_due(&self) -> BTreeMap<Identifier, u64> {
+        self.tokens_due().clone()
     }
 
     /// Add or replace the registry row for `identity_id`.
@@ -215,6 +255,7 @@ where
     pub async fn unregister_identity(&self, identity_id: &Identifier) {
         let mut state = self.state.write().await;
         state.remove(identity_id);
+        self.tokens_due().remove(identity_id);
     }
 
     #[cfg(test)]
@@ -377,6 +418,8 @@ where
         let mut summary = IdentitySyncPassSummary::default();
         for (identity_id, token_ids) in per_identity {
             let outcome = self.sync_identity(identity_id, &token_ids).await;
+            self.settle_tokens_due(&identity_id, &token_ids, &outcome)
+                .await;
             summary.identity_results.insert(identity_id, outcome);
         }
 
@@ -414,6 +457,59 @@ where
                     }
                 }
             }
+        }
+    }
+
+    /// Run only the token reads state transition matches asked for
+    /// ([`Self::mark_tokens_due`]). Returns whether the pass ran: not while another pass holds
+    /// the slot, which then makes them.
+    pub(crate) async fn read_tokens_due_now(&self) -> bool {
+        let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
+            return false;
+        };
+        let due: Vec<Identifier> = self.tokens_due().keys().copied().collect();
+        for identity_id in due {
+            let token_ids: Option<Vec<Identifier>> = {
+                let state = self.state.read().await;
+                state
+                    .get(&identity_id)
+                    .map(|row| row.tokens.iter().map(|token| token.token_id).collect())
+            };
+            // Not registered, or watching no token: nothing is read, and nothing stays owed.
+            let token_ids = token_ids.unwrap_or_default();
+            let outcome = self.sync_identity(identity_id, &token_ids).await;
+            self.settle_tokens_due(&identity_id, &token_ids, &outcome)
+                .await;
+        }
+        true
+    }
+
+    /// `read` tokens of `identity_id` were read with `outcome`: a read asked for by a match is
+    /// made once every batch is proved at the block of the match or above, and no token was added
+    /// to the watched ones while it ran.
+    async fn settle_tokens_due(
+        &self,
+        identity_id: &Identifier,
+        read: &[Identifier],
+        outcome: &IdentityTokenSyncOutcome,
+    ) {
+        let state = self.state.read().await;
+        let covered = state
+            .get(identity_id)
+            .is_none_or(|row| row.tokens.iter().all(|t| read.contains(&t.token_id)));
+        if !covered {
+            return;
+        }
+        let mut due = self.tokens_due();
+        let Some(changed_at) = due.get(identity_id).copied() else {
+            return;
+        };
+        let seen = outcome.batches.iter().all(|batch| match batch {
+            TokenBalanceBatchOutcome::Ok { proved_at, .. } => proved_at.height >= changed_at,
+            TokenBalanceBatchOutcome::Err { .. } => false,
+        });
+        if seen {
+            due.remove(identity_id);
         }
     }
 
@@ -511,8 +607,7 @@ where
             return;
         }
 
-        let sentinel: WalletId = WalletId::default();
-        if let Err(e) = self.persister.store(sentinel, cs.into()) {
+        if let Err(e) = self.commits.commit_or_owe(cs.into()) {
             tracing::error!(
                 identity_id = %identity_id,
                 error = %e,
@@ -553,16 +648,17 @@ where
     }
 }
 
-impl<P> SyncCoordinator for IdentitySyncManager<P>
-where
-    P: PlatformWalletPersistence + 'static,
-{
+impl SyncCoordinator for IdentitySyncManager {
     fn sync_loop(&self) -> &SyncLoop {
         &self.sync
     }
 
     async fn background_pass(&self) {
         self.sync_now().await;
+    }
+
+    async fn due_pass(&self) {
+        self.read_tokens_due_now().await;
     }
 }
 
@@ -590,10 +686,7 @@ where
         .collect()
 }
 
-impl<P> std::fmt::Debug for IdentitySyncManager<P>
-where
-    P: PlatformWalletPersistence + 'static,
-{
+impl std::fmt::Debug for IdentitySyncManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IdentitySyncManager")
             .field("is_running", &self.is_running())

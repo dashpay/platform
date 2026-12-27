@@ -152,6 +152,9 @@ class DocumentTransactions internal constructor(
      * selects for the document type. Mirrors Swift
      * `ManagedPlatformWallet.replaceDocument`. The document revision is
      * bumped on the Rust side; the caller does not pass a revision.
+     * On a document type with permissions (protocol version 16) [ownerId] may
+     * be an identity of the wallet that does not own the document: the write
+     * is signed as it, and Platform judges the rules.
      *
      * @param propertiesJson the FULL replacement property object (byte-array
      *   fields as hex, identifier fields as base58), same encoding as
@@ -190,6 +193,9 @@ class DocumentTransactions internal constructor(
      * AUTHENTICATION key the Rust side selects for the document type.
      * Mirrors Swift `ManagedPlatformWallet.deleteDocument`. Delete returns no
      * document body.
+     * On a document type with permissions (protocol version 16) [ownerId] may
+     * be an identity of the wallet that does not own the document: the write
+     * is signed as it, and Platform judges the rules.
      *
      * @return the deleted document's 32-byte id, for confirmation.
      */
@@ -312,6 +318,9 @@ class DocumentTransactions internal constructor(
      * Mirrors Swift `ManagedPlatformWallet.transferDocument`.
      * Only valid for document types whose schema is `transferable`; the
      * caller's UI gates against non-transferable types and self-transfer.
+     * On a document type with permissions (protocol version 16) [ownerId] may
+     * be an identity of the wallet that does not own the document: the write
+     * is signed as it, and Platform judges the rules.
      *
      * @return the confirmed document's canonical JSON, now reflecting the
      *   new owner (its 32-byte id is the `$id` field).

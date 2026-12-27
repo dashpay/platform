@@ -192,6 +192,8 @@ public enum DashModelContainer {
                     migrationPlan: try migrationPlan(at: configuration.url, defaultPlan: DashMigrationPlan.self),
                     configurations: [configuration])
             }
+            // Before anything else reads the store.
+            try AddressRowUpgrade.run(in: container)
             SDKLogger.event("store_open_succeeded", category: .persistence,
                             fields: ["target_version": .publicText("7.0.0")])
             return container
@@ -437,11 +439,18 @@ public enum DashSchemaV6: VersionedSchema {
 /// (`externalAccountReference`), a wallet's own post-quantum Platform
 /// addresses have a table (`PersistentPlatformP2pqkhAddress`), and an asset
 /// lock records the optional identity of its unbound identity top-up
-/// (`identityRecipient`). The wallet's pending operations are two entities
+/// (`identityRecipient`) and the optional Platform addresses its external
+/// funding pays (`platformAddressRecipients`). The wallet's pending operations are two entities
 /// of their own (`PersistentPendingOperation`,
 /// `PersistentPendingOperationGate`). The columns are optional and the
 /// tables start empty, so a lightweight migration preserves every existing
-/// row.
+/// row. `PersistentDPNSName` is unique per name and identity, where V6 has one
+/// row per name. `PersistentCoreAddress` is unique per wallet, address and
+/// account and `PersistentPlatformAddress` per wallet and address, where V6 has
+/// one row per address. Each new key contains the published one, so no two
+/// migrated rows can collide. The
+/// wallet of a Core address is a new column, filled when the store is opened
+/// (`AddressRowUpgrade`).
 public enum DashSchemaV7: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(7, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }

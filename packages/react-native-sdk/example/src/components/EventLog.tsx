@@ -5,8 +5,9 @@
  *
  * testIDs: `events-subscribe-button`, `events-unsubscribe-button`,
  * `events-clear-button`, `events-status` (`subscriptions: <n>`),
- * `events-count` (`received: <n>`, since the last clear) and
- * `events-output` (the newest entries as JSON, newest first).
+ * `events-count` (`received: <n>`, since the last clear), `events-types` (how
+ * many of each type since then, `types: <type> <n>, ...`) and `events-output`
+ * (the newest entries as JSON, newest first).
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -38,6 +39,7 @@ export function EventLog() {
   const received = useRef(0);
   const [subscriptionCount, setSubscriptionCount] = useState(0);
   const [receivedCount, setReceivedCount] = useState(0);
+  const [typeCounts, setTypeCounts] = useState<Record<string, number>>({});
   const [entries, setEntries] = useState<Entry[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -65,6 +67,10 @@ export function EventLog() {
           event,
         };
         setReceivedCount(received.current);
+        setTypeCounts(previous => ({
+          ...previous,
+          [event.type]: (previous[event.type] ?? 0) + 1,
+        }));
         setEntries(previous => [entry, ...previous].slice(0, SHOWN));
       });
       subscriptions.current.push({ number, subscription });
@@ -84,6 +90,7 @@ export function EventLog() {
   const clear = () => {
     received.current = 0;
     setReceivedCount(0);
+    setTypeCounts({});
     setEntries([]);
     setFailure(null);
   };
@@ -122,6 +129,14 @@ export function EventLog() {
         </IdText>
       </View>
       <IdText
+        testID="events-types"
+        style={[styles.counter, styles.types, { color: palette.text }]}
+      >
+        {`types: ${Object.entries(typeCounts)
+          .map(([eventType, count]) => `${eventType} ${count}`)
+          .join(', ')}`}
+      </IdText>
+      <IdText
         testID="events-output"
         selectable
         style={[
@@ -147,6 +162,9 @@ const styles = StyleSheet.create({
     fontFamily: monospace,
     fontSize: 13,
     marginRight: 12,
+  },
+  types: {
+    marginTop: 8,
   },
   output: {
     marginTop: 8,

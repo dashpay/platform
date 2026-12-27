@@ -17,13 +17,16 @@ pub use operation::{
     AssetLockOperationState,
 };
 pub mod lock_notify_handler;
+pub(crate) mod lock_signatures;
 pub mod manager;
 pub mod orchestration;
+pub(crate) mod recovered;
 pub mod restored_record;
 pub(crate) mod shielded_fee;
 pub(crate) mod sync;
 mod top_up_floor;
 pub mod tracked;
+pub(crate) mod unfinished;
 
 pub(crate) use build::HeldLifecycleGate;
 pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};
@@ -31,6 +34,7 @@ pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
 pub use sync::recovery::AssetLockCatchUpReport;
 pub use top_up_floor::min_top_up_duffs;
+pub use unfinished::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
 
 #[cfg(feature = "shielded")]
 pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> usize {

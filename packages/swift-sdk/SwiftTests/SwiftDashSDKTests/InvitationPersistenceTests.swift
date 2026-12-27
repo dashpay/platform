@@ -81,6 +81,10 @@ final class InvitationPersistenceTests: XCTestCase {
             // Identity recipients: the handler wires both recipient slots and
             // lands the bytes on `PersistentAssetLock.identityRecipient`.
             | PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients
+            // Platform-address recipients: the handler wires both recipient
+            // slots and lands the bytes on
+            // `PersistentAssetLock.platformAddressRecipients`.
+            | PlatformWalletPersistenceCapabilities.assetLockPlatformAddressRecipients
 
         XCTAssertEqual(
             capabilities.version,

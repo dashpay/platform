@@ -29,6 +29,10 @@ class RegistrationKeySet(
  * ([IdentityRegistration.newIdentityKeys]); their rows are registered as they
  * come and nothing here stamps or counts them.
  *
+ * A lower-level helper for a host that adds the pair to a key set of its own:
+ * a new identity the wallet provisions ([IdentityRegistration.provisionNewIdentity])
+ * gets the pair from Rust, already in its rows, and needs nothing here.
+ *
  * The pair is for networks without the key exchange contract (below protocol
  * version 16). Where the network has it, Rust's own keys already include the
  * two keys for key exchanges, bound to that contract's `keyExchange` type,

@@ -1,8 +1,15 @@
 use crate::test_support::prelude::*;
+use std::sync::Mutex;
 
+use dash_sdk::dapi_grpc::platform::v0::GetAddressesInfosRequest;
+use dash_sdk::platform::Query;
+use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dash_sdk::Sdk;
 use dpp::address_funds::AddressWitness;
 use dpp::identity::signer::Signer;
+use dpp::state_transition::address_credit_withdrawal_transition::methods::AddressCreditWithdrawalTransitionMethodsV0;
+use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
+use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
 use key_wallet::{
     bip32::{ChildNumber, DerivationPath},
@@ -14,9 +21,10 @@ use key_wallet::{
 };
 use tokio::sync::RwLock;
 
-use super::{AddressFundsFeeStrategy, CoreScript, InputSelection};
+use super::{inputs_with_next_nonce, AddressFundsFeeStrategy, CoreScript, InputSelection};
 use crate::error::PaymentDelivery;
 use crate::test_support::{platform_address_wallet_in, TEST_PLATFORM_WALLET_MNEMONIC};
+use crate::wallet::PlatformAddressWallet;
 
 fn address_for(byte: u8) -> dashcore::Address {
     PlatformP2PKHAddress::new([byte; 20]).to_address(Network::Testnet)
@@ -355,6 +363,330 @@ async fn should_classify_a_failed_withdrawal_planning_read_as_not_sent() {
         ),
         other => panic!("expected a refusal before dispatch, got {other:?}"),
     }
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+/// Records the bytes it is asked to sign, then refuses to sign.
+#[derive(Debug, Default)]
+struct RefusingAddressSigner {
+    asked: Mutex<Vec<Vec<u8>>>,
+}
+
+impl RefusingAddressSigner {
+    fn refuse(&self, data: &[u8]) -> ProtocolError {
+        self.asked.lock().expect("signer log").push(data.to_vec());
+        ProtocolError::Generic("test signer refuses".to_string())
+    }
+
+    fn asked(&self) -> Vec<Vec<u8>> {
+        self.asked.lock().expect("signer log").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for RefusingAddressSigner {
+    async fn sign(&self, _key: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        Err(self.refuse(data))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &PlatformAddress,
+        data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(self.refuse(data))
+    }
+
+    fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
+        true
+    }
+}
+
+/// After planning, a withdrawal of a wallet-chosen input set goes
+/// straight to signing, one past the nonce the planning read returned.
+/// Only that read is answered here: any other read fails, as a timeout
+/// would, and such a failure could only be classed as possibly sent.
+#[tokio::test]
+async fn should_sign_with_the_planning_read_and_read_nothing_else() {
+    const ACCOUNT: u32 = 0;
+    let funded_byte = 0x66u8;
+    let dust_byte = 0x77u8;
+    let funded_balance: u64 = dpp::dash_to_credits!(0.05);
+
+    // The planning read covers both candidates; a read of the selected
+    // input alone has no answer.
+    let mut sdk = Sdk::new_mock();
+    let query: BTreeSet<PlatformAddress> = [platform_addr(funded_byte), platform_addr(dust_byte)]
+        .into_iter()
+        .collect();
+    let response: AddressInfos = [
+        (
+            platform_addr(funded_byte),
+            Some(AddressInfo {
+                address: platform_addr(funded_byte),
+                nonce: 7,
+                balance: funded_balance,
+            }),
+        ),
+        (
+            platform_addr(dust_byte),
+            Some(AddressInfo {
+                address: platform_addr(dust_byte),
+                nonce: 1,
+                balance: 1,
+            }),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let planning_read: GetAddressesInfosRequest =
+        Query::<GetAddressesInfosRequest>::query(&query, &sdk.query_settings())
+            .expect("planning read request");
+    sdk.mock()
+        .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(query, Some(response))
+        .await
+        .expect("set fetch_many expectation");
+    let sdk = Arc::new(sdk);
+    let wallet = wallet_with_cached_balances(
+        Arc::clone(&sdk),
+        ACCOUNT,
+        &[(funded_byte, funded_balance), (dust_byte, 1)],
+    );
+
+    let amount = dpp::dash_to_credits!(0.01);
+    let output_script = CoreScript::new_p2pkh([0x55; 20]);
+    let pv = PlatformVersion::latest();
+    let signer = RefusingAddressSigner::default();
+    let error = wallet
+        .withdraw(
+            ACCOUNT,
+            InputSelection::AutoForAmount(amount),
+            output_script.clone(),
+            1,
+            AddressFundsFeeStrategy::default(),
+            Some(pv),
+            &signer,
+        )
+        .await
+        .expect_err("the signer refuses");
+    assert!(
+        !signer.asked().is_empty(),
+        "the withdrawal must reach signing without another read, got {error:?}"
+    );
+    assert_eq!(
+        (*sdk).clone().mock().request_count(&planning_read).await,
+        1,
+        "the planning read runs once and is not repeated before signing"
+    );
+
+    // What the signer is asked to sign for the planned inputs at `nonce`.
+    let plan = wallet
+        .plan_withdrawal(ACCOUNT, Some(amount), 1, &signer, Some(pv))
+        .await
+        .expect("plan from the answered read");
+    let signable_at = |nonce: u32| {
+        signable_for(
+            &plan,
+            move |_| nonce,
+            output_script.clone(),
+            PlatformVersion::latest(),
+        )
+    };
+    assert_ne!(signable_at(7).await, signable_at(8).await);
+    assert_eq!(
+        signer.asked(),
+        signable_at(8).await,
+        "signed one past the planning read's nonce 7"
+    );
+}
+
+/// A plan whose inputs were read in separate lookups signs each input one
+/// past the nonce its own address returned.
+#[tokio::test]
+async fn should_sign_each_input_one_past_its_own_lookups_nonce() {
+    const ACCOUNT: u32 = 0;
+    let funded = [(0x61u8, 3u32), (0x62u8, 11u32)];
+    let balance: u64 = dpp::dash_to_credits!(0.02);
+
+    let mut one_per_lookup = PlatformVersion::latest().clone();
+    one_per_lookup.drive_abci.query.max_returned_elements = 1;
+    let pv: &'static PlatformVersion = Box::leak(Box::new(one_per_lookup));
+
+    let mut sdk = Sdk::new_mock();
+    for (byte, nonce) in funded {
+        let address = platform_addr(byte);
+        let response: AddressInfos = [(
+            address,
+            Some(AddressInfo {
+                address,
+                nonce,
+                balance,
+            }),
+        )]
+        .into_iter()
+        .collect();
+        sdk.mock()
+            .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
+                BTreeSet::from([address]),
+                Some(response),
+            )
+            .await
+            .expect("set fetch_many expectation");
+    }
+    let wallet = wallet_with_cached_balances(
+        Arc::new(sdk),
+        ACCOUNT,
+        &funded.map(|(byte, _)| (byte, balance)),
+    );
+
+    let output_script = CoreScript::new_p2pkh([0x55; 20]);
+    let signer = RefusingAddressSigner::default();
+    let error = wallet
+        .withdraw(
+            ACCOUNT,
+            InputSelection::Auto,
+            output_script.clone(),
+            1,
+            AddressFundsFeeStrategy::default(),
+            Some(pv),
+            &signer,
+        )
+        .await
+        .expect_err("the signer refuses");
+    assert!(
+        !signer.asked().is_empty(),
+        "the withdrawal must reach signing, got {error:?}"
+    );
+
+    let plan = wallet
+        .plan_withdrawal(ACCOUNT, None, 1, &signer, Some(pv))
+        .await
+        .expect("plan from the answered reads");
+    assert_eq!(
+        plan.inputs.keys().copied().collect::<Vec<_>>(),
+        funded.map(|(byte, _)| platform_addr(byte)).to_vec(),
+        "both addresses, each from its own lookup, are inputs"
+    );
+    let nonce_of = |address: &PlatformAddress| {
+        funded
+            .iter()
+            .find(|(byte, _)| platform_addr(*byte) == *address)
+            .map(|(_, nonce)| *nonce)
+            .expect("a funded address")
+    };
+    let latest = PlatformVersion::latest();
+    let own_next = signable_for(&plan, |a| nonce_of(a) + 1, output_script.clone(), latest).await;
+    // Every input signs the same bytes, which hold every input's nonce, so
+    // the one request the refusing signer sees also covers the last input.
+    let last_input = *plan.inputs.keys().last().expect("two inputs");
+    let last_input_off = signable_for(
+        &plan,
+        |a| nonce_of(a) + if *a == last_input { 2 } else { 1 },
+        output_script,
+        latest,
+    )
+    .await;
+    assert_ne!(own_next, last_input_off);
+    assert_eq!(
+        signer.asked(),
+        own_next,
+        "each input signed one past its own address's nonce"
+    );
+}
+
+/// What a signer is asked to sign for `plan`'s inputs, each at `nonce_of`
+/// its address.
+async fn signable_for(
+    plan: &super::WithdrawalPlan,
+    nonce_of: impl Fn(&PlatformAddress) -> u32,
+    output_script: CoreScript,
+    platform_version: &PlatformVersion,
+) -> Vec<Vec<u8>> {
+    let inputs = plan
+        .inputs
+        .iter()
+        .map(|(address, credits)| (*address, (nonce_of(address), *credits)))
+        .collect();
+    let expected = RefusingAddressSigner::default();
+    let _ = AddressCreditWithdrawalTransition::try_from_inputs_with_signer(
+        inputs,
+        None,
+        plan.fee_strategy.clone(),
+        1,
+        Pooling::Never,
+        output_script,
+        &expected,
+        0,
+        platform_version,
+    )
+    .await;
+    expected.asked()
+}
+
+/// A wallet whose platform account `account` holds one pool row per byte,
+/// with the given cached credit balance.
+fn wallet_with_cached_balances(
+    sdk: Arc<Sdk>,
+    account: u32,
+    rows: &[(u8, u64)],
+) -> PlatformAddressWallet {
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(
+            TEST_PLATFORM_WALLET_MNEMONIC,
+            0,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("create wallet");
+    let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+    let base_path = DerivationPath::from(vec![
+        ChildNumber::Hardened(ChildIndex::new_const(9)),
+        ChildNumber::Hardened(ChildIndex::new_const(1)),
+        ChildNumber::Hardened(ChildIndex::new_const(17)),
+        ChildNumber::Hardened(ChildIndex::ZERO),
+        ChildNumber::Hardened(ChildIndex::ZERO),
+    ]);
+    let mut pool = AddressPool::new_without_generation(
+        base_path,
+        AddressPoolType::Absent,
+        20,
+        Network::Testnet,
+    );
+    for (index, (byte, _)) in rows.iter().enumerate() {
+        pool.insert(pool_entry(*byte, index as u32))
+            .expect("store pool row");
+    }
+    let mut platform_account = ManagedPlatformAccount::new(
+        ChildIndex::new_const(account),
+        ChildIndex::ZERO,
+        pool,
+        false,
+    );
+    for (byte, balance) in rows {
+        platform_account.set_address_credit_balance(
+            PlatformP2PKHAddress::new([*byte; 20]),
+            *balance,
+            None,
+        );
+    }
+    info.core_wallet
+        .accounts
+        .insert_platform_account(platform_account);
+    platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id)
+}
+
+#[test]
+fn should_sign_inputs_one_past_the_planning_nonce() {
+    let inputs = BTreeMap::from([(platform_addr(0x01), 5), (platform_addr(0x02), 9)]);
+    let nonces = BTreeMap::from([(platform_addr(0x01), 3), (platform_addr(0x02), 0)]);
+    assert_eq!(
+        inputs_with_next_nonce(inputs, &nonces).expect("nonces left"),
+        BTreeMap::from([(platform_addr(0x01), (4, 5)), (platform_addr(0x02), (1, 9))])
+    );
+
+    let exhausted = BTreeMap::from([(platform_addr(0x01), u32::MAX)]);
+    let error = inputs_with_next_nonce(BTreeMap::from([(platform_addr(0x01), 5)]), &exhausted)
+        .expect_err("no nonce left");
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 

@@ -11,7 +11,9 @@ import SwiftData
 /// (`DashSdkAddressesMarshal`). The Platform address calls are made on the
 /// wallet's `ManagedPlatformAddressWallet`
 /// (`ManagedPlatformWallet.platformAddressWallet()`), signing with
-/// `KeychainSigner(modelContainer:network:)` of the manager entry. The
+/// `KeychainSigner(modelContainer:network:)` of the manager entry. Rust signs
+/// for the post-quantum addresses itself, reading the mnemonic from the
+/// default `WalletStorage` only when it may spend from one. The
 /// address queries of `SDK.addresses` that block inside Rust without an
 /// async wrapper of their own run on a detached task, off the main actor.
 @objc(DashSdkAddressesImpl)
@@ -124,6 +126,8 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
 
     // MARK: - Transfers between Platform addresses
 
+    /// Pays P2PKH addresses only, which no network with post-quantum
+    /// addresses credits, so there are none to spend from.
     @objc(transferPlatformCredits:walletId:accountIndex:outputs:resolve:reject:)
     public func transferPlatformCredits(
         _ managerId: Any?, walletId: Any?, accountIndex: Any?, outputs: Any?,
@@ -158,7 +162,7 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
-            let updated = try await wallet.transfer(
+            let updated = try await wallet.transferWithP2pqkh(
                 accountIndex: input.account, destinations: input.destinations, signer: try Self.signer(input.manager))
             return Out.updatedBalances(updated)
         }
@@ -205,8 +209,8 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
                 fee: try DashSdkArguments.number(coreFeePerByte, "coreFeePerByte"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            let preflight = try await Self.addressWallet(input.manager, input.wallet).preflightWithdrawal(
-                accountIndex: input.account, coreFeePerByte: input.fee)
+            let preflight = try await Self.addressWallet(input.manager, input.wallet).preflightWithdrawalWithP2pqkh(
+                accountIndex: input.account, coreFeePerByte: input.fee, signer: try Self.signer(input.manager))
             return Out.preflight(preflight)
         }
     }
@@ -225,8 +229,9 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
                 fee: try DashSdkArguments.number(coreFeePerByte, "coreFeePerByte"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            let preflight = try await Self.addressWallet(input.manager, input.wallet).preflightWithdrawal(
-                accountIndex: input.account, amountCredits: input.amount, coreFeePerByte: input.fee)
+            let preflight = try await Self.addressWallet(input.manager, input.wallet).preflightWithdrawalWithP2pqkh(
+                accountIndex: input.account, amountCredits: input.amount, coreFeePerByte: input.fee,
+                signer: try Self.signer(input.manager))
             return Out.preflight(preflight)
         }
     }
@@ -264,7 +269,7 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
-            let updated = try await wallet.withdraw(
+            let updated = try await wallet.withdrawWithP2pqkh(
                 accountIndex: input.account, coreAddress: input.address, coreFeePerByte: input.fee,
                 signer: try Self.signer(input.manager))
             return Out.updatedBalances(updated)
@@ -288,7 +293,7 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
-            let updated = try await wallet.withdraw(
+            let updated = try await wallet.withdrawWithP2pqkh(
                 accountIndex: input.account, coreAddress: input.address, amountCredits: input.amount,
                 coreFeePerByte: input.fee, signer: try Self.signer(input.manager))
             return Out.updatedBalances(updated)

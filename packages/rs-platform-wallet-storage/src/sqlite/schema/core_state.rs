@@ -385,8 +385,8 @@ pub fn apply(
         // once the batch's losers are done — not only through each loser's
         // decoded inputs above. A chained-sweep claim is a `core_utxos`
         // placeholder that exists independently of any transaction row, and
-        // the loser now freeing it need not have one: a fatal flush error
-        // wipes a buffered round (the winner's record with it) while the
+        // the loser now freeing it need not have one: a fatal store error
+        // loses a round (the winner's record with it) while the
         // faulted wallet keeps persisting later rounds, and `apply_sweep`
         // above returns before its input loop when the swept txid has no
         // row. Dropping the release set there would leave the held
@@ -650,7 +650,7 @@ fn apply_sweep(
         .optional()?;
     // Before the early return, deliberately. `instant_locks_for_non_final_records`
     // is a separate map that merges independently of `records`, so a lock row can
-    // outlive its record — a fatal flush that discards a buffered round is the
+    // outlive its record — a round lost to a fatal store error is the
     // documented way. Nothing ties that table to `core_transactions` (no foreign
     // key, no trigger), so a lock skipped here survives forever, describing a
     // transaction the wallet has removed. The delete is txid-keyed and
@@ -888,6 +888,11 @@ fn upsert_sync_state(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
+    // A rewind is the one exception: a wallet resync and the DashPay backfill
+    // lower the cursor so the scanner re-walks a range. The backfill's record,
+    // committed in this same transaction, vouches for the lowered value:
+    // keeping the max would leave the record beside a cursor that never came
+    // down, so the next launch would skip the re-walk.
     let sy = match (current.1, synced) {
         (_, Some(rewound)) if synced_is_rewind => Some(rewound),
         (Some(a), Some(b)) => Some(a.max(b)),
@@ -2115,6 +2120,38 @@ mod tests {
             params![&wallet_id[..], script.as_bytes()],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn should_count_an_output_to_a_replaced_contact_key_as_sent() {
+        use key_wallet::managed_account::transaction_record::{OutputDetail, OutputRole};
+        let wallet_id = [0xB1u8; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let mut record = transaction_record(TransactionContext::Mempool);
+        let mut output = sample_utxo(record.txid, 0, false);
+        record.transaction.output = vec![output.txout.clone()];
+        record.txid = record.transaction.txid();
+        output.outpoint.txid = record.txid;
+        record.output_details = vec![OutputDetail {
+            index: 0,
+            role: OutputRole::Received,
+            address: Some(output.address.clone()),
+            value: output.value(),
+        }];
+        record.net_amount = output.value() as i64;
+        conn.execute(
+            "INSERT INTO core_address_pool_retired \
+             (wallet_id, account_type, account_index, account_xpub, pool_type, address_index, \
+              script) \
+             VALUES (?1, 'dashpay_external', 0, X'01', 2, 0, ?2)",
+            params![&wallet_id[..], output.txout.script_pubkey.as_bytes()],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &round(vec![record.clone()], vec![output])).unwrap();
+        let stored = stored_record(&tx, &wallet_id, &record.txid);
+        assert_eq!(stored.net_amount, 0);
+        assert_eq!(stored.output_details[0].role, OutputRole::Sent);
     }
 
     #[test]

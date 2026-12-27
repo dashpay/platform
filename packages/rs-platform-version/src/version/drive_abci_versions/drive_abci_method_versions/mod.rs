@@ -53,6 +53,10 @@ pub struct DriveAbciEngineMethodVersions {
 pub struct DriveAbciCoreBasedUpdatesMethodVersions {
     pub update_core_info: FeatureVersion,
     pub update_masternode_list: FeatureVersion,
+    /// The step of `update_masternode_list` that applies Core's diff to the masternode lists of
+    /// the platform state and returns the diff the masternode identities are updated from. Every
+    /// generation of `update_masternode_list` runs the generation selected here.
+    pub update_state_masternode_list: FeatureVersion,
     pub update_quorum_info: FeatureVersion,
     pub masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions,
 }
@@ -236,7 +240,8 @@ pub struct DriveAbciProtocolUpgradeMethodVersions {
 pub struct DriveAbciStateTransitionProcessingMethodVersions {
     pub execute_event: FeatureVersion,
     pub process_raw_state_transitions: FeatureVersion,
-    /// Separate executor for multi-item batches, disabled when absent.
+    /// Separate executor for multi-item batches, disabled when absent. Only generation 1 of
+    /// `process_raw_state_transitions` and of `check_tx` reaches it: generation 0 knows no batches.
     pub process_batch: OptionalFeatureVersion,
     /// Version of `process_validation_result`, the helper that turns a validated execution event into
     /// a `StateTransitionExecutionResult`. v0 records nothing for paid-invalid / unsuccessful-paid

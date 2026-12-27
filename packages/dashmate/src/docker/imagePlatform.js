@@ -1,7 +1,4 @@
-const imageManifestTypes = new Set([
-  'application/vnd.oci.image.manifest.v1+json',
-  'application/vnd.docker.distribution.manifest.v2+json',
-]);
+import { platformManifest } from '../update/pinnedImage.js';
 
 // Normalize OCI platform components using containerd's architecture aliases
 // and default CPU variants. Missing OS or architecture cannot identify an image.
@@ -80,8 +77,7 @@ function specifiesVariant(platform) {
 
 export function getInspectedImagePlatform(metadata) {
   // Engine may return the index descriptor even when inspecting a single platform.
-  const descriptor = metadata?.Descriptor;
-  const selected = imageManifestTypes.has(descriptor?.mediaType) ? descriptor.platform : undefined;
+  const selected = platformManifest(metadata)?.platform;
   const config = { os: metadata?.Os, architecture: metadata?.Architecture, variant: metadata?.Variant };
   const hasManifestPlatform = selected?.os && selected.architecture;
   const primary = hasManifestPlatform ? selected : config;

@@ -59,15 +59,17 @@ use crate::contact_persistence::{
 };
 use crate::core_address_types::{AddressPoolTypeTagFFI, CoreAddressEntryFFI, KeyTypeTagFFI};
 use crate::core_wallet_types::{
-    build_account_balances_for_callback, build_dashpay_backfill_covered_for_callback,
-    build_outpoint_locks_for_callback, build_sweep_batches_for_callback,
-    build_utxo_credit_verdicts_for_callback, free_wallet_changeset_ffi, AccountBalanceChangeFFI,
-    CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI,
-    SweepBatchFFI, TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
+    account_type_to_tags, build_account_balances_for_callback,
+    build_dashpay_backfill_covered_for_callback, build_outpoint_locks_for_callback,
+    build_sweep_batches_for_callback, build_utxo_credit_verdicts_for_callback,
+    free_wallet_changeset_ffi, AccountBalanceChangeFFI, CoreHistoryTransactionFFI,
+    DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI, SweepBatchFFI,
+    TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
 };
 use crate::dashpay_payment::{build_payment_persist_entries, DashpayPaymentPersistEntryFFI};
 use crate::dpns_name_state_persistence::{
     build_dpns_name_state_entries, free_dpns_name_state_entries, DpnsNameStateFFI,
+    DpnsNameStateKeyFFI,
 };
 use crate::identity_persistence::{
     free_identity_entry_ffi, free_identity_key_entry_ffi, platform_address_from_buffer,
@@ -220,6 +222,35 @@ pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_ST
 /// wallet builds no unbound top-up lock, and assigns no recipient, for a host
 /// that does not declare all three.
 pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: u64 = 1 << 18;
+/// The Platform addresses an external Platform-address funding was built to
+/// pay survive store and load with its row, so after a restart the lock
+/// still reads as built to pay those recipients, not as an owned top-up.
+/// Attested when the host wires both
+/// `on_persist_asset_lock_platform_address_recipients_fn` and
+/// `on_load_asset_lock_platform_address_recipients_fn` next to the legacy
+/// asset-lock persist callback, the wallet-list restore pair and the
+/// begin/end pair, and also declares `ATOMIC_CHANGESETS`: the row and its
+/// recipients arrive in separate callbacks, and only an atomic round commits
+/// them as one unit. The wallet builds an external Platform-address funding
+/// only for a host attested this bit with `ATOMIC_CHANGESETS`,
+/// `ASSET_LOCK_FUNDING_INDICES`, `WALLET_RESTORE` and `TRACKED_ASSET_LOCKS`
+/// (`EXTERNAL_PLATFORM_ADDRESS_FUNDING`), so a host allowed to fund one can
+/// also restore it and record its completion. A host that
+/// declares the bit must wire the loader: `load` refuses it otherwise, since
+/// its recorded locks would come back without their payees. A host not
+/// attested the bit is sent no recipients, and `load` refuses any it hands
+/// back.
+pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS: u64 =
+    1 << 19;
+/// Capacity of the buffer `on_load_asset_lock_platform_address_recipients_fn`
+/// writes into: the largest record the wallet ever hands to
+/// `on_persist_asset_lock_platform_address_recipients_fn`. A literal so
+/// cbindgen emits it; pinned to the wallet's bound below.
+pub const PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN: usize = 8192;
+const _: () = assert!(
+    PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN
+        == platform_wallet::changeset::PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE
+);
 
 /// Locked outpoints (masternode collateral, and outpoints locked by hand)
 /// are persisted AND restored. Requires the extension trio
@@ -266,7 +297,7 @@ pub type PersistDpnsNameStatesFn = unsafe extern "C" fn(
     wallet_id: *const u8,
     rows: *const DpnsNameStateFFI,
     rows_count: usize,
-    removed_ptr: *const [u8; 32],
+    removed_ptr: *const DpnsNameStateKeyFFI,
     removed_count: usize,
 ) -> i32;
 
@@ -603,6 +634,40 @@ pub type LoadAssetLockIdentityRecipientFn = unsafe extern "C" fn(
     out_identity_id_32: *mut u8,
 ) -> i32;
 
+/// Associate the immutable Platform-address recipients of an external
+/// Platform-address funding with a 36-byte raw outpoint. `recipients` is
+/// `recipients_len` (1..=`PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN`)
+/// opaque bytes the host stores as given and hands back on load; only the
+/// wallet reads them (`platform_wallet_get_asset_lock_platform_address_recipients`
+/// shows a tracked lock's recipients). Runs after the legacy asset-lock
+/// upsert and the other sidecars, inside the same atomic changeset. Every
+/// pointer is readable for the duration of the callback. A host holding
+/// different bytes for the outpoint returns an error: the recipients never
+/// change once stored.
+pub type PersistAssetLockPlatformAddressRecipientsFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    recipients: *const u8,
+    recipients_len: usize,
+) -> i32;
+
+/// Read the optional Platform-address recipients for a restored outpoint,
+/// including consumed rows. `out_recipients` points to `recipients_capacity`
+/// (`PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN`) writable
+/// bytes; the host copies the stored bytes there and their length to
+/// `out_recipients_len`. An unreadable or missing asset-lock row must return
+/// an error, not a successful `out_found = false`.
+pub type LoadAssetLockPlatformAddressRecipientsFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    out_found: *mut bool,
+    out_recipients: *mut u8,
+    recipients_capacity: usize,
+    out_recipients_len: *mut usize,
+) -> i32;
+
 /// Carries a round's `P2pqkh` platform addresses (see
 /// [`P2pqkhAddressEntryFFI`]): newly derived addresses, new proven states,
 /// or both. The host keeps one row per `(wallet_id, account_index,
@@ -741,7 +806,7 @@ pub struct PersistenceCallbacksExtension {
             wallet_id: *const u8,
             rows: *const DpnsNameStateFFI,
             rows_count: usize,
-            removed_ptr: *const [u8; 32],
+            removed_ptr: *const DpnsNameStateKeyFFI,
             removed_count: usize,
         ) -> i32,
     >,
@@ -1122,6 +1187,33 @@ pub struct PersistenceCallbacksExtension {
     /// changeset begin/end pair are present.
     pub on_persist_core_history_accounted_fn:
         Option<unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8) -> i32>,
+    /// Additive sidecar for the Platform addresses an external
+    /// Platform-address funding pays (see
+    /// [`PersistAssetLockPlatformAddressRecipientsFn`]). Appended under the
+    /// same version for the same reason as the slots above. Both slots, the
+    /// legacy asset-lock persist callback, the wallet-list restore pair, the
+    /// begin/end pair and a declared `ATOMIC_CHANGESETS` are required before
+    /// the host can attest `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`.
+    pub on_persist_asset_lock_platform_address_recipients_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            out_point: *const u8,
+            recipients: *const u8,
+            recipients_len: usize,
+        ) -> i32,
+    >,
+    pub on_load_asset_lock_platform_address_recipients_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            out_point: *const u8,
+            out_found: *mut bool,
+            out_recipients: *mut u8,
+            recipients_capacity: usize,
+            out_recipients_len: *mut usize,
+        ) -> i32,
+    >,
 }
 
 impl Default for PersistenceCallbacksExtension {
@@ -1163,6 +1255,8 @@ impl Default for PersistenceCallbacksExtension {
             on_load_core_history_for_accounting_fn: None,
             on_load_core_history_for_accounting_free_fn: None,
             on_persist_core_history_accounted_fn: None,
+            on_persist_asset_lock_platform_address_recipients_fn: None,
+            on_load_asset_lock_platform_address_recipients_fn: None,
         }
     }
 }
@@ -1205,17 +1299,22 @@ pub struct PersistenceExtensionCallbacks {
     pub load_core_history_for_accounting: Option<LoadCoreHistoryForAccountingFn>,
     pub load_core_history_for_accounting_free: Option<FreeCoreHistoryForAccountingFn>,
     pub persist_core_history_accounted: Option<PersistCoreHistoryAccountedFn>,
+    pub persist_asset_lock_platform_address_recipients:
+        Option<PersistAssetLockPlatformAddressRecipientsFn>,
+    pub load_asset_lock_platform_address_recipients:
+        Option<LoadAssetLockPlatformAddressRecipientsFn>,
 }
 
 /// Return value by which a persistence callback reports a **retryable**
 /// failure after which nothing was applied (the host's own `SQLITE_BUSY` /
-/// `SQLITE_FULL` / `SQLITE_IOERR` class).
+/// `SQLITE_FULL` class). An I/O error while committing is not one: a restart
+/// may still find what was being saved.
 ///
 /// The host holds the storage handle and is the only party that can see the
 /// native status code, so this is the only channel through which a retry
 /// classification reaches Rust. Surfaces to the caller as
-/// [`PersistenceErrorKind::Transient`]; the caller — never this crate —
-/// decides whether to retry.
+/// [`PersistenceErrorKind::Transient`]; see [`PersistenceCallbacks`] for who
+/// issues the write again.
 ///
 /// Hosts use their binding's named constant rather than the literal:
 /// `NativePersistenceBridge.PERSIST_RC_TRANSIENT` (Kotlin),
@@ -1246,7 +1345,7 @@ fn persist_rc_kind(rc: i32) -> PersistenceErrorKind {
 }
 
 /// Build the error for a non-zero return from a **single-call** callback (a
-/// load, a flush, a standalone persist), carrying the host's classification of
+/// load, a standalone persist), carrying the host's classification of
 /// `rc`. Round callbacks instead accumulate into [`RoundOutcome`], which
 /// classifies once for the whole round.
 fn persist_callback_error(rc: i32, message: impl Into<String>) -> PersistenceError {
@@ -1297,7 +1396,7 @@ impl RoundOutcome {
 
 /// C callback vtable for wallet persistence.
 ///
-/// General-purpose notifications (`on_store_fn`, `on_flush_fn`) plus
+/// A general-purpose notification (`on_store_fn`) plus
 /// typed callbacks that send incremental data across FFI for the caller
 /// to persist in their preferred storage backend.
 ///
@@ -1341,7 +1440,9 @@ impl RoundOutcome {
 /// * [`PLATFORM_WALLET_PERSIST_RC_CONSTRAINT`] — a constraint / integrity
 ///   violation: the data is wrong, and retrying it unchanged will not help.
 ///
-/// Reads and writes are never retried in-crate; the caller decides. Manager
+/// A failed read or operation is never retried in-crate; the caller decides. A
+/// round refused as transient whose change the wallet already holds in memory is
+/// delivered again before that wallet's next round. Manager
 /// hydration and wallet registration run synchronous loads on the blocking
 /// pool. Direct trait reads run inline.
 ///
@@ -1357,7 +1458,7 @@ impl RoundOutcome {
 /// partially applied round re-sent in full duplicates rows rather than
 /// replacing them. **A host that does not roll a failed round back must not
 /// return the transient sentinel from a round callback.** Single-call
-/// callbacks (loads, flush, the changeset-begin abort) have no such
+/// callbacks (loads, the changeset-begin abort) have no such
 /// precondition: each is one operation that either happened or did not.
 ///
 /// ## Which slots can carry a sentinel at all
@@ -1405,7 +1506,8 @@ pub struct PersistenceCallbacks {
     /// contract.
     pub on_store_fn:
         Option<unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8) -> i32>,
-    /// Called when flush is requested. Returns 0 on success.
+    /// Never called: a round is committed by the time its `store` returns, so
+    /// there is nothing to flush. The slot keeps the table's layout.
     pub on_flush_fn:
         Option<unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8) -> i32>,
     /// Called with incremental address balance updates. The entries array
@@ -2331,14 +2433,18 @@ impl FFIPersister {
     }
 
     /// Narrow a round's failure kind to what the caller may safely act on:
-    /// `Transient` survives only where
-    /// [`Self::store_transient_is_reissuable`] holds, since losing a retry
-    /// opportunity costs less than the rows a re-sent partial round would
-    /// duplicate. `Constraint` and `Fatal` invite no retry, so they pass
+    /// `Transient` promises nothing of the round is kept, so it survives only
+    /// from a host that attests `ATOMIC_CHANGESETS` and so rolls a round back
+    /// whole: losing a retry opportunity costs less than the rows a re-sent
+    /// partial round would duplicate. `Constraint` and `Fatal` invite no retry, so they pass
     /// through.
     fn reportable_round_kind(&self, reported: PersistenceErrorKind) -> PersistenceErrorKind {
         match reported {
-            PersistenceErrorKind::Transient if !self.store_transient_is_reissuable() => {
+            PersistenceErrorKind::Transient
+                if !self
+                    .persistence_capabilities()
+                    .contains(PersistenceCapabilities::ATOMIC_CHANGESETS) =>
+            {
                 PersistenceErrorKind::Fatal
             }
             kind => kind,
@@ -2432,6 +2538,28 @@ impl FFIPersister {
             "the host declares PLATFORM_P2PQKH_ADDRESSES without every callback the \
              capability needs; wire them all or do not declare it",
         ))
+    }
+
+    /// Refuse a host that declares `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`
+    /// and wired no recipient loader. It says it stores the recipients, so a
+    /// load without them would restore each recorded external funding as an
+    /// owned top-up. A host that never declared the bit keeps the
+    /// loader-less path: its locks carry no recipients.
+    fn check_platform_address_recipients_declaration(&self) -> Result<(), PersistenceError> {
+        if self
+            .declared_capabilities
+            .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS)
+            && self
+                .tracked_masternodes_callbacks
+                .load_asset_lock_platform_address_recipients
+                .is_none()
+        {
+            return Err(PersistenceError::backend(
+                "the host declares ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS without its \
+                 recipient loader; wire it or do not declare it",
+            ));
+        }
+        Ok(())
     }
 
     /// Read every `P2pqkh` platform address the host stored for `wallet_id`
@@ -2582,6 +2710,29 @@ impl FFIPersister {
         {
             capabilities =
                 capabilities.union(PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS);
+        }
+        // The row and its recipients arrive in separate callbacks, so they
+        // commit as one unit only in a round the host commits or rolls back
+        // whole: a host that kept the row without its recipients would
+        // reload an external funding as the wallet's own.
+        if wallet_restore
+            && self.callbacks.on_persist_asset_locks_fn.is_some()
+            && self
+                .tracked_masternodes_callbacks
+                .persist_asset_lock_platform_address_recipients
+                .is_some()
+            && self
+                .tracked_masternodes_callbacks
+                .load_asset_lock_platform_address_recipients
+                .is_some()
+            && self.callbacks.on_changeset_begin_fn.is_some()
+            && self.callbacks.on_changeset_end_fn.is_some()
+            && self
+                .declared_capabilities
+                .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+        {
+            capabilities =
+                capabilities.union(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS);
         }
         if self
             .tracked_masternodes_callbacks
@@ -2891,22 +3042,13 @@ impl FFIPersister {
 }
 
 impl PlatformWalletPersistence for FFIPersister {
-    /// A host attests `ATOMIC_CHANGESETS` for a round it commits or rolls back
-    /// whole; nothing of a rolled-back round survives on this side either, so
-    /// the changeset is the caller's to re-issue. The capability is the
-    /// declaration intersected with the wired brackets, so an attestation
-    /// without an `end` callback to roll anything back does not count.
-    fn store_transient_is_reissuable(&self) -> bool {
-        self.persistence_capabilities()
-            .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
-    }
-
     // Fan-out coverage note: `pending_contact_crypto_added` /
     // `pending_contact_crypto_cleared` have no vtable slots yet, so the
-    // deferred contact-crypto queue is NOT durable on FFI hosts — the
-    // recurring sweep re-enqueues after a restart (see the field docs on
-    // `PlatformWalletChangeSet`). Wire host callbacks before relying on
-    // restart-immediate drains.
+    // deferred contact-crypto queue is NOT durable on FFI hosts. A load
+    // queues the account builds missing for the restored contacts again
+    // (`DashPayView::queue_missing_contact_accounts`); the recurring sweep
+    // re-enqueues the rest after a restart. Wire host callbacks before
+    // relying on a restart-immediate drain of any other op.
 
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.declared_capabilities
@@ -3310,12 +3452,6 @@ impl PlatformWalletPersistence for FFIPersister {
         }
     }
 
-    fn store_commits_inline(&self) -> bool {
-        // The end callback commits (or rolls back) the host transaction before
-        // `store` returns. `flush` is only a later general-purpose notification.
-        self.callbacks.on_changeset_end_fn.is_some()
-    }
-
     fn store(
         &self,
         wallet_id: WalletId,
@@ -3352,6 +3488,31 @@ impl PlatformWalletPersistence for FFIPersister {
                 PersistenceErrorKind::Fatal,
                 "the host holds a DashPay backfill record but registered no backfill \
                  callback to invalidate it",
+            ));
+        }
+
+        // Recipients reach only a host that attests
+        // `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`: both slots, the row writer
+        // and a declared atomic round, which commits the row and its
+        // recipients or neither. The wallet records recipients for no other
+        // host, and `load` refuses any such host that hands some back, so an
+        // upsert carrying them for one is refused here, before its first
+        // write: a host that commits each callback on its own would otherwise
+        // keep the writes sent ahead of it, or the row without its payees.
+        if !self
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS)
+            && changeset.asset_locks.as_ref().is_some_and(|al_cs| {
+                al_cs
+                    .asset_locks
+                    .values()
+                    .any(|entry| entry.platform_address_recipients.is_some())
+            })
+        {
+            return Err(PersistenceError::backend_with_kind(
+                PersistenceErrorKind::Fatal,
+                "an asset-lock upsert carries Platform-address recipients the host \
+                 cannot record; the round was refused before any write",
             ));
         }
 
@@ -3827,9 +3988,8 @@ impl PlatformWalletPersistence for FFIPersister {
             // attest `CORE_SWEEP_REMOVAL` (the derivation below requires the
             // slot structurally), so the round is refused one layer up
             // instead. NOTE: that refusal is the watermark-strip gate in the
-            // core bridge, which lands with the producer — nothing in THIS
-            // crate consults `CORE_SWEEP_REMOVAL` yet, and until the
-            // producer exists no round can carry sweeps at all.
+            // core bridge, beside the producer that fills `sweeps` — nothing
+            // in THIS crate consults `CORE_SWEEP_REMOVAL`.
             if !core_cs.sweeps.is_empty() {
                 if let Some(cb) = self.wallet_changeset_sweeps_callback {
                     let (batches, _batch_storage) = build_sweep_batches_for_callback(core_cs);
@@ -4175,11 +4335,22 @@ impl PlatformWalletPersistence for FFIPersister {
         // per credit output, addressed by outpoint) and outpoint
         // tombstones (consumed-by-registration removals). Maps onto
         // Swift's `PersistentAssetLock` rows.
+        //
+        // A host with no row writer keeps no tracked-lock rows: `load`
+        // refuses any it hands back. So a row write or removal for it is a
+        // no-op with nothing on disk to disagree with, as it is for an
+        // in-memory host (an empty callback table) cleaning up a lock SPV
+        // refused to send.
         if let Some(ref al_cs) = changeset.asset_locks {
+            // Every upsert here may be sent: the check before the round
+            // refused any carrying recipients the host cannot record.
+            let recipients_writer = self
+                .tracked_masternodes_callbacks
+                .persist_asset_lock_platform_address_recipients;
+            let rows: Vec<&platform_wallet::changeset::AssetLockEntry> =
+                al_cs.asset_locks.values().collect();
             if let Some(cb) = self.callbacks.on_persist_asset_locks_fn {
-                let upsert_refs: Vec<&platform_wallet::changeset::AssetLockEntry> =
-                    al_cs.asset_locks.values().collect();
-                let (upserts, _storage) = build_asset_lock_entries(&upsert_refs);
+                let (upserts, _storage) = build_asset_lock_entries(&rows);
                 let removed: Vec<[u8; 36]> = al_cs.removed.iter().map(outpoint_to_bytes).collect();
                 if !upserts.is_empty() || !removed.is_empty() {
                     let result = unsafe {
@@ -4216,7 +4387,7 @@ impl PlatformWalletPersistence for FFIPersister {
             }
             // Preserve the legacy row stride. UUIDs are an additive sidecar,
             // written only after their base rows in the same atomic round.
-            for entry in al_cs.asset_locks.values() {
+            for entry in rows.iter().copied() {
                 if let Some(operation_id) = entry.operation_id {
                     let Some(cb) = self
                         .tracked_masternodes_callbacks
@@ -4247,7 +4418,7 @@ impl PlatformWalletPersistence for FFIPersister {
                 .tracked_masternodes_callbacks
                 .persist_asset_lock_shielded_recipient
             {
-                for entry in al_cs.asset_locks.values() {
+                for entry in rows.iter().copied() {
                     let Some(recipient) = entry.shielded_recipient else {
                         continue;
                     };
@@ -4264,11 +4435,7 @@ impl PlatformWalletPersistence for FFIPersister {
                         outcome.record(rc);
                     }
                 }
-            } else if al_cs
-                .asset_locks
-                .values()
-                .any(|entry| entry.shielded_recipient.is_some())
-            {
+            } else if rows.iter().any(|entry| entry.shielded_recipient.is_some()) {
                 tracing::debug!(
                     "host has no shielded-recipient persistence slot; the recipient of a \
                      shielded asset-lock funding is not persisted with its row"
@@ -4278,7 +4445,7 @@ impl PlatformWalletPersistence for FFIPersister {
             // only for a host that attests `ASSET_LOCK_IDENTITY_RECIPIENTS`,
             // which needs this slot, so a recipient with no slot to take it
             // fails the round, as a UUID does, rather than being dropped.
-            for entry in al_cs.asset_locks.values() {
+            for entry in rows.iter().copied() {
                 let Some(identity) = entry.identity_recipient else {
                     continue;
                 };
@@ -4297,6 +4464,37 @@ impl PlatformWalletPersistence for FFIPersister {
                         wallet_id.as_ptr(),
                         out_point.as_ptr(),
                         identity.as_ptr(),
+                    )
+                };
+                if rc != 0 {
+                    outcome.record(rc);
+                }
+            }
+            // The Platform-address recipients are a fourth sidecar, with the
+            // identity recipient's rule: the wallet records them only for a
+            // host that attests `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`, so
+            // recipients with no slot to take them fail the round.
+            for entry in rows.iter().copied() {
+                let Some(recipients) = entry.platform_address_recipients.as_ref() else {
+                    continue;
+                };
+                // The check before the round let recipients through only for
+                // an attested host, and attestation needs this slot; should
+                // one still arrive without it, the round fails rather than
+                // committing the row without its payees.
+                let Some(cb) = recipients_writer else {
+                    outcome.record(1);
+                    continue;
+                };
+                let bytes = recipients.to_bytes();
+                let out_point = outpoint_to_bytes(&entry.out_point);
+                let rc = unsafe {
+                    cb(
+                        self.callbacks.context,
+                        wallet_id.as_ptr(),
+                        out_point.as_ptr(),
+                        bytes.as_ptr(),
+                        bytes.len(),
                     )
                 };
                 if rc != 0 {
@@ -4347,8 +4545,8 @@ impl PlatformWalletPersistence for FFIPersister {
         }
 
         // Send the DPNS username-marketplace changeset — one upsert row
-        // per tracked `domain` document (keyed by document id) plus
-        // document-id tombstones. Maps onto the host's DPNS-name rows,
+        // per wallet identity and tracked `domain` document, plus
+        // tombstones naming both. Maps onto the host's DPNS-name rows,
         // whose marketplace columns (price, sale status, counterparty)
         // these rows own.
         //
@@ -4360,8 +4558,11 @@ impl PlatformWalletPersistence for FFIPersister {
                 let upsert_refs: Vec<&platform_wallet::changeset::DpnsNameStateEntry> =
                     dpns_cs.names.values().collect();
                 let mut upserts = build_dpns_name_state_entries(&upsert_refs);
-                let removed: Vec<[u8; 32]> =
-                    dpns_cs.removed.iter().map(|id| id.to_buffer()).collect();
+                let removed: Vec<DpnsNameStateKeyFFI> = dpns_cs
+                    .removed
+                    .iter()
+                    .map(DpnsNameStateKeyFFI::from)
+                    .collect();
                 if !upserts.is_empty() || !removed.is_empty() {
                     let result = unsafe {
                         cb(
@@ -5032,23 +5233,6 @@ impl PlatformWalletPersistence for FFIPersister {
         Ok(())
     }
 
-    fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-        // TODO: deferred — trailing-byte validation on decoded FFI
-        // payloads is not yet applied here.
-        // Notify caller.
-        if let Some(cb) = self.callbacks.on_flush_fn {
-            let result = unsafe { cb(self.callbacks.context, wallet_id.as_ptr()) };
-            if result != 0 {
-                return Err(persist_callback_error(
-                    result,
-                    format!("Persistence flush callback returned error code {}", result),
-                ));
-            }
-        }
-
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         // Host loaders may read the same context that store() stages into.
         // Keep base rows and every sidecar in one committed snapshot: a load
@@ -5064,6 +5248,9 @@ impl PlatformWalletPersistence for FFIPersister {
         // wallet list callback, or with no wallet in the list, no wallet's
         // addresses are asked for, and the load would succeed without them.
         self.check_p2pqkh_address_declaration()?;
+        // Likewise before any row is restored: a declared recipient store
+        // without its loader would hand recorded payments back as owned.
+        self.check_platform_address_recipients_declaration()?;
         // If Swift hasn't wired up `on_load_wallet_list_fn` there's
         // nothing to restore — treat as a fresh client.
         let Some(load_cb) = self.callbacks.on_load_wallet_list_fn else {
@@ -5115,6 +5302,17 @@ impl PlatformWalletPersistence for FFIPersister {
                     "wallet restore: duplicate wallet ID",
                 ));
             }
+            // A tracked-lock row the host cannot rewrite or delete would
+            // outlive the `Consumed` status and the sweep that end it, and
+            // reload as pending. Such a host stores no row writes (see
+            // `store`), so it may restore none.
+            if entry.tracked_asset_locks_count > 0
+                && self.callbacks.on_persist_asset_locks_fn.is_none()
+            {
+                return Err(PersistenceError::backend(
+                    "wallet restore: tracked asset locks restored without an asset-lock row writer",
+                ));
+            }
             let (mut wallet_state, platform_address_state) = build_wallet_start_state(entry)?;
             if let Some(cb) = self
                 .tracked_masternodes_callbacks
@@ -5156,6 +5354,39 @@ impl PlatformWalletPersistence for FFIPersister {
                     &entry.wallet_id,
                     &mut wallet_state.unused_asset_locks,
                 )?;
+            }
+            // Read whenever the slot is wired, whatever the host may write now:
+            // unlike the identity sidecar, whose missing recipient refuses a
+            // resume, a record not read here would leave the row recording
+            // none, and an owned resume would consume someone else's payment.
+            // A failing loader therefore fails the load, and so do recipients
+            // handed back by a host not attested the recipient store: the
+            // wallet records them for no such host (see `store`), so this one
+            // stopped attesting it, and its rounds could not keep them.
+            if let Some(cb) = self
+                .tracked_masternodes_callbacks
+                .load_asset_lock_platform_address_recipients
+            {
+                load_asset_lock_platform_address_recipients(
+                    cb,
+                    self.callbacks.context,
+                    &entry.wallet_id,
+                    &mut wallet_state.unused_asset_locks,
+                )?;
+                if !self
+                    .persistence_capabilities()
+                    .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS)
+                    && wallet_state
+                        .unused_asset_locks
+                        .values()
+                        .flat_map(|locks| locks.values())
+                        .any(|lock| lock.platform_address_recipients.is_some())
+                {
+                    return Err(PersistenceError::backend(
+                        "wallet restore: Platform-address recipients restored by a host \
+                         not attested ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS",
+                    ));
+                }
             }
             if let (Some(load), Some(free)) = (
                 self.tracked_masternodes_callbacks
@@ -6010,6 +6241,12 @@ fn activity_status_tag(s: &ShieldedActivityStatus) -> u8 {
 }
 
 /// Decode the persisted status byte without treating an abandoned payment as failed.
+///
+/// A byte this build does not know (a status a later build wrote) loads as `Unknown`, never as
+/// `Pending`: the sync pass fails a Pending note spend nothing resolves, and must not overwrite a
+/// status it cannot read. A scan that sees the outputs of a live row with no height still confirms
+/// it, as it does every row this build itself marks `Unknown`. A row with a height was seen on
+/// chain already, and keeps its status.
 #[cfg(feature = "shielded")]
 fn activity_status_from_tag(tag: u8) -> ShieldedActivityStatus {
     match tag {
@@ -6020,9 +6257,10 @@ fn activity_status_from_tag(tag: u8) -> ShieldedActivityStatus {
         other => {
             tracing::warn!(
                 status = other,
-                "unknown shielded-activity status byte on load; folding to Pending so a scan can re-confirm it"
+                "unknown shielded-activity status byte on load; folding to Unknown so nothing \
+                 fails it"
             );
-            ShieldedActivityStatus::Pending
+            ShieldedActivityStatus::Unknown
         }
     }
 }
@@ -6044,117 +6282,38 @@ mod activity_status_tests {
             assert_eq!(activity_status_from_tag(tag), status);
         }
     }
+
+    #[test]
+    fn should_load_a_status_byte_this_build_does_not_know_as_unknown_not_pending() {
+        for tag in [4, 9, u8::MAX] {
+            assert_eq!(
+                activity_status_from_tag(tag),
+                ShieldedActivityStatus::Unknown
+            );
+        }
+    }
 }
 
-/// [`AccountSpecFFI`] layout.
+/// Build the [`AccountSpecFFI`] of an account: its name, made by
+/// [`account_type_to_tags`], and its extended public key.
 ///
 /// The returned struct borrows `xpub_bytes` — caller must keep the
 /// slice alive for the duration of the FFI callback.
 fn build_account_spec_ffi(account_type: &AccountType, xpub_bytes: &[u8]) -> AccountSpecFFI {
-    // Default zeroed payload; the match below fills in only the
-    // fields relevant to the active variant. Fields for other
-    // variants stay at their zero value and are ignored on the
-    // receiving side per the struct docs.
-    let mut spec = AccountSpecFFI {
-        type_tag: AccountTypeTagFFI::Standard as u8,
-        standard_tag: StandardAccountTypeTagFFI::Bip44 as u8,
-        index: 0,
-        registration_index: 0,
-        key_class: 0,
-        user_identity_id: [0u8; 32],
-        friend_identity_id: [0u8; 32],
+    let tags = account_type_to_tags(account_type);
+    AccountSpecFFI {
+        // Plain bytes here because a host also hands this struct back; the
+        // reader validates them (see the field comments on `AccountSpecFFI`).
+        type_tag: tags.type_tag as u8,
+        standard_tag: tags.standard_tag as u8,
+        index: tags.index,
+        registration_index: tags.registration_index,
+        key_class: tags.key_class,
+        user_identity_id: tags.user_identity_id,
+        friend_identity_id: tags.friend_identity_id,
         account_xpub_bytes: xpub_bytes.as_ptr(),
         account_xpub_bytes_len: xpub_bytes.len(),
-    };
-    // The producer side casts each `AccountTypeTagFFI` /
-    // `StandardAccountTypeTagFFI` variant to `u8` because both fields
-    // are now FFI-typed as plain `u8` (see the field comments on
-    // `AccountSpecFFI`). The consumer validates the byte via
-    // `try_from_u8` before any `match`.
-    match account_type {
-        AccountType::Standard {
-            index,
-            standard_account_type,
-        } => {
-            spec.type_tag = AccountTypeTagFFI::Standard as u8;
-            spec.standard_tag = match standard_account_type {
-                StandardAccountType::BIP44Account => StandardAccountTypeTagFFI::Bip44 as u8,
-                StandardAccountType::BIP32Account => StandardAccountTypeTagFFI::Bip32 as u8,
-            };
-            spec.index = index.get();
-        }
-        AccountType::CoinJoin { index } => {
-            spec.type_tag = AccountTypeTagFFI::CoinJoin as u8;
-            spec.index = index.get();
-        }
-        AccountType::IdentityRegistration => {
-            spec.type_tag = AccountTypeTagFFI::IdentityRegistration as u8;
-        }
-        AccountType::IdentityTopUp { registration_index } => {
-            spec.type_tag = AccountTypeTagFFI::IdentityTopUp as u8;
-            spec.registration_index = registration_index.get();
-        }
-        AccountType::IdentityTopUpNotBoundToIdentity => {
-            spec.type_tag = AccountTypeTagFFI::IdentityTopUpNotBoundToIdentity as u8;
-        }
-        AccountType::IdentityInvitation => {
-            spec.type_tag = AccountTypeTagFFI::IdentityInvitation as u8;
-        }
-        AccountType::AssetLockAddressTopUp => {
-            spec.type_tag = AccountTypeTagFFI::AssetLockAddressTopUp as u8;
-        }
-        AccountType::AssetLockShieldedAddressTopUp => {
-            spec.type_tag = AccountTypeTagFFI::AssetLockShieldedAddressTopUp as u8;
-        }
-        AccountType::ProviderVotingKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderVotingKeys as u8;
-        }
-        AccountType::ProviderOwnerKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderOwnerKeys as u8;
-        }
-        AccountType::ProviderOperatorKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderOperatorKeys as u8;
-        }
-        AccountType::ProviderPlatformKeys => {
-            spec.type_tag = AccountTypeTagFFI::ProviderPlatformKeys as u8;
-        }
-        AccountType::DashpayReceivingFunds {
-            index,
-            user_identity_id,
-            friend_identity_id,
-        } => {
-            spec.type_tag = AccountTypeTagFFI::DashpayReceivingFunds as u8;
-            spec.index = index.get();
-            spec.user_identity_id = *user_identity_id;
-            spec.friend_identity_id = *friend_identity_id;
-        }
-        AccountType::DashpayExternalAccount {
-            index,
-            user_identity_id,
-            friend_identity_id,
-        } => {
-            spec.type_tag = AccountTypeTagFFI::DashpayExternalAccount as u8;
-            spec.index = index.get();
-            spec.user_identity_id = *user_identity_id;
-            spec.friend_identity_id = *friend_identity_id;
-        }
-        AccountType::PlatformPayment { account, key_class } => {
-            spec.type_tag = AccountTypeTagFFI::PlatformPayment as u8;
-            spec.index = account.get();
-            spec.key_class = key_class.get();
-        } // TODO(events): the `IdentityAuthenticationEcdsa` /
-          // `IdentityAuthenticationBls` upstream `AccountType` variants
-          // were removed when identity-key derivation moved off the
-          // wallet-account model. The FFI ABI still exposes the matching
-          // `AccountTypeTagFFI` tags for backwards compatibility, but
-          // there's no upstream variant to map them to right now. If a
-          // wallet record arrives with an identity-auth derivation path,
-          // the bridge surface needs new entry points for the new
-          // identity-key shape — until then no upstream `AccountType`
-          // value can produce these tags, so the match is exhaustive
-          // without explicit branches.
     }
-    spec
 }
 
 /// Build the `Vec<AccountSpecFFI>` array for
@@ -6686,10 +6845,10 @@ fn build_address_pools_from_derived(
             // protocol-aware and live next to other key-derivation
             // logic in the non-FFI crate; the FFI shim's job is
             // only to marshal the resulting string into the C ABI.
-            // Falls back to an empty string for non-Standard
-            // variants whose account-level path doesn't render —
-            // the address string remains the authoritative join
-            // key on the persister side regardless.
+            // Falls back to an empty string only when the
+            // derivation index is not a valid `ChildIndex` — the
+            // address string remains the authoritative join key
+            // on the persister side regardless.
             let path_str =
                 platform_wallet::derivation_path_string_for_derived_address(d).unwrap_or_default();
             let path_c = CString::new(path_str)
@@ -7751,6 +7910,60 @@ fn load_asset_lock_identity_recipients(
     )
 }
 
+/// Rehydrate the Platform-address recipient sidecar after decoding the frozen
+/// legacy rows. A failed read, an over-long length or bytes the wallet cannot
+/// read invalidate the whole load: a row that silently lost its recipients
+/// would let a resume consume a third-party payment into the wallet.
+fn load_asset_lock_platform_address_recipients(
+    callback: LoadAssetLockPlatformAddressRecipientsFn,
+    context: *mut c_void,
+    wallet_id: &WalletId,
+    locks: &mut BTreeMap<u32, BTreeMap<dashcore::OutPoint, platform_wallet::TrackedAssetLock>>,
+) -> Result<(), PersistenceError> {
+    for lock in locks.values_mut().flat_map(|locks| locks.values_mut()) {
+        let out_point = outpoint_to_bytes(&lock.out_point);
+        let mut found = false;
+        let mut buffer = vec![0u8; PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN];
+        let mut len = 0usize;
+        let rc = unsafe {
+            callback(
+                context,
+                wallet_id.as_ptr(),
+                out_point.as_ptr(),
+                &mut found,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(persist_callback_error(
+                rc,
+                "Loading asset-lock Platform-address recipients failed",
+            ));
+        }
+        lock.platform_address_recipients = if found {
+            let bytes = buffer.get(..len).ok_or_else(|| {
+                PersistenceError::backend(
+                    "tracked asset locks: Platform-address recipients too long",
+                )
+            })?;
+            Some(
+                platform_wallet::changeset::PlatformAddressRecipients::from_bytes(bytes).map_err(
+                    |_| {
+                        PersistenceError::backend(
+                            "tracked asset locks: malformed Platform-address recipients",
+                        )
+                    },
+                )?,
+            )
+        } else {
+            None
+        };
+    }
+    Ok(())
+}
+
 /// Ask the host for one `N`-byte recipient sidecar per restored lock and hand
 /// each answer to `set`. The shielded and identity loaders share it; their
 /// callback types have this same shape.
@@ -8141,6 +8354,7 @@ fn build_unused_asset_locks(
             shielded_recipient: None,
             identity_recipient: None,
             minimum_recipient_credits,
+            platform_address_recipients: None,
             status,
             proof,
         };
@@ -8185,6 +8399,7 @@ pub(crate) fn status_from_u8(b: u8) -> Result<platform_wallet::AssetLockStatus, 
         4 => AssetLockStatus::Consumed,
         5 => AssetLockStatus::RecoveredFromChain,
         6 => AssetLockStatus::DrainCompleted,
+        7 => AssetLockStatus::Refunded,
         other => {
             return Err(PersistenceError::backend(format!(
                 "tracked asset lock: unknown status discriminant {}",
@@ -8380,14 +8595,12 @@ unsafe fn apply_payment_rows(rows: &[PaymentRestoreEntryFFI], managed: &mut Mana
 /// Rebuild the per-identity cached **contact** profiles
 /// (`contact_profiles`) from the persisted SwiftData rows at load.
 ///
-/// Without this the contact-profile cache starts empty on every
-/// relaunch, so the requests/contacts UI shows raw identity ids until
-/// the next profile sweep re-fetches every contact — a visible
-/// cold-start flicker plus write amplification. Direct map inserts, NO
-/// persister round — the rows ARE the persisted state. Only **present**
-/// profiles are persisted, so every restored entry rebuilds as
-/// `ContactProfileEntry { profile: Some(..), checked_at_ms }`; the
-/// confirmed-absent negative cache rebuilds on the next sweep.
+/// So the requests/contacts UI shows names and avatars before the first
+/// profile sweep instead of raw identity ids. NO persister round — the rows
+/// ARE the persisted state. Only **present** profiles are restored, so every
+/// restored entry rebuilds as
+/// `ContactProfileEntry { profile: Some(..), checked_at_ms }`. When a
+/// contact is refetched is decided by `sync_contact_profiles`.
 ///
 /// # Safety
 ///
@@ -8455,7 +8668,7 @@ unsafe fn apply_contact_profile_rows(
     managed: &mut ManagedIdentity,
 ) {
     for row in rows {
-        managed.dashpay_contact_profiles_mut().insert(
+        managed.restore_dashpay_contact_profile(
             Identifier::from(row.contact_id),
             ContactProfileEntry {
                 profile: Some(profile_from_restore_row(row)),
@@ -10709,6 +10922,32 @@ mod tests {
 
     // --- persists_durably: the fail-closed durability attestation ---
 
+    /// An in-memory host (an empty callback table, as Swift's
+    /// `modelContainer: nil`) keeps no tracked-lock rows, so the removal
+    /// that untracks a lock SPV refused to send is taken as a no-op: the
+    /// wallet goes on to release the lock's coins instead of stranding
+    /// them.
+    #[test]
+    fn should_take_a_lock_removal_on_an_in_memory_host() {
+        let in_memory = FFIPersister::new(PersistenceCallbacks::default());
+        in_memory
+            .store(
+                [42; 32],
+                PlatformWalletChangeSet {
+                    asset_locks: Some(platform_wallet::changeset::AssetLockChangeSet {
+                        removed: [dashcore::OutPoint::new(
+                            dashcore::Txid::from_byte_array([6; 32]),
+                            0,
+                        )]
+                        .into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("nothing kept, nothing to delete");
+    }
+
     unsafe extern "C" fn noop_begin(_ctx: *mut c_void, _wallet_id: *const u8) -> i32 {
         0
     }
@@ -11125,17 +11364,6 @@ mod tests {
             PersistenceCapabilities::NONE
         );
         assert!(!persister.persists_durably());
-    }
-
-    #[test]
-    fn end_callback_marks_store_as_inline_commit_boundary() {
-        let callbacks = PersistenceCallbacks {
-            on_changeset_end_fn: Some(noop_end),
-            ..PersistenceCallbacks::default()
-        };
-
-        assert!(FFIPersister::new(callbacks).store_commits_inline());
-        assert!(!FFIPersister::new(PersistenceCallbacks::default()).store_commits_inline());
     }
 
     /// A resync rewinds the position to zero. A host that never heard of it would hand the old
@@ -13425,6 +13653,7 @@ mod tests {
                 shielded_recipient: None,
                 identity_recipient: None,
                 minimum_recipient_credits: operation_id.map(|_| 55_972_000),
+                platform_address_recipients: None,
             };
             let (entries, _storage) = build_asset_lock_entries(&[&entry]);
             let wallet = WalletRestoreEntryFFI {
@@ -13556,6 +13785,7 @@ mod tests {
             shielded_recipient: Some(raw),
             identity_recipient: None,
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
         };
         let (entries, _storage) = build_asset_lock_entries(&[&entry]);
         let wallet = WalletRestoreEntryFFI {
@@ -13814,6 +14044,7 @@ mod tests {
             shielded_recipient: None,
             identity_recipient: Some(identity),
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
         };
         let (entries, _storage) = build_asset_lock_entries(&[&entry]);
         let wallet = WalletRestoreEntryFFI {
@@ -13915,6 +14146,778 @@ mod tests {
         }
     }
 
+    /// The Platform-address recipient sidecar round-trips next to the frozen
+    /// row: a host with both slots gets every recorded record on store and
+    /// hands it back on load; a row without one loads with none; unreadable
+    /// bytes fail the load. The bit is attested only with both slots and a
+    /// declared atomic round (the row and its recipients arrive in separate
+    /// callbacks), and a host without the persist slot fails the round
+    /// instead of dropping the recipients.
+    #[test]
+    fn should_roundtrip_platform_address_recipients_and_require_an_atomic_round() {
+        use dpp::address_funds::PlatformAddress;
+        use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+        use platform_wallet::changeset::PlatformAddressRecipients;
+
+        let recipients = PlatformAddressRecipients::new(
+            [
+                (PlatformAddress::P2pkh([0x44; 20]), Some(1_000_000)),
+                (PlatformAddress::P2pkh([0x01; 20]), None),
+            ]
+            .into(),
+        )
+        .unwrap();
+        unsafe extern "C" fn load_recipients(
+            context: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            found: *mut bool,
+            output: *mut u8,
+            capacity: usize,
+            len: *mut usize,
+        ) -> i32 {
+            let stored = &*(context as *const Option<Vec<u8>>);
+            *found = stored.is_some();
+            if let Some(stored) = stored {
+                assert!(stored.len() <= capacity);
+                std::ptr::copy_nonoverlapping(stored.as_ptr(), output, stored.len());
+                *len = stored.len();
+            }
+            0
+        }
+        let entry = platform_wallet::changeset::AssetLockEntry {
+            minimum_recipient_credits: None,
+            out_point: dashcore::OutPoint {
+                txid: dashcore::Txid::from_byte_array([6; 32]),
+                vout: 0,
+            },
+            transaction: dashcore::Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            },
+            account_index: 2,
+            funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+            identity_index: 0,
+            amount_duffs: 1000,
+            status: platform_wallet::AssetLockStatus::Broadcast,
+            proof: None,
+            operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            platform_address_recipients: Some(recipients.clone()),
+        };
+        let (entries, _storage) = build_asset_lock_entries(&[&entry]);
+        let wallet = WalletRestoreEntryFFI {
+            tracked_asset_locks: entries.as_ptr(),
+            tracked_asset_locks_count: entries.len(),
+            ..Default::default()
+        };
+        let mut restored = build_unused_asset_locks(&wallet).expect("valid persisted lock");
+        assert_eq!(
+            restored[&2][&entry.out_point].platform_address_recipients, None,
+            "legacy ABI has no recipients field"
+        );
+        for stored in [None, Some(recipients.clone())] {
+            let bytes = stored.as_ref().map(PlatformAddressRecipients::to_bytes);
+            load_asset_lock_platform_address_recipients(
+                load_recipients,
+                (&bytes as *const Option<Vec<u8>>).cast_mut().cast(),
+                &[42; 32],
+                &mut restored,
+            )
+            .expect("valid recipient sidecar");
+            assert_eq!(
+                restored[&2][&entry.out_point].platform_address_recipients,
+                stored
+            );
+        }
+        let malformed = Some(vec![0x09u8, 0, 1]);
+        assert!(load_asset_lock_platform_address_recipients(
+            load_recipients,
+            (&malformed as *const Option<Vec<u8>>).cast_mut().cast(),
+            &[42; 32],
+            &mut restored,
+        )
+        .is_err());
+
+        let changeset = PlatformWalletChangeSet {
+            asset_locks: Some(platform_wallet::changeset::AssetLockChangeSet {
+                asset_locks: [(entry.out_point, entry.clone())].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let callbacks = || PersistenceCallbacks {
+            on_changeset_begin_fn: Some(noop_begin),
+            on_changeset_end_fn: Some(noop_end),
+            on_persist_asset_locks_fn: Some(noop_asset_locks),
+            on_load_wallet_list_fn: Some(noop_load_wallets),
+            on_load_wallet_list_free_fn: Some(noop_free_wallets),
+            ..Default::default()
+        };
+        let legacy = FFIPersister::new(callbacks());
+        assert!(legacy.store([42; 32], changeset.clone()).is_err());
+        assert!(!legacy
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS));
+
+        unsafe extern "C" fn persist_recipients(
+            context: *mut c_void,
+            wallet: *const u8,
+            _: *const u8,
+            recipients: *const u8,
+            len: usize,
+        ) -> i32 {
+            assert_eq!(slice::from_raw_parts(wallet, 32), &[42; 32]);
+            *(context as *mut Option<Vec<u8>>) =
+                Some(slice::from_raw_parts(recipients, len).to_vec());
+            0
+        }
+        let mut seen: Option<Vec<u8>> = None;
+        let extensions = PersistenceExtensionCallbacks {
+            persist_asset_lock_platform_address_recipients: Some(persist_recipients),
+            load_asset_lock_platform_address_recipients: Some(load_recipients),
+            ..Default::default()
+        };
+        let attested = PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
+            .union(PersistenceCapabilities::ATOMIC_CHANGESETS);
+        let writer = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            PersistenceCallbacks {
+                context: std::ptr::addr_of_mut!(seen).cast(),
+                ..callbacks()
+            },
+            attested,
+            extensions,
+        );
+        assert!(writer
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS));
+        writer
+            .store([42; 32], changeset.clone())
+            .expect("recipient sidecar persisted with the base row");
+        assert_eq!(seen, Some(recipients.to_bytes()));
+
+        // A host with both slots that commits each callback on its own (no
+        // declared atomic round) cannot create the association, as after a
+        // removal: the upsert reaches neither the row writer nor the
+        // sidecar, and the round fails, so no row is stored without its
+        // payees.
+        static ROW_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        unsafe extern "C" fn counting_asset_locks(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const AssetLockEntryFFI,
+            upserts_count: usize,
+            _: *const [u8; 36],
+            _: usize,
+        ) -> i32 {
+            ROW_WRITES.fetch_add(upserts_count, std::sync::atomic::Ordering::SeqCst);
+            0
+        }
+        let mut non_atomic_seen: Option<Vec<u8>> = None;
+        let non_atomic = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            PersistenceCallbacks {
+                context: std::ptr::addr_of_mut!(non_atomic_seen).cast(),
+                on_persist_asset_locks_fn: Some(counting_asset_locks),
+                ..callbacks()
+            },
+            PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+            extensions,
+        );
+        assert!(non_atomic.store([42; 32], changeset).is_err());
+        assert_eq!(ROW_WRITES.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(non_atomic_seen, None);
+        drop(non_atomic);
+
+        let not_attested = |callbacks: PersistenceCallbacks,
+                            declared: PersistenceCapabilities,
+                            extensions: PersistenceExtensionCallbacks| {
+            !FFIPersister::new_with_persistence_capabilities_and_extensions(
+                callbacks, declared, extensions,
+            )
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS)
+        };
+        // Either slot missing.
+        for incomplete in [
+            PersistenceExtensionCallbacks {
+                persist_asset_lock_platform_address_recipients: None,
+                ..extensions
+            },
+            PersistenceExtensionCallbacks {
+                load_asset_lock_platform_address_recipients: None,
+                ..extensions
+            },
+        ] {
+            assert!(not_attested(callbacks(), attested, incomplete));
+        }
+        // No declared atomic round, or no begin/end pair to run one.
+        assert!(not_attested(
+            callbacks(),
+            PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+            extensions,
+        ));
+        assert!(not_attested(
+            PersistenceCallbacks {
+                on_changeset_begin_fn: None,
+                on_changeset_end_fn: None,
+                ..callbacks()
+            },
+            attested,
+            extensions,
+        ));
+        // No legacy asset-lock row callback, or no wallet-list restore.
+        assert!(not_attested(
+            PersistenceCallbacks {
+                on_persist_asset_locks_fn: None,
+                ..callbacks()
+            },
+            attested,
+            extensions,
+        ));
+        assert!(not_attested(
+            PersistenceCallbacks {
+                on_load_wallet_list_fn: None,
+                on_load_wallet_list_free_fn: None,
+                ..callbacks()
+            },
+            attested,
+            extensions,
+        ));
+    }
+
+    /// Saved payees load only for a host attested the recipient store: the
+    /// wallet records them for no other host, so any other host that hands
+    /// some back fails the load, as does a failing loader. A host whose loader
+    /// finds none loads whatever it attests.
+    #[test]
+    fn should_load_platform_address_recipients_only_for_an_attested_host() {
+        use dpp::address_funds::PlatformAddress;
+        use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+        use platform_wallet::changeset::PlatformAddressRecipients;
+
+        struct Host {
+            wallet: WalletRestoreEntryFFI,
+            record: Vec<u8>,
+            fail: bool,
+            found: bool,
+        }
+
+        unsafe extern "C" fn load_wallet(
+            context: *mut c_void,
+            entries: *mut *const WalletRestoreEntryFFI,
+            count: *mut usize,
+        ) -> i32 {
+            *entries = &(*(context as *const Host)).wallet;
+            *count = 1;
+            0
+        }
+        unsafe extern "C" fn load_recipients(
+            context: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            found: *mut bool,
+            output: *mut u8,
+            _: usize,
+            len: *mut usize,
+        ) -> i32 {
+            let host = &*(context as *const Host);
+            if host.fail {
+                return -1;
+            }
+            *found = host.found;
+            if host.found {
+                std::ptr::copy_nonoverlapping(host.record.as_ptr(), output, host.record.len());
+                *len = host.record.len();
+            }
+            0
+        }
+        unsafe extern "C" fn persist_recipients(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *const u8,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        let entry = platform_wallet::changeset::AssetLockEntry {
+            minimum_recipient_credits: None,
+            out_point: dashcore::OutPoint::new(dashcore::Txid::from_byte_array([6; 32]), 0),
+            transaction: dashcore::Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            },
+            account_index: 0,
+            funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+            identity_index: 0,
+            amount_duffs: 1000,
+            status: platform_wallet::AssetLockStatus::Broadcast,
+            proof: None,
+            operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            platform_address_recipients: None,
+        };
+        let (entries, _storage) = build_asset_lock_entries(&[&entry]);
+        let recipients = PlatformAddressRecipients::new(
+            [
+                (PlatformAddress::P2pkh([0x44; 20]), Some(1_000_000)),
+                (PlatformAddress::P2pkh([0x01; 20]), None),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let mut host = Host {
+            wallet: WalletRestoreEntryFFI {
+                wallet_id: [42; 32],
+                tracked_asset_locks: entries.as_ptr(),
+                tracked_asset_locks_count: entries.len(),
+                ..Default::default()
+            },
+            record: recipients.to_bytes(),
+            fail: false,
+            found: true,
+        };
+        let recipients_bit = PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS;
+        let atomic = PersistenceCapabilities::ATOMIC_CHANGESETS;
+        // (the writer is wired, the round brackets are wired, declared)
+        for (writer, brackets, declared) in [
+            (true, true, recipients_bit.union(atomic)),
+            (false, true, recipients_bit.union(atomic)),
+            (true, false, recipients_bit.union(atomic)),
+            (true, true, recipients_bit),
+            (true, true, atomic),
+            (false, false, PersistenceCapabilities::NONE),
+        ] {
+            for (fail, found) in [(false, true), (false, false), (true, true)] {
+                host.fail = fail;
+                host.found = found;
+                let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+                    PersistenceCallbacks {
+                        context: std::ptr::addr_of!(host).cast_mut().cast(),
+                        on_changeset_begin_fn: if brackets { Some(noop_begin) } else { None },
+                        on_changeset_end_fn: if brackets { Some(noop_end) } else { None },
+                        on_persist_asset_locks_fn: Some(noop_asset_locks),
+                        on_load_wallet_list_fn: Some(load_wallet),
+                        on_load_wallet_list_free_fn: Some(noop_free_wallets),
+                        ..Default::default()
+                    },
+                    declared,
+                    PersistenceExtensionCallbacks {
+                        persist_asset_lock_platform_address_recipients: if writer {
+                            Some(persist_recipients)
+                        } else {
+                            None
+                        },
+                        load_asset_lock_platform_address_recipients: Some(load_recipients),
+                        ..Default::default()
+                    },
+                );
+                let attested = persister
+                    .persistence_capabilities()
+                    .contains(recipients_bit);
+                let label = format!(
+                    "writer={writer} brackets={brackets} declared={declared:?} \
+                     fail={fail} found={found}"
+                );
+                assert_eq!(
+                    attested,
+                    writer && brackets && declared.contains(recipients_bit.union(atomic)),
+                    "{label}"
+                );
+                let loaded = persister.load();
+                if fail || (found && !attested) {
+                    assert!(loaded.is_err(), "{label}");
+                    continue;
+                }
+                let loaded = loaded.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(
+                    loaded.wallets[&[42; 32]].unused_asset_locks[&0][&entry.out_point]
+                        .platform_address_recipients,
+                    found.then(|| recipients.clone()),
+                    "{label}"
+                );
+            }
+        }
+        host.fail = false;
+        host.found = true;
+
+        // A host that declares the recipient store without its loader is
+        // refused before any row is restored: its recorded locks would come
+        // back as owned top-ups. One that never declared it loads without.
+        for (declared, refused) in [
+            (recipients_bit.union(atomic), true),
+            (recipients_bit, true),
+            (atomic, false),
+        ] {
+            let loader_less = FFIPersister::new_with_persistence_capabilities_and_extensions(
+                PersistenceCallbacks {
+                    context: std::ptr::addr_of!(host).cast_mut().cast(),
+                    on_changeset_begin_fn: Some(noop_begin),
+                    on_changeset_end_fn: Some(noop_end),
+                    on_persist_asset_locks_fn: Some(noop_asset_locks),
+                    on_load_wallet_list_fn: Some(load_wallet),
+                    on_load_wallet_list_free_fn: Some(noop_free_wallets),
+                    ..Default::default()
+                },
+                declared,
+                PersistenceExtensionCallbacks {
+                    persist_asset_lock_platform_address_recipients: Some(persist_recipients),
+                    ..Default::default()
+                },
+            );
+            let loaded = loader_less.load();
+            assert_eq!(loaded.is_err(), refused, "declared={declared:?}");
+            if let Ok(loaded) = loaded {
+                assert_eq!(
+                    loaded.wallets[&[42; 32]].unused_asset_locks[&0][&entry.out_point]
+                        .platform_address_recipients,
+                    None
+                );
+            }
+        }
+
+        // Recipients are restored as stored, whatever the lock's funding type:
+        // the pairing is checked where a lock is built and where it is
+        // consumed, and refusing it here could leave a wallet that no longer
+        // loads (funding type is last-write-wins, recipients are immutable).
+        let mut identity_top_up = entry.clone();
+        identity_top_up.funding_type = AssetLockFundingType::IdentityTopUp;
+        let (mismatched, _mismatched_storage) = build_asset_lock_entries(&[&identity_top_up]);
+        let mismatched_host = Host {
+            wallet: WalletRestoreEntryFFI {
+                wallet_id: [42; 32],
+                tracked_asset_locks: mismatched.as_ptr(),
+                tracked_asset_locks_count: mismatched.len(),
+                ..Default::default()
+            },
+            record: recipients.to_bytes(),
+            fail: false,
+            found: true,
+        };
+        let mismatched_reader = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            PersistenceCallbacks {
+                context: std::ptr::addr_of!(mismatched_host).cast_mut().cast(),
+                on_changeset_begin_fn: Some(noop_begin),
+                on_changeset_end_fn: Some(noop_end),
+                on_persist_asset_locks_fn: Some(noop_asset_locks),
+                on_load_wallet_list_fn: Some(load_wallet),
+                on_load_wallet_list_free_fn: Some(noop_free_wallets),
+                ..Default::default()
+            },
+            recipients_bit.union(atomic),
+            PersistenceExtensionCallbacks {
+                persist_asset_lock_platform_address_recipients: Some(persist_recipients),
+                load_asset_lock_platform_address_recipients: Some(load_recipients),
+                ..Default::default()
+            },
+        );
+        let loaded = mismatched_reader.load().expect("restored as stored");
+        assert_eq!(
+            loaded.wallets[&[42; 32]].unused_asset_locks[&0][&entry.out_point]
+                .platform_address_recipients,
+            Some(recipients.clone())
+        );
+    }
+
+    /// The store never acknowledges a recipient record no host writer took: a
+    /// host with no row writer is not attested the recipient store, so it
+    /// restores no tracked lock, and a round carrying recipients for it
+    /// fails; its plain row writes and removals are no-ops.
+    #[test]
+    fn should_not_acknowledge_an_asset_lock_write_no_host_writer_took() {
+        use dpp::address_funds::PlatformAddress;
+        use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+        use platform_wallet::changeset::{AssetLockChangeSet, PlatformAddressRecipients};
+
+        struct Host {
+            wallets: Vec<WalletRestoreEntryFFI>,
+            record: Vec<u8>,
+            found: bool,
+        }
+
+        unsafe extern "C" fn load_wallets(
+            context: *mut c_void,
+            entries: *mut *const WalletRestoreEntryFFI,
+            count: *mut usize,
+        ) -> i32 {
+            let host = &*(context as *const Host);
+            *entries = host.wallets.as_ptr();
+            *count = host.wallets.len();
+            0
+        }
+        unsafe extern "C" fn load_recipients(
+            context: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            found: *mut bool,
+            output: *mut u8,
+            _: usize,
+            len: *mut usize,
+        ) -> i32 {
+            let host = &*(context as *const Host);
+            *found = host.found;
+            if host.found {
+                std::ptr::copy_nonoverlapping(host.record.as_ptr(), output, host.record.len());
+                *len = host.record.len();
+            }
+            0
+        }
+        let entry = platform_wallet::changeset::AssetLockEntry {
+            minimum_recipient_credits: None,
+            out_point: dashcore::OutPoint::new(dashcore::Txid::from_byte_array([6; 32]), 0),
+            transaction: dashcore::Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            },
+            account_index: 0,
+            funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+            identity_index: 0,
+            amount_duffs: 1000,
+            status: platform_wallet::AssetLockStatus::Broadcast,
+            proof: None,
+            operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            platform_address_recipients: None,
+        };
+        let (entries, _storage) = build_asset_lock_entries(&[&entry]);
+        let recipients = PlatformAddressRecipients::new(
+            [
+                (PlatformAddress::P2pkh([0x44; 20]), Some(1_000_000)),
+                (PlatformAddress::P2pkh([0x01; 20]), None),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let wallet = || WalletRestoreEntryFFI {
+            wallet_id: [42; 32],
+            tracked_asset_locks: entries.as_ptr(),
+            tracked_asset_locks_count: entries.len(),
+            ..Default::default()
+        };
+        // The callbacks read the host through this pointer while the test
+        // changes what it returns between loads.
+        let host: *mut Host = Box::into_raw(Box::new(Host {
+            wallets: vec![wallet()],
+            record: recipients.to_bytes(),
+            found: true,
+        }));
+        let declared = PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
+            .union(PersistenceCapabilities::ATOMIC_CHANGESETS);
+        let reader = move |row_writer: bool| {
+            FFIPersister::new_with_persistence_capabilities_and_extensions(
+                PersistenceCallbacks {
+                    context: host.cast(),
+                    on_changeset_begin_fn: Some(noop_begin),
+                    on_changeset_end_fn: Some(noop_end),
+                    on_persist_asset_locks_fn: if row_writer {
+                        Some(noop_asset_locks)
+                    } else {
+                        None
+                    },
+                    on_load_wallet_list_fn: Some(load_wallets),
+                    on_load_wallet_list_free_fn: Some(noop_free_wallets),
+                    ..Default::default()
+                },
+                declared,
+                PersistenceExtensionCallbacks {
+                    load_asset_lock_platform_address_recipients: Some(load_recipients),
+                    ..Default::default()
+                },
+            )
+        };
+        let store = |persister: &FFIPersister, changes: AssetLockChangeSet| {
+            persister.store(
+                [42; 32],
+                PlatformWalletChangeSet {
+                    asset_locks: Some(changes),
+                    ..Default::default()
+                },
+            )
+        };
+        let consumed = |recorded: Option<&PlatformAddressRecipients>| {
+            let mut advanced = entry.clone();
+            advanced.status = platform_wallet::AssetLockStatus::Consumed;
+            advanced.platform_address_recipients = recorded.cloned();
+            AssetLockChangeSet {
+                asset_locks: [(entry.out_point, advanced)].into(),
+                ..Default::default()
+            }
+        };
+        let removal = || AssetLockChangeSet {
+            removed: [entry.out_point].into(),
+            ..Default::default()
+        };
+
+        // No row writer: the host cannot rewrite or delete a tracked-lock
+        // row, so it may restore none, and the load fails. It keeps no rows,
+        // so a row write or removal is a no-op; one carrying recipients is
+        // still refused, as nothing records them. The row comes back with no
+        // recipients, so only the row-writer rule fails the load.
+        unsafe { (*host).found = false };
+        let no_writer = reader(false);
+        assert!(no_writer.load().is_err(), "a restored row with no writer");
+        assert!(store(&no_writer, consumed(Some(&recipients))).is_err());
+        store(&no_writer, consumed(None)).expect("nothing kept, nothing to update");
+        store(&no_writer, removal()).expect("nothing kept, nothing to delete");
+
+        drop(no_writer);
+        // SAFETY: the only persister reading the host was dropped above.
+        drop(unsafe { Box::from_raw(host) });
+    }
+
+    /// A round carrying an upsert with Platform-address recipients the host
+    /// cannot record is refused before the host sees any callback of it, so
+    /// a host that commits each callback on its own keeps nothing of the
+    /// round, and a bracketed host is not even asked to open one, whether or
+    /// not the same round removes the row.
+    #[test]
+    fn should_refuse_an_unrecordable_recipient_upsert_before_any_callback() {
+        use dash_sdk::platform::address_sync::AddressFunds;
+        use dpp::address_funds::PlatformAddress;
+        use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+        use platform_wallet::changeset::{
+            AssetLockChangeSet, PlatformAddressBalanceEntry, PlatformAddressChangeSet,
+            PlatformAddressRecipients,
+        };
+        use std::cell::Cell;
+
+        #[derive(Default)]
+        struct Host {
+            calls: Cell<usize>,
+        }
+        unsafe extern "C" fn count_begin(context: *mut c_void, _: *const u8) -> i32 {
+            let host = &*(context as *const Host);
+            host.calls.set(host.calls.get() + 1);
+            0
+        }
+        unsafe extern "C" fn count_end(context: *mut c_void, _: *const u8, _: bool) -> i32 {
+            let host = &*(context as *const Host);
+            host.calls.set(host.calls.get() + 1);
+            0
+        }
+        unsafe extern "C" fn count_balances(
+            context: *mut c_void,
+            _: *const u8,
+            _: *const AddressBalanceEntryFFI,
+            _: usize,
+        ) -> i32 {
+            let host = &*(context as *const Host);
+            host.calls.set(host.calls.get() + 1);
+            0
+        }
+        unsafe extern "C" fn count_rows(
+            context: *mut c_void,
+            _: *const u8,
+            _: *const AssetLockEntryFFI,
+            _: usize,
+            _: *const [u8; 36],
+            _: usize,
+        ) -> i32 {
+            let host = &*(context as *const Host);
+            host.calls.set(host.calls.get() + 1);
+            0
+        }
+
+        let entry = platform_wallet::changeset::AssetLockEntry {
+            minimum_recipient_credits: None,
+            out_point: dashcore::OutPoint::new(dashcore::Txid::from_byte_array([9; 32]), 0),
+            transaction: dashcore::Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            },
+            account_index: 0,
+            funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+            identity_index: 0,
+            amount_duffs: 1000,
+            status: platform_wallet::AssetLockStatus::Broadcast,
+            proof: None,
+            operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            platform_address_recipients: Some(
+                PlatformAddressRecipients::new([(PlatformAddress::P2pkh([0x44; 20]), None)].into())
+                    .unwrap(),
+            ),
+        };
+        let round = |removed: bool| PlatformWalletChangeSet {
+            platform_addresses: Some(PlatformAddressChangeSet {
+                addresses: vec![PlatformAddressBalanceEntry {
+                    wallet_id: [42; 32],
+                    account_index: 0,
+                    address_index: 0,
+                    address: key_wallet::PlatformP2PKHAddress::new([1; 20]),
+                    funds: AddressFunds {
+                        nonce: 1,
+                        balance: 500,
+                        as_of_height: 10,
+                    },
+                }],
+                ..Default::default()
+            }),
+            asset_locks: Some(AssetLockChangeSet {
+                asset_locks: [(entry.out_point, entry.clone())].into(),
+                removed: if removed {
+                    [entry.out_point].into()
+                } else {
+                    Default::default()
+                },
+            }),
+            ..Default::default()
+        };
+
+        let host = Host::default();
+        let callbacks = |bracketed: bool| PersistenceCallbacks {
+            context: std::ptr::addr_of!(host).cast_mut().cast(),
+            on_changeset_begin_fn: bracketed.then_some(count_begin as _),
+            on_changeset_end_fn: bracketed.then_some(count_end as _),
+            on_persist_address_balances_fn: Some(count_balances),
+            on_persist_asset_locks_fn: Some(count_rows),
+            ..Default::default()
+        };
+        let one_by_one = FFIPersister::new(callbacks(false));
+        let bracketed = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            callbacks(true),
+            PersistenceCapabilities::ATOMIC_CHANGESETS,
+            PersistenceExtensionCallbacks::default(),
+        );
+        for persister in [&one_by_one, &bracketed] {
+            for removed in [false, true] {
+                let refused = persister
+                    .store([42; 32], round(removed))
+                    .expect_err("recipients the host cannot record");
+                assert_eq!(
+                    refused.kind(),
+                    Some(PersistenceErrorKind::Fatal),
+                    "{refused:?}"
+                );
+                assert_eq!(host.calls.get(), 0, "a callback ran for a refused round");
+            }
+        }
+
+        // Without the recipients the same round reaches the host.
+        let mut plain = round(false);
+        for lock in plain.asset_locks.as_mut().unwrap().asset_locks.values_mut() {
+            lock.platform_address_recipients = None;
+        }
+        one_by_one.store([42; 32], plain).expect("a plain round");
+        assert_eq!(host.calls.get(), 2, "the balance and the row writer");
+    }
+
     #[test]
     fn should_require_explicit_operation_id_persistence_attestation() {
         unsafe extern "C" fn persist(
@@ -13986,16 +14989,20 @@ mod tests {
     }
 
     #[test]
-    fn should_restore_proven_drain_completion_discriminant() {
+    fn should_restore_the_completion_receipt_discriminants() {
         assert_eq!(
             status_from_u8(6).unwrap(),
             platform_wallet::AssetLockStatus::DrainCompleted
         );
         assert_eq!(
+            status_from_u8(7).unwrap(),
+            platform_wallet::AssetLockStatus::Refunded
+        );
+        assert_eq!(
             status_from_u8(4).unwrap(),
             platform_wallet::AssetLockStatus::Consumed
         );
-        assert!(status_from_u8(7).is_err());
+        assert!(status_from_u8(8).is_err());
     }
 
     #[test]
@@ -14485,6 +15492,26 @@ mod tests {
                 PersistenceCallbacksExtension,
                 on_persist_core_history_accounted_fn
             ) + std::mem::size_of::<Option<PersistCoreHistoryAccountedFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_asset_lock_platform_address_recipients_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_asset_lock_platform_address_recipients_fn
+            ) + std::mem::size_of::<Option<PersistAssetLockPlatformAddressRecipientsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_asset_lock_platform_address_recipients_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_asset_lock_platform_address_recipients_fn
+            ) + std::mem::size_of::<Option<LoadAssetLockPlatformAddressRecipientsFn>>(),
             std::mem::size_of::<PersistenceCallbacksExtension>()
         );
         assert_eq!(
@@ -14554,6 +15581,10 @@ mod tests {
         assert_eq!(
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS,
             PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS.bits()
+        );
+        assert_eq!(
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+            PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS.bits()
         );
         assert_eq!(
             PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE,
@@ -14787,6 +15818,7 @@ mod tests {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::wallet::Wallet;
+    use key_wallet::Seed;
 
     /// Regression: restored pool addresses must be tagged with the
     /// WALLET's network, not the network the base58 string parses as.
@@ -15760,8 +16792,8 @@ mod tests {
         )
         .expect("static BIP-39 vector must parse");
         let seed = mnemonic.to_seed("");
-        let wallet = Wallet::from_seed_bytes(
-            *seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
             Network::Testnet,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
         )
@@ -15810,8 +16842,8 @@ mod tests {
     /// platform-node-key accounts watch-only from their bincode-encoded specs.
     #[test]
     fn provider_key_accounts_survive_restore_round_trip() {
-        let wallet = Wallet::from_seed_bytes(
-            [0x42; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0x42; 64]),
             Network::Testnet,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
         )
@@ -15879,8 +16911,8 @@ mod tests {
     /// block beyond this wallet's processed height is restored as stored.
     #[test]
     fn should_restore_a_coin_as_final_as_its_stored_transaction() {
-        let wallet = Wallet::from_seed_bytes(
-            [0x42; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0x42; 64]),
             Network::Testnet,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
         )
@@ -16123,10 +17155,7 @@ mod tests {
     /// The fold must rebuild `contact_profiles` (keyed by the contact's
     /// identity id) from the persisted rows, decoding the c-strings and
     /// the `_present`-gated avatar hash / fingerprint, and re-validating
-    /// the public avatar URL. Without this restore step there is no
-    /// contact-profile restore at all, so the cache starts empty on
-    /// relaunch and the requests/contacts UI shows raw ids until the next
-    /// sweep re-fetches every contact.
+    /// the public avatar URL, so the UI has names before the first sweep.
     #[test]
     fn restore_contact_profiles_fold_rebuilds_cache() {
         use crate::wallet_restore_types::ContactProfileRestoreEntryFFI;
@@ -16412,6 +17441,8 @@ mod tests {
 
         let sent_req = ContactRequest::new(owner, sent_c, 3, 4, 11, vec![1u8; 96], 100, 1000);
         let in_req = ContactRequest::new(in_c, owner, 5, 6, 22, vec![2u8; 96], 101, 1001);
+        let exchange_c = Identifier::from([0xA4; 32]);
+        let exchange_req = ContactRequest::new(exchange_c, owner, 0, 0, 55, Vec::new(), 0, 1004);
         let mut estab_out = ContactRequest::new(owner, estab_c, 7, 8, 33, vec![3u8; 96], 102, 1002);
         estab_out.auto_accept_proof = Some(vec![9u8; 40]);
         let mut estab_in = ContactRequest::new(estab_c, owner, 9, 10, 44, vec![4u8; 96], 103, 1003);
@@ -16429,6 +17460,11 @@ mod tests {
         let mut rows = vec![
             ContactRequestFFI::from_outgoing(owner.to_buffer(), sent_c.to_buffer(), &sent_req),
             ContactRequestFFI::from_incoming(owner.to_buffer(), in_c.to_buffer(), &in_req),
+            ContactRequestFFI::from_incoming(
+                owner.to_buffer(),
+                exchange_c.to_buffer(),
+                &exchange_req,
+            ),
             ContactRequestFFI::from_established_outgoing(
                 owner.to_buffer(),
                 estab_c.to_buffer(),
@@ -16491,6 +17527,16 @@ mod tests {
             ),
             (5, 6, 22)
         );
+
+        // A host hands an empty key back as none; the wallet still tells the request by it
+        assert_eq!(
+            managed
+                .dashpay()
+                .incoming_contact_requests()
+                .get(&exchange_c),
+            Some(&exchange_req)
+        );
+        assert!(exchange_req.came_through_key_exchange());
 
         let e = managed
             .dashpay()
@@ -16960,6 +18006,7 @@ mod tests {
             shielded_recipient: None,
             identity_recipient: None,
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
         };
         let out_point = entry.out_point;
         let host = Arc::new(Host {
@@ -17451,6 +18498,7 @@ mod outpoint_lock_tests {
 
     use super::*;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::Seed;
     use platform_wallet::changeset::CoreChangeSet;
 
     #[derive(Default)]
@@ -17564,8 +18612,8 @@ mod outpoint_lock_tests {
 
     #[test]
     fn should_restore_the_hosts_locks_into_the_wallet_on_load() {
-        let wallet = key_wallet::Wallet::from_seed_bytes(
-            [0x21; 64],
+        let wallet = key_wallet::Wallet::from_seed(
+            Seed::new([0x21; 64]),
             dashcore::Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -17614,8 +18662,8 @@ mod outpoint_lock_tests {
 
     #[test]
     fn should_fail_the_load_when_the_host_reports_locks_without_a_buffer() {
-        let wallet = key_wallet::Wallet::from_seed_bytes(
-            [0x42; 64],
+        let wallet = key_wallet::Wallet::from_seed(
+            Seed::new([0x42; 64]),
             dashcore::Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -17690,6 +18738,9 @@ mod outpoint_lock_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod account_name_tests;
 
 #[cfg(test)]
 mod account_balance_tests {

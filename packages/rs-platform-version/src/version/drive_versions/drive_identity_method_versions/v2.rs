@@ -70,6 +70,10 @@ use crate::version::drive_versions::drive_identity_method_versions::{
 ///   recorded per Core block and what pooled withdrawals take out of the pool
 ///   once mined. The subtree does not exist before v14, so V1 keeps the slots
 ///   `None`.
+/// * `withdrawals.remove_expired_withdrawal_limit_entries` `None -> Some(0)`:
+///   the per-block removal of what the withdrawal limits no longer read, from
+///   the reservations and from the two subtrees above that hold the credit
+///   inflows and the Core credit pool balances.
 pub const DRIVE_IDENTITY_METHOD_VERSIONS_V2: DriveIdentityMethodVersions =
     DriveIdentityMethodVersions {
         fetch: DriveIdentityFetchMethodVersions {
@@ -227,6 +231,7 @@ pub const DRIVE_IDENTITY_METHOD_VERSIONS_V2: DriveIdentityMethodVersions =
                     dequeue_untied_withdrawal_transactions: 0,
                     remove_broadcasted_withdrawal_transactions_after_completion_operations: 0,
                     move_broadcasted_withdrawal_transactions_back_to_queue_operations: 0,
+                    has_queued_untied_withdrawal_transactions: 0,
                 },
             },
             calculate_current_withdrawal_limit: 1, // changed in v14: daily maximum is a percentage of the total credits a day ago plus the credit inflows of the last 25 hours
@@ -236,5 +241,6 @@ pub const DRIVE_IDENTITY_METHOD_VERSIONS_V2: DriveIdentityMethodVersions =
             record_core_credit_pool_blocks: Some(0), // new in v14: Core credit pool balances for the Core-anchored withdrawal limit
             fetch_core_credit_pool_balances: Some(0), // new in v14
             fetch_in_flight_withdrawal_amount: Some(0), // new in v14
+            remove_expired_withdrawal_limit_entries: Some(0), // new in v14
         },
     };

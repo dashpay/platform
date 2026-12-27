@@ -536,7 +536,8 @@ mod replacement_tests {
             // makes its billed reads larger (+2_360).
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+30_100 in fees).
-            1540160,
+            // One storage refund recipient balance read (+10_000).
+            1550160,
         )
         .await;
     }
@@ -1440,11 +1441,11 @@ mod replacement_tests {
     #[tokio::test]
     async fn test_document_replace_on_document_type_that_is_not_mutable() {
         run_document_replace_on_document_type_that_is_not_mutable_at_protocol_version(
-            // The last protocol version whose DashPay takes a new `contactRequest`, the
-            // immutable type this test creates one of: DashPay v4 closes it from 16.
-            15,
-            462060, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
-                   // and the 64-byte shielded address DashPay v3 adds
+            PlatformVersion::latest().protocol_version,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+40_100 in fees).
+            502160, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
+                    // and the 64-byte shielded address DashPay v3 adds
         )
         .await;
     }

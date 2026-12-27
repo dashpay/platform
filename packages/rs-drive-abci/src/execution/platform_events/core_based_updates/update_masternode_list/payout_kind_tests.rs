@@ -582,13 +582,13 @@ fn first_differing_lines<'a>(left: &'a str, right: &'a str) -> Vec<(&'a str, &'a
 }
 
 /// Operator payouts to a key hash and to a script hash, as Core 23 prints them: protocol
-/// versions 13 and 14 take an operator payout only from a full masternode state, and from 15
+/// versions 9, 13 and 14 take an operator payout only from a full masternode state, and from 15
 /// they follow Core's diffs.
 #[test]
 fn should_write_what_shipped_protocol_versions_wrote_for_core_23_operator_payouts() {
     assert_writes_what_the_snapshot_holds(
         &operator_payout_recording("v23.1.8", "core_23_operator_payouts"),
-        &[13, 14, 15],
+        &[9, 13, 14, 15],
     );
 }
 

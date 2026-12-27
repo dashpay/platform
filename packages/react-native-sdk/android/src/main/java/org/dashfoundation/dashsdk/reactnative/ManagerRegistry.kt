@@ -10,6 +10,13 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.security.KeySecurityPolicy
 
+/** The contract's `DevnetOptions`, as given: the Kotlin SDK checks the name and the URL. */
+internal data class DevnetOptions(
+    val name: String,
+    /** `null`: the Kotlin SDK's own URL for [name], `Sdk.devnetQuorumBaseUrl`. */
+    val quorumUrl: String?,
+)
+
 /** The arguments of `openManager`, converted from `NativeOpenManagerOptions`. */
 internal data class OpenOptions(
     val network: Network,
@@ -19,6 +26,8 @@ internal data class OpenOptions(
     val keySecurityPolicy: KeySecurityPolicy?,
     /** `null`: the Kotlin SDK's own default, which stores no post-quantum address. */
     val storesPostQuantumAddresses: Boolean? = null,
+    /** Set exactly when [network] is [Network.DEVNET]. */
+    val devnet: DevnetOptions? = null,
 ) {
     companion object {
         /**
@@ -30,9 +39,17 @@ internal data class OpenOptions(
             contextProvider: String?,
             androidKeySecurityPolicy: String?,
             storesPostQuantumAddresses: Boolean? = null,
-        ): OpenOptions =
-            OpenOptions(
-                network = network(network, "options.network"),
+            devnet: DevnetOptions? = null,
+        ): OpenOptions {
+            val opened = network(network, "options.network")
+            if (opened == Network.DEVNET && devnet == null) {
+                throw BridgeException("options.devnet is missing: network 'devnet' needs the devnet's name")
+            }
+            if (opened != Network.DEVNET && devnet != null) {
+                throw BridgeException("options.devnet is only for network 'devnet'")
+            }
+            return OpenOptions(
+                network = opened,
                 contextProvider = when (contextProvider) {
                     null -> null
                     "trusted" -> Sdk.ContextProviderKind.TRUSTED
@@ -48,13 +65,16 @@ internal data class OpenOptions(
                     )
                 },
                 storesPostQuantumAddresses = storesPostQuantumAddresses,
+                devnet = devnet,
             )
+        }
 
         /** The contract's `Network`: the networks this version supports. */
         fun network(name: String, field: String): Network = when (name) {
             "mainnet" -> Network.MAINNET
             "testnet" -> Network.TESTNET
-            else -> throw BridgeException("$field must be 'mainnet' or 'testnet'")
+            "devnet" -> Network.DEVNET
+            else -> throw BridgeException("$field must be 'mainnet', 'testnet' or 'devnet'")
         }
 
         /** [policy] as the contract names it. */
@@ -106,7 +126,8 @@ internal interface ManagerBackend<S, M> {
  *
  * One manager per network: each open creates its own SDK, and the Kotlin SDK
  * refuses a second manager only on the same SDK, so two managers of one
- * network would both run over the one Room database and secrets store. So:
+ * network would both run over the one Room database and secrets store. Every
+ * devnet is the one network `devnet` there, whatever its name. So:
  *
  * - an open of a network whose manager is open is refused, before anything
  *   is created;

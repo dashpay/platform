@@ -217,14 +217,15 @@ class PlatformWalletPersistenceHandlerTest {
             wallet, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { xpubFill },
         )
         val account = db.accountDao().observeByWallet(wallet).first().single()
-        saveCoreAddress(account.id, address)
+        saveCoreAddress(account.id, address, wallet)
     }
 
     /** Save the BIP44 `core_addresses` row for [address] under [accountId]
      *  (null: a row with no account), as a real wallet load leaves it. */
-    private suspend fun saveCoreAddress(accountId: Long?, address: String) {
+    private suspend fun saveCoreAddress(accountId: Long?, address: String, wallet: ByteArray = walletId) {
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = wallet,
                 address = address,
                 poolTypeTag = 0,
                 addressIndex = 0,
@@ -242,8 +243,9 @@ class PlatformWalletPersistenceHandlerTest {
 
         assertEquals(1, handler.persistenceCapabilitiesVersion())
         // The private contact request scan state is bit 15 (0x8000); the
-        // asset-lock sidecars are bits 13, 14 and 18 (0x2000, 0x4000, 0x40000).
-        assertEquals(0x4ebbfL, handler.persistenceCapabilitiesBits())
+        // asset-lock sidecars are bits 13, 14, 18 and 19 (0x2000, 0x4000,
+        // 0x40000, 0x80000); tracked masternodes are bit 10 (0x400).
+        assertEquals(0xcefbfL, handler.persistenceCapabilitiesBits())
         // Android has no pending-contact-crypto callback, so it must not
         // attest that semantic contract.
         assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x40L)
@@ -258,6 +260,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.INVITATIONS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.DPNS_NAME_STATES))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.TRACKED_ASSET_LOCKS))
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.TRACKED_MASTERNODES))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.CORE_SWEEP_REMOVAL))
         assertTrue(
             diagnostic.contains(PlatformWalletPersistenceCapabilities.PRIVATE_CONTACT_REQUEST_SCAN_STATE),
@@ -265,6 +268,11 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_OPERATION_IDS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_SHIELDED_RECIPIENTS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_IDENTITY_RECIPIENTS))
+        assertTrue(
+            diagnostic.contains(
+                PlatformWalletPersistenceCapabilities.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+            ),
+        )
     }
 
     @Test
@@ -625,8 +633,10 @@ class PlatformWalletPersistenceHandlerTest {
             blockHeight = 600, blockPosition = 0, accountTypeTag = 0,
         )
 
+        // The Standard account's own part in it is recorded; the provider
+        // account's restore set does not pick it up.
         val txid = ByteArray(32) { 7 }
-        assertEquals(0, db.transactionDao().countInvolvements(txid))
+        assertEquals(1, db.transactionDao().countInvolvements(txid))
         assertTrue(handler.onLoadWalletList().single().providerSpecialTxs.isEmpty())
     }
 
@@ -1278,7 +1288,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(400L, retained.marketplaceUpdatedAt)
 
         handler.onChangesetBegin(walletId)
-        handler.onRemoveDpnsNameState(walletId, documentId)
+        handler.onRemoveDpnsNameState(walletId, documentId, identityId)
         handler.onChangesetEnd(walletId, success = true)
         assertNull(db.dpnsNameDao().getByDocumentId(documentId))
         val labelCache = db.dpnsNameDao().observeMarketplaceByIdentity(identityId, testnet).first().single()
@@ -3385,11 +3395,15 @@ class PlatformWalletPersistenceHandlerTest {
     @Test
     fun persistedIdentityRemovalRecordsItsKeysAndDeletesItsWholeFootprint() = runTest {
         val recorded = mutableListOf<PendingIdentityKeyDelete>()
+        var removed: ByteArray? = null
         handler = PlatformWalletPersistenceHandler(
             db,
             Dispatchers.Unconfined,
             storedTransactionInputs = storedInputs,
-            recordRemovedIdentityKeys = { recorded += it },
+            recordRemovedIdentityKeys = { id, keys ->
+                removed = id
+                recorded += keys
+            },
         )
         val identityId = ByteArray(32) { 32 }
         seedIdentity(identityId)
@@ -3412,6 +3426,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(db.tokenDao().getBalancesOrderedByAmount().isEmpty())
         assertEquals(listOf(pubkey.toHex()), recorded.map { it.aliasHex })
         assertEquals(walletId.toHex(), recorded.single().walletId!!.toHex())
+        assertEquals(identityId.toHex(), removed?.toHex())
     }
 
     /**
@@ -5620,12 +5635,14 @@ class PlatformWalletPersistenceHandlerTest {
         val accountB = db.accountDao().observeByWallet(walletB).first().single()
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletA,
                 address = "yWalletA", poolTypeTag = 0, addressIndex = 0,
                 derivationPath = "m/44'/1'/0'/0/0", accountId = accountA.id,
             ),
         )
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletB,
                 address = "yWalletB", poolTypeTag = 0, addressIndex = 0,
                 derivationPath = "m/44'/1'/0'/0/0", accountId = accountB.id,
             ),
@@ -7184,6 +7201,7 @@ class PlatformWalletPersistenceHandlerTest {
         val pubkey = ByteArray(33) { 4 }
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = "yFarAddr",
                 publicKey = pubkey,
                 poolTypeTag = 0,
@@ -7198,6 +7216,7 @@ class PlatformWalletPersistenceHandlerTest {
         // by pool type emits a distinct pool for the change chain.
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = "yChangeAddr",
                 publicKey = ByteArray(0),
                 poolTypeTag = 1,
@@ -7309,6 +7328,46 @@ class PlatformWalletPersistenceHandlerTest {
             walletId, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { 30 },
         )
         seedIdentity(identityId)
+    }
+
+    /** Twin of Swift's `IdentityKeyDisabledRestoreTests`. */
+    @Test
+    fun shouldRestoreADisabledKeyWithItsTimestampAndAnActiveKeyWithout() = runTest {
+        val identityId = ByteArray(32) { 12 }
+        seedWalletWithIdentity(identityId)
+
+        // Key 3 is disabled at 0: a time like any other, not "never disabled".
+        val disabledAt = mapOf(1 to 1_700_000_000_000L, 2 to null, 3 to 0L)
+        handler.onChangesetBegin(walletId)
+        for ((keyId, time) in disabledAt) {
+            handler.onPersistIdentityKeyUpsert(
+                walletId = walletId,
+                identityId = identityId,
+                keyId = keyId,
+                purpose = 0,
+                securityLevel = 2,
+                keyType = 0,
+                readOnly = false,
+                disabledAtIsSome = time != null,
+                disabledAt = time ?: 0L,
+                publicKeyData = ByteArray(33) { (keyId + 7).toByte() },
+                publicKeyHash = ByteArray(20),
+                walletIdIsSome = true,
+                keyWalletId = walletId,
+                derivationIndicesIsSome = false,
+                identityIndex = 0,
+                keyIndex = 0,
+                contractBoundsKind = 0,
+                contractBoundsId = ByteArray(32),
+                contractBoundsDocumentType = null,
+            )
+        }
+        handler.onChangesetEnd(walletId, success = true)
+
+        val keys = handler.onLoadWalletList().single().identities.single().keys
+        assertEquals(disabledAt.keys.toList(), keys.map { it.keyId })
+        assertEquals(disabledAt.values.toList(), keys.map { key -> key.disabledAt.takeIf { key.disabledAtIsSome } })
+        assertEquals("not disabled: no time either", 0L, keys[1].disabledAt)
     }
 
     @Test
@@ -7701,6 +7760,17 @@ class PlatformWalletPersistenceHandlerTest {
             ctorTypes(org.dashfoundation.dashsdk.ffi.ContactRequestRestoreData::class.java).contains(contactBase),
         )
 
+        val keyBase = listOf(
+            "int", "byte", "byte", "byte", "boolean", "[B", "byte", "[B", "java.lang.String",
+            "boolean", "long", "boolean", "long",
+        )
+        val keyCtors = ctorTypes(org.dashfoundation.dashsdk.ffi.IdentityKeyRestoreData::class.java)
+        assertTrue("key restore constructor unchanged", keyCtors.contains(keyBase))
+        assertTrue(
+            "key restore default-argument constructor unchanged",
+            keyCtors.contains(keyBase + listOf("int", "kotlin.jvm.internal.DefaultConstructorMarker")),
+        )
+
         // The new fields are still plain fields native can read by name.
         for ((cls, names) in listOf(
             org.dashfoundation.dashsdk.ffi.WalletRestoreData::class.java to listOf(
@@ -7708,6 +7778,9 @@ class PlatformWalletPersistenceHandlerTest {
             ),
             org.dashfoundation.dashsdk.ffi.ContactRequestRestoreData::class.java to listOf(
                 "hasExternalAccountReference", "externalAccountReference",
+            ),
+            org.dashfoundation.dashsdk.ffi.IdentityKeyRestoreData::class.java to listOf(
+                "disabledAtIsSome", "disabledAt",
             ),
         )) {
             for (name in names) assertNotNull("$name is a JVM field", cls.getField(name))
@@ -7916,9 +7989,8 @@ class PlatformWalletPersistenceHandlerTest {
     fun loadWalletListRoundTripsPaymentsAndContactProfiles() = runTest {
         // Relaunch-durability for the two #3841 stores: payments (Sent
         // entries + memos are NOT re-derivable from UTXOs — losing them
-        // here loses them forever) and the contact-profile cache (without
-        // it the contacts UI shows raw identity ids until the next
-        // profile sweep re-fetches every contact).
+        // here loses them forever) and the contact-profile cache (the
+        // contacts UI shows names from it before the first profile sweep).
         handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
         val xpub = ByteArray(78) { 30 }
         handler.onPersistAccountRegistration(
@@ -10240,6 +10312,7 @@ class PlatformWalletPersistenceHandlerTest {
         //   claim to check, so it is counted rather than asked about.
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = "yOrphanAddr",
                 publicKey = ByteArray(33),
                 poolTypeTag = 0,
@@ -10296,6 +10369,7 @@ class PlatformWalletPersistenceHandlerTest {
         val account = db.accountDao().observeByWallet(walletId).first().single()
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = reconcileAddress,
                 poolTypeTag = 0,
                 addressIndex = 0,
@@ -10388,6 +10462,7 @@ class PlatformWalletPersistenceHandlerTest {
         )
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = address,
                 publicKey = ByteArray(33),
                 poolTypeTag = 0,
@@ -10809,6 +10884,7 @@ class PlatformWalletPersistenceHandlerTest {
                 val account = store.accountDao().observeByWallet(walletId).first().single()
                 store.coreAddressDao().upsert(
                     CoreAddressEntity(
+                        walletId = walletId,
                         address = address,
                         poolTypeTag = 0,
                         addressIndex = 0,

@@ -42,9 +42,13 @@ final class P2pqkhAddressWalletTests: XCTestCase {
     /// that stores P2PQKH addresses or does not.
     private func withWallet(
         stores: Bool = true,
+        verifyLatestVersion: Bool = false,
         _ body: (Wallet, _ mnemonic: String) async throws -> Void
     ) async throws {
         let sdk = try SDK(mockVectorsDirectory: nil)
+        if verifyLatestVersion {
+            XCTAssertTrue(dash_sdk_mock_verify_latest_protocol_version(sdk.handle))
+        }
         let mnemonic = try Mnemonic.generate(wordCount: 12)
         let manager = PlatformWalletManager()
         try manager.configure(
@@ -319,11 +323,11 @@ final class P2pqkhAddressWalletTests: XCTestCase {
         "\([UInt8](address.storageBytes))"
     }
 
-    /// The mock network answers nothing, so each call fails on its first
-    /// request. That request names the addresses Rust was handed or chose, and
-    /// by then the mnemonic was read or left alone.
+    /// The mock answers only the version preflight. The first unanswered
+    /// request names the addresses Rust was handed or chose, and by then
+    /// the mnemonic was read or left alone.
     func testShouldReadTheMnemonicOnlyToSpendFromAnAddressTheWalletHolds() async throws {
-        try await withWallet { wallet, mnemonic in
+        try await withWallet(verifyLatestVersion: true) { wallet, mnemonic in
             let signer = try self.signer()
             let held = try XCTUnwrap(wallet.p2pqkhAddresses().last).address.destination
             let asksFor: (PlatformAddressDestination) -> (PlatformWalletError) -> Bool = { address in

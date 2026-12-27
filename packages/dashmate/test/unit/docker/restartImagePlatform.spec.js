@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import Docker from 'dockerode';
 import compose from '@dashevo/docker-compose';
+import HomeDir from '../../../src/config/HomeDir.js';
 import DockerCompose from '../../../src/docker/DockerCompose.js';
 import dockerPullFactory from '../../../src/docker/dockerPullFactory.js';
 import GroupRestartCommand from '../../../src/commands/group/restart.js';
@@ -14,6 +15,8 @@ describe('restart image platform', () => {
   const arm64 = { Os: 'linux', Architecture: 'arm64' };
   const selector = { os: 'linux', architecture: 'amd64' };
   let dockerCompose;
+  let homeDir;
+  afterEach(() => homeDir?.remove());
   let composeVersion;
   let inspectResults;
   let inspections;
@@ -59,10 +62,13 @@ describe('restart image platform', () => {
         callback(Object.assign(new Error('missing image'), { statusCode: 404 }));
       }
     });
+    homeDir = HomeDir.createTemp();
+    first.get.withArgs('network').returns('local');
+    last.get.withArgs('network').returns('local');
     dockerCompose = new DockerCompose(
       docker,
       null,
-      null,
+      homeDir,
       null,
       (config) => services.get(config),
       dockerPullFactory(docker),

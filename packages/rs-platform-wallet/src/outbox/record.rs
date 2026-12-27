@@ -11,10 +11,18 @@
 
 use std::fmt;
 
+use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dpp::address_funds::PlatformAddress;
+use dpp::dashcore::OutPoint;
+use dpp::identity::state_transition::OptionallyAssetLockProved;
+use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
+use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::util::hash::hash_single;
+use dpp::version::PlatformVersion;
 
-use super::kind::OperationKind;
+use super::kind::{AddressTopUp, OperationKind};
+use super::policy::MAX_ATTEMPTS;
 use crate::wallet::platform_wallet::WalletId;
 
 /// The id of a pending operation, minted by the store that keeps it.
@@ -61,16 +69,24 @@ pub enum Gate {
     /// A Platform address: its nonce is strict, so one spend from it is in
     /// flight at a time.
     PlatformAddress(PlatformAddress),
+    /// The credit output of an asset lock transaction. Platform consumes it
+    /// for one transition and one only, so of the transitions signed over
+    /// it at most one executes, and the wallet signs for one operation at a
+    /// time.
+    AssetLockOutPoint(OutPoint),
 }
 
 /// The stored tag of [`Gate::PlatformAddress`]. Never reused.
 const GATE_PLATFORM_ADDRESS: u8 = 1;
+/// The stored tag of [`Gate::AssetLockOutPoint`]. Never reused.
+const GATE_ASSET_LOCK_OUT_POINT: u8 = 2;
 
 impl Gate {
     /// The stored tag of the gate's kind.
     pub fn kind_tag(&self) -> u8 {
         match self {
             Gate::PlatformAddress(_) => GATE_PLATFORM_ADDRESS,
+            Gate::AssetLockOutPoint(_) => GATE_ASSET_LOCK_OUT_POINT,
         }
     }
 
@@ -78,6 +94,9 @@ impl Gate {
     pub fn resource(&self) -> Vec<u8> {
         match self {
             Gate::PlatformAddress(address) => address.to_bytes(),
+            // The transaction id as Core stores it, then the output index,
+            // little-endian: the 36 bytes Platform keys the outpoint by.
+            Gate::AssetLockOutPoint(out_point) => <[u8; 36]>::from(*out_point).to_vec(),
         }
     }
 
@@ -88,7 +107,22 @@ impl Gate {
             GATE_PLATFORM_ADDRESS => PlatformAddress::from_bytes_exact(resource)
                 .ok()
                 .map(Gate::PlatformAddress),
+            GATE_ASSET_LOCK_OUT_POINT => <[u8; 36]>::try_from(resource)
+                .ok()
+                .map(|out_point| Gate::AssetLockOutPoint(OutPoint::from(out_point))),
             _ => None,
+        }
+    }
+
+    /// Whether a transition that failed and paid for it can leave enough of
+    /// the resource for another transition signed over it to execute.
+    fn outlives_paid_failure(&self) -> bool {
+        match self {
+            // A paid failure uses up the nonce, which the others share.
+            Gate::PlatformAddress(_) => false,
+            // Platform can take the penalty from the lock and leave the
+            // rest of it to spend.
+            Gate::AssetLockOutPoint(_) => true,
         }
     }
 }
@@ -140,6 +174,35 @@ pub struct Attempt {
     pub dispatch: DispatchState,
 }
 
+impl Attempt {
+    /// The signed transition, or `None` when the stored bytes do not decode.
+    pub(crate) fn transition(&self) -> Option<StateTransition> {
+        let version = PlatformVersion::get(self.protocol_version).ok()?;
+        let raw = RawStateTransition {
+            transaction: self.bytes.clone(),
+            witness: self.witness.clone(),
+        };
+        decode_submission(&raw, version).ok()
+    }
+
+    fn asset_lock_out_point(&self) -> Option<OutPoint> {
+        self.transition()?.optional_asset_lock_proof()?.out_point()
+    }
+
+    fn matches_top_up(&self, intent: &AddressTopUp) -> bool {
+        let Some(StateTransition::IdentityTopUpFromAddresses(top_up)) = self.transition() else {
+            return false;
+        };
+        top_up.identity_id() == &intent.identity_id
+            && !intent.submitted.is_empty()
+            && top_up
+                .inputs()
+                .iter()
+                .map(|(address, (nonce, _))| (address, nonce))
+                .eq(intent.submitted.iter())
+    }
+}
+
 /// What showed that an operation landed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandedBy {
@@ -168,6 +231,16 @@ pub enum OperationState {
     Recorded,
     /// A dispatch was claimed: it may execute, and must be resolved.
     Dispatched,
+    /// It was signed more than once, a proved block holds one of the
+    /// attempts with an error it paid for, and another attempt may still
+    /// execute. Nothing of it is sent any more, so that it does not pay
+    /// again, and its outcome is still looked for.
+    AttemptFailedPaid {
+        /// The height of the block.
+        height: u64,
+        /// The code of the error.
+        code: u32,
+    },
     /// It executed.
     Landed {
         /// The height it is known to have executed by.
@@ -175,7 +248,8 @@ pub enum OperationState {
         /// What showed it.
         by: LandedBy,
     },
-    /// A proved block holds it with an error it paid for.
+    /// A proved block holds it with an error it paid for, and no attempt of
+    /// it can execute any more.
     FailedPaid {
         /// The height of the block.
         height: u64,
@@ -203,10 +277,34 @@ pub enum OperationState {
 
 impl OperationState {
     /// Whether the wallet is done finding the operation's outcome: every
-    /// state but [`Self::Recorded`] and [`Self::Dispatched`]. Of these, only
-    /// [`Self::Abandoned`] may still execute on the network.
+    /// state but [`Self::Recorded`], [`Self::Dispatched`] and
+    /// [`Self::AttemptFailedPaid`]. Of these, only [`Self::Abandoned`] may
+    /// still execute on the network.
     pub fn is_final(&self) -> bool {
-        !matches!(self, OperationState::Recorded | OperationState::Dispatched)
+        match self {
+            OperationState::Recorded
+            | OperationState::Dispatched
+            | OperationState::AttemptFailedPaid { .. } => false,
+            OperationState::Landed { .. }
+            | OperationState::FailedPaid { .. }
+            | OperationState::CannotLand { .. }
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned => true,
+        }
+    }
+
+    /// Whether something of the operation was dispatched and its outcome is
+    /// not known: it is resolved, and the user may give up on it.
+    pub(crate) fn is_unresolved(&self) -> bool {
+        match self {
+            OperationState::Dispatched | OperationState::AttemptFailedPaid { .. } => true,
+            OperationState::Recorded
+            | OperationState::Landed { .. }
+            | OperationState::FailedPaid { .. }
+            | OperationState::CannotLand { .. }
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned => false,
+        }
     }
 
     /// The stored form.
@@ -238,6 +336,9 @@ impl OperationState {
                 (STATE_UNATTRIBUTED, Some(consumed_by_height), None)
             }
             OperationState::Abandoned => (STATE_ABANDONED, None, None),
+            OperationState::AttemptFailedPaid { height, code } => {
+                (STATE_ATTEMPT_FAILED_PAID, Some(height), Some(code))
+            }
         };
         StoredState {
             tag,
@@ -275,6 +376,9 @@ impl OperationState {
                 Some(OperationState::Unattributed { consumed_by_height })
             }
             (STATE_ABANDONED, None, None) => Some(OperationState::Abandoned),
+            (STATE_ATTEMPT_FAILED_PAID, Some(height), Some(code)) => {
+                Some(OperationState::AttemptFailedPaid { height, code })
+            }
             _ => None,
         }
     }
@@ -289,7 +393,8 @@ pub struct StoredState {
     /// The height of a state that has one.
     pub height: Option<u64>,
     /// What else the state holds: what showed that the operation landed, the
-    /// code of the error it paid for, or why it cannot land.
+    /// code of the error it or one of its attempts paid for, or why it
+    /// cannot land.
     pub detail: Option<u32>,
 }
 
@@ -302,6 +407,7 @@ const STATE_FAILED_PAID: u8 = 3;
 const STATE_CANNOT_LAND: u8 = 4;
 const STATE_UNATTRIBUTED: u8 = 5;
 const STATE_ABANDONED: u8 = 6;
+const STATE_ATTEMPT_FAILED_PAID: u8 = 7;
 
 /// One operation as a store lists it: its plain columns, with its kind and
 /// its state read as far as this build can read them. A record this build
@@ -439,7 +545,30 @@ impl PendingOperation {
         }
     }
 
-    /// Add a signed transition, before anything is dispatched.
+    /// The asset lock outpoint the operation holds, when it holds exactly
+    /// one.
+    fn asset_lock_out_point(&self) -> Option<OutPoint> {
+        let mut held = self.gates.iter().filter_map(|gate| match gate {
+            Gate::AssetLockOutPoint(out_point) => Some(*out_point),
+            Gate::PlatformAddress(_) => None,
+        });
+        let out_point = held.next()?;
+        held.next().is_none().then_some(out_point)
+    }
+
+    /// Whether another attempt may still execute after one of the operation's
+    /// attempts failed and paid for it: there is another, and the failure can
+    /// leave it something to spend.
+    ///
+    /// It goes by what the attempts spend, not by the code of the error: why
+    /// one attempt was refused says nothing sure of another, which is judged
+    /// at another height and can be signed at another protocol version.
+    pub(crate) fn outlives_paid_failure(&self) -> bool {
+        self.attempts.len() > 1 && self.gates.iter().any(Gate::outlives_paid_failure)
+    }
+
+    /// Add a signed transition: the first one before anything is dispatched,
+    /// or a further one to an operation that is already dispatched.
     ///
     /// Its hash must be the hash of its bytes
     /// ([`hash_single`]): the network knows the transition by it, and a
@@ -447,8 +576,32 @@ impl PendingOperation {
     /// marked [`DispatchState::NotYet`]: a store drops, when it is opened,
     /// what was never claimed, so an attempt that is already out cannot be
     /// recorded as one that is not.
+    ///
+    /// An earlier attempt may still execute. A further attempt must spend
+    /// the same address nonces or the same asset lock outpoint, so at most
+    /// one can execute. A new attempt resets the count of rebroadcasts. Once
+    /// an attempt is known to have failed and paid for it, no further one is
+    /// taken: it could pay again.
     pub fn record_attempt(&mut self, attempt: Attempt) -> Result<(), NotAllowed> {
-        if self.state != OperationState::Recorded || !self.is_open() {
+        let further_allowed = self.kind.allows_further_attempts();
+        let further = match self.state {
+            OperationState::Recorded if self.attempts.is_empty() => false,
+            // Its first send claims the dispatch of the latest attempt and
+            // sends the bytes it stored: a second attempt would be claimed
+            // in their place.
+            OperationState::Recorded => {
+                return Err(self.refuse("recording a second attempt before the first dispatch"))
+            }
+            OperationState::Dispatched if further_allowed => true,
+            OperationState::Dispatched
+            | OperationState::AttemptFailedPaid { .. }
+            | OperationState::Landed { .. }
+            | OperationState::FailedPaid { .. }
+            | OperationState::CannotLand { .. }
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned => return Err(self.refuse("recording an attempt")),
+        };
+        if !self.is_open() {
             return Err(self.refuse("recording an attempt"));
         }
         if hash_single(&attempt.bytes) != attempt.hash {
@@ -457,7 +610,51 @@ impl PendingOperation {
         if attempt.dispatch != DispatchState::NotYet {
             return Err(self.refuse("recording an attempt that is already dispatched"));
         }
+        if self
+            .attempts
+            .iter()
+            .any(|recorded| recorded.hash == attempt.hash)
+        {
+            return Err(self.refuse("recording an attempt that is already recorded"));
+        }
+        if self.attempts.len() >= MAX_ATTEMPTS {
+            return Err(self.refuse("recording more attempts than an operation may hold"));
+        }
+        if let OperationKind::IdentityTopUpFromAddresses(intent) = &self.kind {
+            if further {
+                // A rebroadcast may have reached a different node. The initial
+                // refusal says nothing about that send.
+                let [split] = self.attempts.as_slice() else {
+                    return Err(self.refuse("recording more than one top-up fallback"));
+                };
+                if self.rebroadcasts != 0
+                    || split.dispatch != DispatchState::MaybeSent
+                    || split.witness.is_none()
+                    || attempt.witness.is_some()
+                    || !split.matches_top_up(intent)
+                    || !attempt.matches_top_up(intent)
+                {
+                    return Err(self.refuse("recording an invalid legacy top-up fallback"));
+                }
+            }
+        } else if further_allowed {
+            let Some(held) = self.asset_lock_out_point() else {
+                return Err(self.refuse(
+                    "recording an attempt of an operation that holds no single asset lock \
+                     outpoint",
+                ));
+            };
+            if attempt.asset_lock_out_point() != Some(held) {
+                return Err(self.refuse(
+                    "recording an attempt that does not spend the asset lock outpoint the \
+                     operation holds",
+                ));
+            }
+        }
         self.attempts.push(attempt);
+        if further {
+            self.rebroadcasts = 0;
+        }
         Ok(())
     }
 
@@ -477,9 +674,10 @@ impl PendingOperation {
 
     /// Note what the dispatches of the latest attempt proved. What is known
     /// only grows: a claimed dispatch is never noted as not sent, and an
-    /// admission is never taken back.
+    /// admission is never taken back. A send that was under way when an
+    /// attempt was found to have failed still notes what it proved.
     pub fn note_delivery(&mut self, dispatch: DispatchState) -> Result<(), NotAllowed> {
-        if self.state != OperationState::Dispatched {
+        if !self.state.is_unresolved() {
             return Err(self.refuse("noting a delivery"));
         }
         let refusal = self.refuse("noting a delivery with no attempt recorded");
@@ -495,13 +693,18 @@ impl PendingOperation {
         Ok(())
     }
 
-    /// Whether the record may be withdrawn: nothing final is known of it,
-    /// no node admitted it, and it was never rebroadcast. Withdrawing a
-    /// dispatched record is the first send's claim that none of its
-    /// dispatches was sent, which says nothing of a rebroadcast's.
+    /// Whether the record may be withdrawn: nothing final is known of it, no
+    /// attempt of it is known to have failed in a block, no node admitted it,
+    /// it was never rebroadcast, and it took no further attempt after its
+    /// dispatch. Withdrawing a dispatched record is the first send's claim
+    /// that none of its dispatches was sent, which says nothing of a
+    /// rebroadcast's, or of another attempt's.
     pub fn check_withdraw(&self) -> Result<(), NotAllowed> {
         if self.state.is_final() {
             return Err(self.refuse("withdrawing"));
+        }
+        if matches!(self.state, OperationState::AttemptFailedPaid { .. }) {
+            return Err(self.refuse("withdrawing after an attempt failed and was paid for"));
         }
         if self
             .attempts
@@ -513,24 +716,52 @@ impl PendingOperation {
         if self.rebroadcasts > 0 {
             return Err(self.refuse("withdrawing after a rebroadcast"));
         }
+        // A further attempt starts the count of sends over, so the count
+        // alone no longer says that nothing else was sent.
+        if self.state == OperationState::Dispatched && self.attempts.len() > 1 {
+            return Err(self.refuse("withdrawing after a further attempt"));
+        }
         Ok(())
     }
 
     /// Set the outcome of a dispatched operation. Setting the outcome it
     /// already has changes nothing.
+    ///
+    /// [`OperationState::AttemptFailedPaid`] is set the same way and is not
+    /// final: a later outcome replaces it. It is taken only while another
+    /// attempt may still execute; an operation of which none may has
+    /// [`OperationState::FailedPaid`] as its outcome.
     pub fn set_outcome(&mut self, outcome: OperationState) -> Result<(), NotAllowed> {
-        if !outcome.is_final() {
-            return Err(self.refuse("setting an outcome that is not final"));
-        }
-        // Not an outcome: only `abandon` gives up, and closes as it does.
-        if outcome == OperationState::Abandoned {
-            return Err(self.refuse("setting abandoned as an outcome"));
+        match outcome {
+            OperationState::Recorded | OperationState::Dispatched => {
+                return Err(self.refuse("setting an outcome that is not final"));
+            }
+            // Not an outcome: only `abandon` gives up, and closes as it does.
+            OperationState::Abandoned => {
+                return Err(self.refuse("setting abandoned as an outcome"));
+            }
+            OperationState::AttemptFailedPaid { .. }
+            | OperationState::Landed { .. }
+            | OperationState::FailedPaid { .. }
+            | OperationState::CannotLand { .. }
+            | OperationState::Unattributed { .. } => {}
         }
         if self.state == outcome {
             return Ok(());
         }
-        if self.state != OperationState::Dispatched {
+        if !self.state.is_unresolved() {
             return Err(self.refuse("setting an outcome"));
+        }
+        if matches!(outcome, OperationState::AttemptFailedPaid { .. }) {
+            // The first failure found is the one kept.
+            if self.state != OperationState::Dispatched {
+                return Err(self.refuse("setting another attempt's paid failure"));
+            }
+            if !self.outlives_paid_failure() {
+                return Err(self.refuse(
+                    "setting an attempt's paid failure when no other attempt may execute",
+                ));
+            }
         }
         self.state = outcome;
         Ok(())
@@ -553,7 +784,7 @@ impl PendingOperation {
     /// Give up on a dispatched operation: it is closed, holding nothing,
     /// without an outcome. Its bytes may have executed or may still execute.
     pub fn abandon(&mut self, at: u64) -> Result<(), NotAllowed> {
-        if self.state != OperationState::Dispatched || !self.is_open() {
+        if !self.state.is_unresolved() || !self.is_open() {
             return Err(self.refuse("abandoning"));
         }
         self.state = OperationState::Abandoned;
@@ -562,10 +793,18 @@ impl PendingOperation {
         Ok(())
     }
 
-    /// Count one more send of the same bytes.
+    /// Count one more send of the latest attempt's bytes. A further attempt
+    /// that was recorded and never sent (the process stopped in between) is
+    /// what is sent then, so it is no longer one handed to no node. Refused
+    /// once an attempt is known to have failed and paid for it.
     pub fn note_rebroadcast(&mut self, at: u64) -> Result<(), NotAllowed> {
         if self.state != OperationState::Dispatched {
             return Err(self.refuse("noting a rebroadcast"));
+        }
+        if let Some(attempt) = self.attempts.last_mut() {
+            if attempt.dispatch == DispatchState::NotYet {
+                attempt.dispatch = DispatchState::MaybeSent;
+            }
         }
         self.rebroadcasts = self.rebroadcasts.saturating_add(1);
         self.last_attempt_at = Some(at);
@@ -575,7 +814,69 @@ impl PendingOperation {
 
 #[cfg(test)]
 mod tests {
+    use dpp::dashcore::Txid;
+
     use super::*;
+    use crate::outbox::kind::Attribution;
+    use crate::outbox::store_contract::{
+        asset_lock_attempt, further_probe, gate, operation, out_point_gate, WALLET,
+    };
+
+    /// What the attempts spend decides whether a paid failure of one leaves
+    /// the others anything: an address nonce is used up whole, an asset
+    /// lock need not be. The code of the error decides nothing.
+    #[test]
+    fn should_leave_room_for_another_attempt_only_when_the_resource_outlives_a_paid_failure() {
+        let failed = OperationState::AttemptFailedPaid {
+            height: 30,
+            code: 1_005,
+        };
+        for (gates, attempts, open) in [
+            (vec![out_point_gate(1)], 2, true),
+            (vec![gate(1), out_point_gate(1)], 2, true),
+            (vec![out_point_gate(1)], 1, false),
+            (vec![gate(1)], 2, false),
+            (vec![], 2, false),
+        ] {
+            let mut record = PendingOperation::recorded(
+                OperationId([1; 16]),
+                NewOperation {
+                    kind: further_probe(Attribution::Unknown),
+                    ..operation(WALLET, "intent", &gates)
+                },
+            );
+            record.attempts = (0..attempts)
+                .map(|fee| asset_lock_attempt(1, fee))
+                .collect();
+            record.state = OperationState::Dispatched;
+
+            assert_eq!(
+                record.set_outcome(failed).is_ok(),
+                open,
+                "{gates:?}, {attempts} attempts"
+            );
+        }
+    }
+
+    /// The stored form of the gate is what a later build reads and what a
+    /// host compares, so it is fixed: the tag, then the transaction id as
+    /// Core stores it and the output index, little-endian.
+    #[test]
+    fn should_store_an_asset_lock_outpoint_gate_as_tag_2_and_its_36_bytes() {
+        let txid: [u8; 32] = std::array::from_fn(|index| index as u8);
+        let gate = Gate::AssetLockOutPoint(OutPoint::new(Txid::from_byte_array(txid), 0x0102_0304));
+        let mut stored = txid.to_vec();
+        stored.extend_from_slice(&[4, 3, 2, 1]);
+
+        assert_eq!(gate.kind_tag(), 2);
+        assert_eq!(gate.resource(), stored);
+        assert_eq!(Gate::decode(2, &stored), Some(gate));
+        // Not an outpoint, and not another kind's resource.
+        assert_eq!(Gate::decode(2, &stored[..35]), None);
+        assert_eq!(Gate::decode(2, &[stored.as_slice(), &[0]].concat()), None);
+        assert_eq!(Gate::decode(GATE_PLATFORM_ADDRESS, &stored), None);
+        assert_eq!(Gate::decode(3, &stored), None);
+    }
 
     #[test]
     fn should_not_decode_a_state_whose_fields_are_not_the_ones_its_tag_has() {
@@ -593,7 +894,9 @@ mod tests {
             stored(STATE_CANNOT_LAND, None, Some(3)),
             stored(STATE_UNATTRIBUTED, None, None),
             stored(STATE_ABANDONED, Some(1), None),
-            stored(STATE_ABANDONED + 1, None, None),
+            stored(STATE_ATTEMPT_FAILED_PAID, Some(1), None),
+            stored(STATE_ATTEMPT_FAILED_PAID, None, Some(1)),
+            stored(STATE_ATTEMPT_FAILED_PAID + 1, None, None),
         ] {
             assert_eq!(OperationState::decode(unreadable), None, "{unreadable:?}");
         }

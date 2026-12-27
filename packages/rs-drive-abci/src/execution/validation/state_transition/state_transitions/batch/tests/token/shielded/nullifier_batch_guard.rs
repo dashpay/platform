@@ -762,7 +762,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "422e17aaf171761348f90a8ed4a5873663dfaecbcee5ffe09acc3a4b1c8aec38"
+        "8e5b044fd09490ca11f7394dbd537a13ee38213238dd3dcd15cb84810799a03c"
     );
     assert_eq!(
         pool.platform
@@ -2254,6 +2254,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", bar: None", "")
         // The editor a revision records, which no write on a type without permissions records
         .replace(", editor_id: None", "")
+        // The token of another contract a cost is paid in, which no case here pays
+        .replace(", external_token_payment: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
@@ -2345,48 +2347,51 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // signable bytes. The charge is added where the signature is checked, which the
         // validation hashes do not cover: it changes the fees and the balances, and so
         // every settled hash, and no validation hash.
-        // DashPay v4 closing `contactRequest` and `privateContactRequest` to new ones
-        // (`creationRestrictionMode` 2), in the contract genesis stores, moved every root
-        // again, and so every settled hash, and no validation hash.
+        // DashPay v4 no longer closing `contactRequest` and `privateContactRequest` to new
+        // ones (no `creationRestrictionMode` in either definition), in the contract genesis
+        // stores, moved every root again, and so every settled hash, and no validation hash.
         // The key exchange contract's entries of 1,371 bytes (a P-384 signature and no
         // padding, for 5,120), in the contract genesis stores, moved every root again, and
         // so every settled hash, and no validation hash.
+        // The keyword search contract v2, the contract a chain born at protocol version 16
+        // stores at genesis, moved every root again, and so every settled hash, and no
+        // validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "464231f06fdd97b9fe82d254fbe5989b0eea11a179b98baf7ffb693291d50165",
+                "3908ea35836709907f64d7a853ad588a78ce26ce1e2f4a45bb33895b85870f90",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "b49e980bb6fe21a189d30bc4de4c000955db495067b56bf22e935f6bd0be85c0",
+                "96e209a20c2718a8f54bcf3e987ec83cfff9af3acc7c484831df7c7bd52dd711",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "ad6cb4cd4d309b6ca2822df914daec10128440fce892dd7dbedb8c7fb4238969",
+                "64e9abc822c40e3292ff11d8ded7438ee777dab684c0e6f2a3db2e0a7e38d607",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "f7c40a76ce84c92e68339d21a77e1e9d9c4b11204df93c410a2dac3b882eeb16",
+                "ca8ca8cb97b1c513c4bdb492bb34d75ee8e977c9594ada9d758bc76a2344845f",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "21cd01336572e1b7ea857a34a75d0c1cebc0da05b2605748e1e66cf3fdcbfe69",
+                "03fbe7115e770ed298738377e7096ebf5e47d641718ac0917678cf0d75b74f14",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "710b72f6a6abee50706d5a8df0e15f269d6dd42b3348db4e5a397e2171540e99",
+                "5bf7a37c57ad651141dbcabdf13bdb88ccf8de3b14085ba449384ca8fb17ab9c",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "5cbfa9e7be0016a4284f097f0d21822c55377dc29400c1b1ef5ed7140a195e28",
+                "b4b3a1b97db6aed6fe3dc2b946a152a9793b292fded0042b5c4915608c386781",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "23a0617b89adb07c984eac50af5d93607fa69a6fb9cbbf2586ffde195dbab25a",
+                "62fa268ac255562c693f0f5c7b6648c2c9fb93e3a0162a1ab69d689184fd5a9c",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "006730670808ddd6a812b5a48ed85beee0f953baf1ac4ebcaa3b64083863b1cb",
+                "56ea5c32234a5b2e00fe49682d8cee4726a179b41721c09495cc1afc967c977e",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

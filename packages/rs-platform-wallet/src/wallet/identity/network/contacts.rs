@@ -3,19 +3,56 @@
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
+use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::AccountType;
-use key_wallet::bip32::ChildIndex;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
+use key_wallet::managed_account::address_pool::KeySource;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use key_wallet::managed_account::ManagedCoreFundsAccount;
 
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{AccountRegistrationEntry, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::crypto::DEFAULT_CONTACT_GAP_LIMIT;
 use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
 use crate::wallet::identity::types::dashpay::payment::DashpayAddressMatch;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use platform_encryption::account_reference_version;
+
+/// How many addresses past the last one a contact paid this wallet watches for that contact.
+///
+/// Wider than the [`DEFAULT_CONTACT_GAP_LIMIT`] of DIP-15 a sender should keep to, because not
+/// every sender does: one that skips addresses pays past that limit, and a payment to an address
+/// nothing watches is never seen.
+pub(crate) const CONTACT_RECEIVE_GAP_LIMIT: u32 = 2 * DEFAULT_CONTACT_GAP_LIMIT;
+
+/// Make `account`, which receives a contact's payments, watch [`CONTACT_RECEIVE_GAP_LIMIT`]
+/// addresses past the last used one. key-wallet builds it with the narrower DIP-15 limit.
+pub(crate) fn widen_receive_window(
+    account: &mut ManagedCoreFundsAccount,
+    account_xpub: ExtendedPubKey,
+) -> key_wallet::Result<()> {
+    account
+        .set_gap_limit(CONTACT_RECEIVE_GAP_LIMIT, &KeySource::Public(account_xpub))
+        .map(|_| ())
+}
+
+/// Whether `info` holds the account `owner` receives `contact`'s Core payments at.
+pub(super) fn has_receiving_account(
+    info: &ManagedWalletInfo,
+    owner: &Identifier,
+    contact: &Identifier,
+) -> bool {
+    let key = DashpayAccountKey {
+        index: ChildIndex::ZERO,
+        user_identity_id: owner.to_buffer(),
+        friend_identity_id: contact.to_buffer(),
+    };
+    info.accounts.dashpay_receival_accounts.contains_key(&key)
+}
 
 pub(super) fn receiving_scan_checkpoint(
     info: &PlatformWalletInfo,
@@ -27,7 +64,10 @@ pub(super) fn receiving_scan_checkpoint(
         return birth_checkpoint;
     };
     let dashpay = managed.dashpay();
-    let tracked = dashpay.outgoing_request(contact);
+    // One through a key exchange gave the contact no key of this account, and names no height
+    let tracked = dashpay
+        .outgoing_request(contact)
+        .filter(|request| !request.came_through_key_exchange());
     let checkpoint = match (dashpay.earliest_sent_core_height(contact), tracked) {
         (Some(earliest), tracked) => tracked.map_or(earliest, |request| {
             earliest.min(request.core_height_created_at)
@@ -43,7 +83,7 @@ pub(super) fn receiving_scan_checkpoint(
 fn dashpay_account_registration_changeset(
     account_type: AccountType,
     account_xpub: key_wallet::bip32::ExtendedPubKey,
-    managed: &key_wallet::managed_account::ManagedCoreFundsAccount,
+    managed: &ManagedCoreFundsAccount,
 ) -> PlatformWalletChangeSet {
     let account_pool_resets = match account_type {
         AccountType::DashpayExternalAccount { .. } => vec![account_type],
@@ -196,7 +236,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             is_watch_only: false,
         };
 
-        let managed = key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&account)
+        let managed = ManagedCoreFundsAccount::from_account(&account)
+            .and_then(|mut managed| {
+                widen_receive_window(&mut managed, account_xpub)?;
+                Ok(managed)
+            })
             .map_err(|source| PlatformWalletError::DashpayAccountBuild {
                 account_type,
                 source,
@@ -325,7 +369,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// `AlreadyExisted` and `Superseded` never overwrite a newer account or justify stamping a
     /// rotation marker.
     ///
-    /// For established contacts on atomic inline stores the account and outbound marker share a
+    /// For established contacts on atomic stores the account and outbound marker share a
     /// round. On other backends stamp the marker only after the account is stored. The same round
     /// stores the request's shielded address for established contacts on every backend.
     ///
@@ -417,13 +461,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             is_watch_only: true,
         };
 
-        let managed = key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&account)
-            .map_err(|source| {
-                Permanent(PlatformWalletError::DashpayAccountBuild {
-                    account_type,
-                    source,
-                })
-            })?;
+        let managed = ManagedCoreFundsAccount::from_account(&account).map_err(|source| {
+            Permanent(PlatformWalletError::DashpayAccountBuild {
+                account_type,
+                source,
+            })
+        })?;
 
         let shielded_address = self
             .read_contact_shielded_address(
@@ -457,7 +500,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // The payload must still be the contact's live request. The durable
         // marker is bound to it in the same round as the account only where
         // the backend keeps markers durably at all
-        // (`persists_outbound_account_markers`: an inline, atomic round that
+        // (`persists_outbound_account_markers`: an atomic round that
         // writes accounts and pools). A backend without that guarantee could
         // reject or drop the account and pool yet keep the contact row,
         // leaving the live request's marker beside the previous account —

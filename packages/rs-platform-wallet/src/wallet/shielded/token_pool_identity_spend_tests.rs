@@ -4,6 +4,10 @@ use dash_sdk::{
     SdkBuilder,
 };
 use dpp::{
+    consensus::{
+        state::{identity::IdentityInsufficientBalanceError, state_error::StateError},
+        ConsensusError,
+    },
     data_contract::{
         associated_token::{
             token_configuration::{v0::TokenConfigurationV0, v1::TokenConfigurationV1},
@@ -21,15 +25,15 @@ use dpp::{
 
 use super::*;
 use crate::{
-    broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
+    broadcast_outcome::test_sdks::{sdk_refusing, sdk_refusing_connections, sdk_without_addresses},
     wallet::shielded::{
         token_pool::{
             insert_note_for_test, orphaned_reservations, purge_subwallet, purge_wallet,
             restart_scans,
         },
         token_pool_identity::tests::{
-            on, token_contract, TestTables, UnreachableProver, CONTRACT, IDENTITY, PROOF_HEIGHT,
-            WALLET,
+            on, token_contract, TestTables, UnreachableProver, CONTRACT, IDENTITY, KEY_TYPE,
+            PROOF_HEIGHT, WALLET,
         },
     },
     PaymentDelivery,
@@ -204,6 +208,7 @@ async fn refused_spend(
         sdk,
         store,
         &spender(),
+        KEY_TYPE,
         amount,
         transfer_kind(),
         |_, _| async { panic!("nothing is built") },
@@ -394,7 +399,7 @@ async fn should_refuse_a_spend_needing_more_notes_than_one_batch_carries() {
 #[tokio::test]
 async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_release_them() {
     let version = PlatformVersion::latest();
-    let floor = |actions| token_pool_batch_credit_floor(actions, version).unwrap();
+    let floor = |actions| token_pool_batch_credit_floor(actions, KEY_TYPE, version).unwrap();
     assert!(floor(3) > floor(2));
 
     let store = TestTables::new();
@@ -1472,4 +1477,31 @@ async fn should_leave_a_transfer_to_a_holder_the_burning_rule_does_not_authorize
         ),
         "got {error:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_node_s_reason_and_the_notes_of_a_refused_spend() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let reservation = reserve(&store, 10).await;
+    let spend = built(ANCHOR_HEIGHT);
+    let refusal = ConsensusError::from(StateError::IdentityInsufficientBalanceError(
+        IdentityInsufficientBalanceError::new(Identifier::from(IDENTITY), 150_000_000, 199_000_000),
+    ));
+
+    let error = dispatch_recorded_spend(
+        &Arc::new(sdk_refusing(&spend.state_transition, &refusal)),
+        &store,
+        &spender(),
+        reservation,
+        &spend,
+        &transfer_kind(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.consensus_error(), Some(&refusal));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(records(&store).await.len(), 1);
+    assert_eq!(held_notes(&store).await, 1);
 }

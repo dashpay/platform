@@ -170,6 +170,7 @@ pub const DRIVE_IDENTITY_METHOD_VERSIONS_V1: DriveIdentityMethodVersions =
                     dequeue_untied_withdrawal_transactions: 0,
                     remove_broadcasted_withdrawal_transactions_after_completion_operations: 0,
                     move_broadcasted_withdrawal_transactions_back_to_queue_operations: 0,
+                    has_queued_untied_withdrawal_transactions: 0,
                 },
             },
             calculate_current_withdrawal_limit: 0,
@@ -179,5 +180,6 @@ pub const DRIVE_IDENTITY_METHOD_VERSIONS_V1: DriveIdentityMethodVersions =
             record_core_credit_pool_blocks: None,
             fetch_core_credit_pool_balances: None,
             fetch_in_flight_withdrawal_amount: None,
+            remove_expired_withdrawal_limit_entries: None,
         },
     };

@@ -29,7 +29,9 @@ use super::{
 };
 use crate::block_proof::BlockProofError;
 use crate::error::MapGroveDbError;
-use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof, MapProvedBudgetError};
+use crate::verify::{
+    supported_grovedb_proof_bytes, verify_tenderdash_proof, MapClientRefusalError,
+};
 use crate::{ContextProvider, Error};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
 use dapi_grpc::platform::v0::{
@@ -377,7 +379,7 @@ pub(super) fn verify_state_before_block_for_query_version(
         )
         // A genuine state too large for this client to decode is told apart from a proof the
         // block did not sign, as for the response's own proof
-        .map_proved_budget_error(&proof, &metadata, provider)
+        .map_client_refusal_error(&proof, &metadata, provider)
     })?;
     let Some((root_hash, outcome)) = read else {
         return Ok(StateBeforeBlockVerification::NotReadable);

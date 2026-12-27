@@ -19,6 +19,8 @@ mod contact_address_tests;
 pub mod coordinator;
 pub mod file_store;
 #[cfg(test)]
+mod first_seen_activity_tests;
+#[cfg(test)]
 mod fresh_address_scan_tests;
 pub mod fund_from_asset_lock;
 pub mod keys;
@@ -26,6 +28,8 @@ pub mod note_selection;
 pub mod operations;
 mod pending_batches;
 pub mod prover;
+#[cfg(test)]
+mod refused_pass_tests;
 #[cfg(test)]
 mod restarted_scan_tests;
 pub mod seed_pool;
@@ -41,6 +45,7 @@ pub(crate) mod token_pool_identity;
 pub(crate) mod token_pool_identity_spend;
 #[cfg(test)]
 mod token_pool_pass_tests;
+mod untold_rotations;
 pub mod wallet_drain_recovery;
 pub use tip_payment::{
     parse_shielded_tip_amount, ShieldedIdentityBalance, ShieldedTipAdmission, ShieldedTipRecipient,
@@ -79,9 +84,9 @@ pub use operations::{
 pub use prover::CachedOrchardProver;
 pub use seed_pool::{SeedPoolOutcome, SeedPoolProgress, DEFAULT_SEED_POOL_TARGET_NOTES};
 pub use store::{
-    IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus, InMemoryShieldedStore,
-    PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord, ShieldedNote,
-    ShieldedOutgoingNote, ShieldedStore, SubwalletId,
+    ContactRequestPair, IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus,
+    InMemoryShieldedStore, PaidContactRequest, PrivateContactPayment, PrivatePaymentEntry,
+    PrivatePaymentRecord, ShieldedNote, ShieldedOutgoingNote, ShieldedStore, SubwalletId,
 };
 pub use sync::{ShieldedSyncSummary, SyncNotesResult};
 pub use token_pool::{ShieldedTokenPoolBalance, ShieldedTokenPoolWatch};

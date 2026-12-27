@@ -6,6 +6,7 @@ import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.security.WalletMetadata
 import org.dashfoundation.dashsdk.wallet.DerivedIdentityKey
 import org.dashfoundation.dashsdk.wallet.ProviderDerivedKey
+import org.dashfoundation.dashsdk.persistence.WalletTransaction
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -100,9 +101,25 @@ class WalletResultsTest {
         assertEquals(15, shaped.size)
     }
 
+    /** The SDK stores 32 zero bytes for an account that is no DashPay account. */
+    @Test
+    fun shouldGiveNoIdentityIdForAnAccountStoredWithZeros() {
+        val zeros = account.copy(userIdentityId = ByteArray(32), friendIdentityId = ByteArray(32))
+        val key = WalletResults.accountKey(zeros)
+        assertNull(key["userIdentityId"])
+        assertNull(key["friendIdentityId"])
+        assertNull(WalletResults.storedAccount(zeros)["friendIdentityId"])
+
+        // One byte that is not zero makes an id.
+        val low = ByteArray(32).also { it[31] = 1 }
+        val key1 = WalletResults.accountKey(account.copy(userIdentityId = low))
+        assertEquals("00".repeat(31) + "01", key1["userIdentityId"])
+    }
+
     @Test
     fun shouldGiveACoreAddressItsAccountKeyAndNoKeyType() {
         val row = CoreAddressEntity(
+            walletId = account.walletId,
             address = "yXdUpyNT4QN2ZGHAzK9tGfV8QnGtt2WS9r",
             publicKey = ByteArray(0),
             poolTypeTag = 0,
@@ -151,22 +168,25 @@ class WalletResultsTest {
         assertEquals("150000000", txo["amount"])
         assertEquals(14, txo.size)
 
+        // The shared row holds the receiver's values; the entry is the payer's.
+        val shared = TransactionEntity(
+            txid = txid,
+            transactionData = byteArrayOf(3, 0),
+            context = 0,
+            blockHash = null,
+            hasBlockPosition = false,
+            blockPosition = 9,
+            netAmount = 150_000_000,
+            fee = 7,
+            firstSeen = 1_766_200_000,
+            createdAt = created,
+            lastUpdated = updated,
+        )
         val transaction = WalletResults.storedTransaction(
-            TransactionEntity(
-                txid = txid,
-                transactionData = byteArrayOf(3, 0),
-                context = 0,
-                blockHash = null,
-                hasBlockPosition = false,
-                blockPosition = 9,
-                netAmount = -150_000_226,
-                fee = 226,
-                firstSeen = 1_766_200_000,
-                createdAt = created,
-                lastUpdated = updated,
-            ),
+            WalletTransaction(shared, netAmount = -150_000_226, direction = 1, fee = 226),
         )
         assertEquals("-150000226", transaction["netAmount"])
+        assertEquals(1, transaction["direction"])
         assertEquals("226", transaction["fee"])
         assertNull(transaction["blockPosition"])
         assertNull(transaction["blockHash"])
@@ -174,17 +194,24 @@ class WalletResultsTest {
         assertEquals("0300", transaction["transactionData"])
         assertEquals(16, transaction.size)
 
-        val mined = WalletResults.storedTransaction(
-            TransactionEntity(
-                txid = txid,
-                transactionData = byteArrayOf(3, 0),
-                context = 2,
-                blockHash = spending,
-                createdAt = created,
-                lastUpdated = updated,
+        // Not accounted yet for this wallet: null, never the shared row's values.
+        val pending = WalletResults.storedTransaction(
+            WalletTransaction(
+                shared.copy(context = 2, blockHash = spending),
+                netAmount = null,
+                direction = null,
+                fee = null,
             ),
         )
-        assertEquals(displaySpending, mined["blockHash"])
+        assertEquals(displaySpending, pending["blockHash"])
+        for (field in listOf("netAmount", "direction", "fee")) {
+            assertNull(field, pending[field])
+            assertEquals(true, pending.containsKey(field))
+        }
+        assertEquals(
+            "0",
+            WalletResults.storedTransaction(WalletTransaction(shared, 0, 2, null))["netAmount"],
+        )
 
         val unspent = WalletResults.storedTxo(
             TxoEntity(

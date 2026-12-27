@@ -66,6 +66,46 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(provisionNewIdentity:walletId:options:resolve:reject:)
+    public func provisionNewIdentity(
+        _ managerId: Any?, walletId: Any?, options: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try Arguments.Object(options, "options")
+            return (
+                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+                withPair: try given.bool("withClassicalDashPayKeys"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            // The wallet picks and holds the slot; the Swift SDK stores the
+            // private keys in the Keychain inside the call.
+            let provisioned = try await Self.lookUp(input.ids).wallet.provisionNewIdentity(
+                withClassicalDashPayKeys: input.withPair)
+            return [
+                "identityIndex": provisioned.identityIndex,
+                "keys": provisioned.keys.map(Marshal.identityKey),
+                "takesClassicalDashPayKeys": provisioned.takesClassicalDashPayKeys,
+                "includesClassicalDashPayKeys": provisioned.includesClassicalDashPayKeys,
+                "fundingMinimumCredits": DashSdkMarshal.decimal(provisioned.fundingMinimumCredits),
+            ] as [String: Any]
+        }
+    }
+
+    @objc(releaseProvisionedIdentitySlot:walletId:identityIndex:resolve:reject:)
+    public func releaseProvisionedIdentitySlot(
+        _ managerId: Any?, walletId: Any?, identityIndex: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+             index: try DashSdkArguments.number(identityIndex, "identityIndex"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try await Self.lookUp(input.ids).wallet.releaseProvisionedIdentitySlot(input.index)
+        }
+    }
+
     @objc(prepareNewIdentityKeys:walletId:identityIndex:resolve:reject:)
     public func prepareNewIdentityKeys(
         _ managerId: Any?, walletId: Any?, identityIndex: Any?,
@@ -194,7 +234,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
-            let created = try await found.wallet.registerIdentityFromAddresses(
+            let created = try await found.wallet.registerIdentityFromAccountAddresses(
                 accountIndex: input.accountIndex,
                 amountCredits: input.amountCredits,
                 identityIndex: input.identityIndex,
@@ -383,6 +423,33 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    /// An omitted `feeReserveCredits` is 0, Rust's own minimum.
+    @objc(topUpIdentityFromAccountAddresses:walletId:identityId:args:resolve:reject:)
+    public func topUpIdentityFromAccountAddresses(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try Arguments.Object(args, "args")
+            return (
+                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+                identity: try DashSdkCalls.id(identityId, "identityId"),
+                accountIndex: try given.read.number("accountIndex"),
+                amountCredits: try given.read.uint64("amountCredits"),
+                feeReserveCredits: try given.optionalUInt64("feeReserveCredits") ?? 0)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let balance = try await found.wallet.topUpIdentityFromAccountAddresses(
+                identityId: input.identity,
+                accountIndex: input.accountIndex,
+                amountCredits: input.amountCredits,
+                feeReserveCredits: input.feeReserveCredits,
+                signer: Self.signer(found.entry))
+            return DashSdkMarshal.decimal(balance)
+        }
+    }
+
     @objc(topUpIdentityFromCore:walletId:identityId:args:resolve:reject:)
     public func topUpIdentityFromCore(
         _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
@@ -542,6 +609,68 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
 
     // MARK: - Keys
 
+    @objc(identityNeedsClassicalDashPayKeys:walletId:identityId:resolve:reject:)
+    public func identityNeedsClassicalDashPayKeys(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+             identity: try DashSdkCalls.id(identityId, "identityId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try await Self.lookUp(input.ids).wallet.identityNeedsClassicalDashPayKeys(identityId: input.identity)
+        }
+    }
+
+    @objc(prepareClassicalDashPayKeys:walletId:identityId:resolve:reject:)
+    public func prepareClassicalDashPayKeys(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+             identity: try DashSdkCalls.id(identityId, "identityId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            // The Swift SDK stores the private keys in the Keychain inside the
+            // call and returns the public rows.
+            try await Self.lookUp(input.ids).wallet.prePersistClassicalDashPayKeys(identityId: input.identity)
+                .map(Marshal.identityKey)
+        }
+    }
+
+    @objc(identityNeedsKeyExchangeKeys:walletId:identityId:resolve:reject:)
+    public func identityNeedsKeyExchangeKeys(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+             identity: try DashSdkCalls.id(identityId, "identityId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try await Self.lookUp(input.ids).wallet.identityNeedsKeyExchangeKeys(identityId: input.identity)
+        }
+    }
+
+    @objc(prepareKeyExchangeKeys:walletId:identityId:resolve:reject:)
+    public func prepareKeyExchangeKeys(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+             identity: try DashSdkCalls.id(identityId, "identityId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            // As for the classical keys: the Swift SDK stores the private keys
+            // in the Keychain inside the call and returns the public rows.
+            try await Self.lookUp(input.ids).wallet.prePersistKeyExchangeKeys(identityId: input.identity)
+                .map(Marshal.identityKey)
+        }
+    }
+
     @objc(updateIdentity:walletId:identityId:args:resolve:reject:)
     public func updateIdentity(
         _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
@@ -553,13 +682,14 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
                 ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
                 identity: try DashSdkCalls.id(identityId, "identityId"),
                 add: try given.identityKeys("addPublicKeys"),
+                external: try given.optionalNumbers("externalKeyIds"),
                 disable: try given.numbers("disablePublicKeyIds"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
             try await found.wallet.updateIdentity(
-                identityId: input.identity, addPublicKeys: input.add, disablePublicKeyIds: input.disable,
-                signer: Self.signer(found.entry))
+                identityId: input.identity, addPublicKeys: input.add, externalKeyIds: input.external,
+                disablePublicKeyIds: input.disable, signer: Self.signer(found.entry))
             return nil
         }
     }

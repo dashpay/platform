@@ -1,12 +1,18 @@
+import { AUTO_UPDATE_MODES } from '../update/autoUpdatePolicy.js';
 import { NETWORKS } from '../constants.js';
 
 export default {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   definitions: {
+    localQuorumParams: {
+      type: ['string', 'null'],
+      pattern: '^[1-9][0-9]*:[1-9][0-9]*$',
+    },
     docker: {
       type: 'object',
       properties: {
+        allowUnverified: { type: 'boolean' },
         image: {
           type: 'string',
           minLength: 1,
@@ -53,6 +59,7 @@ export default {
     dockerWithBuild: {
       type: 'object',
       properties: {
+        allowUnverified: { type: 'boolean' },
         image: {
           // null means "use the image line this dashmate build ships"; an
           // explicit string is an operator override. See config/derivedDefaults.js
@@ -228,6 +235,7 @@ export default {
         docker: {
           type: 'object',
           properties: {
+            allowUnverified: { type: 'boolean' },
             image: {
               type: 'string',
               minLength: 1,
@@ -418,6 +426,44 @@ export default {
           required: ['enable', 'interval', 'address'],
           additionalProperties: false,
         },
+        local: {
+          type: 'object',
+          properties: {
+            llmq: {
+              type: 'object',
+              properties: {
+                instantSend: { enum: ['llmq_test_instantsend', 'llmq_test_dip0024'] },
+                dip0024QuorumsHeight: { type: ['integer', 'null'], minimum: 0, maximum: 2147483646 },
+                params: {
+                  type: 'object',
+                  properties: {
+                    test: { $ref: '#/definitions/localQuorumParams' },
+                    testInstantSend: { $ref: '#/definitions/localQuorumParams' },
+                    testV17: { $ref: '#/definitions/localQuorumParams' },
+                    testDip0024: { $ref: '#/definitions/localQuorumParams' },
+                    testPlatform: { $ref: '#/definitions/localQuorumParams' },
+                  },
+                  required: ['test', 'testInstantSend', 'testV17', 'testDip0024', 'testPlatform'],
+                  additionalProperties: false,
+                },
+              },
+              required: ['instantSend', 'dip0024QuorumsHeight', 'params'],
+              additionalProperties: false,
+            },
+            chain: {
+              type: 'object',
+              properties: {
+                profile: { enum: [null, 'rotation', 'legacy'] },
+                coreVersion: { type: ['string', 'null'], minLength: 1 },
+                imageId: { type: ['string', 'null'], minLength: 1 },
+              },
+              required: ['profile', 'coreVersion', 'imageId'],
+              additionalProperties: false,
+            },
+          },
+          required: ['llmq', 'chain'],
+          additionalProperties: false,
+        },
         devnet: {
           type: 'object',
           properties: {
@@ -546,7 +592,7 @@ export default {
             + '(~10% chain-size disk overhead on mainnet).',
         },
       },
-      required: ['docker', 'p2p', 'rpc', 'zmq', 'tor', 'spork', 'masternode', 'miner', 'devnet', 'log',
+      required: ['docker', 'p2p', 'rpc', 'zmq', 'tor', 'spork', 'masternode', 'miner', 'local', 'devnet', 'log',
         'indexes', 'insight'],
       additionalProperties: false,
     },
@@ -942,6 +988,7 @@ export default {
                 docker: {
                   type: 'object',
                   properties: {
+                    allowUnverified: { type: 'boolean' },
                     image: {
                       type: ['string', 'null'],
                       minLength: 1,
@@ -1454,6 +1501,14 @@ export default {
     dashmate: {
       type: 'object',
       properties: {
+        autoUpdate: {
+          type: 'object',
+          properties: {
+            mode: { type: ['string', 'null'], enum: [null, ...AUTO_UPDATE_MODES], default: null },
+          },
+          required: ['mode'],
+          additionalProperties: false,
+        },
         helper: {
           type: 'object',
           properties: {
@@ -1485,7 +1540,7 @@ export default {
           additionalProperties: false,
         },
       },
-      required: ['helper'],
+      required: ['helper', 'autoUpdate'],
       additionalProperties: false,
     },
     externalIp: {

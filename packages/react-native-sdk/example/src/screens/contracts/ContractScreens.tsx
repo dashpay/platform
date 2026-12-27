@@ -14,9 +14,11 @@ import {
   getTokenContractInfo,
   loadKnownContracts,
   queryDocuments,
+  saveDataContract,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Button, Section, TextField } from '../../components/fields';
+import { numberArg, optionalText } from '../../inputs';
 import { useNavigation } from '../../navigation/Navigator';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
@@ -46,6 +48,8 @@ export function LoadContractScreen({ params }: ScreenProps) {
     setTypedContractId(id);
     setSerialization(loadedContract(id)?.serialization ?? '');
   };
+  const [name, setName] = useState('');
+  const [minimumVersion, setMinimumVersion] = useState('');
   const [tokenId, setTokenId] = useState('');
   const [keyword, setKeyword] = useState('');
   const [found, setFound] = useState<{ id: string; keywords: string[] }[]>([]);
@@ -114,6 +118,30 @@ export function LoadContractScreen({ params }: ScreenProps) {
           label="serialization (hex)"
           value={serialization}
           onChangeText={setSerialization}
+        />
+      </Action>
+
+      <Action
+        call="saveDataContract"
+        note="Fetches the contract above and saves it on the device with its tokens, which Settings > Tokens then lists. Saving it again brings it up to date. A contract already stored keeps its name."
+        run={() =>
+          saveDataContract(managerId, idAsBase58(contractId), {
+            name: optionalText(name),
+            minimumVersion: numberArg(minimumVersion),
+          })
+        }
+      >
+        <TextField
+          testID="saveDataContract-name-input"
+          label="name (optional)"
+          value={name}
+          onChangeText={setName}
+        />
+        <TextField
+          testID="saveDataContract-minimumVersion-input"
+          label="minimum version (optional)"
+          value={minimumVersion}
+          onChangeText={setMinimumVersion}
         />
       </Action>
 

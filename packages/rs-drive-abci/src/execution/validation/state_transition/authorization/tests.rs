@@ -73,6 +73,7 @@ use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::util::hash::hash_double;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion, TryFromPlatformVersioned};
+use platform_version::version::mocks::v9_test::TEST_PROTOCOL_VERSION_9;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -618,10 +619,10 @@ fn assert_asset_lock_signature_charged_from_execution(
 ) {
     let input = ExecutionInput::from_legacy_form(transition, 0, PlatformVersion::latest())
         .expect("expected the execution input");
-    let latest_state = state_at(platform, PlatformVersion::latest().protocol_version);
+    let legacy_state = state_at(platform, TEST_PROTOCOL_VERSION_9);
     let split_state = state_at(platform, TEST_PROTOCOL_VERSION_7);
 
-    let generation_0 = transform(platform, transition, transition, &latest_state);
+    let generation_0 = transform(platform, transition, transition, &legacy_state);
     let with_witness = transform(platform, input.state_transition(), transition, &split_state);
     let without_witness = transform(
         platform,

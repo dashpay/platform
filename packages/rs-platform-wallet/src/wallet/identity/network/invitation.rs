@@ -33,7 +33,6 @@ use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
 use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
 use crate::wallet::identity::network::new_identity_keys::network_protocol_version_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
-use crate::wallet::persister::NotDurable;
 
 use super::*;
 
@@ -141,16 +140,10 @@ impl IdentityWallet {
     fn record_funded_invitation(&self, entry: InvitationEntry) -> WalletResult<()> {
         let mut inv_cs = InvitationChangeSet::default();
         inv_cs.invitations.insert(entry.out_point, entry);
-        let record = || PlatformWalletChangeSet {
-            invitations: Some(inv_cs.clone()),
+        let recorded = self.persister.store_or_owe(PlatformWalletChangeSet {
+            invitations: Some(inv_cs),
             ..Default::default()
-        };
-        let recorded = match self.persister.store_durably(record()) {
-            Err(NotDurable::Lost | NotDurable::OtherFlushUnsettled) => {
-                self.persister.store_durably(record())
-            }
-            recorded => recorded,
-        };
+        });
         recorded.map_err(|e| {
             PlatformWalletError::AssetLockTransaction(format!(
                 "the invitation voucher is funded but its record could not be \
@@ -438,11 +431,8 @@ impl IdentityWallet {
 
     async fn holds_identity(&self, identity_id: &Identifier) -> bool {
         self.core.ledger().read().await.is_ok_and(|info| {
-            let manager = &info.identity_manager;
-            manager.identity_index(identity_id).is_some()
-                && manager
-                    .managed_identity(identity_id)
-                    .is_some_and(|managed| managed.wallet_id == Some(self.core.wallet_id))
+            info.identity_manager
+                .holds_invitation_identity(&self.core.wallet_id, identity_id)
         })
     }
 
@@ -456,7 +446,67 @@ impl IdentityWallet {
     /// A voucher that does not pay for the identity is Platform's to refuse, as
     /// [`PlatformWalletError::InvitationVoucherTooSmall`]; the claim does not check its amount
     /// first.
+    ///
+    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
+    /// ([`Self::provision_new_identity_keys`]), so the slot can be provisioned again.
     pub async fn claim_invitation<S>(
+        &self,
+        invitation: ParsedInvitation,
+        identity_index: u32,
+        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        identity_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Identity>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let claimed = self
+            .claim_invitation_at_slot(
+                invitation,
+                identity_index,
+                keys_map,
+                identity_signer,
+                settings,
+            )
+            .await;
+        self.settle_identity_slot(identity_index, &claimed);
+        claimed
+    }
+
+    /// [`Self::claim_invitation`] for an invitation link as the user pasted or opened it: the
+    /// link is parsed first ([`parse_invitation_link_for_claim`]), and a malformed one is refused,
+    /// with nothing looked up or sent, ending the hold a provisioning keeps on `identity_index`
+    /// as every claim refused before anything was sent does.
+    pub async fn claim_invitation_link<S>(
+        &self,
+        uri: &str,
+        identity_index: u32,
+        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        identity_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Identity>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let invitation = match parse_invitation_link_for_claim(uri) {
+            Ok(invitation) => invitation,
+            Err(error) => {
+                let refused = Err(error);
+                self.settle_identity_slot(identity_index, &refused);
+                return refused;
+            }
+        };
+        self.claim_invitation(
+            invitation,
+            identity_index,
+            keys_map,
+            identity_signer,
+            settings,
+        )
+        .await
+    }
+
+    async fn claim_invitation_at_slot<S>(
         &self,
         invitation: ParsedInvitation,
         identity_index: u32,

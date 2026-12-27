@@ -17,8 +17,9 @@ use dpp::data_contract::associated_token::token_configuration::accessors::v0::To
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::fee::Credits;
 use dpp::group::action_taker::{ActionGoal, ActionTaker};
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::IdentityPublicKey;
+use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::shielded::builder::{
@@ -928,10 +929,12 @@ async fn reserve_spend<S: TokenPoolConnection>(
 async fn ensure_identity_holds_floor(
     sdk: &Arc<dash_sdk::Sdk>,
     spender: &TokenPoolIdentitySpender,
+    signing_key_type: KeyType,
     actions: usize,
 ) -> WalletResult<()> {
     let required: Credits = token_pool_batch_credit_floor(
         actions,
+        signing_key_type,
         spend_sizing_version(sdk.version(), sdk.protocol_version_info().verified_version),
     )?;
     let available = IdentityBalance::fetch(sdk, spender.identity_id)
@@ -1030,6 +1033,7 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
                     "{} was expected, received {other:?}",
                     kind.evidence.expected()
                 ),
+                refusal: None,
             });
         }
         Err(failure) => failure,
@@ -1062,7 +1066,11 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
             )
         }
     };
-    Err(PlatformWalletError::ShieldedSpendUnconfirmed { operation, reason })
+    Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+        operation,
+        reason,
+        refusal: None,
+    })
 }
 
 /// Spend `spender`'s notes covering `amount` in its token's shielded pool with a batch its
@@ -1084,6 +1092,7 @@ pub(crate) async fn submit_identity_signed_token_pool_spend<S, B, Fut>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     spender: &TokenPoolIdentitySpender,
+    signing_key_type: KeyType,
     amount: TokenAmount,
     kind: IdentitySpendKind,
     build: B,
@@ -1099,8 +1108,13 @@ where
         .map_err(PlatformWalletError::before_dispatch)?;
     let token_id = spender.token_id();
     let built = async {
-        ensure_identity_holds_floor(sdk, spender, token_pool_spend_token_actions(notes.len()))
-            .await?;
+        ensure_identity_holds_floor(
+            sdk,
+            spender,
+            signing_key_type,
+            token_pool_spend_token_actions(notes.len()),
+        )
+        .await?;
         let inputs = spend_inputs(store, token_id, &notes, &token_anchors).await?;
         let anchor = inputs.anchor;
         let nonce = sdk
@@ -1157,6 +1171,7 @@ where
         sdk,
         store,
         spender,
+        signing_key.key_type(),
         amount,
         IdentitySpendKind {
             operation: TOKEN_TRANSFER_OPERATION,
@@ -1217,6 +1232,7 @@ where
         sdk,
         store,
         spender,
+        signing_key.key_type(),
         amount,
         IdentitySpendKind {
             operation: TOKEN_UNSHIELD_OPERATION,
@@ -1332,6 +1348,7 @@ where
         sdk,
         store,
         spender,
+        signing_key.key_type(),
         amount,
         IdentitySpendKind {
             operation: TOKEN_BURN_OPERATION,

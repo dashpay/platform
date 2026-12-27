@@ -3,17 +3,21 @@ mod v1;
 mod v2;
 mod v3;
 
-// Private helpers are selected by the update_masternode_list generation, except
+// Private helpers belong to the generation that uses them, except
 // `without_operator_payout_changes` and `drop_unchanged_operator_keys`, which v0 and v1 share,
 // and `is_basic_re_encoding_of_legacy_key`, which v0, v1, v2 and v3 share.
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::types::update_state_masternode_list_outcome;
 use crate::platform_types::platform::Platform;
+use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::{CoreRPCLike, V24_COINBASE_PAYLOAD_VERSION};
 use dpp::bls::PublicKey as BlsPublicKey;
 use dpp::dashcore::ProTxHash;
 use dpp::dashcore_rpc::dashcore_rpc_json::{DMNStateDiff, MasternodeListDiff, MasternodeListItem};
+use dpp::version::PlatformVersion;
+use drive::grovedb::Transaction;
 use std::collections::BTreeMap;
 
 /// The Core diff without the operator payouts of its updated masternodes.
@@ -69,6 +73,62 @@ impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
+    /// Applies Core's masternode list diff up to `core_block_height` to the full masternode list,
+    /// the evonode list and the validator sets of `state`.
+    ///
+    /// # Parameters
+    ///
+    /// * `state` - The platform state of the block being executed, which the diff is applied to.
+    /// * `core_block_height` - The Core height the diff ends at.
+    /// * `start_from_scratch` - Whether to take Core's full list instead of the diff from the last
+    ///   committed Core height.
+    /// * `transaction` - The current GroveDB transaction. Generations 0 and 1 read nothing from
+    ///   GroveDB.
+    /// * `platform_version` - The protocol version governing the update.
+    ///
+    /// # Returns
+    ///
+    /// * The diff the masternode identities are updated from and the masternodes it removed, or an
+    ///   error when Core's answer cannot be fetched or used.
+    pub(super) fn update_state_masternode_list(
+        &self,
+        state: &mut PlatformState,
+        core_block_height: u32,
+        start_from_scratch: bool,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<update_state_masternode_list_outcome::v0::UpdateStateMasternodeListOutcome, Error>
+    {
+        match platform_version
+            .drive_abci
+            .methods
+            .core_based_updates
+            .update_state_masternode_list
+        {
+            0 => self.update_state_masternode_list_v0(state, core_block_height, start_from_scratch),
+            1 => self.update_state_masternode_list_v1(state, core_block_height, start_from_scratch),
+            2 => self.update_state_masternode_list_v2(
+                state,
+                core_block_height,
+                start_from_scratch,
+                transaction,
+                platform_version,
+            ),
+            3 => self.update_state_masternode_list_v3(
+                state,
+                core_block_height,
+                start_from_scratch,
+                transaction,
+                platform_version,
+            ),
+            version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                method: "update_state_masternode_list".to_string(),
+                known_versions: vec![0, 1, 2, 3],
+                received: version,
+            })),
+        }
+    }
+
     /// Clears `pub_key_operator` in each entry of `updated_mns` whose reported key is the key
     /// `masternode_list` already holds for that masternode: the same bytes, or the basic-scheme
     /// encoding of the key the stored bytes encode in the legacy scheme.
@@ -141,10 +201,12 @@ mod tests {
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::rpc::core::V24_COINBASE_PAYLOAD_VERSION;
     use crate::test::helpers::setup::TestPlatformBuilder;
+    use assert_matches::assert_matches;
     use dpp::dashcore::{Network, ProTxHash};
     use dpp::dashcore_rpc::dashcore_rpc_json::{DMNStateDiff, MasternodeListDiff};
     use dpp::dashcore_rpc::Error as CoreRpcError;
     use dpp::version::PlatformVersion;
+    use platform_version::version::FeatureVersion;
     use serde_json::json;
     use std::str::FromStr;
 
@@ -491,5 +553,34 @@ mod tests {
                 "v{generation}"
             );
         }
+    }
+
+    #[test]
+    fn should_refuse_a_generation_it_does_not_know() {
+        let platform = TestPlatformBuilder::new().build_with_mock_rpc();
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version
+            .drive_abci
+            .methods
+            .core_based_updates
+            .update_state_masternode_list = FeatureVersion::MAX;
+        let mut state = platform.state.load().as_ref().clone();
+        let transaction = platform.drive.grove.start_transaction();
+
+        let result = platform.update_state_masternode_list(
+            &mut state,
+            401,
+            false,
+            &transaction,
+            &platform_version,
+        );
+
+        assert_matches!(
+            result.map(|_| ()),
+            Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                received: FeatureVersion::MAX,
+                ..
+            }))
+        );
     }
 }

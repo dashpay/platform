@@ -12,6 +12,7 @@ import org.dashfoundation.dashsdk.queries.decodeRecentBalanceChanges
 import org.dashfoundation.dashsdk.queries.decodeTrunkState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -28,13 +29,16 @@ class AddressHistoryDecodingTest {
 
         assertEquals(12L, history.provedHeight)
         assertEquals(
-            listOf(BalanceHistoryEntry(12, 0, "07".repeat(20), "tb1", BalanceHistoryEntry.Change.Added(400))),
+            listOf(
+                BalanceHistoryEntry(12, 0, "07".repeat(20), "tb1", BalanceHistoryEntry.Change.Added(400)),
+                BalanceHistoryEntry(11, 2, "09".repeat(32), "tb4", BalanceHistoryEntry.Change.Set(70)),
+            ),
             history.recent,
         )
         assertEquals(
             listOf(
                 CompactedBalanceHistoryEntry(
-                    6, 9, 0, "03".repeat(20), "tb3",
+                    6, 9, 2, "03".repeat(32), "tb3",
                     CompactedBalanceHistoryEntry.Change.Additions(
                         total = 30,
                         entries = listOf(
@@ -61,15 +65,23 @@ class AddressHistoryDecodingTest {
     @Test
     fun `should refuse an unknown change kind, an entry without its address and a truncated blob`() {
         val bytes = BALANCE_HISTORY_GOLDEN_HEX.hex()
-        // provedHeight, count, blockHeight, addressType, hash, address (len + "tb1").
-        val kindAt = 8 + 4 + 8 + 1 + 20 + 4 + 3
+        // provedHeight, count, blockHeight, storage (len + type + hash), address (len + "tb1").
+        val kindAt = 8 + 4 + 8 + 4 + 1 + 20 + 4 + 3
         assertThrows(DashSdkError.SerializationError::class.java) {
             decodePlatformAddressBalanceHistory(bytes.copyOf().also { it[kindAt] = 2 })
         }
-        val noAddress = "0000000000000001" + "00000001" + "0000000000000001" + "00" + "00".repeat(20) +
-            "00000000" + "01" + "0000000000000001" + "00000000"
-        assertThrows(DashSdkError.SerializationError::class.java) {
-            decodePlatformAddressBalanceHistory(noAddress.hex())
+        fun oneEntry(storage: String, address: String) = "0000000000000001" + "00000001" +
+            "0000000000000001" + storage + address + "01" + "0000000000000001" + "00000000"
+        val storage = "00000015" + "00".repeat(21)
+        val address = "00000003" + "746231"
+        assertEquals(1, decodePlatformAddressBalanceHistory(oneEntry(storage, address).hex()).recent.size)
+        val noText = oneEntry(storage, "00000000")
+        val noStorage = oneEntry("00000000", address)
+        for (blob in listOf(noText, noStorage)) {
+            val refusal = assertThrows(DashSdkError.SerializationError::class.java) {
+                decodePlatformAddressBalanceHistory(blob.hex())
+            }
+            assertTrue(refusal.message.orEmpty().contains("without an address"))
         }
         assertThrows(DashSdkError.SerializationError::class.java) {
             decodePlatformAddressBalanceHistory(bytes.copyOf(bytes.size - 1))
@@ -125,7 +137,7 @@ class AddressHistoryDecodingTest {
 
     private companion object {
         const val BALANCE_HISTORY_GOLDEN_HEX =
-            "000000000000000c00000001000000000000000c0007070707070707070707070707070707070707070000000374623101000000000000019000000002000000000000000600000000000000090003030303030303030303030303030303030303030000000374623301000000000000001e00000002000000000000000800000000000000140000000000000006000000000000000a000000000000000100000000000000050101010101010101010101010101010101010101010000000374623200000000000000003200000000"
+            "000000000000000c00000002000000000000000c0000001500070707070707070707070707070707070707070700000003746231010000000000000190000000000000000b00000021020909090909090909090909090909090909090909090909090909090909090909000000037462340000000000000000460000000200000000000000060000000000000009000000210203030303030303030303030303030303030303030303030303030303030303030000000374623301000000000000001e00000002000000000000000800000000000000140000000000000006000000000000000a00000000000000010000000000000005000000150101010101010101010101010101010101010101010000000374623200000000000000003200000000"
         const val RECENT_CHANGES_GOLDEN_HEX =
             "0000000200000000000000640000000100000015000909090909090909090909090909090909090909010000000000000005000000000000006500000000"
         const val COMPACTED_CHANGES_GOLDEN_HEX =

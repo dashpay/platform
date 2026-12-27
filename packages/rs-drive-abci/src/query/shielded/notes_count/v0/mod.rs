@@ -11,8 +11,6 @@ use dapi_grpc::platform::v0::get_shielded_notes_count_response::{
 use dpp::check_validation_result_with_data;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
-use drive::drive::shielded::paths::SHIELDED_NOTES_KEY;
-use drive::grovedb::{PathQuery, Query, SizedQuery};
 use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
@@ -48,28 +46,24 @@ impl<C> Platform<C> {
             // Single-key query lands on the notes CommitmentTree element
             // (no subquery), so the proof carries the serialized element
             // whose `total_count` is hashed into the root.
-            let path_query = PathQuery {
-                path: pool.pool_path_vec(),
-                query: SizedQuery {
-                    query: Query::new_single_key(vec![SHIELDED_NOTES_KEY]),
-                    limit: Some(1),
-                    offset: None,
-                },
-            };
+            let proof = check_validation_result_with_data!(self
+                .drive
+                .prove_shielded_pool_notes_count(pool.pool_path_vec(), platform_version));
 
-            let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
-                &path_query,
-                None,
-                &mut vec![],
-                &platform_version.drive,
-            ));
-
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetShieldedNotesCountResponseV0 {
                 result: Some(get_shielded_notes_count_response_v0::Result::Proof(proof)),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             check_validation_result_with_data!(
@@ -97,7 +91,11 @@ impl<C> Platform<C> {
                         total_notes_count,
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

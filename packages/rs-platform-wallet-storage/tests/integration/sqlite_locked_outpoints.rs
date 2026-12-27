@@ -21,6 +21,7 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::Utxo;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -35,8 +36,8 @@ const SPARE: u64 = 5 * DUFFS_PER_DASH;
 const HEIGHT: u32 = 100;
 
 fn test_wallet() -> Wallet {
-    Wallet::from_seed_bytes(
-        [0x42; 64],
+    Wallet::from_seed(
+        Seed::new([0x42; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

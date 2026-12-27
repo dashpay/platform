@@ -167,9 +167,10 @@ impl WasmSdk {
     /// This method takes the full state transition object and performs proof verification.
     /// It requires proof of execution from the state proof or a verified success receipt.
     /// A transition whose proof only authenticates the affected state (a merged batch, a
-    /// balance transfer, an identity create from protocol version 16, among others) depends
-    /// on the receipt, which a node includes when it can: without one it returns
-    /// `ExecutionNotProved`. Use `waitForAffectedState` when a snapshot is the intended result.
+    /// balance transfer, an identity create or a document delete from protocol version 16,
+    /// among others) depends on the receipt, which a node includes when it can: without one
+    /// it returns `ExecutionNotProved`. Use `waitForAffectedState` when a snapshot is the
+    /// intended result.
     ///
     /// @param stateTransition - The state transition that was broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
@@ -195,9 +196,9 @@ impl WasmSdk {
     /// Broadcasts a state transition and waits for the result.
     ///
     /// A transition whose proof only authenticates the affected state (a merged batch, a
-    /// balance transfer, an identity create from protocol version 16, among others) needs a
-    /// verified success receipt in addition to its proof. After ExecutionNotProved, check the
-    /// original transaction before resubmitting.
+    /// balance transfer, an identity create or a document delete from protocol version 16,
+    /// among others) needs a verified success receipt in addition to its proof. After
+    /// ExecutionNotProved, check the original transaction before resubmitting.
     ///
     /// @param stateTransition - The state transition to broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
@@ -229,7 +230,8 @@ impl WasmSdk {
     /// transition (balance top-ups, credit transfers and withdrawals,
     /// address funds movements, shields, no-history token operations, key
     /// limits updates, contract updates, contract moderation and fee claims,
-    /// and creates and deletes of indexOnly documents). This method accepts
+    /// creates and deletes of indexOnly documents, and from protocol version 16
+    /// identity creates and deletes of any document). This method accepts
     /// those outcomes, as well as execution-proved outcomes. A snapshot
     /// authenticates state at the proof's block; it does not prove this specific
     /// transition executed. The wait result includes the

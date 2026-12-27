@@ -4,6 +4,7 @@ use crate::types::{FFINetwork, Network};
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::Seed;
 use platform_wallet::PlatformWalletInfo;
 use std::os::raw::{c_char, c_uchar};
 
@@ -34,8 +35,8 @@ pub unsafe extern "C" fn platform_wallet_info_create_from_seed(
     let mut seed_array = [0u8; 64];
     seed_array.copy_from_slice(seed_slice);
 
-    let wallet = unwrap_result_or_return!(key_wallet::Wallet::from_seed_bytes(
-        seed_array,
+    let wallet = unwrap_result_or_return!(key_wallet::Wallet::from_seed(
+        Seed::new(seed_array),
         network,
         WalletAccountCreationOptions::None,
     ));

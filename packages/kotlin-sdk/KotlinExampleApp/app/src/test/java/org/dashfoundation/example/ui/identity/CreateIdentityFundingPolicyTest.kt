@@ -135,6 +135,28 @@ class CreateIdentityFundingPolicyTest {
     }
 
     @Test
+    fun `should leave the slot to the wallet on every fresh funding path`() {
+        for (source in listOf(
+            CreateIdentityFundingSource.CoreBalance,
+            CreateIdentityFundingSource.PlatformAddress,
+            CreateIdentityFundingSource.ShieldedBalance,
+        )) {
+            val snapshot = requireNotNull(
+                createIdentitySubmissionSnapshot(
+                    fundingSource = source,
+                    amountText = "999",
+                    selectedRecoveryLock = registrationLock(registrationIndex = 5, txid = ByteArray(32)),
+                ),
+            )
+            // No slot of the app's own: the wallet picks it when it provisions.
+            assertEquals(null, snapshot.identityIndex)
+            assertEquals(null, snapshot.recoveryLock)
+            assertEquals(999L, snapshot.amount)
+            assertTrue(snapshot.includesDashPayKeys)
+        }
+    }
+
+    @Test
     fun `submission snapshot is not redirected by later form changes`() {
         val originalTxid = ByteArray(32) { 7 }
         var source = CreateIdentityFundingSource.AssetLockResume
@@ -144,7 +166,6 @@ class CreateIdentityFundingPolicyTest {
             createIdentitySubmissionSnapshot(
                 fundingSource = source,
                 amountText = "999",
-                identityIndexText = "42",
                 selectedRecoveryLock = selectedLock,
             ),
         )

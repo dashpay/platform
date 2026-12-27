@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Combine
 import DashSDKFFI
+import Synchronization
 import os.log
 
 /// Lock-guarded monotonic generation counter, safe to read and bump from
@@ -153,6 +154,19 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// honours the declaration when both recipient slots, the asset-lock
     /// persist callback and the wallet-list restore pair are wired.
     public static let assetLockIdentityRecipients: UInt64 = 1 << 18
+    /// The Platform addresses an external Platform-address funding
+    /// (`ManagedPlatformAddressWallet.fundFromAssetLockExternal`) was built to
+    /// pay survive store and load with its row, never change once recorded,
+    /// and a row that cannot be read fails the load. Required before Rust
+    /// builds such a funding, together with atomic changesets, asset-lock
+    /// funding indices, the wallet restore and the tracked asset locks, so an
+    /// interrupted payment always resumes to its payees and never into the
+    /// wallet. Mirrors
+    /// `PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`;
+    /// Rust only honours the declaration when both recipient slots, the
+    /// asset-lock persist callback, the wallet-list restore pair and the
+    /// changeset begin/end pair are wired and `atomicChangesets` is declared.
+    public static let assetLockPlatformAddressRecipients: UInt64 = 1 << 19
 
     public let version: UInt32
     public let bits: UInt64
@@ -884,6 +898,10 @@ public class PlatformWalletManager: ObservableObject {
     /// [`nativeTeardownCalls`].
     internal var nativeShieldedSpendCalls = PlatformWalletNativeShieldedSpendCalls.live
 
+    /// Test seam for the native calls of `sendShieldedTip`, with and without
+    /// a plan; same contract as [`nativeTeardownCalls`].
+    internal var nativeShieldedTipCalls = PlatformWalletNativeShieldedTipCalls.live
+
     /// Native snapshot reads and their paired allocation release. Kept
     /// injectable so ownership and shutdown admission are tested together.
     internal var nativeShieldedLocalBalanceCalls = PlatformWalletNativeShieldedLocalBalanceCalls.live
@@ -904,6 +922,11 @@ public class PlatformWalletManager: ObservableObject {
     /// contract as [`nativeTeardownCalls`].
     internal var nativeRemoveWalletCall: RemoveWalletCall = platform_wallet_manager_remove_wallet
 
+    /// Test seam for the native call [`lockWallet`] drops the key exchange
+    /// wrapping key with; same contract as [`nativeTeardownCalls`].
+    internal var nativeForgetKeyExchangeWrappingKeyCall: (Handle) -> PlatformWalletFFIResult =
+        platform_wallet_forget_key_exchange_wrapping_key
+
     /// The Keychain [`deleteWallet`] sweeps the wallet's identity keys from.
     /// Production keeps `KeychainManager.shared`, which the key persister and
     /// `KeychainSigner` use; tests give it a Keychain of their own.
@@ -913,6 +936,12 @@ public class PlatformWalletManager: ObservableObject {
     /// and metadata from. Production keeps the app's (`WalletStorage()`);
     /// tests give it a Keychain service of their own.
     internal var walletDeletionStorage = WalletStorage()
+
+    /// The storage [`deleteWallet`] deletes the wallet's key exchange
+    /// wrapping key from. Production keeps the Keychain one a
+    /// `KeyExchangeSecretStore` uses by default; tests give it a Keychain
+    /// service of their own.
+    internal var walletDeletionWrappingKeyStorage = KeychainKeyExchangeWrappingKeyStorage()
 
     /// Test seam for the native check behind [`unlockWallet(_:mnemonic:)`];
     /// same contract as [`nativeTeardownCalls`].
@@ -924,6 +953,10 @@ public class PlatformWalletManager: ObservableObject {
     /// keeps the app's (`WalletStorage()`), which every resolver of the SDK
     /// reads; tests give it a Keychain service of their own.
     internal var heldMnemonicStorage = WalletStorage()
+
+    /// The latest hold this manager made per wallet. The lock lets deinit
+    /// read the tokens from any thread without accessing the loaded wallets.
+    private let heldMnemonicTokens = Mutex<[Data: WalletStorage.HeldMnemonicToken]>([:])
 
     /// Async wallet creates in flight on every manager of the process, from
     /// admission to the end of their main-actor epilogue. Their native create
@@ -1148,6 +1181,10 @@ public class PlatformWalletManager: ObservableObject {
         // straggling worker keeps its handler alive through that retain and
         // Rust releases it when the worker exits.
         if handle != NULL_HANDLE {
+            let tokens = heldMnemonicTokens.withLock { Array($0.values) }
+            for token in tokens {
+                token.forgetIfCurrent()
+            }
             let h = handle
             let calls = nativeTeardownCalls
             SDKLogger.event(
@@ -1405,6 +1442,11 @@ public class PlatformWalletManager: ObservableObject {
         let manager = PlatformWalletManager()
         try! manager.configureForTesting(handle: handle, calls: calls, persistenceHandler: persistenceHandler)
         return manager
+    }
+
+    /// Test-only: show `wallet` as loaded without a native load.
+    func setWalletForTesting(_ wallet: ManagedPlatformWallet) {
+        wallets[wallet.walletId] = wallet
     }
 
     /// Test-only: drop every loaded wallet without going through
@@ -1858,7 +1900,7 @@ public class PlatformWalletManager: ObservableObject {
         // Same main-actor turn as the admission check above, and the wallet
         // is loaded: a later shutdown's sweep forgets it.
         if holdMnemonic {
-            heldMnemonicStorage.holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: idData)
+            holdWalletMnemonic(mnemonic, passphrase: passphrase, for: idData)
         }
         SDKLogger.event(
             "wallet_create_completed",
@@ -1975,7 +2017,7 @@ public class PlatformWalletManager: ObservableObject {
         // sweeps after this create has finished, and the wallet is loaded,
         // so its sweep forgets the phrase.
         if holdMnemonic, !shutdownRequested {
-            heldMnemonicStorage.holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: w.walletId)
+            holdWalletMnemonic(mnemonic, passphrase: passphrase, for: w.walletId)
         }
         return w
     }
@@ -2186,10 +2228,10 @@ public class PlatformWalletManager: ObservableObject {
 
         for walletId in walletIds {
             guard walletId.count == 32 else { continue }
-            // A wallet Rust declined to register (corrupt/skipped row) is
-            // still listed by SwiftData; `get_wallet` returns NotFound for
-            // it, which the do/catch below logs to `lastError` and skips —
-            // one bad row never fails the whole restore.
+            // A wallet SwiftData lists but Rust does not hold gets NotFound
+            // from `get_wallet`, which the do/catch below logs to
+            // `lastError` and skips. That covers this loop only: a wallet
+            // row Rust cannot rebuild fails the bulk load above for all.
             var walletHandle: Handle = NULL_HANDLE
             do {
                 try walletId.withUnsafeBytes { idPtr in
@@ -2815,7 +2857,7 @@ public class PlatformWalletManager: ObservableObject {
         let storage = heldMnemonicStorage
         let check = nativeSeedBindingCheckCall
         let walletHandle = wallet.handle
-        try storage.holdMnemonicOnceVerified(mnemonic, passphrase: passphrase, for: walletId) { candidate in
+        let token = try storage.holdMnemonicOnceVerified(mnemonic, passphrase: passphrase, for: walletId) { candidate in
             // Uncached on purpose: the marker on the wallet row describes the
             // phrase read so far, not this one.
             let resolver = MnemonicResolver(storage: candidate)
@@ -2823,6 +2865,7 @@ public class PlatformWalletManager: ObservableObject {
                 try check(walletHandle, resolver.handle).check()
             }
         }
+        heldMnemonicTokens.withLock { $0[walletId] = token }
         // The phrase was held just above, in this same main-actor turn: this
         // method is synchronous and nothing between the hold and the unlock's
         // presence check suspends or calls back into a manager, so no
@@ -2845,10 +2888,30 @@ public class PlatformWalletManager: ObservableObject {
     /// copy. The held phrase is per process and wallet id, so this locks the
     /// wallet for every manager that has loaded it.
     ///
+    /// The key exchange wrapping key Rust holds for a wallet this manager has
+    /// loaded is dropped too, so the next key exchange sync or send asks the
+    /// secure store for it again. A wallet this manager has not loaded holds
+    /// none here.
+    ///
     /// - Returns: whether a mnemonic was held.
     @discardableResult
     public func lockWallet(walletId: Data) -> Bool {
-        heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
+        if let wallet = wallets[walletId] {
+            // Fails only for a handle Rust no longer knows, which holds no key.
+            _ = nativeForgetKeyExchangeWrappingKeyCall(wallet.handle)
+        }
+        return forgetHeldMnemonic(for: walletId)
+    }
+
+    private func holdWalletMnemonic(_ mnemonic: String, passphrase: String?, for walletId: Data) {
+        let token = heldMnemonicStorage.holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
+        heldMnemonicTokens.withLock { $0[walletId] = token }
+    }
+
+    @discardableResult
+    private func forgetHeldMnemonic(for walletId: Data) -> Bool {
+        heldMnemonicTokens.withLock { _ = $0.removeValue(forKey: walletId) }
+        return heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
     }
 
     /// Forgets the held mnemonic of every wallet this manager has loaded, as
@@ -2860,9 +2923,8 @@ public class PlatformWalletManager: ObservableObject {
     /// they need `unlockWallet` again. No reference count: a wallet id is
     /// tied to its network and a host runs one manager per network.
     func forgetHeldMnemonicsOfLoadedWallets() {
-        let storage = heldMnemonicStorage
         for walletId in wallets.keys {
-            storage.forgetHeldMnemonic(for: walletId)
+            forgetHeldMnemonic(for: walletId)
         }
     }
 
@@ -3279,6 +3341,10 @@ public class PlatformWalletManager: ObservableObject {
 
     /// Fully wipe a wallet's Rust, SwiftData, and Keychain footprint.
     ///
+    /// The Keychain footprint includes the key exchange wrapping key that
+    /// `KeychainKeyExchangeWrappingKeyStorage` keeps. One a host keeps in a
+    /// `KeyExchangeWrappingKeyStorage` of its own is the host's to delete.
+    ///
     /// Requires the manager to have been `configure`d with a
     /// `ModelContainer` — the per-identity Keychain sweep needs the
     /// wallet's identity ids, which only the persistence handler can
@@ -3288,8 +3354,9 @@ public class PlatformWalletManager: ObservableObject {
     /// The wallet is removed in Rust before the Keychain is swept, so no
     /// new identity key of this wallet lands in the Keychain after the
     /// sweep: the removal waits for a key-storing loop
-    /// (`ManagedPlatformWallet.prePersistIdentityKeysForRegistration`) that
-    /// already started, and one that starts after it stores nothing.
+    /// (`ManagedPlatformWallet.prePersistIdentityKeysForRegistration`,
+    /// `provisionNewIdentity`) that already started, and one that starts
+    /// after it stores nothing.
     ///
     /// A stored wallet this manager cannot show is its own network's is
     /// refused before anything is deleted: a wallet id belongs to one
@@ -3392,7 +3459,7 @@ public class PlatformWalletManager: ObservableObject {
         // manager. A removal that throws leaves the wallet loaded, and the
         // sweep still finds it. A stored mnemonic is deleted at the end, as
         // before.
-        heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
+        forgetHeldMnemonic(for: walletId)
         // Drop the needs-unlock banner state immediately so a re-created wallet
         // with the same deterministic id doesn't inherit a stale banner (the
         // poller would also prune it, but not until the next tick).
@@ -3419,6 +3486,10 @@ public class PlatformWalletManager: ObservableObject {
             try keychain.deleteAllKeychainItems(forIdentityId: identityId)
         }
         try keychain.deleteAllIdentityPrivateKeys(forWalletId: walletId)
+        // The key exchange wrapping key the default `KeyExchangeSecretStore`
+        // keeps for this wallet. A host that gave the store a storage of its
+        // own deletes the key there itself.
+        try walletDeletionWrappingKeyStorage.deleteWrappingKey(walletId: walletId)
 
         try persistenceHandler.deleteWalletData(walletId: walletId)
 
@@ -3519,7 +3590,7 @@ public class PlatformWalletManager: ObservableObject {
     /// network, so `xpub…`/`tpub…` is produced automatically.
     ///
     /// Returns `nil` if the bytes are empty or the decode fails.
-    public static func accountExtendedPubKeyString(bytes: Data) -> String? {
+    public nonisolated static func accountExtendedPubKeyString(bytes: Data) -> String? {
         guard !bytes.isEmpty else { return nil }
         var outPtr: UnsafeMutablePointer<CChar>? = nil
         do {

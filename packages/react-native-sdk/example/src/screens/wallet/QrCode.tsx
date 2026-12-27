@@ -2,12 +2,14 @@
  * A QR code drawn with plain views, from the pure-JavaScript encoder
  * `qrcode-generator`: no native dependency. Each row of modules is one view
  * holding a view per run of equal modules, so a Core address (a 29 by 29
- * code) needs a few hundred views at most.
+ * code) needs a few hundred views at most. A text longer than a QR code holds
+ * (about 2,300 characters) says so instead.
  */
 import React, { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import qrcode from 'qrcode-generator';
-import { IdView } from '../../components/identified';
+import { IdText, IdView } from '../../components/identified';
+import { usePalette } from '../../theme';
 
 /** The dark/light runs of each row of the QR code of `text`, error correction level M. */
 export function qrRows(text: string): { dark: boolean; length: number }[][] {
@@ -36,19 +38,36 @@ export function QrCode({
   text,
   size = 220,
   testID,
+  label = `QR code of ${text}`,
 }: {
   text: string;
   /** The side in points, quiet zone included. */
   size?: number;
   testID: string;
+  /** What a screen reader says; name no secret here when `text` is one. */
+  label?: string;
 }) {
-  const rows = useMemo(() => qrRows(text), [text]);
+  const palette = usePalette();
+  const rows = useMemo(() => {
+    try {
+      return qrRows(text);
+    } catch {
+      return null;
+    }
+  }, [text]);
+  if (rows === null) {
+    return (
+      <IdText testID={testID} style={{ color: palette.muted }}>
+        too long for a QR code: share the text
+      </IdText>
+    );
+  }
   // Four modules of quiet zone on each side, as the QR standard asks.
   const module = size / (rows.length + 8);
   return (
     <IdView
       testID={testID}
-      accessibilityLabel={`QR code of ${text}`}
+      accessibilityLabel={label}
       style={[styles.frame, { width: size, height: size, padding: module * 4 }]}
     >
       {rows.map((runs, row) => (

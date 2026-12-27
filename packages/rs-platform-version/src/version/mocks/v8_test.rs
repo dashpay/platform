@@ -26,7 +26,7 @@ pub const TEST_PLATFORM_V8: PlatformVersion = PlatformVersion {
         max_witness_bytes: 1_048_576,
         witness_retention: 100_000,
         block: Some(ConsensusBlockParams {
-            max_bytes: 2_097_152,
+            max_bytes: 1_048_576,
             max_gas: 57_631_392_000,
         }),
         evidence: TEST_PLATFORM_V7.consensus.evidence,
@@ -72,17 +72,34 @@ pub const TEST_PLATFORM_V8: PlatformVersion = PlatformVersion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::version::v16::PLATFORM_V16;
     use crate::version::PLATFORM_VERSIONS;
 
     #[test]
-    fn should_keep_the_legacy_consensus_policy_on_other_versions() {
-        for version in PLATFORM_VERSIONS.iter().chain([&TEST_PLATFORM_V7]) {
+    fn should_keep_the_legacy_consensus_policy_through_v15() {
+        for version in PLATFORM_VERSIONS
+            .iter()
+            .filter(|version| version.protocol_version <= 15)
+            .chain([&TEST_PLATFORM_V7])
+        {
             assert_eq!(
                 version
                     .drive_abci
                     .methods
                     .state_transition_processing
                     .process_raw_state_transitions,
+                0
+            );
+            assert!(version
+                .dpp
+                .state_transition_serialization_versions
+                .split_form
+                .is_none());
+            assert_eq!(
+                version
+                    .drive_abci
+                    .validation_and_processing
+                    .state_transition_to_execution_event_for_check_tx,
                 0
             );
             assert!(version.consensus.block.is_none());
@@ -93,6 +110,47 @@ mod tests {
             assert_eq!(version.drive_abci.methods.engine.run_block_proposal, 0);
             assert!(version.drive_abci.methods.engine.consensus_params_update < 3);
         }
+    }
+
+    #[test]
+    fn should_activate_segregated_witness_in_v16() {
+        let version = PLATFORM_V16;
+        assert!(version.consensus.segregated_witness_active);
+        assert_eq!(version.consensus.tenderdash_consensus_version, 3);
+        assert_eq!(version.consensus.block.unwrap().max_bytes, 1_048_576);
+        let engine = version.drive_abci.methods.engine;
+        assert_eq!(engine.init_chain, 1);
+        assert_eq!(engine.check_tx, 1);
+        assert_eq!(engine.run_block_proposal, 1);
+        assert_eq!(engine.consensus_params_update, 3);
+        assert_eq!(
+            version
+                .drive_abci
+                .methods
+                .state_transition_processing
+                .process_raw_state_transitions,
+            1
+        );
+        assert_eq!(
+            version
+                .drive_abci
+                .validation_and_processing
+                .state_transition_to_execution_event_for_check_tx,
+            1
+        );
+        let bounds = version
+            .dpp
+            .state_transition_serialization_versions
+            .split_form
+            .unwrap();
+        assert_eq!(
+            (
+                bounds.min_version,
+                bounds.max_version,
+                bounds.default_current_version
+            ),
+            (0, 0, 0)
+        );
     }
 
     #[test]

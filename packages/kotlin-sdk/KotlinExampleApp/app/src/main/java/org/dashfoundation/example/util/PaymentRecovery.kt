@@ -4,6 +4,7 @@ import org.dashfoundation.dashsdk.documents.DocumentEraseResultUnreadableExcepti
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
+import org.dashfoundation.example.services.shielded.WalletDrainAttemptException
 
 /**
  * What the app offers a person after a failed payment, read from the native
@@ -115,11 +116,71 @@ fun paymentMayHaveGoneThrough(error: Throwable): Boolean =
     }
 
 /**
+ * [text], then the consensus code when [error] carries one. The code names the rule Platform
+ * answered with; it says nothing about whether the request was sent, which stays the class's
+ * ([paymentMayHaveGoneThrough]), so it is shown whatever the class is.
+ * ← Swift `PlatformRefusalText.describe`.
+ */
+fun withConsensusCode(text: String, error: Throwable): String {
+    val code = (error as? DashSdkError)?.consensusError?.code ?: return text
+    return listOf(text, "Consensus error code: $code").filter { it.isNotBlank() }.joinToString("\n\n")
+}
+
+/**
+ * What the app shows for a failure the native wallet marked as Platform's refusal
+ * ([isPlatformRefusal]), with the consensus code that follows it. It takes the place of the
+ * "may have gone through" text only: the failure stays MAYBE_SENT, and every hold, title and
+ * disabled control that follows that class stays. ← Swift
+ * `PlatformRefusalText.platformRefusalNote`.
+ */
+const val PLATFORM_REFUSAL_NOTE = "Platform refused this. Check before trying again."
+
+/**
+ * Whether the native wallet marked [error] as Platform's refusal
+ * ([DashSdkError.isPlatformRefusal]): read, never derived from its code or class. A
+ * [WalletDrainAttemptException] carries the marker of the drain error it was built from.
+ */
+fun isPlatformRefusal(error: Throwable): Boolean = when (error) {
+    is DashSdkError -> error.isPlatformRefusal
+    is WalletDrainAttemptException -> error.platformRefusal
+    else -> false
+}
+
+/**
+ * [note], a screen's own "may have gone through" text, or [PLATFORM_REFUSAL_NOTE] when the
+ * native wallet marked [error] as Platform's refusal. The hold that goes with [note] stays
+ * either way.
+ */
+fun maybeSentNote(error: Throwable, note: String): String =
+    if (isPlatformRefusal(error)) PLATFORM_REFUSAL_NOTE else note
+
+/**
+ * [error]'s own message with its consensus code, or null when it has neither. A failure the
+ * native wallet marked as Platform's refusal starts with [PLATFORM_REFUSAL_NOTE].
+ */
+fun errorMessageWithCode(error: Throwable): String? {
+    val text = withConsensusCode(error.message.orEmpty(), error)
+    val shown = if (isPlatformRefusal(error)) {
+        listOf(PLATFORM_REFUSAL_NOTE, text).filter { it.isNotBlank() }.joinToString("\n")
+    } else {
+        text
+    }
+    return shown.takeIf { it.isNotBlank() }
+}
+
+/**
  * What a form shows for a failure [paymentMayHaveGoneThrough] says may have
- * gone through: the error's own text, then why nothing is offered again.
+ * gone through: the error's own text, then why nothing is offered again. A
+ * failure the native wallet marked as Platform's refusal says so instead
+ * ([errorMessageWithCode] starts with [PLATFORM_REFUSAL_NOTE]), and the form
+ * holds the same way.
  */
 fun mayHaveGoneThroughMessage(error: Throwable): String =
-    listOfNotNull(
-        error.message,
-        "It may have gone through. Do not submit it again until you know its outcome.",
-    ).joinToString("\n")
+    if (isPlatformRefusal(error)) {
+        errorMessageWithCode(error) ?: PLATFORM_REFUSAL_NOTE
+    } else {
+        listOfNotNull(
+            errorMessageWithCode(error),
+            "It may have gone through. Do not submit it again until you know its outcome.",
+        ).joinToString("\n")
+    }

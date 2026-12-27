@@ -260,6 +260,57 @@ fn feature_off_serde_omits_inert_shielded_slot() {
         .contains_key("shielded"));
 }
 
+/// A row serialized before Platform-address recipients were recorded
+/// still reads, with none, and recorded recipients survive the round
+/// trip.
+#[cfg(feature = "serde")]
+#[test]
+fn should_read_an_asset_lock_row_without_platform_address_recipients() {
+    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+
+    let mut entry = AssetLockEntry {
+        minimum_recipient_credits: None,
+        operation_id: None,
+        shielded_recipient: None,
+        identity_recipient: None,
+        platform_address_recipients: Some(
+            PlatformAddressRecipients::new(
+                [(dpp::address_funds::PlatformAddress::P2pkh([0x5a; 20]), None)].into(),
+            )
+            .unwrap(),
+        ),
+        out_point: OutPoint {
+            txid: Txid::from_byte_array([0x62; 32]),
+            vout: 0,
+        },
+        transaction: Transaction {
+            version: 3,
+            lock_time: 0,
+            input: vec![],
+            output: vec![],
+            special_transaction_payload: None,
+        },
+        account_index: 0,
+        funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+        identity_index: 0,
+        amount_duffs: 1,
+        status: AssetLockStatus::Broadcast,
+        proof: None,
+    };
+    let json = serde_json::to_value(&entry).expect("row serializes");
+    let restored: AssetLockEntry = serde_json::from_value(json.clone()).expect("row reads");
+    assert_eq!(restored, entry);
+
+    let mut legacy = json;
+    legacy
+        .as_object_mut()
+        .expect("row is an object")
+        .remove("platform_address_recipients");
+    let restored: AssetLockEntry = serde_json::from_value(legacy).expect("legacy row reads");
+    entry.platform_address_recipients = None;
+    assert_eq!(restored, entry);
+}
+
 #[test]
 fn asset_lock_merge_never_regresses_consumed() {
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -273,6 +324,7 @@ fn asset_lock_merge_never_regresses_consumed() {
         shielded_recipient: None,
         identity_recipient: None,
         minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: outpoint,
         transaction: fixtures::transaction(3, vec![], vec![]),
         account_index: 0,
@@ -288,18 +340,17 @@ fn asset_lock_merge_never_regresses_consumed() {
         cs
     };
 
-    let mut certified = cs_with(AssetLockStatus::Consumed);
-    certified.merge(cs_with(AssetLockStatus::DrainCompleted));
-    certified.merge(cs_with(AssetLockStatus::Consumed));
-    certified.merge(cs_with(AssetLockStatus::Broadcast));
-    let mut removal = AssetLockChangeSet::default();
-    removal.removed.insert(outpoint);
-    certified.merge(removal);
-    assert_eq!(
-        certified.asset_locks[&outpoint].status,
-        AssetLockStatus::DrainCompleted
-    );
-    assert!(!certified.removed.contains(&outpoint));
+    for receipt in [AssetLockStatus::DrainCompleted, AssetLockStatus::Refunded] {
+        let mut certified = cs_with(AssetLockStatus::Consumed);
+        certified.merge(cs_with(receipt.clone()));
+        certified.merge(cs_with(AssetLockStatus::Consumed));
+        certified.merge(cs_with(AssetLockStatus::Broadcast));
+        let mut removal = AssetLockChangeSet::default();
+        removal.removed.insert(outpoint);
+        certified.merge(removal);
+        assert_eq!(certified.asset_locks[&outpoint].status, receipt);
+        assert!(!certified.removed.contains(&outpoint));
+    }
 
     let mut folded = cs_with(AssetLockStatus::Consumed);
     folded.merge(cs_with(AssetLockStatus::RecoveredFromChain));
@@ -383,6 +434,35 @@ fn asset_lock_merge_never_regresses_consumed() {
         .get_mut(&outpoint)
         .unwrap()
         .identity_recipient = Some(Identifier::from([0x74u8; 32]));
+    let expected = recorded.clone();
+    recorded.merge(redirected);
+    assert_eq!(recorded.asset_locks, expected.asset_locks);
+
+    // The recorded Platform-address recipients of an external funding
+    // follow the same rule.
+    let recipients = |hash: u8| {
+        PlatformAddressRecipients::new(
+            [(dpp::address_funds::PlatformAddress::P2pkh([hash; 20]), None)].into(),
+        )
+        .unwrap()
+    };
+    let mut recorded = cs_with(AssetLockStatus::Broadcast);
+    recorded
+        .asset_locks
+        .get_mut(&outpoint)
+        .unwrap()
+        .platform_address_recipients = Some(recipients(0x75));
+    recorded.merge(cs_with(AssetLockStatus::RecoveredFromChain));
+    assert_eq!(
+        recorded.asset_locks[&outpoint].platform_address_recipients,
+        Some(recipients(0x75))
+    );
+    let mut redirected = cs_with(AssetLockStatus::ChainLocked);
+    redirected
+        .asset_locks
+        .get_mut(&outpoint)
+        .unwrap()
+        .platform_address_recipients = Some(recipients(0x76));
     let expected = recorded.clone();
     recorded.merge(redirected);
     assert_eq!(recorded.asset_locks, expected.asset_locks);
@@ -496,11 +576,12 @@ fn dpns_names_merge_replaces_canonical_snapshot_and_allows_empty() {
 }
 
 #[test]
-fn dpns_name_state_merge_is_lww_per_document_with_tombstones() {
+fn dpns_name_state_merge_is_lww_per_identity_and_document_with_tombstones() {
     let doc = identifier(0x61);
     let other_doc = identifier(0x62);
     let identity = identifier(0x63);
     let buyer = identifier(0x64);
+    let key = (identity, doc);
     let entry = |price: Option<Credits>, status: DpnsNameSaleStatus| DpnsNameStateEntry {
         document_id: doc,
         wallet_identity_id: identity,
@@ -518,41 +599,50 @@ fn dpns_name_state_merge_is_lww_per_document_with_tombstones() {
     let mut cs = DpnsNameStateChangeSet::default();
     assert!(cs.is_empty());
     cs.names
-        .insert(doc, entry(Some(5_000), DpnsNameSaleStatus::Owned));
+        .insert(key, entry(Some(5_000), DpnsNameSaleStatus::Owned));
 
     let mut sold = DpnsNameStateChangeSet::default();
     sold.names
-        .insert(doc, entry(None, DpnsNameSaleStatus::Sold { to: buyer }));
-    sold.removed.insert(other_doc);
+        .insert(key, entry(None, DpnsNameSaleStatus::Sold { to: buyer }));
+    sold.removed.insert((identity, other_doc));
     cs.merge(sold);
 
-    assert_eq!(cs.names[&doc].price, None);
+    assert_eq!(cs.names[&key].price, None);
     assert_eq!(
-        cs.names[&doc].status,
+        cs.names[&key].status,
         DpnsNameSaleStatus::Sold { to: buyer }
     );
-    assert!(cs.removed.contains(&other_doc));
+    assert!(cs.removed.contains(&(identity, other_doc)));
     assert!(!cs.is_empty());
 
     let mut upsert_then_remove = DpnsNameStateChangeSet::default();
     upsert_then_remove
         .names
-        .insert(doc, entry(Some(1), DpnsNameSaleStatus::Owned));
+        .insert(key, entry(Some(1), DpnsNameSaleStatus::Owned));
     let mut tombstone = DpnsNameStateChangeSet::default();
-    tombstone.removed.insert(doc);
+    tombstone.removed.insert(key);
     upsert_then_remove.merge(tombstone);
-    assert!(!upsert_then_remove.names.contains_key(&doc));
-    assert!(upsert_then_remove.removed.contains(&doc));
+    assert!(!upsert_then_remove.names.contains_key(&key));
+    assert!(upsert_then_remove.removed.contains(&key));
 
     let mut remove_then_upsert = DpnsNameStateChangeSet::default();
-    remove_then_upsert.removed.insert(doc);
+    remove_then_upsert.removed.insert(key);
     let mut reacquired = DpnsNameStateChangeSet::default();
     reacquired
         .names
-        .insert(doc, entry(Some(7), DpnsNameSaleStatus::Owned));
+        .insert(key, entry(Some(7), DpnsNameSaleStatus::Owned));
     remove_then_upsert.merge(reacquired);
-    assert!(!remove_then_upsert.removed.contains(&doc));
-    assert_eq!(remove_then_upsert.names[&doc].price, Some(7));
+    assert!(!remove_then_upsert.removed.contains(&key));
+    assert_eq!(remove_then_upsert.names[&key].price, Some(7));
+
+    let mut other_side = entry(None, DpnsNameSaleStatus::Owned);
+    other_side.wallet_identity_id = buyer;
+    let mut both = remove_then_upsert.clone();
+    both.names.insert(other_side.key(), other_side.clone());
+    let mut seller_forgets = DpnsNameStateChangeSet::default();
+    seller_forgets.removed.insert(key);
+    both.merge(seller_forgets);
+    assert_eq!(both.names.into_values().collect::<Vec<_>>(), [other_side]);
 
     let mut replayed = remove_then_upsert.clone();
     replayed.merge(remove_then_upsert.clone());
@@ -923,6 +1013,7 @@ fn test_take_non_empty_changeset() {
                         shielded_recipient: None,
                         identity_recipient: None,
                         minimum_recipient_credits: None,
+                        platform_address_recipients: None,
                         out_point: OutPoint::default(),
                         transaction: fixtures::transaction(3, vec![], vec![]),
                         account_index: 0,

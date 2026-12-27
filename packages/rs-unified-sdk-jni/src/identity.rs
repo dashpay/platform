@@ -51,7 +51,9 @@ use platform_wallet_ffi::identity_discovery::DiscoveredIdentityIdsFFI;
 use platform_wallet_ffi::identity_key_preview::IdentityKeyPreviewsFFI;
 use platform_wallet_ffi::identity_registration::IdentityFundingInputFFI;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
-use platform_wallet_ffi::new_identity_keys::{NewIdentityKeyFFI, NewIdentityKeysFFI};
+use platform_wallet_ffi::new_identity_keys::{
+    NewIdentityKeyFFI, NewIdentityKeysFFI, ProvisionedIdentityFFI,
+};
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -413,6 +415,161 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIde
     })
 }
 
+/// Owns a [`ProvisionedIdentityFFI`] the export filled and releases it on drop through
+/// `platform_wallet_provisioned_identity_free`, which wipes its private keys, so a panic between
+/// the call and the copy into the JVM does not leave them behind.
+struct ProvisionedIdentityGuard(ProvisionedIdentityFFI);
+
+impl Drop for ProvisionedIdentityGuard {
+    fn drop(&mut self) {
+        // SAFETY: the struct is empty or was filled by the provisioning export and not
+        // released yet; the free resets it, so a second release does nothing.
+        unsafe { platform_wallet_ffi::platform_wallet_provisioned_identity_free(&mut self.0) };
+    }
+}
+
+/// Provisions a new identity of the wallet, with the private keys of its keys: thin marshaler
+/// over `platform_wallet_provision_new_identity_with_private_keys`. Rust picks the identity
+/// index (slot) and holds it, derives the keys the identity registers there at the protocol
+/// version the network proves now and, with `withClassicalDashPayKeys`, the classical DashPay
+/// pair after them where the network takes it, reading the wallet's seed through
+/// `resolverHandle` and checking it is the wallet's. Kotlin stores each private key and
+/// registers the rows at the slot as they come; it picks and stamps nothing.
+///
+/// Returns a flat `byte[]` BLOB (all integers big-endian):
+///
+/// ```text
+/// u32  identity_index                  (the slot Rust picked and holds)
+/// u8   includes_classical_dashpay_keys (1 when the classical DashPay pair is among the rows)
+/// then the blob of `newIdentityKeys`, the same layout, for all the rows
+/// ```
+///
+/// The blob carries the private keys: the caller zeroes the array once it has stored them. The
+/// Rust rows are freed (and their private keys wiped) through
+/// `platform_wallet_provisioned_identity_free`, and the blob's Rust copy is wiped, before this
+/// returns. Throws `DashSDKException` with the platform-wallet code offset by 1000 on a failure.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_provisionNewIdentity(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    resolver_handle: jlong,
+    with_classical_dashpay_keys: jboolean,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let mut identity = ProvisionedIdentityGuard(ProvisionedIdentityFFI {
+            identity_index: 0,
+            includes_classical_dashpay_keys: false,
+            keys: NewIdentityKeysFFI {
+                items: ptr::null_mut(),
+                count: 0,
+                funding_minimum_credits: 0,
+                takes_classical_dashpay_keys: false,
+            },
+        });
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_provision_new_identity_with_private_keys(
+                wallet_handle as Handle,
+                with_classical_dashpay_keys != JNI_FALSE,
+                resolver_handle as *mut MnemonicResolverHandle,
+                &mut identity.0,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let slot = identity.0.identity_index;
+        let blob = unsafe { encode_provisioned_identity(&identity.0) };
+        drop(identity);
+        let blob = match blob {
+            Ok(blob) => blob,
+            Err(message) => {
+                give_back_provisioned_slot(wallet_handle as Handle, slot);
+                throw_sdk_exception(env, 99, &message);
+                return ptr::null_mut();
+            }
+        };
+        match env.byte_array_from_slice(&blob) {
+            Ok(array) => array.into_raw(),
+            Err(_) => {
+                // Kotlin gets no slot to register at: it is given back.
+                give_back_provisioned_slot(wallet_handle as Handle, slot);
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Gives back the slot a provisioning held when its result could not be handed to Kotlin, which
+/// then never learns it (`platform_wallet_release_provisioned_identity_slot`). A wallet gone
+/// meanwhile holds no slot, so its error is not reported.
+fn give_back_provisioned_slot(wallet_handle: Handle, identity_index: u32) {
+    let mut released = false;
+    // SAFETY: `released` is a valid out-parameter for the call.
+    let _ = unsafe {
+        platform_wallet_ffi::platform_wallet_release_provisioned_identity_slot(
+            wallet_handle,
+            identity_index,
+            &mut released,
+        )
+    };
+}
+
+/// Gives back the slot `provisionNewIdentity` provisioned at `identityIndex` of the wallet, for a
+/// host that registers nothing there (the user cancelled, or a check of its own refused the
+/// attempt before any registration call): thin marshaler over
+/// `platform_wallet_release_provisioned_identity_slot`. Only the wallet's in-memory hold ends;
+/// not to be called while a registration, invitation claim or creation from the shielded pool at
+/// the slot may run, nor after one returned, as that flow ends the hold itself. Returns whether a
+/// hold was ended. Throws `DashSDKException` with the platform-wallet code offset by 1000 on a
+/// failure, and code 1 for a negative `identityIndex`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_releaseProvisionedIdentitySlot(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_index: jint,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        if identity_index < 0 {
+            throw_sdk_exception(env, 1, "identityIndex must be non-negative");
+            return JNI_FALSE;
+        }
+        let mut released = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_release_provisioned_identity_slot(
+                wallet_handle as Handle,
+                identity_index as u32,
+                &mut released,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return JNI_FALSE;
+        }
+        if released {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+/// Serializes `identity` into the BLOB layout documented on
+/// [`Java_org_dashfoundation_dashsdk_ffi_IdentityNative_provisionNewIdentity`]: its slot and
+/// whether the classical DashPay pair is included, then its rows as [`encode_new_identity_keys`]
+/// writes them. The blob holds the private keys and is wiped on drop.
+///
+/// # Safety
+/// `identity.keys` must be empty or hold `count` valid rows of the provisioning export.
+unsafe fn encode_provisioned_identity(
+    identity: &ProvisionedIdentityFFI,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let mut header = [0u8; 5];
+    header[..4].copy_from_slice(&identity.identity_index.to_be_bytes());
+    header[4] = u8::from(identity.includes_classical_dashpay_keys);
+    encode_new_identity_keys_after(&header, &identity.keys)
+}
+
 /// The `len` bytes at `data`, or none for a null pointer.
 ///
 /// # Safety
@@ -445,6 +602,18 @@ fn push_u16_prefixed(out: &mut Vec<u8>, bytes: &[u8], field: &str) -> Result<(),
 unsafe fn encode_new_identity_keys(
     keys: &NewIdentityKeysFFI,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    encode_new_identity_keys_after(&[], keys)
+}
+
+/// The blob of [`encode_new_identity_keys`] for `keys`, after the bytes of `header`, in one
+/// buffer reserved up front.
+///
+/// # Safety
+/// As for [`encode_new_identity_keys`].
+unsafe fn encode_new_identity_keys_after(
+    header: &[u8],
+    keys: &NewIdentityKeysFFI,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     let mut out = zeroize::Zeroizing::new(Vec::new());
     let rows: &[NewIdentityKeyFFI] = if keys.items.is_null() || keys.count == 0 {
         &[]
@@ -454,7 +623,7 @@ unsafe fn encode_new_identity_keys(
     let count = u32::try_from(rows.len()).map_err(|_| "too many keys".to_string())?;
     // Reserve the whole blob up front, so the private keys are never left behind in a
     // buffer a reallocation freed.
-    let capacity = rows.iter().fold(13usize, |total, row| {
+    let capacity = rows.iter().fold(header.len() + 13, |total, row| {
         total
             .saturating_add(13 + 1 + 32 + 2)
             .saturating_add(row.public_key_len)
@@ -473,6 +642,7 @@ unsafe fn encode_new_identity_keys(
             })
     });
     out.reserve_exact(capacity);
+    out.extend_from_slice(header);
     out.extend_from_slice(&keys.funding_minimum_credits.to_be_bytes());
     out.push(u8::from(keys.takes_classical_dashpay_keys));
     out.extend_from_slice(&count.to_be_bytes());
@@ -614,8 +784,114 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_keyExc
     resolver_handle: jlong,
     identity_id: JByteArray,
 ) -> jbyteArray {
-    guard(&mut env, ptr::null_mut(), |env| {
-        let Some(identity_id) = read_id32(env, &identity_id, "identityId") else {
+    added_identity_keys(
+        &mut env,
+        wallet_handle,
+        resolver_handle,
+        &identity_id,
+        platform_wallet_ffi::platform_wallet_key_exchange_keys_with_private_keys,
+    )
+}
+
+/// Whether the identity `identityId` (32 bytes) of the wallet has yet to add a key for key
+/// exchanges: thin marshaler over `platform_wallet_identity_needs_key_exchange_keys`. Rust
+/// answers from the identity as the network holds it now: `true` where the network proves a
+/// version with key exchanges and the identity lacks an enabled key an exchange can be written
+/// to or one that can sign an exchange; `false` where the network has no key exchanges.
+/// `keyExchangeKeys` gives what it lacks. Reads no seed. Throws `DashSDKException` with the
+/// platform-wallet code offset by 1000 on a failure, and code 1 for an `identityId` that is not
+/// 32 bytes.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_identityNeedsKeyExchangeKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+) -> jboolean {
+    identity_needs_keys(
+        &mut env,
+        wallet_handle,
+        &identity_id,
+        platform_wallet_ffi::platform_wallet_identity_needs_key_exchange_keys,
+    )
+}
+
+/// The classical DashPay keys the identity `identityId` (32 bytes) of the wallet lacks, with
+/// their private keys, for Kotlin to store and add with one identity update: thin marshaler over
+/// `platform_wallet_classical_dashpay_keys_with_private_keys`. They are the two secp256k1 keys a
+/// `contactRequest` and a `privateContactRequest` are encrypted with and to (ENCRYPTION and
+/// DECRYPTION, MEDIUM, each bound to DashPay's `contactRequest` type), whichever the identity
+/// lacks. Rust decides whether a key is needed, picks the key ids and derives the keys, as for
+/// `keyExchangeKeys`. An identity that lacks its keys for key exchanges too is given the same key
+/// ids by both calls until one update has landed.
+///
+/// Returns the blob `keyExchangeKeys` does, each private key 32 bytes, and throws as it does; the
+/// platform-wallet code is also `ErrorIdentityKeysUpdateRefused` (119) where Platform would refuse
+/// the keys in an identity update, before the resolver is called.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_classicalDashPayKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    resolver_handle: jlong,
+    identity_id: JByteArray,
+) -> jbyteArray {
+    added_identity_keys(
+        &mut env,
+        wallet_handle,
+        resolver_handle,
+        &identity_id,
+        platform_wallet_ffi::platform_wallet_classical_dashpay_keys_with_private_keys,
+    )
+}
+
+/// Whether the identity `identityId` (32 bytes) of the wallet has yet to add a classical DashPay
+/// key: thin marshaler over `platform_wallet_identity_needs_classical_dashpay_keys`. Rust answers
+/// from the identity as the network holds it now: `true` where it holds no enabled key it can send
+/// a `contactRequest` or a `privateContactRequest` with, or none such a request can be encrypted
+/// to, whatever the network's protocol version. `classicalDashPayKeys` gives what it lacks. Reads
+/// no seed. Throws as `identityNeedsKeyExchangeKeys` does.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_identityNeedsClassicalDashPayKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+) -> jboolean {
+    identity_needs_keys(
+        &mut env,
+        wallet_handle,
+        &identity_id,
+        platform_wallet_ffi::platform_wallet_identity_needs_classical_dashpay_keys,
+    )
+}
+
+/// The platform-wallet exports that give the keys an existing identity lacks, with their private
+/// keys: wallet handle, 32-byte identity id, mnemonic resolver, rows out.
+type AddedIdentityKeysExport = unsafe extern "C" fn(
+    Handle,
+    *const u8,
+    *mut MnemonicResolverHandle,
+    *mut NewIdentityKeysFFI,
+) -> PlatformWalletFFIResult;
+
+/// The platform-wallet exports that say whether an identity lacks keys: wallet handle, 32-byte
+/// identity id, answer out.
+type IdentityNeedsKeysExport =
+    unsafe extern "C" fn(Handle, *const u8, *mut bool) -> PlatformWalletFFIResult;
+
+/// The body of `keyExchangeKeys` and `classicalDashPayKeys`: calls `export` and returns its rows
+/// as a `newIdentityKeys` blob, the Rust rows wiped and freed. Null with an exception pending on
+/// a failure.
+fn added_identity_keys(
+    env: &mut JNIEnv,
+    wallet_handle: jlong,
+    resolver_handle: jlong,
+    identity_id: &JByteArray,
+    export: AddedIdentityKeysExport,
+) -> jbyteArray {
+    guard(env, ptr::null_mut(), |env| {
+        let Some(identity_id) = read_id32(env, identity_id, "identityId") else {
             return ptr::null_mut();
         };
         let mut keys = NewIdentityKeysFFI {
@@ -624,8 +900,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_keyExc
             funding_minimum_credits: 0,
             takes_classical_dashpay_keys: false,
         };
+        // SAFETY: `identity_id` is 32 readable bytes and `keys` a valid out-parameter for the
+        // call; the resolver handle is the caller's, checked for null by the export.
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_key_exchange_keys_with_private_keys(
+            export(
                 wallet_handle as Handle,
                 identity_id.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -650,33 +928,21 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_keyExc
     })
 }
 
-/// Whether the identity `identityId` (32 bytes) of the wallet has yet to add a key for key
-/// exchanges: thin marshaler over `platform_wallet_identity_needs_key_exchange_keys`. Rust
-/// answers from the identity as the network holds it now: `true` where the network proves a
-/// version with key exchanges and the identity lacks an enabled key an exchange can be written
-/// to or one that can sign an exchange; `false` where the network has no key exchanges.
-/// `keyExchangeKeys` gives what it lacks. Reads no seed. Throws `DashSDKException` with the
-/// platform-wallet code offset by 1000 on a failure, and code 1 for an `identityId` that is not
-/// 32 bytes.
-#[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_identityNeedsKeyExchangeKeys(
-    mut env: JNIEnv,
-    _class: JClass,
+/// The body of `identityNeedsKeyExchangeKeys` and `identityNeedsClassicalDashPayKeys`: `export`'s
+/// answer. False with an exception pending on a failure.
+fn identity_needs_keys(
+    env: &mut JNIEnv,
     wallet_handle: jlong,
-    identity_id: JByteArray,
+    identity_id: &JByteArray,
+    export: IdentityNeedsKeysExport,
 ) -> jboolean {
-    guard(&mut env, JNI_FALSE, |env| {
-        let Some(identity_id) = read_id32(env, &identity_id, "identityId") else {
+    guard(env, JNI_FALSE, |env| {
+        let Some(identity_id) = read_id32(env, identity_id, "identityId") else {
             return JNI_FALSE;
         };
         let mut needs = false;
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_identity_needs_key_exchange_keys(
-                wallet_handle as Handle,
-                identity_id.as_ptr(),
-                &mut needs,
-            )
-        };
+        // SAFETY: `identity_id` is 32 readable bytes and `needs` a valid out-parameter for the call.
+        let result = unsafe { export(wallet_handle as Handle, identity_id.as_ptr(), &mut needs) };
         if take_pwffi_error(env, result) {
             return JNI_FALSE;
         }
@@ -1830,7 +2096,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_new_identity_keys, NewIdentityKeyFFI, NewIdentityKeysFFI};
+    use super::{
+        encode_new_identity_keys, encode_provisioned_identity, NewIdentityKeyFFI,
+        NewIdentityKeysFFI, ProvisionedIdentityFFI,
+    };
     use crate::golden_v16;
     use dpp::data_contracts::SystemDataContract;
     use dpp::identity::contract_bounds::ContractBounds;
@@ -2128,6 +2397,64 @@ mod tests {
             keys.network_version,
             "the fixture's protocol version"
         );
+    }
+
+    /// A provisioned identity encodes as its slot (big-endian) and whether the classical DashPay
+    /// pair is among its rows, then exactly the blob of `newIdentityKeys` for its rows, so
+    /// Kotlin reads the rest with the same decoder.
+    #[test]
+    fn should_encode_a_provisioned_identity_as_its_slot_and_pair_flag_before_its_keys() {
+        let mut secp256k1 = vec![0x02; 33];
+        let mut secp256k1_private = vec![0x22; 32];
+        let path = CString::new("m/9'/1'/5'/0'/0'/7'/4'").unwrap();
+        let document_type = CString::new("contactRequest").unwrap();
+        let mut pair_key = row(4, 0, &mut secp256k1, &path, &mut secp256k1_private);
+        pair_key.purpose = 1;
+        pair_key.security_level = 2;
+        pair_key.contract_bounds_kind = 2;
+        pair_key.contract_bounds_id = [0xA2; 32];
+        pair_key.contract_bounds_document_type = document_type.as_ptr() as *mut _;
+        let mut rows = [pair_key];
+        let keys = NewIdentityKeysFFI {
+            items: rows.as_mut_ptr(),
+            count: rows.len(),
+            funding_minimum_credits: 366_788_400,
+            takes_classical_dashpay_keys: true,
+        };
+        let identity = ProvisionedIdentityFFI {
+            identity_index: 0x0102_0307,
+            includes_classical_dashpay_keys: true,
+            keys,
+        };
+
+        let blob = unsafe { encode_provisioned_identity(&identity) }.expect("a blob");
+        let own = unsafe { encode_new_identity_keys(&identity.keys) }.expect("a blob");
+
+        assert_eq!(&blob[..5], &[1, 2, 3, 7, 1]);
+        assert_eq!(&blob[5..], own.as_slice());
+        let (funding_minimum, takes_classical_dashpay_keys, decoded) = decode(&blob[5..]);
+        assert_eq!(funding_minimum, 366_788_400);
+        assert!(takes_classical_dashpay_keys);
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].key_id, 4);
+        assert_eq!(decoded[0].private_key, secp256k1_private);
+        assert_eq!(
+            decoded[0].bounds,
+            (2, Some([0xA2; 32]), Some("contactRequest".to_string()))
+        );
+
+        let without_pair = ProvisionedIdentityFFI {
+            identity_index: 0,
+            includes_classical_dashpay_keys: false,
+            keys: NewIdentityKeysFFI {
+                items: std::ptr::null_mut(),
+                count: 0,
+                funding_minimum_credits: 0,
+                takes_classical_dashpay_keys: false,
+            },
+        };
+        let blob = unsafe { encode_provisioned_identity(&without_pair) }.expect("a blob");
+        assert_eq!(blob.as_slice(), &[0u8; 18]);
     }
 
     /// No rows encode as a zero minimum, a zero answer and a zero count.

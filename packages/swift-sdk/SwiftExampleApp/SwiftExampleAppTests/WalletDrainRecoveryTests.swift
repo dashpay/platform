@@ -855,8 +855,9 @@ final class WalletDrainRecoveryTests: XCTestCase {
         XCTAssertFalse(offered(status: 0, operationId: Data(repeating: 0x01, count: 15)))
     }
 
-    func testShouldHideABuiltAddressTopUpEvenWithAnOperationId() {
-        XCTAssertFalse(offered(fundingType: 4, status: 0, operationId: bytes(UUID())))
+    func testShouldOfferABuiltAddressTopUpEvenWithAnOperationId() {
+        XCTAssertTrue(offered(fundingType: 4, status: 0, operationId: bytes(UUID())))
+        XCTAssertTrue(offered(fundingType: 4, status: 0, operationId: nil))
     }
 
     func testShouldKeepTheStatusRuleForLocksPastBuilt() {

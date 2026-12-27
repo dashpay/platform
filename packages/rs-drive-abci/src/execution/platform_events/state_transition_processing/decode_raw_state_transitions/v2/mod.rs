@@ -1,19 +1,15 @@
+use super::super::pair_decode_error::decode_consensus_error;
 use crate::execution::types::state_transition_container::v0::{
     DecodedStateTransition, InvalidStateTransition, InvalidWithProtocolErrorStateTransition,
     StateTransitionContainerV0, SuccessfullyDecodedStateTransition,
 };
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
-use dpp::consensus::basic::decode::SerializedObjectParsingError;
-use dpp::consensus::basic::state_transition::{
-    StateTransitionMaxSizeExceededError, StateTransitionNotActiveError,
-};
+use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
-use dpp::state_transition::errors::StateTransitionError;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
 use std::time::{Duration, Instant};
 
 impl<C> Platform<C>
@@ -65,66 +61,15 @@ where
                                 elapsed_time: start_time.elapsed(),
                             },
                         ),
-                        Err(error) => match error {
-                            // Also the error for bytes left over after the transition.
-                            ProtocolError::PlatformDeserializationError(message) => {
-                                let consensus_error =
-                                    SerializedObjectParsingError::new(message.clone()).into();
-
+                        Err(error) => match decode_consensus_error(error) {
+                            Ok(error) => {
                                 DecodedStateTransition::InvalidEncoding(InvalidStateTransition {
                                     raw: raw_state_transition.as_ref(),
-                                    error: consensus_error,
+                                    error,
                                     elapsed_time: start_time.elapsed(),
                                 })
                             }
-                            ProtocolError::MaxEncodedBytesReachedError { .. } => {
-                                let message = error.to_string();
-                                let consensus_error =
-                                    SerializedObjectParsingError::new(message.clone()).into();
-
-                                DecodedStateTransition::InvalidEncoding(InvalidStateTransition {
-                                    raw: raw_state_transition.as_ref(),
-                                    error: consensus_error,
-                                    elapsed_time: start_time.elapsed(),
-                                })
-                            }
-                            // A transition whose version is not active yet decoded fine; its
-                            // bytes are not at fault, and the submitter is owed a coded answer
-                            // rather than an internal error. Matched by variant: the sibling
-                            // `InvalidStateTransitionError` carries its own consensus errors and
-                            // is a separate question.
-                            ProtocolError::StateTransitionError(
-                                StateTransitionError::StateTransitionIsNotActiveError {
-                                    state_transition_type,
-                                    active_version_range,
-                                    current_protocol_version,
-                                },
-                            ) => {
-                                // The range can be missed from either side. Below its start, the
-                                // start is the version to reach. Above its end, the end is the
-                                // last protocol version that accepted these bytes; naming the
-                                // start there would point at a version the chain is already past.
-                                let boundary =
-                                    if current_protocol_version > *active_version_range.end() {
-                                        *active_version_range.end()
-                                    } else {
-                                        *active_version_range.start()
-                                    };
-
-                                let consensus_error = StateTransitionNotActiveError::new(
-                                    state_transition_type,
-                                    current_protocol_version,
-                                    boundary,
-                                )
-                                .into();
-
-                                DecodedStateTransition::InvalidEncoding(InvalidStateTransition {
-                                    raw: raw_state_transition.as_ref(),
-                                    error: consensus_error,
-                                    elapsed_time: start_time.elapsed(),
-                                })
-                            }
-                            protocol_error => DecodedStateTransition::FailedToDecode(
+                            Err(protocol_error) => DecodedStateTransition::FailedToDecode(
                                 InvalidWithProtocolErrorStateTransition {
                                     raw: raw_state_transition.as_ref(),
                                     error: protocol_error,

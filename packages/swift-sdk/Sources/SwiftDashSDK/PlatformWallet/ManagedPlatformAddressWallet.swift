@@ -143,9 +143,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         }
 
         public let blockHeight: UInt64
-        /// Address type (0 = P2PKH, 1 = P2SH).
+        /// Address type, the first byte of the address's storage form
+        /// (0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH).
         public let addressType: UInt8
-        /// 20-byte address hash.
+        /// Address hash: 20 bytes for P2PKH and P2SH, 32 for P2PQKH and
+        /// P2PQSH.
         public let hash: Data
         /// DIP-0018 bech32m form of the address on the wallet's network,
         /// encoded by Rust.
@@ -172,9 +174,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
         public let startBlockHeight: UInt64
         public let endBlockHeight: UInt64
-        /// Address type (0 = P2PKH, 1 = P2SH).
+        /// Address type, the first byte of the address's storage form
+        /// (0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH).
         public let addressType: UInt8
-        /// 20-byte address hash.
+        /// Address hash: 20 bytes for P2PKH and P2SH, 32 for P2PQKH and
+        /// P2PQSH.
         public let hash: Data
         /// DIP-0018 bech32m form of the address on the wallet's network,
         /// encoded by Rust.
@@ -182,8 +186,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         public let change: Change
     }
 
-    /// The balance change history of this wallet's P2PKH platform addresses, from
-    /// one `balanceHistory(includeCompacted:)` call.
+    /// The balance change history of this wallet's platform addresses, from
+    /// one `balanceHistory(includeCompacted:minProvedHeight:)` call.
     public struct BalanceHistory: Sendable, Equatable {
         /// Changes in Platform's recent (not yet compacted) zone, newest
         /// block first.
@@ -205,9 +209,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         qos: .userInitiated,
         attributes: .concurrent)
 
-    /// Balance changes of this wallet's P2PKH platform addresses (every
-    /// platform payment account). Changes of its own post-quantum (P2PQKH)
-    /// addresses are left out. Reads the recent zone, and the compacted zone too when
+    /// Balance changes of this wallet's platform addresses: the P2PKH ones of
+    /// every platform payment account and its own post-quantum (P2PQKH) ones.
+    /// Reads the recent zone, and the compacted zone too when
     /// `includeCompacted` is set.
     ///
     /// `minProvedHeight` is the `provedHeight` of the history already shown
@@ -224,7 +228,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// the reconciliation of the two zones (a recent block a compacted range
     /// covers shows once, in `compacted`), the ordering, each range's total
     /// and each address's bech32m form all happen in `platform-wallet`
-    /// (`PlatformAddressWallet::p2pkh_balance_history`). Each page is
+    /// (`PlatformAddressWallet::balance_history`). Each page is
     /// proof-verified, so the call goes through the network.
     public func balanceHistory(includeCompacted: Bool, minProvedHeight: UInt64) async throws -> BalanceHistory {
         try await withManagerAdmission("platformAddressBalanceHistory") {
@@ -252,17 +256,17 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     private static func readBalanceHistory(
         handle: Handle, includeCompacted: Bool, minProvedHeight: UInt64
     ) throws -> BalanceHistory {
-        var recentPtr: UnsafeMutablePointer<AddressBalanceChangeEntryFFI>?
+        var recentPtr: UnsafeMutablePointer<TypedAddressBalanceChangeEntryFFI>?
         var recentCount: UInt = 0
-        var compactedPtr: UnsafeMutablePointer<CompactedAddressBalanceChangeEntryFFI>?
+        var compactedPtr: UnsafeMutablePointer<TypedCompactedAddressBalanceChangeEntryFFI>?
         var compactedCount: UInt = 0
         var provedHeight: UInt64 = 0
-        try platform_address_wallet_balance_history(
+        try platform_address_wallet_balance_history_typed(
             handle, includeCompacted, minProvedHeight, &recentPtr, &recentCount, &compactedPtr,
             &compactedCount, &provedHeight
         ).check()
         defer {
-            platform_address_wallet_free_balance_history(
+            platform_address_wallet_free_balance_history_typed(
                 recentPtr, recentCount, compactedPtr, compactedCount)
         }
         return BalanceHistory(
@@ -272,8 +276,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         )
     }
 
-    private static func recentEntries(
-        _ entries: UnsafeMutablePointer<AddressBalanceChangeEntryFFI>?, count: UInt
+    static func recentEntries(
+        _ entries: UnsafeMutablePointer<TypedAddressBalanceChangeEntryFFI>?, count: UInt
     ) throws -> [BalanceHistoryEntry] {
         guard let entries, count > 0 else { return [] }
         return try (0..<Int(count)).map { i in
@@ -287,18 +291,22 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                     "Unknown balance change kind \(entry.kind)"
                 )
             }
+            let (addressType, hash) = try typeAndHash(
+                ofStorageBytes: withUnsafeBytes(of: entry.address) {
+                    Data($0.prefix(Int(entry.address_len)))
+                })
             return BalanceHistoryEntry(
                 blockHeight: entry.block_height,
-                addressType: entry.address.address_type,
-                hash: withUnsafeBytes(of: entry.address.hash) { Data($0) },
+                addressType: addressType,
+                hash: hash,
                 address: try addressString(entry.address_bech32m),
                 change: change
             )
         }
     }
 
-    private static func compactedEntries(
-        _ entries: UnsafeMutablePointer<CompactedAddressBalanceChangeEntryFFI>?, count: UInt
+    static func compactedEntries(
+        _ entries: UnsafeMutablePointer<TypedCompactedAddressBalanceChangeEntryFFI>?, count: UInt
     ) throws -> [CompactedBalanceHistoryEntry] {
         guard let entries, count > 0 else { return [] }
         return try (0..<Int(count)).map { i in
@@ -323,15 +331,27 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                     "Unknown compacted balance change kind \(entry.kind)"
                 )
             }
+            let (addressType, hash) = try typeAndHash(
+                ofStorageBytes: withUnsafeBytes(of: entry.address) {
+                    Data($0.prefix(Int(entry.address_len)))
+                })
             return CompactedBalanceHistoryEntry(
                 startBlockHeight: entry.start_block_height,
                 endBlockHeight: entry.end_block_height,
-                addressType: entry.address.address_type,
-                hash: withUnsafeBytes(of: entry.address.hash) { Data($0) },
+                addressType: addressType,
+                hash: hash,
                 address: try addressString(entry.address_bech32m),
                 change: change
             )
         }
+    }
+
+    /// A history entry's storage bytes split into the type byte and the hash.
+    private static func typeAndHash(ofStorageBytes bytes: Data) throws -> (UInt8, Data) {
+        guard let addressType = bytes.first else {
+            throw PlatformWalletError.deserialization("Balance history entry without an address")
+        }
+        return (addressType, Data(bytes.dropFirst()))
     }
 
     /// Copy a history entry's Rust-encoded address string.
@@ -718,9 +738,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// destination script, so this needs no Core address and touches no receive
     /// pool. It does, however, issue **one DAPI proof query**
     /// (`AddressInfo::fetch_many`) to read the account's authoritative on-chain
-    /// balances — the SAME balances the spend path re-fetches and hard-checks —
-    /// so the gate can never approve what the spend then rejects, even when the
-    /// wallet's cached balance is stale or doubled. Because it makes a network
+    /// balances — the same query the spend path makes again, plans from, and
+    /// signs with no further read — so the gate can never approve what the
+    /// spend then rejects, even when the wallet's cached balance is stale or
+    /// doubled. Because it makes a network
     /// round trip and verifies a GroveDB proof, it **must not run on the main
     /// actor**; this method is `async` and dispatches the FFI call onto a
     /// detached task. Callers driving it from input changes (account/fee
@@ -1381,8 +1402,25 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///   - onAssetLockBuilt: Called at most once, with the new asset
     ///     lock's outpoint (`AssetLockBuiltOutPoint`), before
     ///     the lock's row is persisted or the lock is broadcast. See
-    ///     `AssetLockBuiltHandler`.
+    ///     `AssetLockBuiltHandler`. Recovery does not depend on it.
     ///   - maxFeeDuffs: as for [`fundFromAssetLock`].
+    ///
+    /// ## Recovery
+    ///
+    /// The recipients are stored with the lock, in one durable write before it
+    /// is broadcast, so the app does not have to save them itself. A store that
+    /// does not declare
+    /// `PlatformWalletPersistenceCapabilities.assetLockPlatformAddressRecipients`
+    /// with the capabilities named there is refused before anything is built.
+    /// A lock an interrupted call left behind has
+    /// `TrackedAssetLock.hasPlatformAddressRecipients`: show its payees
+    /// (`ManagedPlatformWallet.assetLockPlatformAddressRecipients(txid:vout:)`)
+    /// and finish it with
+    /// [`resumeFundFromAssetLockToRecordedRecipients`]. Resuming it to anyone
+    /// else, this wallet included, is refused with
+    /// `assetLockRecipientMismatch` before anything is submitted. After an
+    /// error, read its `payment` class before offering another payment: only
+    /// `.notSent` allows a new one.
     ///
     /// Returns `[UpdatedBalance]` for the recipients that resolved to
     /// this wallet — in practice just the remainder/change address. The
@@ -1455,15 +1493,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// shape) and to [`fundFromAssetLockExternal`] (same relaxed
     /// recipient rules).
     ///
-    /// The recipients are a PARAMETER, not something recovered from the
-    /// tracked lock: Rust never learns the destination of an
-    /// address-funding asset lock — it only tracks the L1 outpoint, its
-    /// status and its proof. The host is responsible for round-tripping
-    /// the intended recipient, which is what
-    /// `PersistentAssetLock.recipientPlatformAddressHash` /
-    /// `.recipientIsExternal` record. Resuming with a different
-    /// recipient set pays the new set; the asset lock is a bearer input,
-    /// not a commitment to a destination.
+    /// A lock that recorded its recipients pays exactly those: prefer
+    /// [`resumeFundFromAssetLockToRecordedRecipients`], which does not take
+    /// them. A different set is refused with `assetLockRecipientMismatch`
+    /// before anything is submitted. A lock that records none pays whatever
+    /// set you pass: it is an owned funding, or an external payment tracked
+    /// before recipients were recorded, which the wallet cannot tell apart, so
+    /// resume the latter to the payees you saved with the payment.
     ///
     /// Not admitted as a native operation of the manager, for the same
     /// reason as [`resumeFundFromAssetLock`] (#6003).
@@ -1660,10 +1696,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `fundFromAssetLockExternal(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:maxFeeDuffs:)`;
     /// bridges `platform_address_wallet_fund_from_asset_lock_external_signer_typed`.
     ///
-    /// Same contract as the fixed-size overload (bind the persisted
-    /// recipients to the outpoint `onAssetLockBuilt` reports, and resume
-    /// with exactly that list through
-    /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:destinations:signer:)`),
+    /// Same contract as the fixed-size overload (the recipients are stored
+    /// with the lock, and an interrupted payment is finished with
+    /// `resumeFundFromAssetLockToRecordedRecipients(outPointTxid:outPointVout:signer:)`),
     /// except that the recipients are marshalled as in
     /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)`
     /// with no Swift pre-flight: `platform-wallet` owns the recipient rules.
@@ -1720,8 +1755,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)`;
     /// bridges
     /// `platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`.
-    /// Pass exactly the list persisted before the original call. Like the
-    /// fixed-size overload, this is not admitted as a native operation of the
+    /// Prefer
+    /// `resumeFundFromAssetLockToRecordedRecipients(outPointTxid:outPointVout:signer:)`
+    /// for a lock that recorded its recipients; this one refuses any other
+    /// list for it. Like the fixed-size overload, this is not admitted as a native operation of the
     /// manager (#6003).
     ///
     /// - Parameters:
@@ -1770,6 +1807,208 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
+        }.value
+    }
+
+    /// Resume an interrupted external Platform-address funding to the
+    /// recipients its lock recorded. The caller names none, so a recovery
+    /// cannot redirect the payment or consume it into this wallet. Bridges
+    /// `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`;
+    /// Rust finds the platform payment account holding the recorded remainder
+    /// address.
+    ///
+    /// This pays what the lock records when the call runs. A host that must pay
+    /// exactly the list it showed passes that whole list, the entry without
+    /// credits included, and the platform account of that entry's address to
+    /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:destinations:signer:)`,
+    /// which is refused when the list differs from the record. A lock that
+    /// records none is not refused there: it pays the list passed.
+    ///
+    /// Refused before anything is submitted: `assetLockNotTracked` (which alone
+    /// does not establish that nothing was sent, so never fund another payment
+    /// on it), `assetLockFundingMismatch` for another funding type,
+    /// `assetLockAlreadyConsumed`, and `invalidParameter` for a lock that
+    /// records no recipients. Such a lock is an owned funding or an external
+    /// payment tracked before recipients were recorded: resume the latter to
+    /// the payees you saved with the payment, and use
+    /// [`resumeFundFromAssetLock`] only for a lock you know is this wallet's
+    /// own. On any error read its `payment` class: after `.maybeSent` reconcile
+    /// the payment instead of making another. A payment the network can no
+    /// longer make is refused too, by the wallet or, for a lock already final
+    /// on Core, possibly only by Platform: see [`externalFundingIsUnpayable`].
+    ///
+    /// Not admitted as a native operation of the manager, for the same
+    /// reason as [`resumeFundFromAssetLock`] (#6003).
+    ///
+    /// - Parameters:
+    ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
+    ///   - outPointVout: Funding output index.
+    ///
+    /// Returns the updated balances of this wallet's own P2PKH addresses, in
+    /// practice the remainder; it is empty for a P2PQKH remainder and says
+    /// nothing about the payees.
+    @discardableResult
+    public func resumeFundFromAssetLockToRecordedRecipients(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        signer: KeychainSigner
+    ) async throws -> [UpdatedBalance] {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        let handle = self.handle
+        let signerHandle = signer.handle
+        // Constructed on the calling actor so it lives for the entire
+        // detached Task; see `fundFromAssetLock`.
+        let coreSigner = MnemonicResolver()
+
+        return try await Task.detached(priority: .userInitiated) {
+            () -> [UpdatedBalance] in
+            var outPoint = OutPointFFI(
+                txid: Self.txidTuple(from: outPointTxid),
+                vout: outPointVout
+            )
+            var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
+                platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer(
+                    handle,
+                    &outPoint,
+                    signerHandle,
+                    coreSigner.handle,
+                    &changeset
+                )
+            }
+            try result.check()
+
+            defer { platform_address_wallet_free_changeset(&changeset) }
+            return Self.decodeChangeset(&changeset)
+        }.value
+    }
+
+    /// Whether the interrupted external Platform-address funding at the
+    /// outpoint can no longer be paid: at the protocol version the network is
+    /// proved to run now, Platform no longer credits the type of a recorded
+    /// address. Bridges `platform_address_wallet_external_funding_is_unpayable`.
+    ///
+    /// Only on `true`, show the user the recorded recipients
+    /// (`ManagedPlatformWallet.assetLockPlatformAddressRecipients`), have them
+    /// confirm that these will not be paid, and call
+    /// [`refundUnpayableExternalFunding`]. On `false` the payment can still be
+    /// made, now or once the network has the address type: finish it with
+    /// [`resumeFundFromAssetLockToRecordedRecipients`].
+    ///
+    /// Asks the network for its protocol version and submits nothing. A lock
+    /// that is not tracked, of another funding type, consumed or recording no
+    /// recipients is refused with the errors of that resume. The answer is
+    /// about the payment only: it does not promise that a refund goes through.
+    ///
+    /// - Parameters:
+    ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
+    ///   - outPointVout: Funding output index.
+    public func externalFundingIsUnpayable(
+        outPointTxid: Data,
+        outPointVout: UInt32
+    ) async throws -> Bool {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        let handle = self.handle
+        return try await runAdmittedDetached("externalFundingIsUnpayable") {
+            var outPoint = OutPointFFI(
+                txid: Self.txidTuple(from: outPointTxid),
+                vout: outPointVout
+            )
+            var unpayable = false
+            try withExtendedLifetime(self) {
+                platform_address_wallet_external_funding_is_unpayable(handle, &outPoint, &unpayable)
+            }.check()
+            return unpayable
+        }
+    }
+
+    /// Take back an interrupted external Platform-address funding that the
+    /// network can no longer pay ([`externalFundingIsUnpayable`]): the whole
+    /// value of its lock, less the fee, is credited to an unused post-quantum
+    /// address of this wallet, which Rust picks. **The recorded recipients are
+    /// not paid**, so ask the user to confirm that first. Bridges
+    /// `platform_address_wallet_refund_unpayable_external_funding_signer`.
+    ///
+    /// Refused before anything is submitted:
+    /// - `assetLockRecipientMismatch` while the payment can still be made, and
+    ///   for other recipients than the lock recorded;
+    /// - `unknown` when the wallet holds no unused post-quantum address in the
+    ///   account of the recorded remainder: call `deriveP2pqkhAddresses`, then
+    ///   this again;
+    /// - `p2pqkhAddressStorageUnsupported` on a manager that does not store
+    ///   those addresses;
+    /// - the refusals of [`resumeFundFromAssetLockToRecordedRecipients`].
+    ///
+    /// `assetLockAlreadyConsumed` reports the lock as already used, as when the
+    /// recipients were paid after all or an earlier refund went through. It can
+    /// be the unproved answer of one node: the lock is then still tracked, and
+    /// calling again is safe.
+    ///
+    /// The refunded lock keeps its recorded recipients and ends at
+    /// `ManagedAssetLockManager.AssetLockStatus.refunded`, which a paid one
+    /// never has. On an error whose `payment` class is `.maybeSent` the outcome
+    /// is not known and calling again is safe, unlike for a payment: it gives
+    /// the money back, stores the record of a refund that went through, or
+    /// throws `assetLockAlreadyConsumed`.
+    ///
+    /// It returns no balance: read the credited one with `p2pqkhAddresses()`.
+    /// Like the fundings, it is not admitted as a native operation of the
+    /// manager (#6003), as the lock can wait for a ChainLock with no deadline.
+    ///
+    /// - Parameters:
+    ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
+    ///   - outPointVout: Funding output index.
+    ///   - confirmedRecipients: The recipients the user confirmed will not be
+    ///     paid, as `ManagedPlatformWallet.assetLockPlatformAddressRecipients`
+    ///     returned them, the remainder (`credits == nil`) included. Rust
+    ///     checks them against the lock.
+    ///   - signer: `KeychainSigner` for the address-funding transition.
+    public func refundUnpayableExternalFunding(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        confirmedRecipients: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner
+    ) async throws {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        let handle = self.handle
+        let signerHandle = signer.handle
+        // Constructed on the calling actor so it lives for the entire
+        // detached Task; see `fundFromAssetLock`.
+        let coreSigner = MnemonicResolver()
+
+        try await Task.detached(priority: .userInitiated) {
+            var outPoint = OutPointFFI(
+                txid: Self.txidTuple(from: outPointTxid),
+                vout: outPointVout
+            )
+            var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
+                PlatformAddressDestinationMarshalling.withFundingRows(confirmedRecipients) { rows in
+                    platform_address_wallet_refund_unpayable_external_funding_signer(
+                        handle,
+                        &outPoint,
+                        rows.baseAddress,
+                        UInt(rows.count),
+                        signerHandle,
+                        coreSigner.handle,
+                        &changeset
+                    )
+                }
+            }
+            try result.check()
+            platform_address_wallet_free_changeset(&changeset)
         }.value
     }
 

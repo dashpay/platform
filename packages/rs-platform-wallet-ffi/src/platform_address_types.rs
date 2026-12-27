@@ -357,6 +357,16 @@ pub unsafe fn decode_platform_address_destination(
         .map_err(|e| format!("invalid platform address: {e}"))
 }
 
+/// `address` in the form a C struct carries a Platform address of any type
+/// out in: its storage bytes, zero-padded to 33, and their length. Every
+/// Platform address is 21 or 33 bytes.
+pub(crate) fn platform_address_storage(address: &PlatformAddress) -> ([u8; 33], u8) {
+    let bytes = address.to_bytes();
+    let mut padded = [0u8; 33];
+    padded[..bytes.len()].copy_from_slice(&bytes);
+    (padded, bytes.len() as u8)
+}
+
 /// A typed destination and the credits paid to it: an output of a
 /// platform-address transfer, a recipient of an identity's transfer to
 /// addresses, or the change output of an address-funded identity
@@ -842,10 +852,7 @@ impl AddressBalanceChangeEntryFFI {
         address: PlatformAddressFFI,
         address_bech32m: CString,
     ) -> Self {
-        let (kind, credits) = match entry.change {
-            AddressBalanceChange::Set(credits) => (AddressBalanceChangeKindFFI::Set, credits),
-            AddressBalanceChange::Added(credits) => (AddressBalanceChangeKindFFI::Added, credits),
-        };
+        let (kind, credits) = marshal_change(entry.change);
         Self {
             block_height: entry.block_height,
             address,
@@ -860,10 +867,7 @@ impl AddressBalanceChangeEntryFFI {
     /// # Safety
     /// `self` must come from [`Self::from_entry`] and be released once.
     pub(crate) unsafe fn release(&mut self) {
-        if !self.address_bech32m.is_null() {
-            drop(CString::from_raw(self.address_bech32m));
-            self.address_bech32m = std::ptr::null_mut();
-        }
+        free_history_string(&mut self.address_bech32m);
     }
 }
 
@@ -923,27 +927,7 @@ impl CompactedAddressBalanceChangeEntryFFI {
         address_bech32m: CString,
     ) -> Self {
         let credits = entry.change.credits();
-        let (kind, additions) = match entry.change {
-            CompactedAddressBalanceChange::SetFinal(_) => {
-                (CompactedAddressBalanceChangeKindFFI::SetFinal, Vec::new())
-            }
-            CompactedAddressBalanceChange::Additions(additions) => (
-                CompactedAddressBalanceChangeKindFFI::Additions,
-                additions
-                    .into_iter()
-                    .map(|(block_height, credits)| BlockCreditsFFI {
-                        block_height,
-                        credits,
-                    })
-                    .collect(),
-            ),
-        };
-        let additions_count = additions.len();
-        let additions = if additions.is_empty() {
-            std::ptr::null_mut()
-        } else {
-            Box::into_raw(additions.into_boxed_slice()) as *mut BlockCreditsFFI
-        };
+        let (kind, additions, additions_count) = marshal_compacted_change(entry.change);
         Self {
             start_block_height: entry.start_block_height,
             end_block_height: entry.end_block_height,
@@ -961,20 +945,194 @@ impl CompactedAddressBalanceChangeEntryFFI {
     /// # Safety
     /// `self` must come from [`Self::from_entry`] and be released once.
     pub(crate) unsafe fn release(&mut self) {
-        if !self.address_bech32m.is_null() {
-            drop(CString::from_raw(self.address_bech32m));
-            self.address_bech32m = std::ptr::null_mut();
-        }
-        if !self.additions.is_null() && self.additions_count > 0 {
-            drop(Vec::from_raw_parts(
-                self.additions,
-                self.additions_count,
-                self.additions_count,
-            ));
-        }
-        self.additions = std::ptr::null_mut();
-        self.additions_count = 0;
+        free_history_string(&mut self.address_bech32m);
+        free_history_additions(&mut self.additions, &mut self.additions_count);
     }
+}
+
+/// One recent-zone balance change of a wallet address of any type, from
+/// `platform_address_wallet_balance_history_typed`.
+///
+/// `address_bech32m` is owned by the array it sits in and is freed by
+/// `platform_address_wallet_free_balance_history_typed`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct TypedAddressBalanceChangeEntryFFI {
+    pub block_height: u64,
+    /// The Platform address in its storage form, in the first `address_len`
+    /// bytes: the type byte (0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH),
+    /// then the hash, 20 bytes for P2PKH and P2SH and 32 for P2PQKH and
+    /// P2PQSH. The bytes after `address_len` are zero.
+    pub address: [u8; 33],
+    /// The length of the address in `address`: 21 or 33.
+    pub address_len: u8,
+    /// NUL-terminated DIP-18 bech32m form of `address` on the wallet's
+    /// network, encoded by Rust.
+    pub address_bech32m: *mut c_char,
+    pub kind: AddressBalanceChangeKindFFI,
+    pub credits: u64,
+}
+
+impl TypedAddressBalanceChangeEntryFFI {
+    /// Marshal `entry`, handing ownership of `address_bech32m` to the
+    /// returned value. Crate-internal so the only arrays of these that
+    /// leave the crate are the ones
+    /// `platform_address_wallet_free_balance_history_typed` releases.
+    /// `address` is `entry.address` in its [`platform_address_storage`] form.
+    pub(crate) fn from_entry(
+        entry: AddressBalanceChangeEntry,
+        (address, address_len): ([u8; 33], u8),
+        address_bech32m: CString,
+    ) -> Self {
+        let (kind, credits) = marshal_change(entry.change);
+        Self {
+            block_height: entry.block_height,
+            address,
+            address_len,
+            address_bech32m: address_bech32m.into_raw(),
+            kind,
+            credits,
+        }
+    }
+
+    /// Release what [`Self::from_entry`] handed over.
+    ///
+    /// # Safety
+    /// `self` must come from [`Self::from_entry`] and be released once.
+    pub(crate) unsafe fn release(&mut self) {
+        free_history_string(&mut self.address_bech32m);
+    }
+}
+
+/// One compacted balance change of a wallet address of any type, from
+/// `platform_address_wallet_balance_history_typed`.
+///
+/// `address_bech32m` and `additions` are owned by the array they sit in and
+/// are freed by `platform_address_wallet_free_balance_history_typed`;
+/// `additions` is null with `additions_count == 0` for `SetFinal`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct TypedCompactedAddressBalanceChangeEntryFFI {
+    pub start_block_height: u64,
+    pub end_block_height: u64,
+    /// The Platform address in its storage form, in the first `address_len`
+    /// bytes: the type byte (0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH),
+    /// then the hash, 20 bytes for P2PKH and P2SH and 32 for P2PQKH and
+    /// P2PQSH. The bytes after `address_len` are zero.
+    pub address: [u8; 33],
+    /// The length of the address in `address`: 21 or 33.
+    pub address_len: u8,
+    /// NUL-terminated DIP-18 bech32m form of `address` on the wallet's
+    /// network, encoded by Rust.
+    pub address_bech32m: *mut c_char,
+    pub kind: CompactedAddressBalanceChangeKindFFI,
+    /// The final value for `SetFinal`, the total of `additions` for
+    /// `Additions` (computed by `platform-wallet`).
+    pub credits: u64,
+    /// Newest block first.
+    pub additions: *mut BlockCreditsFFI,
+    pub additions_count: usize,
+}
+
+impl TypedCompactedAddressBalanceChangeEntryFFI {
+    /// Marshal `entry`, handing ownership of `address_bech32m` and of a new
+    /// `additions` buffer to the returned value. Crate-internal so the only
+    /// arrays of these that leave the crate are the ones
+    /// `platform_address_wallet_free_balance_history_typed` releases.
+    /// `address` is `entry.address` in its [`platform_address_storage`] form.
+    pub(crate) fn from_entry(
+        entry: CompactedAddressBalanceChangeEntry,
+        (address, address_len): ([u8; 33], u8),
+        address_bech32m: CString,
+    ) -> Self {
+        let credits = entry.change.credits();
+        let (kind, additions, additions_count) = marshal_compacted_change(entry.change);
+        Self {
+            start_block_height: entry.start_block_height,
+            end_block_height: entry.end_block_height,
+            address,
+            address_len,
+            address_bech32m: address_bech32m.into_raw(),
+            kind,
+            credits,
+            additions,
+            additions_count,
+        }
+    }
+
+    /// Release what [`Self::from_entry`] handed over.
+    ///
+    /// # Safety
+    /// `self` must come from [`Self::from_entry`] and be released once.
+    pub(crate) unsafe fn release(&mut self) {
+        free_history_string(&mut self.address_bech32m);
+        free_history_additions(&mut self.additions, &mut self.additions_count);
+    }
+}
+
+/// The kind and credits of a recent-zone change.
+fn marshal_change(change: AddressBalanceChange) -> (AddressBalanceChangeKindFFI, Credits) {
+    match change {
+        AddressBalanceChange::Set(credits) => (AddressBalanceChangeKindFFI::Set, credits),
+        AddressBalanceChange::Added(credits) => (AddressBalanceChangeKindFFI::Added, credits),
+    }
+}
+
+/// The kind of a compacted change with its additions as a heap array the
+/// caller owns (null with 0 when there are none), released by
+/// [`free_history_additions`].
+fn marshal_compacted_change(
+    change: CompactedAddressBalanceChange,
+) -> (
+    CompactedAddressBalanceChangeKindFFI,
+    *mut BlockCreditsFFI,
+    usize,
+) {
+    let (kind, additions) = match change {
+        CompactedAddressBalanceChange::SetFinal(_) => {
+            (CompactedAddressBalanceChangeKindFFI::SetFinal, Vec::new())
+        }
+        CompactedAddressBalanceChange::Additions(additions) => (
+            CompactedAddressBalanceChangeKindFFI::Additions,
+            additions
+                .into_iter()
+                .map(|(block_height, credits)| BlockCreditsFFI {
+                    block_height,
+                    credits,
+                })
+                .collect::<Vec<_>>(),
+        ),
+    };
+    let count = additions.len();
+    let additions = if additions.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        Box::into_raw(additions.into_boxed_slice()) as *mut BlockCreditsFFI
+    };
+    (kind, additions, count)
+}
+
+/// Free a history entry's address string and null it.
+///
+/// # Safety
+/// `string` must be null or come from `CString::into_raw`.
+unsafe fn free_history_string(string: &mut *mut c_char) {
+    if !string.is_null() {
+        drop(CString::from_raw(*string));
+        *string = std::ptr::null_mut();
+    }
+}
+
+/// Free a compacted entry's additions and null them.
+///
+/// # Safety
+/// `additions` and `count` must come from [`marshal_compacted_change`].
+unsafe fn free_history_additions(additions: &mut *mut BlockCreditsFFI, count: &mut usize) {
+    if !additions.is_null() && *count > 0 {
+        drop(Vec::from_raw_parts(*additions, *count, *count));
+    }
+    *additions = std::ptr::null_mut();
+    *count = 0;
 }
 
 #[cfg(test)]

@@ -13,10 +13,8 @@ struct LoadIdentityView: View {
     @State private var selectedIdentityType: IdentityType = .user
     @State private var aliasInput = ""
 
-    // Masternode/Evonode specific keys
+    // Masternode/Evonode voting key
     @State private var votingPrivateKeyInput = ""
-    @State private var ownerPrivateKeyInput = ""
-    @State private var payoutPrivateKeyInput = ""
 
     // User identity keys
     @State private var privateKeys: [String] = ["", "", ""]
@@ -31,26 +29,28 @@ struct LoadIdentityView: View {
     @State private var showInfoPopup = false
     @State private var infoPopupMessage = ""
 
-    /// A masternode key the user typed for a slot that already holds a
+    /// A voting key the user typed when the voting slot already holds a
     /// different key.
     private struct PendingKeyReplacement {
-        let keyType: SpecialKeyType
+        /// Fixed: the voting key is the only special key this screen stores,
+        /// so no other slot can be replaced.
+        let keyType = SpecialKeyType.voting
         let keyData: Data
         /// Digest of the stored key the user is asked about; the
         /// replacement refuses if the slot holds anything else by then.
         let storedKeyDigest: Data
     }
 
-    /// The conflicting keys of the last load, offered for replacement.
+    /// The conflicting voting key of the last load, offered for replacement.
     private struct PendingKeyReplacements {
         let identityId: Data
         let keys: [PendingKeyReplacement]
         /// What the load reported about keys that could not be stored,
         /// repeated in the report after the replacement.
         let unstoredNote: String?
-        /// SHA-256 of every masternode key the user entered in the load,
-        /// by role. Success requires each slot to still hold its key, so a
-        /// key changed elsewhere while the dialog was open is reported.
+        /// SHA-256 of the voting key the user entered in the load, by role.
+        /// Success requires the slot to still hold that key, so a key
+        /// changed elsewhere while the dialog was open is reported.
         let enteredKeyDigests: [SpecialKeyType: Data]
         /// What Rust's outcome for the entered voting key says to record,
         /// with that key's address, written on the identity only when that
@@ -94,7 +94,7 @@ struct LoadIdentityView: View {
                         }
                         .buttonStyle(.bordered)
                     }
-                    Text("Random test data; to load, enter your node's ProTx and keys.")
+                    Text("Random test data; to load, enter your node's ProTx and voting key.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -182,15 +182,9 @@ struct LoadIdentityView: View {
         ) { pending in
             ForEach(pending.keys, id: \.keyType) { key in
                 Button("Replace stored \(key.keyType.rawValue) key", role: .destructive) {
-                    replaceStoredKeys([key], of: pending)
+                    replaceStoredKeys(pending)
                 }
                 .accessibilityIdentifier("loadIdentity.replaceKey.\(key.keyType.rawValue)")
-            }
-            if pending.keys.count > 1 {
-                Button("Replace all stored keys", role: .destructive) {
-                    replaceStoredKeys(pending.keys, of: pending)
-                }
-                .accessibilityIdentifier("loadIdentity.replaceKey.all")
             }
             Button("Keep stored keys", role: .cancel) {
                 pendingKeyReplacements = nil
@@ -204,38 +198,19 @@ struct LoadIdentityView: View {
     }
 
     private var masternodeKeyInputs: some View {
-        Section("Masternode Keys") {
+        Section {
             VStack(alignment: .leading) {
                 Text("Voting Private Key")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 SecureField("Hex or WIF", text: $votingPrivateKeyInput)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    .secretTextEntry()
             }
-
-            VStack(alignment: .leading) {
-                Text("Owner Private Key")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                SecureField("Hex or WIF", text: $ownerPrivateKeyInput)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
-
-            if selectedIdentityType == .evonode {
-                VStack(alignment: .leading) {
-                    Text("Payout Address Private Key")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    SecureField("Hex or WIF", text: $payoutPrivateKeyInput)
-                        .textFieldStyle(RoundedBorderTextFieldStyle())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-            }
+        } header: {
+            Text("Masternode Keys")
+        } footer: {
+            Text("The voting private key you enter is stored on this device so the identity can cast masternode votes. Owner and payout keys are not imported.")
         }
     }
 
@@ -261,7 +236,7 @@ struct LoadIdentityView: View {
 
                         TextField("Hex (64 characters)", text: $privateKeys[index])
                             .textFieldStyle(RoundedBorderTextFieldStyle())
-                            .machineTextEntry()
+                            .secretTextEntry()
                     }
 
                     if privateKeys.count > 1 {
@@ -373,9 +348,9 @@ struct LoadIdentityView: View {
 
                 // Only the fields the selected identity type shows are
                 // read: the "Private Keys" list for a type that is neither
-                // masternode nor evonode, voting and owner for a masternode
-                // or evonode, payout for an evonode only. Keys typed before
-                // switching the type are not stored.
+                // masternode nor evonode, the voting key for a masternode or
+                // evonode. Keys typed before switching the type are not
+                // stored.
                 //
                 // The "Private Keys" list is hex, matched to a public key by
                 // its type below (a key of any type, Ed25519 included).
@@ -385,8 +360,8 @@ struct LoadIdentityView: View {
                     return Data(hexString: trimmed)
                 }
 
-                // The masternode key fields take hex or WIF. Loading a node
-                // requires its actual ProTx and keys in place of preset data.
+                // The voting key field takes hex or WIF. Loading a node
+                // requires its actual ProTx and key in place of preset data.
                 // A refused key stops the load with Rust's reason, since the
                 // vote sheets sign with the stored voting key. The refusal
                 // never repeats the typed text.
@@ -406,10 +381,6 @@ struct LoadIdentityView: View {
                 }
                 let votingKeyData = isMasternodeType
                     ? readKey(votingPrivateKeyInput, named: "voting private key") : nil
-                let ownerKeyData = isMasternodeType
-                    ? readKey(ownerPrivateKeyInput, named: "owner private key") : nil
-                let payoutKeyData = identityType == .evonode
-                    ? readKey(payoutPrivateKeyInput, named: "payout private key") : nil
                 guard refusals.isEmpty else {
                     let text = refusals.joined(separator: " ")
                     await MainActor.run {
@@ -519,9 +490,7 @@ struct LoadIdentityView: View {
                             network: network,
                             alias: trimmedAlias,
                             votingKey: votingKeyData,
-                            votingAddress: votingKeyAddress,
-                            ownerKey: ownerKeyData,
-                            payoutKey: payoutKeyData
+                            votingAddress: votingKeyAddress
                         )
                         isLoading = false
                         loadStartTime = nil
@@ -597,6 +566,16 @@ struct LoadIdentityView: View {
                         loadStartTime = nil
                         return
                     }
+                    // The same id on another network is another identity's
+                    // state: its balance, revision and keys are not mixed
+                    // into this row, as the masternode load and the
+                    // Kotlin app refuse it.
+                    if let existing, existing.network != network {
+                        errorMessage = "This identity is already stored for another network."
+                        isLoading = false
+                        loadStartTime = nil
+                        return
+                    }
                     // A wallet that holds this identity is the only writer
                     // of its key rows and balance (the persister, through
                     // the wallet's proved refresh, which never lets an older
@@ -616,7 +595,6 @@ struct LoadIdentityView: View {
                         // very thing the flag exists to record.)
                         existing.isLocal = true
                         existing.identityType = identityType.rawValue
-                        existing.network = network
                         existing.lastUpdated = Date()
                         row = existing
                     } else {
@@ -649,6 +627,7 @@ struct LoadIdentityView: View {
                     let capturedPublicKeys = fetchedKeys.compactMap { $0.toIdentityPublicKey() }
                     if !walletHeld {
                         row.mergeFetchedPublicKeys(fetchedKeys)
+                        row.raiseRevision(toFetched: identityData)
                     }
 
                     // Match each user-provided private key to its
@@ -715,11 +694,11 @@ struct LoadIdentityView: View {
         }
     }
 
-    /// Stores a masternode or evonode identity Rust loaded, with the keys the
-    /// user entered, and reports how it went. The SDK stores the row and the
-    /// voting key and records the load's check
-    /// (`KeychainManager.storeLoadedIdentity`); the owner and payout keys
-    /// are stored here, each only into an empty slot, on the row it wrote.
+    /// Stores a masternode or evonode identity Rust loaded, with the voting
+    /// key the user entered, and reports how it went. The SDK stores the row
+    /// and the voting key, only into an empty slot, and records the load's
+    /// check (`KeychainManager.storeLoadedIdentity`). A conflicting key is
+    /// replaced only once the user confirms it.
     @MainActor
     private func storeLoadedMasternode(
         _ loaded: MasternodeVotingLoadedIdentity,
@@ -730,9 +709,7 @@ struct LoadIdentityView: View {
         network: Network,
         alias: String?,
         votingKey: Data?,
-        votingAddress: MasternodeVotingKeyAddress?,
-        ownerKey: Data?,
-        payoutKey: Data?
+        votingAddress: MasternodeVotingKeyAddress?
     ) {
         let rowId = loaded.identityId
         let check = loaded.votingKeyCheck
@@ -774,23 +751,23 @@ struct LoadIdentityView: View {
             earlierCheckKept = kept
         }
 
-        // The row the SDK wrote: the owner and payout keys are recorded on it.
+        // The row the SDK wrote, read for the report and for a save the SDK
+        // could not make.
         let row: PersistentIdentity
         do {
             guard let stored = try Self.storedIdentityRow(rowId, on: network, in: modelContext) else {
-                stopLoad("The identity was saved, but it could not be found on this device to store its other keys. Load it again.")
+                stopLoad("The identity was saved, but it could not be found on this device. Load it again.")
                 return
             }
             row = stored
         } catch {
-            stopLoad("The identity was saved, but it could not be read back to store its other keys: \(error.localizedDescription). Load it again.")
+            stopLoad("The identity was saved, but it could not be read back: \(error.localizedDescription). Load it again.")
             return
         }
 
         var unstoredKeys: [String] = []
         var conflictingKeys: [String] = []
         var conflictingReplacements: [PendingKeyReplacement] = []
-        var storedKeys: [String] = []
         // Whether the entered voting key is in its slot now.
         var enteredVotingKeyStored = false
         // What Rust says to record for the entered voting key once it
@@ -801,10 +778,7 @@ struct LoadIdentityView: View {
         switch key {
         case nil:
             break
-        case .stored?:
-            storedKeys.append("voting")
-            enteredVotingKeyStored = true
-        case .alreadyStored?:
+        case .stored?, .alreadyStored?:
             enteredVotingKeyStored = true
         case .conflicting(let digest)?:
             conflictingKeys.append("voting")
@@ -812,7 +786,7 @@ struct LoadIdentityView: View {
                 // The digest names the stored key that caused the conflict,
                 // so a confirmation always refers to that key.
                 conflictingReplacements.append(
-                    PendingKeyReplacement(keyType: .voting, keyData: votingKey, storedKeyDigest: digest)
+                    PendingKeyReplacement(keyData: votingKey, storedKeyDigest: digest)
                 )
             }
         case .failed?, .changedSinceConfirmation?:
@@ -829,49 +803,14 @@ struct LoadIdentityView: View {
             uncheckedNoteIfStored = Self.uncheckedVotingKeyNote(check, earlierCheckKept: outcome.record == nil)
         }
 
-        // The owner and payout keys go to the Keychain under their dedicated
-        // slots, only into an empty slot: a stored key is never replaced or
-        // deleted here, so a failed or refused write keeps the previous key
-        // and the row's identifier. Reported below; a conflicting key is
-        // replaced only once the user confirms it.
-        func storeSlot(_ key: Data?, _ keyType: SpecialKeyType, named name: String) -> String? {
-            guard let key else { return nil }
-            switch KeychainManager.shared.storeSpecialKeyIfAbsent(key, identityId: rowId, keyType: keyType) {
-            case .stored(let identifier):
-                storedKeys.append(name)
-                return identifier
-            case .alreadyStored(let identifier):
-                return identifier
-            case .conflicting(let digest):
-                conflictingKeys.append(name)
-                conflictingReplacements.append(
-                    PendingKeyReplacement(keyType: keyType, keyData: key, storedKeyDigest: digest)
-                )
-                return nil
-            case .failed, .changedSinceConfirmation:
-                unstoredKeys.append(name)
-                return nil
-            }
-        }
-        if let identifier = storeSlot(ownerKey, .owner, named: "owner") {
-            row.ownerPrivateKeyIdentifier = identifier
-        }
-        if let identifier = storeSlot(payoutKey, .payout, named: "payout") {
-            row.payoutPrivateKeyIdentifier = identifier
-        }
+        // A save the SDK could not make leaves the voting key's identifier
+        // unsaved on the row: it is tried once more here, and reported if it
+        // fails again.
         if modelContext.hasChanges {
             do {
                 try modelContext.save()
             } catch {
-                var text = "The identity was loaded, but its keys could not be recorded on it: \(error.localizedDescription)."
-                if !storedKeys.isEmpty {
-                    // The Keychain writes are not undone, so say which keys
-                    // already changed.
-                    let names = ListFormatter.localizedString(byJoining: storedKeys)
-                    let noun = storedKeys.count == 1 ? "private key was" : "private keys were"
-                    text += " The \(names) \(noun) already stored in the Keychain."
-                }
-                stopLoad(text + " Load the identity again to finish.")
+                stopLoad("The identity was loaded, but its keys could not be recorded on it: \(error.localizedDescription). Load the identity again to finish.")
                 return
             }
         }
@@ -894,14 +833,8 @@ struct LoadIdentityView: View {
         )
         if !conflictingReplacements.isEmpty {
             var enteredKeyDigests: [SpecialKeyType: Data] = [:]
-            for (keyType, key) in [
-                (SpecialKeyType.voting, votingKey),
-                (.owner, ownerKey),
-                (.payout, payoutKey),
-            ] {
-                if let key {
-                    enteredKeyDigests[keyType] = Data(SHA256.hash(data: key))
-                }
+            if let votingKey {
+                enteredKeyDigests[.voting] = Data(SHA256.hash(data: votingKey))
             }
             pendingKeyReplacements = PendingKeyReplacements(
                 identityId: rowId,
@@ -1064,9 +997,9 @@ struct LoadIdentityView: View {
         stopLoad(text)
     }
 
-    /// Replace the stored masternode keys in `keys` after the user confirmed
-    /// it, leaving the identity and its other keys as they are.
-    private func replaceStoredKeys(_ keys: [PendingKeyReplacement], of pending: PendingKeyReplacements) {
+    /// Replace the stored voting key after the user confirmed it, leaving the
+    /// identity and its other keys as they are.
+    private func replaceStoredKeys(_ pending: PendingKeyReplacements) {
         pendingKeyReplacements = nil
         let keychain = KeychainManager.shared
         guard let row = PersistentIdentity.fetch(in: modelContext, identityId: pending.identityId) else {
@@ -1079,7 +1012,7 @@ struct LoadIdentityView: View {
         var removed: [String] = []
         var unknown: [String] = []
         var changed: [String] = []
-        for key in keys {
+        for key in pending.keys {
             let name = key.keyType.rawValue
             let identifier: String?
             switch keychain.replaceSpecialKey(
@@ -1106,13 +1039,8 @@ struct LoadIdentityView: View {
                 switch keychain.readSpecialKey(identityId: pending.identityId, keyType: key.keyType) {
                 case .success(nil):
                     removed.append(name)
-                    switch key.keyType {
-                    case .voting:
-                        row.votingPrivateKeyIdentifier = nil
-                        row.votingKeyCheck = nil
-                    case .owner: row.ownerPrivateKeyIdentifier = nil
-                    case .payout: row.payoutPrivateKeyIdentifier = nil
-                    }
+                    row.votingPrivateKeyIdentifier = nil
+                    row.votingKeyCheck = nil
                 case .success:
                     kept.append(name)
                 case .failure:
@@ -1121,17 +1049,11 @@ struct LoadIdentityView: View {
                 identifier = nil
             }
             if let identifier {
-                switch key.keyType {
-                case .voting:
-                    row.votingPrivateKeyIdentifier = identifier
-                    // The slot now holds the entered key: record what Rust's
-                    // outcome at the load says for it, or keep what is
-                    // recorded.
-                    if let record = pending.votingKeyRecord {
-                        row.recordedVotingKey = record
-                    }
-                case .owner: row.ownerPrivateKeyIdentifier = identifier
-                case .payout: row.payoutPrivateKeyIdentifier = identifier
+                row.votingPrivateKeyIdentifier = identifier
+                // The slot now holds the entered key: record what Rust's
+                // outcome at the load says for it, or keep what is recorded.
+                if let record = pending.votingKeyRecord {
+                    row.recordedVotingKey = record
                 }
             }
         }
@@ -1194,27 +1116,17 @@ struct LoadIdentityView: View {
                 parts.append("The identity cannot vote until it is loaded again.")
             }
         }
-        let notChosen = pending.keys.map(\.keyType.rawValue).filter { name in
-            !keys.contains { $0.keyType.rawValue == name }
-        }
-        if !notChosen.isEmpty {
-            let names = ListFormatter.localizedString(byJoining: notChosen)
-            let noun = notChosen.count == 1 ? "key was" : "keys were"
-            parts.append("The stored \(names) \(noun) kept.")
-        }
         if let unstoredNote = pending.unstoredNote {
             parts.append(unstoredNote)
         }
 
-        // `pending.keys` holds every conflicting key of the load, so this is
-        // a plain success only when the identity saved and every key the
-        // user entered is now stored. Any other outcome keeps the report.
-        // Every key the user entered must still be the one in its slot,
-        // including roles stored by the load itself, so a key changed in
-        // another window while the dialog was open is not reported as done.
+        // This is a plain success only when the identity saved and the voting
+        // key the user entered is now stored. Any other outcome keeps the
+        // report. The entered key must still be the one in its slot, so a key
+        // changed in another window while the dialog was open is not reported
+        // as done.
         var notInPlace: [String] = []
-        // Whether the entered voting key is in its slot now, stored by the
-        // load itself or by this replacement.
+        // Whether the entered voting key is in its slot now.
         var enteredVotingKeyInPlace = false
         for (keyType, digest) in pending.enteredKeyDigests.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             let inPlace: Bool
@@ -1226,7 +1138,6 @@ struct LoadIdentityView: View {
             if keyType == .voting { enteredVotingKeyInPlace = inPlace }
             let handled = changed.contains(keyType.rawValue) || kept.contains(keyType.rawValue)
                 || removed.contains(keyType.rawValue) || unknown.contains(keyType.rawValue)
-                || notChosen.contains(keyType.rawValue)
             if !inPlace && !handled {
                 notInPlace.append(keyType.rawValue)
             }
@@ -1302,8 +1213,6 @@ struct LoadIdentityView: View {
         selectedIdentityType = .evonode
         aliasInput = name
         votingPrivateKeyInput = hpmn.voter.privateKey
-        ownerPrivateKeyInput = hpmn.owner.privateKey
-        payoutPrivateKeyInput = hpmn.payout.privateKey
     }
 
     private func fillRandomMasternode() {
@@ -1318,8 +1227,6 @@ struct LoadIdentityView: View {
         selectedIdentityType = .masternode
         aliasInput = name
         votingPrivateKeyInput = masternode.voter.privateKey
-        ownerPrivateKeyInput = masternode.owner.privateKey
-        payoutPrivateKeyInput = ""
     }
 
     private func resetForm() {
@@ -1327,8 +1234,6 @@ struct LoadIdentityView: View {
         selectedIdentityType = .user
         aliasInput = ""
         votingPrivateKeyInput = ""
-        ownerPrivateKeyInput = ""
-        payoutPrivateKeyInput = ""
         privateKeys = ["", "", ""]
         errorMessage = nil
     }

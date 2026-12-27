@@ -62,6 +62,7 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
             core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
                 update_core_info: 0,
                 update_masternode_list: 0,
+                update_state_masternode_list: 0,
                 update_quorum_info: 0,
                 masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
                     get_voter_identity_key: 0,

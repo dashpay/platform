@@ -195,7 +195,7 @@ final class TokenBalanceUInt64PersistenceTests: XCTestCase {
         )
         token.balances = [maximum, secondMaximum, zero]
 
-        XCTAssertEqual(token.totalSupply, "36893488147419103230")
+        XCTAssertEqual(token.totalSupply, "7", "the stored balances are not the supply")
         XCTAssertEqual(token.totalFrozenBalance, "36893488147419103230")
         XCTAssertEqual(token.activeHolders, 2)
     }

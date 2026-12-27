@@ -44,9 +44,6 @@ struct MasternodeDetailView: View {
     @State private var votingKeyMasternodesError: String?
     @State private var loadingVotingKeyMasternodes = false
 
-    /// ~0.005 DASH fee headroom kept back from a max claim, in credits.
-    private static let claimFeeHeadroomCredits: UInt64 = 500_000_000
-
     /// Core payout coinbase TXOs paid to this node's payout address, if
     /// that address belongs to this wallet. Sourced from persisted
     /// `PersistentTxo` (not a Rust in-memory scan): coinbase payout txs
@@ -359,20 +356,11 @@ struct MasternodeDetailView: View {
         }
     }
 
-    /// Default claim amount = full balance minus the fee headroom.
-    private var defaultClaimCredits: UInt64 {
-        let credits = claimableCredits ?? 0
-        return credits > Self.claimFeeHeadroomCredits
-            ? credits - Self.claimFeeHeadroomCredits
-            : 0
-    }
-
     private func prepareClaim() {
         // An unconfirmed claim keeps its hold and its warning: reopening the
         // sheet is not a reconciliation.
         if !claimOutcomeUnconfirmed { claimError = nil }
-        claimAmountText = Self.creditsAsDash(defaultClaimCredits)
-            .replacingOccurrences(of: " DASH", with: "")
+        claimAmountText = claimAmounts?.maximum.map(KeyLimitsFormatting.dashNumber) ?? ""
         claimDestinationText = withdrawalKeys?.payoutAddress ?? ""
         showClaimSheet = true
     }
@@ -395,14 +383,16 @@ struct MasternodeDetailView: View {
         }
     }
 
-    /// Parsed claim amount (DASH text ⇒ credits), or nil if unparseable / 0.
+    /// What the SDK says a claim from the balance shown may be; `nil` without
+    /// a balance.
+    private var claimAmounts: IdentityWithdrawalAmounts? {
+        claimableCredits.flatMap { try? walletManager.identityWithdrawalAmounts(ofBalance: $0) }
+    }
+
+    /// The typed amount, `nil` when it is not one that can be withdrawn.
     private var parsedClaimCredits: UInt64? {
-        guard let dash = Double(claimAmountText.trimmingCharacters(in: .whitespaces)),
-            dash > 0
-        else { return nil }
-        let credits = (dash * 100_000_000_000.0).rounded()
-        guard credits >= 1, credits <= Double(claimableCredits ?? 0) else { return nil }
-        return UInt64(credits)
+        MasternodeCredits.withdrawable(
+            KeyLimitsFormatting.credits(fromDash: claimAmountText), within: claimAmounts)
     }
 
     @ViewBuilder
@@ -415,10 +405,11 @@ struct MasternodeDetailView: View {
                         .accessibilityIdentifier("masternode.claim.amountField")
                     if let credits = parsedClaimCredits {
                         MasternodeDetailRow(label: "Credits", value: "\(credits)")
-                    } else {
-                        Text("Enter an amount up to the claimable balance.")
+                    } else if let claimAmounts {
+                        Text(MasternodeCredits.amountNote(claimAmounts))
                             .font(.caption)
                             .foregroundColor(.secondary)
+                            .accessibilityIdentifier("masternode.claim.amountNote")
                     }
                 }
 
@@ -499,37 +490,26 @@ struct MasternodeDetailView: View {
             // Reflect the new (reduced) balance.
             await fetchClaimableBalance()
         } catch let error where PaymentFailure.holdsSubmission(after: error) {
-            let detail = error.localizedDescription
             // Ambiguous: the claim may have executed and its nonce may have
             // been taken, so never re-submit blindly. Confirm stays disabled
             // until the balance is refreshed.
             claiming = false
             claimHoldGeneration += 1
             claimOutcomeUnconfirmed = true
-            claimError = "The withdrawal may have reached the network, but its result couldn't be "
-                + "confirmed: it may have gone through. Refresh the balance before trying again. (\(detail))"
+            claimError = MasternodeCredits.unconfirmedText(for: error)
         } catch {
             claiming = false
-            claimError = error.localizedDescription
+            claimError = PlatformRefusalText.describe(error)
         }
     }
 
-    /// Fetch the masternode identity's credit balance. The identity id IS
-    /// the proTxHash, but in **display (reversed) byte order** — the same
-    /// orientation `proTxHashHex` decodes to and that dash-evo-tool feeds
-    /// `Identifier::from_string` from the pasted block-explorer hex. Our
-    /// stored `proTxHash` is raw wire order (`Txid::as_ref()`), so we
-    /// reverse it before keying the balance fetch. The FFI call is
-    /// blocking, so it runs off the main actor (matching `loadPreviewKeys`).
+    /// Fetch the masternode identity's credit balance.
     @MainActor
     private func fetchClaimableBalance() async {
         guard let sdk = platformState.sdk else {
             balanceError = "Platform SDK not ready"
             return
         }
-        // Identity id = display-order proTxHash (reverse of the stored wire
-        // bytes).
-        let identityId = Data(masternode.proTxHash.reversed())
         balanceLoading = true
         balanceError = nil
         // Only a read that starts after a claim went unconfirmed can release
@@ -537,10 +517,8 @@ struct MasternodeDetailView: View {
         // hold was set may return the balance from before its withdrawal.
         let heldGeneration: Int? = claimOutcomeUnconfirmed ? claimHoldGeneration : nil
         do {
-            let credits = try await Task.detached(priority: .userInitiated) {
-                try sdk.identities.getBalance(id: identityId)
-            }.value
-            claimableCredits = credits
+            claimableCredits = try await MasternodeCredits.claimable(
+                proTxHash: masternode.proTxHash, sdk: sdk)
             // A balance read that succeeded is the reconciliation an
             // ambiguous claim waits for; a started or failed one is not.
             if let heldGeneration, claimHoldGeneration == heldGeneration {
@@ -548,16 +526,7 @@ struct MasternodeDetailView: View {
             }
         } catch {
             claimableCredits = nil
-            // Distinguish "no identity registered" from a transport failure
-            // so the copy isn't misleading on a transient network error.
-            let message = error.localizedDescription.lowercased()
-            if message.contains("not found") || message.contains("no identity")
-                || message.contains("does not exist")
-            {
-                balanceError = "This masternode has no Platform identity yet."
-            } else {
-                balanceError = "Couldn't fetch balance (network error). Try Refresh."
-            }
+            balanceError = MasternodeCredits.balanceErrorText(for: error)
         }
         balanceLoading = false
     }

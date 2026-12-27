@@ -28,17 +28,18 @@ import {
   nativeModule,
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
+import { textContent } from '../jest/textContent';
 import { RESULTS, storedRequest } from '../jest/results/dashpay';
 import {
   groupContactRequests,
   newestFirst,
 } from '../src/screens/dashpay/dashpayRows';
+import { incompleteOf } from '../src/screens/dashpay/contactRequestReads';
 import {
-  dashPayPairRow,
-  nextUnusedSlot,
-  registrationLockSlots,
-} from '../src/screens/dashpay/claimKeys';
-import { identitiesStore } from '../src/screens/identities/state';
+  NOT_COMPLETE_MESSAGE,
+  SECRET_STORE_LOCKED_MESSAGE,
+  unreadThroughKeyExchanges,
+} from '../src/screens/dashpay/refresh';
 import {
   clearReclaimMarks,
   joinOutPoint,
@@ -46,7 +47,7 @@ import {
   trackReclaim,
 } from '../src/screens/dashpay/reclaims';
 
-/** One own key row, as `prepareNewIdentityKeys` gives it. */
+/** One own key row, as `provisionNewIdentity` gives it. */
 function ownKey(keyId: number, securityLevel: number) {
   return {
     keyId,
@@ -61,7 +62,7 @@ function ownKey(keyId: number, securityLevel: number) {
   };
 }
 
-/** The own keys of the prepared slot: a MASTER and a HIGH key. */
+/** The own keys of the provisioned slot: a MASTER and a HIGH key. */
 const OWN_KEYS = [ownKey(0, 0), ownKey(1, 2)];
 
 /** DashPay's contract, which the classical pair is bound to. */
@@ -70,7 +71,7 @@ const DASHPAY_CONTRACT_ID =
 const ENCRYPTION_KEY = `03${'e1'.repeat(32)}`;
 const DECRYPTION_KEY = `03${'d2'.repeat(32)}`;
 
-/** The rows of the classical DashPay pair after `OWN_KEYS`, as the reference apps lay them out. */
+/** The rows of the classical DashPay pair after `OWN_KEYS`, as the wallet adds them. */
 const PAIR_ROWS = [
   { keyId: 2, purpose: 1, publicKey: ENCRYPTION_KEY },
   { keyId: 3, purpose: 2, publicKey: DECRYPTION_KEY },
@@ -90,29 +91,22 @@ const PAIR_ROWS = [
   expiresAt: null,
 }));
 
-/** A stored identity row of the wallet at `identityIndex`. */
-function storedIdentity(identityIndex: number) {
-  return { identityId: String(identityIndex).repeat(64), walletId: 'w', identityIndex };
-}
-
-/** A lock `trackedAssetLocks` lists for the wallet. */
-function trackedLock(fundingType: number, status: number, registrationIndex: number) {
+/**
+ * What `provisionNewIdentity` resolves with: the slot the wallet picked, the
+ * own keys, then the pair when the wallet added it.
+ */
+function provisioned(
+  identityIndex: number,
+  takesClassicalDashPayKeys: boolean,
+  includesClassicalDashPayKeys: boolean,
+) {
   return {
-    outPointTxid: String(registrationIndex).repeat(64),
-    outPointVout: 0,
-    fundingType,
-    status,
-    registrationIndex,
-    instantLockPresent: status === 2,
-    chainLockHeight: 0,
-    identityRecipient: null,
-    identityRecipientUnassigned: false,
+    identityIndex,
+    keys: includesClassicalDashPayKeys ? [...OWN_KEYS, ...PAIR_ROWS] : OWN_KEYS,
+    takesClassicalDashPayKeys,
+    includesClassicalDashPayKeys,
+    fundingMinimumCredits: '210000',
   };
-}
-
-/** What `prepareNewIdentityKeys` resolves with for the slot. */
-function keySet(identityIndex: number, takesClassicalDashPayKeys: boolean) {
-  return { identityIndex, keys: OWN_KEYS, takesClassicalDashPayKeys, fundingMinimumCredits: null };
 }
 
 /** The native module's refusal of an argument, which sends nothing. */
@@ -129,6 +123,31 @@ function bridgeRefusal(message: string) {
       message,
     },
   });
+}
+
+/** The wallet's refusal of a claim or reclaim, with its delivery class. */
+function walletRefusal(delivery: PaymentDelivery, message = 'refused') {
+  return Object.assign(new Error(message), {
+    code: NATIVE_ERROR_CODE,
+    userInfo: {
+      domain: 'wallet',
+      code: 24,
+      consensusCode: null,
+      consensusKind: null,
+      delivery,
+      retryable: false,
+      message,
+    },
+  });
+}
+
+/** A promise and the function that resolves it, for a native call that stays in flight. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>(settleWith => {
+    resolve = settleWith;
+  });
+  return { promise, resolve };
 }
 
 const BOB = '22'.repeat(32);
@@ -192,6 +211,472 @@ test('should load the stored rows of the session identity and open a contact wit
   expect(shownTestIds().has('screen-dashpay-contact')).toBe(true);
   expect(inputValue('contact-contactId-input')).toBe(BOB);
   expect(inputValue('setContactInfo-alias-input')).toBe('Bob');
+});
+
+/** What the read of the requests through a key exchange resolves with when it left nothing. */
+const KEY_EXCHANGE_REPORT = {
+  newRequestCount: 1,
+  entriesRead: '3',
+  requestsOpened: '1',
+  requestsRejected: '0',
+  entriesNotYet: '0',
+  entriesNotServed: '0',
+  bucketsReadCount: 31,
+  identitiesWaitingCount: 0,
+  unpersistedIdentityCount: 0,
+  identitiesReplacedCount: 0,
+  wrappingKeyUnavailable: false,
+  disposition: 'complete',
+};
+/** What the read of the public requests resolves with when it covered every identity. */
+const PUBLIC_REPORT = {
+  failedIdentityIds: [] as string[],
+  degradedIdentityIds: [] as string[],
+  unpersistedIdentityIds: [] as string[],
+  identitiesAttempted: 1,
+  complete: true,
+  reachedNone: false,
+};
+const PRIVATE_REPORT = {
+  requestCount: 0,
+  pagesRead: 1,
+  rejectedCount: 0,
+  nextPosition: '4',
+  complete: true,
+  unpersistedIdentityCount: 0,
+};
+
+/** The wallet's refusal with `code` of a read, which sends nothing. */
+function readRefusal(code: number, message: string) {
+  return Object.assign(new Error(message), {
+    code: NATIVE_ERROR_CODE,
+    userInfo: {
+      domain: 'wallet',
+      code,
+      consensusCode: null,
+      consensusKind: null,
+      delivery: 'notSent',
+      retryable: false,
+      message,
+    },
+  });
+}
+
+/** The same refusal as the package hands it to the app. */
+const walletError = (code: number, message: string) =>
+  DashSdkError.fromNative(readRefusal(code, message))!;
+
+/** A refresh that reads everything: `calls` replaces what some calls answer. */
+function mockRefresh(calls: Record<string, unknown> = {}) {
+  const answers: Record<string, unknown> = {
+    dashPaySyncNow: { success: 1, errors: 0, syncUnixSeconds: '1766000000' },
+    inMemoryIdentityIds: ['i'],
+    syncPrivateContactRequests: PRIVATE_REPORT,
+    syncKeyExchangeContactRequests: KEY_EXCHANGE_REPORT,
+    syncContactRequestsReporting: PUBLIC_REPORT,
+    dashPayContactRequests: [],
+    ...calls,
+  };
+  const order: string[] = [];
+  Object.entries(answers).forEach(([call, answer]) =>
+    nativeModule[call].mockImplementation(async () => {
+      order.push(call);
+      if (answer instanceof Error) {
+        throw answer;
+      }
+      return answer;
+    }),
+  );
+  return order;
+}
+
+const NOTHING_PENDING = 'No pending requests from others.';
+const emptyTexts = () =>
+  ['contacts', 'incoming-requests', 'outgoing-requests'].map(list =>
+    text(`${list}-rows`),
+  );
+
+test('should read the requests through a key exchange on refresh, after the other syncs and before the rows', async () => {
+  const order = mockRefresh({ dashPayContactRequests: RESULTS.dashPayContactRequests });
+  await open('dashpay-contact-list');
+
+  await press('contactRequests-refresh-button');
+
+  expect(order).toStrictEqual([
+    'dashPaySyncNow',
+    'inMemoryIdentityIds',
+    'syncContactRequestsReporting',
+    'syncPrivateContactRequests',
+    'syncKeyExchangeContactRequests',
+    'dashPayContactRequests',
+  ]);
+  expect(nativeCalls().syncKeyExchangeContactRequests).toStrictEqual([['m', 'w']]);
+  expect(output('contactRequests-refresh')).toMatchObject({
+    ok: true,
+    value: {
+      dashPaySyncNow: { success: 1 },
+      syncPrivateContactRequests: PRIVATE_REPORT,
+      syncKeyExchangeContactRequests: KEY_EXCHANGE_REPORT,
+    },
+  });
+  expect(allByTestId('incoming-requests-row-0').length).toBeGreaterThan(0);
+  expect(allByTestId('dashpay.requests.read')).toHaveLength(0);
+});
+
+test('should count no contacts while it is not known that there are none', async () => {
+  const title = () => textContent(allByTestId('contacts-rows')[0]);
+  mockRefresh();
+  nativeModule.dashPayContactRequests.mockResolvedValue([]);
+  await open('dashpay-contact-list');
+  expect(title()).toBe('Contacts');
+
+  await press('dashpay.requests.read');
+  expect(title()).toBe('Contacts (0)No contacts yet.');
+});
+
+test('should call the lists empty only once a read went to the end', async () => {
+  const keyExchanges = deferred<unknown>();
+  mockRefresh();
+  nativeModule.syncKeyExchangeContactRequests.mockReturnValue(keyExchanges.promise);
+  await open('dashpay-contact-list');
+  expect(text('dashpay.requests.notRead')).toBe(
+    'Not read yet. Private contact requests are read when this list is refreshed, and that has not happened since the app was started.',
+  );
+  expect(emptyTexts().join()).not.toContain('No ');
+
+  // Loading the stored rows alone reads no request.
+  await press('dashPayContactRequests-button');
+  expect(allByTestId('dashpay.requests.notRead').length).toBeGreaterThan(0);
+
+  expect(text('dashpay.requests.read')).toBe('Read now');
+  await press('dashpay.requests.read');
+  expect(text('dashpay.requests.reading')).toBe(
+    'Reading contact requests. The first time can take a minute.',
+  );
+  expect(allByTestId('dashpay.requests.read')).toHaveLength(0);
+
+  // The read goes on when the list is left, and is told when it is opened again.
+  await press('back-button');
+  await open('dashpay-contact-list');
+  expect(allByTestId('dashpay.requests.reading').length).toBeGreaterThan(0);
+  expect(emptyTexts().join()).not.toContain('No ');
+
+  await settle(() => keyExchanges.resolve(KEY_EXCHANGE_REPORT));
+  expect(allByTestId('dashpay.requests.reading')).toHaveLength(0);
+  expect(text('contacts-rows')).toContain('No contacts yet.');
+  expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+  expect(text('outgoing-requests-rows')).toContain('No pending requests of yours.');
+});
+
+test('should not take a read made before the identity was loaded for a complete one', async () => {
+  mockRefresh({ inMemoryIdentityIds: [] });
+  await open('dashpay-contact-list');
+  await press('contactRequests-refresh-button');
+
+  expect(allByTestId('dashpay.requests.notRead').length).toBeGreaterThan(0);
+  expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
+});
+
+test('should tell how far the requests of every identity of the wallet were read', async () => {
+  mockRefresh({ inMemoryIdentityIds: ['i', 'other'] });
+  await open('dashpay-contact-list');
+  await press('contactRequests-refresh-button');
+  await type('session-identityId-input', 'OTHER');
+  expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+
+  await type('session-identityId-input', 'third');
+  expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
+  await type('session-identityId-input', 'i');
+  await type('session-managerId-input', 'another');
+  expect(allByTestId('dashpay.requests.notRead').length).toBeGreaterThan(0);
+});
+
+test.each([
+  [
+    'blocked',
+    'Not every contact request could be read, so some may be missing. Reading again right now does not help. Try again later.',
+  ],
+  ['readAgain', NOT_COMPLETE_MESSAGE],
+])(
+  'should say that some requests may be missing where the wallet calls the read %s, and read again on the button',
+  async (disposition, words) => {
+    // Its counts alone would say that nothing is left.
+    mockRefresh({
+      syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, disposition },
+    });
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+
+    // The wallet reads a second time by itself where that helps.
+    expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
+    expect(text('dashpay.requests.privateRefreshNotice')).toBe(words);
+    expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
+
+    nativeModule.syncKeyExchangeContactRequests.mockResolvedValue(
+      KEY_EXCHANGE_REPORT,
+    );
+    expect(text('dashpay.requests.read')).toBe('Read again');
+    await press('dashpay.requests.read');
+    expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+  },
+);
+
+test('should call a read complete that the wallet calls complete, whatever it counted', async () => {
+  mockRefresh({
+    syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, entriesNotYet: '3' },
+  });
+  await open('dashpay-contact-list');
+  await press('contactRequests-refresh-button');
+  expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
+  expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+});
+
+test.each([
+  ['an empty list', []],
+  ['a list with rows', RESULTS.dashPayContactRequests],
+])('should say above %s that a read failed, until a later one succeeds', async (_what, rows) => {
+  mockRefresh({
+    dashPayContactRequests: rows,
+    syncKeyExchangeContactRequests: readRefusal(6, 'no node answered'),
+    syncPrivateContactRequests: readRefusal(6, 'no node answered'),
+  });
+  await open('dashpay-contact-list');
+  await press('contactRequests-refresh-button');
+
+  expect(text('dashpay.requests.readFailed')).toBe(
+    'Contact requests could not be read, so this list may be incomplete. no node answered',
+  );
+  expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
+
+  mockRefresh({ dashPayContactRequests: rows });
+  await press('dashpay.requests.read');
+  expect(allByTestId('dashpay.requests.readFailed')).toHaveLength(0);
+});
+
+test('should read the public requests on every refresh, also after a DashPay sync without an error', async () => {
+  const order = mockRefresh({
+    syncPrivateContactRequests: readRefusal(6, 'no node answered'),
+  });
+  await open('dashpay-contact-list');
+  await press('contactRequests-refresh-button');
+  expect(order).toContain('syncContactRequestsReporting');
+  expect(output('contactRequests-refresh')).toMatchObject({
+    value: { syncContactRequestsReporting: PUBLIC_REPORT },
+  });
+
+  mockRefresh({
+    syncContactRequestsReporting: readRefusal(6, 'no node answered'),
+  });
+  await press('contactRequests-refresh-button');
+  expect(text('dashpay.requests.readFailed')).toBe(
+    'Contact requests could not be read, so this list may be incomplete. no node answered',
+  );
+});
+
+test.each<[string, Record<string, unknown>, string, string]>([
+  [
+    'could not be read',
+    { failedIdentityIds: ['I'] },
+    'dashpay.requests.readFailed',
+    'Contact requests could not be read, so this list may be incomplete. Platform did not answer for this identity. Try again in a moment.',
+  ],
+  [
+    'were read in one direction only',
+    { degradedIdentityIds: ['I'] },
+    'dashpay.requests.privateRefreshNotice',
+    NOT_COMPLETE_MESSAGE,
+  ],
+  [
+    'were not saved',
+    { unpersistedIdentityIds: ['I'] },
+    'dashpay.requests.privateRefreshNotice',
+    'Contact requests for 1 identity were read but not saved. Refresh again.',
+  ],
+])(
+  'should say for the identity whose public requests %s, and take only the others as read',
+  async (_what, missed, testID, words) => {
+    mockRefresh({
+      inMemoryIdentityIds: ['i', 'other'],
+      syncContactRequestsReporting: {
+        ...PUBLIC_REPORT,
+        ...missed,
+        identitiesAttempted: 2,
+        complete: false,
+      },
+    });
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+    expect(text(testID)).toBe(words);
+    expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
+
+    await type('session-identityId-input', 'other');
+    expect(allByTestId(testID)).toHaveLength(0);
+    expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+  },
+);
+
+test.each(['blocked', 'readAgain'])(
+  'should not say twice that some may be missing where one read failed and another was %s',
+  async disposition => {
+    mockRefresh({
+      syncPrivateContactRequests: readRefusal(6, 'no node answered'),
+      syncKeyExchangeContactRequests: { ...KEY_EXCHANGE_REPORT, disposition },
+    });
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+    expect(text('dashpay.requests.readFailed')).toBe(
+      'Contact requests could not be read, so this list may be incomplete. no node answered',
+    );
+  },
+);
+
+test('should take no identity as read where Platform answered for none', async () => {
+  mockRefresh({
+    inMemoryIdentityIds: ['i', 'other'],
+    syncContactRequestsReporting: {
+      ...PUBLIC_REPORT,
+      identitiesAttempted: 2,
+      complete: false,
+      reachedNone: true,
+    },
+  });
+  await open('dashpay-contact-list');
+  await press('contactRequests-refresh-button');
+  for (const identity of ['i', 'other']) {
+    await type('session-identityId-input', identity);
+    expect(text('dashpay.requests.readFailed')).toBe(
+      "Contact requests could not be read, so this list may be incomplete. Platform answered for none of this wallet's identities. Try again in a moment.",
+    );
+    expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
+  }
+});
+
+test('should refresh quietly on a network that serves neither kind of private request', async () => {
+  mockRefresh({
+    syncPrivateContactRequests: readRefusal(70, 'version 14'),
+    syncKeyExchangeContactRequests: readRefusal(70, 'version 14'),
+    dashPayContactRequests: RESULTS.dashPayContactRequests,
+  });
+  await open('dashpay-contact-list');
+
+  await press('contactRequests-refresh-button');
+
+  expect(text('contactRequests-refresh-status')).toBe('ok');
+  expect(allByTestId('dashpay.requests.read')).toHaveLength(0);
+  expect(output('contactRequests-refresh')).toMatchObject({
+    value: { syncKeyExchangeContactRequests: { error: { domain: 'wallet', code: 70 } } },
+  });
+  expect(allByTestId('contacts-row-0').length).toBeGreaterThan(0);
+});
+
+test('should say what a refresh left for the user to do, one line for each kind', async () => {
+  mockRefresh({
+    syncPrivateContactRequests: { ...PRIVATE_REPORT, unpersistedIdentityCount: 2 },
+    syncKeyExchangeContactRequests: {
+      ...KEY_EXCHANGE_REPORT,
+      wrappingKeyUnavailable: true,
+      disposition: 'blocked',
+    },
+  });
+  await open('dashpay-contact-list');
+
+  await press('contactRequests-refresh-button');
+
+  expect(text('dashpay.requests.privateRefreshNotice')).toBe(
+    `Private requests for 2 identities were read but not saved. Refresh again.\n${SECRET_STORE_LOCKED_MESSAGE}`,
+  );
+});
+
+test.each<[string, Parameters<typeof unreadThroughKeyExchanges>[0], string]>([
+  [
+    'requests not saved',
+    {
+      report: {
+        ...KEY_EXCHANGE_REPORT,
+        unpersistedIdentityCount: 1,
+        disposition: 'readAgain',
+      },
+    },
+    'Contact requests for 1 identity were read but not saved. Refresh again.',
+  ],
+  [
+    'no recovery phrase on the device',
+    { error: walletError(31, 'no mnemonic') },
+    "Contact requests could not be read: This wallet's recovery phrase is not stored on this device, and the wallet needs it to tell which requests it sent.",
+  ],
+  [
+    'an SDK pinned too low',
+    { error: walletError(75, 'pinned') },
+    "This build's SDK is pinned below the protocol version private contact requests need. Raise or remove the SDK's protocol version pin.",
+  ],
+])('should keep the better words of the app for %s', (_what, outcome, notice) => {
+  const unread = unreadThroughKeyExchanges(outcome);
+  expect(unread).toStrictEqual({ notice, failure: null });
+  expect(incompleteOf([unread])).toStrictEqual({
+    kind: 'incomplete',
+    reason: notice,
+    hasFailed: false,
+  });
+});
+
+test('should keep what the syncs found, and the rows shown, when the stored rows cannot be read', async () => {
+  mockRefresh({
+    syncKeyExchangeContactRequests: {
+      ...KEY_EXCHANGE_REPORT,
+      wrappingKeyUnavailable: true,
+      disposition: 'blocked',
+    },
+  });
+  nativeModule.dashPayContactRequests
+    .mockReset()
+    .mockResolvedValueOnce(RESULTS.dashPayContactRequests)
+    .mockRejectedValueOnce(new Error('the store is closed'));
+  await open('dashpay-contact-list');
+  await press('dashPayContactRequests-button');
+
+  await press('contactRequests-refresh-button');
+
+  expect(text('dashpay.requests.privateRefreshNotice')).toBe(
+    `${SECRET_STORE_LOCKED_MESSAGE}\nThe stored contact requests could not be loaded: the store is closed`,
+  );
+  expect(output('contactRequests-refresh')).toMatchObject({
+    ok: true,
+    value: {
+      dashPaySyncNow: { success: 1 },
+      syncPrivateContactRequests: PRIVATE_REPORT,
+      syncKeyExchangeContactRequests: { wrappingKeyUnavailable: true },
+      dashPayContactRequests: { error: { message: 'the store is closed' } },
+    },
+  });
+  expect(allByTestId('contacts-row-0').length).toBeGreaterThan(0);
+});
+
+test('should drop refreshed rows that arrive after the session names another identity', async () => {
+  const rows = deferred<unknown>();
+  mockRefresh();
+  nativeModule.dashPayContactRequests.mockReturnValue(rows.promise);
+  await open('dashpay-contact-list');
+  await press('contactRequests-refresh-button');
+
+  await type('session-identityId-input', 'other');
+  await settle(() => rows.resolve(RESULTS.dashPayContactRequests));
+
+  expect(allByTestId('contacts-row-0')).toHaveLength(0);
+  expect(allByTestId('incoming-requests-row-0')).toHaveLength(0);
+});
+
+test('should read nothing into a wallet that was deleted and restored', async () => {
+  mockRefresh();
+  await open('dashpay-contact-list');
+  await press('contactRequests-refresh-button');
+  expect(text('incoming-requests-rows')).toContain(NOTHING_PENDING);
+
+  await open('wallet');
+  await press('deleteWallet-button');
+  await open('dashpay-contact-list');
+
+  expect(allByTestId('dashpay.requests.notRead').length).toBeGreaterThan(0);
+  expect(text('incoming-requests-rows')).not.toContain(NOTHING_PENDING);
 });
 
 test('should filter the rows by the search text', async () => {
@@ -268,15 +753,14 @@ test('should send each profile address with its action, the bytes with set only'
 
 test('should open a sent invitation with its outpoint split, and reclaim it as a new identity with its own keys only', async () => {
   nativeModule.invitations.mockResolvedValue(RESULTS.invitations);
-  nativeModule.storedIdentities.mockResolvedValue([storedIdentity(0), storedIdentity(3)]);
-  nativeModule.trackedAssetLocks.mockResolvedValue([]);
-  // The network still takes the pair; a reclaim adds none, as the reference apps.
-  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(4, true));
+  // The network still takes the pair; a reclaim asks for none, as the reference apps.
+  nativeModule.provisionNewIdentity.mockResolvedValue(provisioned(4, true, false));
   nativeModule.reclaimInvitationAsNewIdentity.mockResolvedValue('77'.repeat(32));
   await open('dashpay-invitations');
 
   await press('invitations-button');
   await press('invitations-row-0');
+  expect(allByTestId('prepareReclaimKeys-identityIndex-input')).toHaveLength(0);
   await press('prepareReclaimKeys-button');
 
   expect(text('prepareReclaimKeys-status')).toBe('ok');
@@ -287,9 +771,7 @@ test('should open a sent invitation with its outpoint split, and reclaim it as a
 
   expect(nativeCalls()).toStrictEqual({
     invitations: [['m', 'w']],
-    storedIdentities: [['m', 'w']],
-    trackedAssetLocks: [['m', 'w']],
-    prepareNewIdentityKeys: [['m', 'w', 4]],
+    provisionNewIdentity: [['m', 'w', { withClassicalDashPayKeys: false }]],
     reclaimInvitationAsNewIdentity: [
       ['m', 'w', { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 4, keys: OWN_KEYS }],
     ],
@@ -297,6 +779,26 @@ test('should open a sent invitation with its outpoint split, and reclaim it as a
   expect(reclaimMark(joinOutPoint('dc'.repeat(32), 1))).toBe('reclaimed');
   // The slot is used now: its keys are dropped.
   expect(allByTestId('reclaim-keys-row-0')).toHaveLength(0);
+});
+
+test('should give back the slot of reclaim keys never sent when preparing them again', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(6, true, false))
+    .mockResolvedValueOnce(provisioned(6, true, false));
+  nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+  await open('dashpay-invitation', { outPointTxid: 'dc'.repeat(32), outPointVout: '1' });
+
+  await press('prepareReclaimKeys-button');
+  await press('prepareReclaimKeys-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    provisionNewIdentity: [
+      ['m', 'w', { withClassicalDashPayKeys: false }],
+      ['m', 'w', { withClassicalDashPayKeys: false }],
+    ],
+    releaseProvisionedIdentitySlot: [['m', 'w', 6]],
+  });
+  expect(text('reclaim-keys-row-1-title')).toBe('key 1: ECDSA_SECP256K1, AUTHENTICATION, HIGH');
 });
 
 test('should pass no keys to a reclaim when none were prepared, and mark nothing when the native module refuses it', async () => {
@@ -390,29 +892,22 @@ test('should pass the inviter with its username when both are given', async () =
   });
 });
 
-test('should prepare the claim of a fresh wallet at slot 0 with the DashPay pair where the key set takes it, claim with those keys, and offer the new identity as the session identity', async () => {
-  nativeModule.storedIdentities.mockResolvedValue([]);
-  nativeModule.trackedAssetLocks.mockResolvedValue([]);
-  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(0, true));
-  nativeModule.deriveAndStoreIdentityKey
-    .mockResolvedValueOnce({ publicKey: ENCRYPTION_KEY, derivationPath: null })
-    .mockResolvedValueOnce({ publicKey: DECRYPTION_KEY, derivationPath: null });
+test('should provision the claim with the DashPay pair in one call, claim with the slot and keys the wallet gave, and offer the new identity as the session identity', async () => {
+  nativeModule.provisionNewIdentity.mockResolvedValue(provisioned(0, true, true));
   nativeModule.claimInvitation.mockResolvedValue('55'.repeat(32));
   await open('dashpay-claim-invitation');
 
+  expect(allByTestId('prepareClaimKeys-identityIndex-input')).toHaveLength(0);
   await type('invitation-uri-input', 'dashpay://invite?x');
   await press('prepareClaimKeys-button');
 
   expect(text('prepareClaimKeys-status')).toBe('ok');
+  // One call: the wallet picks the slot and adds the pair; the app reads no
+  // stored identities or locks and derives no key itself.
   expect(nativeCalls()).toStrictEqual({
-    storedIdentities: [['m', 'w']],
-    trackedAssetLocks: [['m', 'w']],
-    prepareNewIdentityKeys: [['m', 'w', 0]],
-    deriveAndStoreIdentityKey: [
-      ['m', 'w', { identityIndex: 0, keyId: 2, keyType: 0, purpose: 1, securityLevel: 3 }],
-      ['m', 'w', { identityIndex: 0, keyId: 3, keyType: 0, purpose: 2, securityLevel: 3 }],
-    ],
+    provisionNewIdentity: [['m', 'w', { withClassicalDashPayKeys: true }]],
   });
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 0, with the DashPay pair (4)');
   expect(text('claim-keys-row-2-title')).toBe('key 2: ECDSA_SECP256K1, ENCRYPTION, MEDIUM');
   expect(text('claim-keys-row-3-title')).toBe('key 3: ECDSA_SECP256K1, DECRYPTION, MEDIUM');
 
@@ -431,30 +926,31 @@ test('should prepare the claim of a fresh wallet at slot 0 with the DashPay pair
   expect(allByTestId('claim-keys-row-0')).toHaveLength(0);
 });
 
-test('should prepare only the own keys of a claim at the typed slot where the key set does not take the DashPay pair', async () => {
-  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(5, false));
+test('should claim with only the own keys where the network does not take the DashPay pair', async () => {
+  nativeModule.provisionNewIdentity.mockResolvedValue(provisioned(5, false, false));
   await open('dashpay-claim-invitation');
 
   await type('invitation-uri-input', 'dashpay://invite?x');
-  await type('prepareClaimKeys-identityIndex-input', '5');
   await press('prepareClaimKeys-button');
+  expect(text('claim-keys-rows')).toContain(
+    'Prepared keys, slot 5, no DashPay pair (the network does not take it) (2)',
+  );
   await type('claimInvitation-nowUnix-input', '1765000000');
   await press('claimInvitation-button');
 
   expect(nativeCalls()).toStrictEqual({
-    prepareNewIdentityKeys: [['m', 'w', 5]],
+    provisionNewIdentity: [['m', 'w', { withClassicalDashPayKeys: true }]],
     claimInvitation: [
       ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 5, keys: OWN_KEYS, nowUnix: '1765000000' }],
     ],
   });
 });
 
-test('should skip the slot of a claim still running, and keep keys prepared again while it runs', async () => {
-  nativeModule.storedIdentities.mockResolvedValue([storedIdentity(0)]);
-  nativeModule.trackedAssetLocks.mockResolvedValue([]);
-  nativeModule.prepareNewIdentityKeys
-    .mockResolvedValueOnce(keySet(1, false))
-    .mockResolvedValueOnce(keySet(2, false));
+test('should keep keys provisioned again while a claim runs, at the slot the wallet gave them', async () => {
+  // The wallet holds slot 1 for the running claim and gives slot 2 next.
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(1, false, false))
+    .mockResolvedValueOnce(provisioned(2, false, false));
   let finish: (id: string) => void = () => undefined;
   nativeModule.claimInvitation.mockReturnValue(new Promise<string>(resolve => { finish = resolve; }));
   await open('dashpay-claim-invitation');
@@ -464,103 +960,273 @@ test('should skip the slot of a claim still running, and keep keys prepared agai
   await press('prepareClaimKeys-button');
   await settle(() => finish('66'.repeat(32)));
 
-  expect(nativeCalls().prepareNewIdentityKeys).toStrictEqual([['m', 'w', 1], ['m', 'w', 2]]);
-  expect(text('claimInvitation-status')).toBe('ok');
-  // The keys of slot 2, prepared while slot 1 was claimed, stay.
-  expect(text('claim-keys-row-0-title')).toBe('key 0: ECDSA_SECP256K1, AUTHENTICATION, MASTER');
-});
-
-test('should skip the slot a registration started on the Identities screens still holds', async () => {
-  nativeModule.storedIdentities.mockResolvedValue([]);
-  nativeModule.trackedAssetLocks.mockResolvedValue([]);
-  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(3, false));
-  identitiesStore.track(
-    'core',
-    { managerId: 'm', walletId: 'w', managerOpenedHere: false },
-    2,
-    new Promise<string>(() => undefined),
-  );
-  // Another wallet's registration holds no slot of this one.
-  identitiesStore.track(
-    'core',
-    { managerId: 'm', walletId: 'other', managerOpenedHere: false },
-    7,
-    new Promise<string>(() => undefined),
-  );
-  try {
-    await open('dashpay-claim-invitation');
-    await press('prepareClaimKeys-button');
-
-    expect(nativeCalls().prepareNewIdentityKeys).toStrictEqual([['m', 'w', 3]]);
-  } finally {
-    await settle(() => identitiesStore.reset());
-  }
-});
-
-test('should skip the slot of a funded registration the SDK still tracks after a restart, with no registration in memory', async () => {
-  await settle(() => identitiesStore.reset());
-  nativeModule.storedIdentities.mockResolvedValue([storedIdentity(0)]);
-  nativeModule.trackedAssetLocks.mockResolvedValue([
-    // Slot 2's registration was funded and did not finish: only slot 2 resumes it.
-    trackedLock(0, 2, 2),
-    // A consumed registration, a top-up and an invitation hold no slot.
-    trackedLock(0, 4, 5),
-    trackedLock(1, 3, 6),
-    trackedLock(3, 2, 7),
+  expect(nativeCalls().provisionNewIdentity).toStrictEqual([
+    ['m', 'w', { withClassicalDashPayKeys: true }],
+    ['m', 'w', { withClassicalDashPayKeys: true }],
   ]);
-  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(3, false));
+  expect(nativeCalls().claimInvitation[0][2]).toMatchObject({ identityIndex: 1 });
+  // Slot 1's claim was sent: its flow ends the hold, the app gives nothing back.
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
+  expect(text('claimInvitation-status')).toBe('ok');
+  // The keys of slot 2, provisioned while slot 1 was claimed, stay.
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 2,');
+});
+
+test('should give back the slot of keys no claim was sent with before preparing again, under the wallet that provisioned them', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(3, false, false))
+    .mockResolvedValueOnce(provisioned(3, false, false))
+    .mockResolvedValueOnce(provisioned(0, false, false));
+  nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
   await open('dashpay-claim-invitation');
 
   await press('prepareClaimKeys-button');
+  await press('prepareClaimKeys-button');
+  // The wallet gave slot 3 back to the second preparation. A preparation for
+  // another wallet gives back slot 3 of the first one.
+  await type('session-walletId-input', 'w2');
+  await press('prepareClaimKeys-button');
 
-  expect(text('prepareClaimKeys-status')).toBe('ok');
   expect(nativeCalls()).toStrictEqual({
-    storedIdentities: [['m', 'w']],
-    trackedAssetLocks: [['m', 'w']],
-    prepareNewIdentityKeys: [['m', 'w', 3]],
+    provisionNewIdentity: [
+      ['m', 'w', { withClassicalDashPayKeys: true }],
+      ['m', 'w', { withClassicalDashPayKeys: true }],
+      ['m', 'w2', { withClassicalDashPayKeys: true }],
+    ],
+    releaseProvisionedIdentitySlot: [
+      ['m', 'w', 3],
+      ['m', 'w', 3],
+    ],
   });
+  // Each release came before the provisioning that replaced the keys.
+  const release = nativeModule.releaseProvisionedIdentitySlot.mock.invocationCallOrder;
+  const provision = nativeModule.provisionNewIdentity.mock.invocationCallOrder;
+  expect(release[0]).toBeGreaterThan(provision[0]);
+  expect(release[0]).toBeLessThan(provision[1]);
+  expect(release[1]).toBeLessThan(provision[2]);
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 0,');
 });
 
-test('should skip the slot of a tracked registration lock when preparing a reclaim as a new identity', async () => {
-  await settle(() => identitiesStore.reset());
-  nativeModule.storedIdentities.mockResolvedValue([]);
-  nativeModule.trackedAssetLocks.mockResolvedValue([trackedLock(0, 5, 1)]);
-  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(2, false));
+test('should give nothing back after a claim was sent with the keys, also when the native module refused it', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(2, false, false))
+    .mockResolvedValueOnce(provisioned(2, false, false));
+  nativeModule.claimInvitation.mockRejectedValueOnce(bridgeRefusal('the voucher was already used'));
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('claimInvitation-button');
+  expect(text('claimInvitation-status')).toBe('error');
+  // A refusal without a delivery class keeps the keys, to try again; preparing
+  // again replaces them.
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 2,');
+  await press('prepareClaimKeys-button');
+
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
+  expect(nativeCalls().provisionNewIdentity).toHaveLength(2);
+});
+
+test('should drop the keys of a claim that sent nothing, as the wallet gave their slot back, and give nothing back for them', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(2, false, false))
+    .mockResolvedValueOnce(provisioned(2, false, false));
+  nativeModule.claimInvitation.mockRejectedValueOnce(walletRefusal('notSent'));
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('claimInvitation-button');
+  expect(text('claimInvitation-status')).toBe('error');
+  expect(allByTestId('claim-keys-row-0')).toHaveLength(0);
+  // The next claim has no keys to send: the screen prepares again first.
+  await press('claimInvitation-button');
+  await press('prepareClaimKeys-button');
+
+  expect(nativeCalls().claimInvitation[1][2]).toMatchObject({ identityIndex: undefined, keys: undefined });
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 2,');
+});
+
+test('should keep the keys of a claim that may have been sent, and never give their slot back', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(2, false, false))
+    .mockResolvedValueOnce(provisioned(3, false, false));
+  nativeModule.claimInvitation.mockRejectedValueOnce(walletRefusal('maybeSent'));
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('claimInvitation-button');
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 2,');
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([['m', 'w', 3]]);
+});
+
+test('should drop the keys of a reclaim that sent nothing', async () => {
+  nativeModule.provisionNewIdentity.mockResolvedValueOnce(provisioned(6, true, false));
+  nativeModule.reclaimInvitationAsNewIdentity.mockRejectedValueOnce(walletRefusal('notSent'));
   await open('dashpay-invitation', { outPointTxid: 'dc'.repeat(32), outPointVout: '1' });
 
   await press('prepareReclaimKeys-button');
+  await press('reclaimInvitationAsNewIdentity-button');
 
-  expect(nativeCalls().prepareNewIdentityKeys).toStrictEqual([['m', 'w', 2]]);
+  expect(text('reclaimInvitationAsNewIdentity-status')).toBe('error');
+  expect(allByTestId('reclaim-keys-row-0')).toHaveLength(0);
+  await press('back-button');
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
 });
 
-test('should prepare no keys when the tracked asset locks cannot be read', async () => {
-  nativeModule.storedIdentities.mockResolvedValue([]);
-  nativeModule.trackedAssetLocks.mockRejectedValue(bridgeRefusal('the wallet is not loaded'));
+test.each([
+  ['the earlier press ends first', ['first', 'second']],
+  ['the later press ends first', ['second', 'first']],
+] as const)(
+  'should keep only the last press of overlapping preparations and give back the slot of the one it overtook, when %s',
+  async (_order, ends) => {
+    const presses = { first: deferred<unknown>(), second: deferred<unknown>() };
+    nativeModule.provisionNewIdentity
+      .mockReturnValueOnce(presses.first.promise)
+      .mockReturnValueOnce(presses.second.promise);
+    nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+    const slots = { first: 4, second: 5 };
+    await open('dashpay-claim-invitation');
+
+    await press('prepareClaimKeys-button');
+    await press('prepareClaimKeys-button');
+    for (const which of ends) {
+      await settle(() => presses[which].resolve(provisioned(slots[which], false, false)));
+    }
+
+    expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([['m', 'w', 4]]);
+    expect(text('claim-keys-rows')).toContain('Prepared keys, slot 5,');
+    await press('claimInvitation-button');
+    expect(nativeCalls().claimInvitation[0][2]).toMatchObject({ identityIndex: 5 });
+  },
+);
+
+test('should give back the slot of unsent keys when the screen goes away, and of keys that arrive after it went', async () => {
+  const late = deferred<unknown>();
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(4, false, false))
+    .mockReturnValueOnce(late.promise);
+  nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+
+  await open('dashpay-claim-invitation');
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([['m', 'w', 4]]);
+
+  await open('dashpay-claim-invitation');
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+  await settle(() => late.resolve(provisioned(4, false, false)));
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([
+    ['m', 'w', 4],
+    ['m', 'w', 4],
+  ]);
+});
+
+test('should give nothing back when the screen goes away while a claim with its keys runs', async () => {
+  const claim = deferred<string>();
+  nativeModule.provisionNewIdentity.mockResolvedValueOnce(provisioned(4, false, false));
+  nativeModule.claimInvitation.mockReturnValueOnce(claim.promise);
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('claimInvitation-button');
+  await press('back-button');
+  await settle(() => claim.resolve('66'.repeat(32)));
+
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
+});
+
+test('should try a release that failed again at the next preparation, without holding up that preparation', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(4, false, false))
+    .mockResolvedValueOnce(provisioned(5, false, false))
+    .mockResolvedValueOnce(provisioned(4, false, false));
+  nativeModule.releaseProvisionedIdentitySlot
+    .mockRejectedValueOnce(walletRefusal('notSent', 'release failed'))
+    .mockResolvedValue(true);
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  // Slot 4's release fails: the wallet still holds it, so this press gets 5.
+  await press('prepareClaimKeys-button');
+  expect(text('prepareClaimKeys-status')).toBe('ok');
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 5,');
+  // The next press tries slot 4 again, then gives back slot 5's unsent keys.
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([
+    ['m', 'w', 4],
+    ['m', 'w', 4],
+    ['m', 'w', 5],
+    ['m', 'w', 4],
+  ]);
+});
+
+test('should try a release that failed again when the screen goes away', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(4, false, false))
+    .mockResolvedValueOnce(provisioned(5, false, false));
+  nativeModule.releaseProvisionedIdentitySlot
+    .mockRejectedValueOnce(bridgeRefusal('release failed'))
+    .mockResolvedValue(true);
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+
+  // Slot 4 failed once and is given back on leaving, with slot 5's keys.
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([
+    ['m', 'w', 4],
+    ['m', 'w', 4],
+    ['m', 'w', 5],
+  ]);
+  // Given back once each: leaving again releases nothing more.
+  await open('dashpay-claim-invitation');
+  await press('back-button');
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toHaveLength(3);
+});
+
+test('should drop the replaced keys and give their slot back only once when the new preparation fails', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(4, false, false))
+    .mockRejectedValueOnce(bridgeRefusal('the wallet is not loaded'))
+    .mockResolvedValueOnce(provisioned(4, false, false));
+  nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('prepareClaimKeys-button');
+  expect(text('prepareClaimKeys-status')).toBe('error');
+  // Slot 4 was given back: its keys are no longer offered.
+  expect(allByTestId('claim-keys-row-0')).toHaveLength(0);
+  await press('prepareClaimKeys-button');
+
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([['m', 'w', 4]]);
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 4,');
+});
+
+test('should show no keys and claim nothing when the wallet refuses to provision', async () => {
+  nativeModule.provisionNewIdentity.mockRejectedValue(bridgeRefusal('the wallet is not loaded'));
   await open('dashpay-claim-invitation');
 
   await press('prepareClaimKeys-button');
 
   expect(text('prepareClaimKeys-status')).toBe('error');
-  expect(nativeCalls().prepareNewIdentityKeys).toBeUndefined();
+  expect(nativeCalls()).toStrictEqual({
+    provisionNewIdentity: [['m', 'w', { withClassicalDashPayKeys: true }]],
+  });
   expect(allByTestId('claim-keys-row-0')).toHaveLength(0);
 });
 
-test('should prepare no keys when the tracked asset locks read gives no list', async () => {
-  nativeModule.storedIdentities.mockResolvedValue([]);
-  nativeModule.trackedAssetLocks.mockResolvedValue(null);
-  await open('dashpay-claim-invitation');
-
-  await press('prepareClaimKeys-button');
-
-  expect(text('prepareClaimKeys-status')).toBe('error');
-  expect(nativeCalls().prepareNewIdentityKeys).toBeUndefined();
-});
-
 test('should pass no keys to a claim when the keys were prepared for another wallet', async () => {
-  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(0, false));
+  nativeModule.provisionNewIdentity.mockResolvedValue(provisioned(0, false, false));
   await open('dashpay-claim-invitation');
 
-  await type('prepareClaimKeys-identityIndex-input', '0');
   await press('prepareClaimKeys-button');
   await type('session-walletId-input', 'w2');
   await type('invitation-uri-input', 'dashpay://invite?x');
@@ -575,36 +1241,6 @@ test('should pass no keys to a claim when the keys were prepared for another wal
     ],
   ]);
   expect(allByTestId('claim-keys-row-0')).toHaveLength(0);
-});
-
-describe('claimKeys', () => {
-  test('should take one past the highest used slot, or slot 0 for a wallet with none', () => {
-    expect(nextUnusedSlot([])).toBe(0);
-    expect(nextUnusedSlot([0, 3, 1])).toBe(4);
-  });
-
-  test('should take the slot of every unconsumed registration lock and of no other lock', () => {
-    expect(
-      registrationLockSlots([
-        trackedLock(0, 0, 1),
-        trackedLock(0, 1, 2),
-        trackedLock(0, 2, 3),
-        trackedLock(0, 3, 4),
-        trackedLock(0, 5, 5),
-        trackedLock(0, 4, 6),
-        trackedLock(0, 6, 7),
-        trackedLock(1, 2, 8),
-        trackedLock(2, 2, 9),
-        trackedLock(3, 2, 10),
-        trackedLock(4, 2, 11),
-      ]),
-    ).toStrictEqual([1, 2, 3, 4, 5]);
-  });
-
-  test('should lay out a DashPay pair key as the reference apps do', () => {
-    expect(dashPayPairRow(2, 1, ENCRYPTION_KEY)).toStrictEqual(PAIR_ROWS[0]);
-    expect(dashPayPairRow(3, 2, DECRYPTION_KEY)).toStrictEqual(PAIR_ROWS[1]);
-  });
 });
 
 test('should offer accept and ignore for an incoming request and not for an outgoing one', async () => {

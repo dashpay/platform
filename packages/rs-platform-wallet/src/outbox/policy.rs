@@ -13,6 +13,14 @@ use std::sync::{Mutex, PoisonError};
 
 use super::record::OperationId;
 
+/// How many signed transitions one operation may hold.
+///
+/// Only an operation whose kind allows a further attempt after its dispatch
+/// holds more than one. Every attempt is kept until the record is dropped
+/// and is asked about each time the operation is resolved, so the number is
+/// bounded.
+pub(crate) const MAX_ATTEMPTS: usize = 16;
+
 /// The pace of the resume loop, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResumePolicy {

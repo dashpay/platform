@@ -72,6 +72,38 @@ export interface IdentityKey {
   expiresAt: UInt64String | null;
 }
 
+/**
+ * A new identity the wallet provisioned ({@link provisionNewIdentity}): the
+ * slot it picked and holds, and the keys to register there, their private
+ * keys already stored.
+ */
+export interface ProvisionedIdentity {
+  /** The slot the wallet picked and holds for the identity. Register at it. */
+  identityIndex: number;
+  /**
+   * In key id order, as Rust decided them: the identity's own keys, then the
+   * classical DashPay pair when `includesClassicalDashPayKeys`. Register them
+   * unchanged.
+   */
+  keys: IdentityKey[];
+  /** Whether the network takes the classical DashPay pair (before protocol version 16). */
+  takesClassicalDashPayKeys: boolean;
+  /** Whether the pair is among `keys`: it was asked for and the network takes it. */
+  includesClassicalDashPayKeys: boolean;
+  /** The credits a lock funding exactly `keys` (the pair included) must hold, by Rust's estimate. */
+  fundingMinimumCredits: Credits;
+}
+
+/** What {@link provisionNewIdentity} takes. */
+export interface ProvisionNewIdentityOptions {
+  /**
+   * Add the classical DashPay pair after the own keys where the network takes
+   * it (before protocol version 16); the wallet adds none where it does not.
+   * `false` for a reclaim of an invitation, which sends no contact request.
+   */
+  withClassicalDashPayKeys: boolean;
+}
+
 /** The keys a new identity at `identityIndex` registers, their private keys already stored. */
 export interface NewIdentityKeySet {
   identityIndex: number;
@@ -101,7 +133,10 @@ export interface DeriveIdentityKeyArgs {
   securityLevel: number;
   /**
    * The identity the key is for; omit it for a key of an identity not yet
-   * registered. iOS records it in the Keychain metadata; Android does not use it.
+   * registered. Recorded with the stored key. On Android, removing the identity
+   * from the device ({@link removeIdentityFromDevice}) then deletes the key even
+   * when the update adding it did not land, unless another identity or wallet on
+   * the device still uses it. iOS deletes no stored key then.
    */
   identityId?: IdentityId;
 }
@@ -121,7 +156,10 @@ export interface RegisterIdentityWithFundingArgs {
   /** The standard account index whose funds the lock pools. */
   accountIndex: number;
   identityIndex: number;
-  /** The rows of {@link prepareNewIdentityKeys}, then any DashPay pair. */
+  /**
+   * The rows of {@link provisionNewIdentity}, or of
+   * {@link prepareNewIdentityKeys} then any DashPay pair.
+   */
   keys: IdentityKey[];
 }
 
@@ -283,6 +321,20 @@ export interface AddressDestinationCredits {
   credits: Credits;
 }
 
+/** What {@link topUpIdentityFromAccountAddresses} takes. */
+export interface TopUpIdentityFromAccountAddressesArgs {
+  /** The Platform payment account Rust picks the input addresses from. */
+  accountIndex: number;
+  /** The credits the identity receives; the fee is paid on top. */
+  amountCredits: Credits;
+  /**
+   * What the address that pays the fee keeps for it. Omitted: the minimum
+   * Rust requires, which it also applies to a smaller value. What is kept and
+   * not charged stays on the address.
+   */
+  feeReserveCredits?: Credits;
+}
+
 /** What {@link topUpIdentityFromCore} takes. */
 export interface TopUpIdentityFromCoreArgs {
   amountDuffs: UInt64String;
@@ -341,6 +393,16 @@ export interface IdentityWithdrawal {
 /** What {@link updateIdentity} takes. */
 export interface UpdateIdentityArgs {
   addPublicKeys: IdentityKey[];
+  /**
+   * Ids of the added keys that are not the key the wallet derives at the
+   * identity's index and the key's id: a key generated or received outside the
+   * wallet, or derived at another path, such as an app's session key. They are
+   * stored without a derivation path. The wallet cannot tell them apart by
+   * itself; omit when {@link deriveAndStoreIdentityKey},
+   * {@link prepareClassicalDashPayKeys} or {@link prepareKeyExchangeKeys} made
+   * every added key.
+   */
+  externalKeyIds?: number[];
   disablePublicKeyIds: number[];
 }
 
@@ -431,10 +493,98 @@ export function newIdentityFundingMinimumCredits(
 }
 
 /**
+ * Provisions a new identity of the wallet: the wallet picks its slot and
+ * holds it, derives the keys it registers there and stores each private key
+ * where the SDK's signer finds it. Register the result's `keys` unchanged at
+ * its `identityIndex`: {@link registerIdentityWithFunding},
+ * {@link registerIdentityFromAddresses}, `claimInvitation`,
+ * `reclaimInvitationAsNewIdentity` or `shieldedIdentityCreateFromPool`. The
+ * private keys never cross the bridge.
+ *
+ * The wallet (Rust, beneath both SDKs) decides both; neither native module
+ * checks anything:
+ *
+ * - The slot: the lowest one that the identities the wallet stores, the
+ *   registration asset locks it tracks and has not consumed, and the slots
+ *   other provisionings of this process hold leave free, so a slot given
+ *   back is taken again by the next call. It is picked and held at once, so
+ *   two calls never get the same slot. The wallet also looks the slot up on Platform first and skips one
+ *   that already holds an identity. The hold ends when the registration,
+ *   claim, reclaim or creation from the pool at that slot fails with
+ *   `delivery` `notSent`, or with {@link releaseProvisionedIdentitySlot}; it
+ *   stays, until the process ends, when one succeeds or may have sent
+ *   something. Nothing is held across a restart.
+ * - The keys: those {@link prepareNewIdentityKeys} gives at that slot, then,
+ *   with `withClassicalDashPayKeys` and only where the network takes it
+ *   (before protocol version 16), the classical DashPay pair. From protocol
+ *   version 16 no pair is added: the keys already hold the two for key
+ *   exchanges, and the identity adds the pair once it is registered
+ *   ({@link prepareClassicalDashPayKeys}).
+ *
+ * For a custom key set, or to resume a registration at a tracked lock's slot,
+ * use {@link prepareNewIdentityKeys} and {@link deriveAndStoreIdentityKey}.
+ *
+ * iOS: `ManagedPlatformWallet.provisionNewIdentity(withClassicalDashPayKeys:)`,
+ * which stores the keys in the Keychain itself. Android:
+ * `identityRegistration.provisionNewIdentity(walletHandle, mnemonicResolverHandle, withClassicalDashPayKeys)`,
+ * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
+ * for each key, as the Kotlin SDK asks its caller to, then
+ * `NewIdentityKeySet.close()`, which zeroes the private keys; if a key cannot
+ * be stored or the result cannot be converted, the module gives the slot back
+ * (`releaseProvisionedIdentitySlot`) before it rejects with that error, as
+ * JavaScript never learns the slot. A key stored before a failure stays
+ * stored on both platforms.
+ */
+export function provisionNewIdentity(
+  managerId: ManagerId,
+  walletId: WalletId,
+  options: ProvisionNewIdentityOptions,
+): Promise<ProvisionedIdentity> {
+  return call(
+    () => NativeDashSdkIdentities.provisionNewIdentity(
+        managerId,
+        walletId,
+        options,
+      ) as Promise<ProvisionedIdentity>,
+  );
+}
+
+/**
+ * Ends the wallet's hold on a slot {@link provisionNewIdentity} handed out,
+ * for a host that will register nothing there: the user gave up, or the
+ * host's own check refused before any registration, claim, reclaim or
+ * creation from the pool was called. Resolves whether a hold was ended
+ * (`false` for a slot the wallet does not hold). The next provisioning may
+ * then take the slot again.
+ *
+ * Never call it while such a flow at the slot may run, or after one returned:
+ * that flow ends the hold itself when nothing was sent, and the slot may by
+ * then be held by another provisioning, whose hold this call would end. The
+ * keys stored for the slot stay stored; provisioning the slot again stores
+ * the same keys over them. Nothing is sent.
+ *
+ * iOS: `ManagedPlatformWallet.releaseProvisionedIdentitySlot(_:)`. Android:
+ * `identityRegistration.releaseProvisionedIdentitySlot(walletHandle, identityIndex)`.
+ */
+export function releaseProvisionedIdentitySlot(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityIndex: number,
+): Promise<boolean> {
+  return call(() => NativeDashSdkIdentities.releaseProvisionedIdentitySlot(
+      managerId,
+      walletId,
+      identityIndex,
+    ));
+}
+
+/**
  * Derives the keys a new identity at `identityIndex` registers, as Rust
  * decides them for the network's protocol version, and stores each private
  * key where the SDK's signer finds it. Call it before a registration; the
- * private keys never cross the bridge.
+ * private keys never cross the bridge. The lower-level call: the caller picks
+ * the slot and adds any DashPay pair, and the wallet holds nothing. A new
+ * identity usually takes {@link provisionNewIdentity} instead.
  *
  * iOS: `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`,
  * which stores the keys in the Keychain itself. Android:
@@ -478,9 +628,10 @@ export function prepareNewIdentityKeys(
  * `bridge` error otherwise, and nothing is stored), so a key is never written
  * back after `deleteWallet` swept the wallet's keys. Android:
  * `PlatformWalletManager.deriveIdentityKeyPair(walletId, keyType, identityIndex, keyIndex)`,
- * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
- * (as KotlinExampleApp's `IdentityKeyAdditionFlow` does), and the private key
- * is zeroed.
+ * then
+ * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`
+ * with the given `identityId` (as KotlinExampleApp's `IdentityKeyAdditionFlow`
+ * does), and the private key is zeroed.
  */
 export function deriveAndStoreIdentityKey(
   managerId: ManagerId,
@@ -519,11 +670,18 @@ export function registerIdentityWithFunding(
 
 /**
  * Registers a new identity funded by the wallet's Platform-address balances,
- * Rust choosing the input addresses of `accountIndex`, and returns its id.
+ * Rust choosing the input addresses of `accountIndex` among its P2PKH and
+ * post-quantum ones, and returns its id. The wallet has post-quantum addresses
+ * only on a manager opened with `storesPostQuantumAddresses: true`; on any
+ * other, credits received at one are not found. Rust reads the wallet's mnemonic
+ * when a post-quantum address may pay: without it (a `hostHeld` wallet before
+ * `unlockWalletWithMnemonic`) the call rejects with `domain` `wallet`, `code`
+ * 6, and nothing is sent. `postQuantumAddresses` has the new balances of the
+ * post-quantum addresses.
  *
- * iOS: `ManagedPlatformWallet.registerIdentityFromAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:signer:)`.
- * Android: `identityRegistration.registerFromAddressesAuto(walletHandle, identityIndex,
- * keys, signerHandle, accountIndex, amountCredits)`.
+ * iOS: `ManagedPlatformWallet.registerIdentityFromAccountAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:signer:)`.
+ * Android: `identityRegistration.registerFromAccountAddresses(walletHandle, identityIndex,
+ * keys, accountIndex, amountCredits)`.
  */
 export function registerIdentityFromAddresses(
   managerId: ManagerId,
@@ -640,6 +798,15 @@ export function storedIdentityKeys(
  * Reads the identity from Platform, with proof, and stores its balance,
  * revision and keys in the SDK's rows. For an identity the wallet holds.
  *
+ * Also checks each key not checked since the wallet was loaded against the
+ * wallet's recovery phrase, so a key another device with the same phrase
+ * added becomes usable here. The background sync only lists such a key: call
+ * this when {@link hasIdentityPrivateKey} answers `false` for a key of
+ * {@link storedIdentityKeys}. The phrase is read without a prompt; when it
+ * cannot be read, the refresh still succeeds and the next one checks again.
+ * On Android the private key is stored in the same step. When only that
+ * fails, the refresh still succeeds and `repairIdentityKey` stores the key.
+ *
  * iOS: `ManagedPlatformWallet.refreshIdentity(identityId:)`. Android:
  * `identityUpdates.refreshIdentity(walletHandle, identityId)`.
  */
@@ -721,9 +888,11 @@ export function removeIdentityFromDevice(
 // ---------------------------------------------------------------------------
 
 /**
- * Tops the identity up from the given Platform addresses of the wallet and
- * returns its new balance. The caller picks the inputs, as the reference
- * apps do (largest balances first, up to the amount).
+ * Tops the identity up from the given P2PKH addresses of the wallet and
+ * returns its new balance. The caller picks the inputs. An input holds a
+ * 20-byte hash, so it cannot name a post-quantum address, the only kind that
+ * receives credits from protocol version 16:
+ * {@link topUpIdentityFromAccountAddresses} spends from both.
  *
  * iOS: `ManagedPlatformWallet.topUpIdentityFromAddresses(identityId:inputs:addressSigner:)`.
  * Android: `identityCredits.topUpIdentityFromAddresses(walletHandle, identityId, inputs, signerHandle)`.
@@ -739,6 +908,36 @@ export function topUpIdentityFromAddresses(
       walletId,
       identityId,
       inputs,
+    ));
+}
+
+/**
+ * Tops the identity up by exactly `amountCredits` from the Platform addresses
+ * of `accountIndex`, and returns its new balance. The identity may be anyone's:
+ * Rust fetches it from Platform and never adds it to the wallet. Rust chooses
+ * the inputs among the account's P2PKH and post-quantum addresses, pays the
+ * fee on top, and refuses an account that cannot fund the top-up before
+ * anything is signed. As for {@link registerIdentityFromAddresses}, the
+ * manager must be opened with `storesPostQuantumAddresses: true` to spend from
+ * post-quantum addresses, and what it says of the mnemonic and of the new
+ * balances holds here. A `maybeSent` failure may still
+ * execute: do not send the top-up again.
+ *
+ * iOS: `ManagedPlatformWallet.topUpIdentityFromAccountAddresses(identityId:accountIndex:amountCredits:feeReserveCredits:signer:)`.
+ * Android: `identityCredits.topUpIdentityFromAccountAddresses(walletHandle, identityId,
+ * accountIndex, amountCredits, feeReserveCredits)`.
+ */
+export function topUpIdentityFromAccountAddresses(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  args: TopUpIdentityFromAccountAddressesArgs,
+): Promise<Credits> {
+  return call(() => NativeDashSdkIdentities.topUpIdentityFromAccountAddresses(
+      managerId,
+      walletId,
+      identityId,
+      args,
     ));
 }
 
@@ -901,13 +1100,160 @@ export function identityWithdrawals(
 // ---------------------------------------------------------------------------
 
 /**
- * Adds keys to the identity and disables keys of it in one identity update,
- * signed by its MASTER key. Each added key's private key must already be
- * stored ({@link deriveAndStoreIdentityKey}).
+ * Whether the wallet's identity `identityId` has yet to add a classical
+ * DashPay key: an enabled secp256k1 key it can send a `contactRequest` or a
+ * `privateContactRequest` with, or one such a request can be encrypted to.
+ * Rust answers on the identity as the network holds it, the same at every
+ * protocol version. An identity created at protocol version 16 lacks both,
+ * so it can neither send nor receive such a request until it adds them
+ * ({@link prepareClassicalDashPayKeys}). Reads no seed and sends nothing.
  *
- * iOS: `ManagedPlatformWallet.updateIdentity(identityId:addPublicKeys:disablePublicKeyIds:signer:)`.
+ * iOS: `ManagedPlatformWallet.identityNeedsClassicalDashPayKeys(identityId:)`.
+ * Android: `identityRegistration.identityNeedsClassicalDashPayKeys(walletHandle, identityId)`.
+ */
+export function identityNeedsClassicalDashPayKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<boolean> {
+  return call(() => NativeDashSdkIdentities.identityNeedsClassicalDashPayKeys(
+      managerId,
+      walletId,
+      identityId,
+    ));
+}
+
+/**
+ * Derives the classical DashPay keys the wallet's identity `identityId`
+ * lacks, stores each private key where the SDK's signer finds it, and returns
+ * their rows in key id order: the secp256k1 ENCRYPTION key, the DECRYPTION
+ * key, or both. Rust decides which are missing, their key ids and their bounds
+ * to DashPay's `contactRequest`. The private keys never cross the bridge.
+ * Nothing is sent: pass the rows to {@link updateIdentity} as `addPublicKeys`
+ * unchanged, without `externalKeyIds`.
+ *
+ * `[]` means the identity needs none: do not call {@link updateIdentity} then.
+ *
+ * An identity that also lacks its keys for key exchanges, such as one created
+ * before protocol version 16, is given the same key ids by this call and by
+ * {@link prepareKeyExchangeKeys} until one update has landed: add one kind,
+ * then prepare the other.
+ *
+ * Rejects with `domain` `wallet` and `code` 119 where Platform, at the
+ * protocol version the network runs, would refuse the keys in an identity
+ * update; no key was derived or stored then. A key stored before another
+ * failure stays stored on both platforms; calling again stores the same key
+ * over it.
+ *
+ * iOS: `ManagedPlatformWallet.prePersistClassicalDashPayKeys(identityId:)`,
+ * which stores the keys in the Keychain itself. Android:
+ * `identityRegistration.classicalDashPayKeys(walletHandle, mnemonicResolverHandle, identityId)`,
+ * then
+ * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`
+ * for each key, as the Kotlin SDK asks its caller to, then
+ * `ClassicalDashPayKeySet.close()`, which zeroes the private keys.
+ */
+export function prepareClassicalDashPayKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<IdentityKey[]> {
+  return call(
+    () => NativeDashSdkIdentities.prepareClassicalDashPayKeys(
+        managerId,
+        walletId,
+        identityId,
+      ) as Promise<IdentityKey[]>,
+  );
+}
+
+/**
+ * Whether the wallet's identity `identityId` has yet to add a key for key
+ * exchanges (protocol version 16): an enabled key an exchange can be written
+ * to, or one that signs the exchanges it writes. Rust answers on the identity
+ * as the network holds it, and `false` on a network below protocol version 16,
+ * which has no key exchanges. An identity created at version 16 has both keys;
+ * one created earlier takes part in no key exchange, so it receives no contact
+ * request through one, until it adds them ({@link prepareKeyExchangeKeys}).
+ * Reads no seed and sends nothing.
+ *
+ * iOS: `ManagedPlatformWallet.identityNeedsKeyExchangeKeys(identityId:)`.
+ * Android: `identityRegistration.identityNeedsKeyExchangeKeys(walletHandle, identityId)`.
+ */
+export function identityNeedsKeyExchangeKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<boolean> {
+  return call(() => NativeDashSdkIdentities.identityNeedsKeyExchangeKeys(
+      managerId,
+      walletId,
+      identityId,
+    ));
+}
+
+/**
+ * Derives the keys the wallet's identity `identityId` lacks for key exchanges,
+ * stores each private key where the SDK's signer finds it, and returns their
+ * rows in key id order: the `ML_KEM_768_ECDH_P384` DECRYPTION key an exchange
+ * is written to, the `ECDSA_P384` AUTHENTICATION key that signs the exchanges
+ * the identity writes, or both. Read a row's `keyType` and `purpose` for its
+ * role, not its position. Rust decides which are missing, their key ids and
+ * their bounds to the key exchange contract's `keyExchange`. The private keys
+ * never cross the bridge. Nothing is sent: pass the rows to
+ * {@link updateIdentity} as `addPublicKeys` unchanged, without
+ * `externalKeyIds`.
+ *
+ * `[]` means the identity needs none: do not call {@link updateIdentity} then.
+ *
+ * An identity that also lacks its classical DashPay keys is given the same key
+ * ids by this call and by {@link prepareClassicalDashPayKeys} until one update
+ * has landed: add one kind, then prepare the other. An update that adds keys
+ * whose ids the identity holds by then, because the other kind or another
+ * device took them, rejects before signing with `domain` `wallet`, `code` 106
+ * and `delivery` `notSent`: prepare the keys again. If an update fails, prepare
+ * again too: only what is still missing is given.
+ *
+ * A key stored before a failure stays stored on both platforms; calling again
+ * stores the same key over it.
+ *
+ * iOS: `ManagedPlatformWallet.prePersistKeyExchangeKeys(identityId:)`, which
+ * stores the keys in the Keychain itself. Android:
+ * `identityRegistration.keyExchangeKeys(walletHandle, mnemonicResolverHandle, identityId)`,
+ * then
+ * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`
+ * for each key, as the Kotlin SDK asks its caller to, then
+ * `KeyExchangeKeySet.close()`, which zeroes the private keys.
+ */
+export function prepareKeyExchangeKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<IdentityKey[]> {
+  return call(
+    () => NativeDashSdkIdentities.prepareKeyExchangeKeys(
+        managerId,
+        walletId,
+        identityId,
+      ) as Promise<IdentityKey[]>,
+  );
+}
+
+/**
+ * Adds keys to the identity and disables keys of it in one identity update,
+ * signed by its MASTER key.
+ *
+ * An added key of a type that signs, such as `ECDSA_SECP256K1`, signs the
+ * update too, to prove who holds it. Its private key must already be stored
+ * ({@link deriveAndStoreIdentityKey}, {@link prepareClassicalDashPayKeys},
+ * {@link prepareKeyExchangeKeys}), also when `externalKeyIds` names it. A key
+ * of a hash type, such as the `ECDSA_HASH160` login key of a browser, or of an
+ * encryption type proves nothing: the wallet needs its private key only to use
+ * the key later.
+ *
+ * iOS: `ManagedPlatformWallet.updateIdentity(identityId:addPublicKeys:externalKeyIds:disablePublicKeyIds:signer:)`.
  * Android: `identityUpdates.update(walletHandle, identityId, addPublicKeys,
- * disablePublicKeyIds, signerHandle)`.
+ * disablePublicKeyIds, signerHandle, externalKeyIds)`.
  */
 export function updateIdentity(
   managerId: ManagerId,

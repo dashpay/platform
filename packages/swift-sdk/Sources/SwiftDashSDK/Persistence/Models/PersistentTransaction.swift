@@ -40,8 +40,9 @@ public final class PersistentTransaction {
     @Attribute(.unique) public var txid: Data
     /// Raw transaction bytes (consensus-encoded — the same wire
     /// format `dashcore::consensus::encode::serialize` produces and
-    /// `Transaction::consensus_decode` round-trips). The FFI write
-    /// path always populates this; the persister-fallback read path
+    /// `Transaction::consensus_decode` round-trips). Empty on a stub
+    /// row the UTXO upsert path inserts before the transaction itself
+    /// arrives; otherwise the persister-fallback read path
     /// (`PlatformWalletPersistence::get_core_tx_record`) hands it
     /// back over FFI so Rust can decode a real `Transaction`
     /// without a placeholder body.

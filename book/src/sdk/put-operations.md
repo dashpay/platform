@@ -205,7 +205,14 @@ their values at the proof's block. It cannot establish that this particular
 transition executed. This applies to contract moderation and fee claims,
 contract updates, creates and deletes of indexOnly documents, and other
 snapshot-only families documented by the trait. Typed moderation, fee-claim and
-indexOnly document helpers already choose the affected-state wait.
+document helpers already choose the affected-state wait.
+
+From protocol version 16 it applies to a delete of any document. The proof of a
+delete holds the document's absence, and the same absence is there when the
+document never existed or when an earlier delete, a moderator, a `ttl` or a
+consuming create removed it. `Sdk::document_delete` returns on that proof. To
+require proof that the delete itself executed, wait with `broadcast_and_wait`,
+which then needs the verified receipt.
 
 A strict wait returns `Error::ExecutionNotProved` when a valid affected-state
 proof lacks execution evidence. After an accepted or possibly delivered

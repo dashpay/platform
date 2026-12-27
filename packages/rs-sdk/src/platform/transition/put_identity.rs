@@ -1,7 +1,7 @@
 use crate::platform::transition::address_inputs::collect_address_infos_from_proof;
 use crate::platform::transition::address_inputs::{fetch_inputs_with_nonce, nonce_inc};
 use crate::platform::transition::broadcast::{
-    wait_after_broadcast, BroadcastStateTransition, StateTransitionWaitResult,
+    wait_after_broadcast, BroadcastStateTransition, StateTransitionWaitResult, TypedWaitResult,
 };
 use crate::platform::transition::broadcast_identity::BroadcastRequestForNewIdentity;
 use crate::platform::transition::broadcast_request::TransitionSubmission;
@@ -194,21 +194,15 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
         signer: &IS,
         settings: Option<PutSettings>,
     ) -> Result<Identity, Error> {
-        let (state_transition, request) = identity_create_with_asset_lock_and_private_key(
-            self,
+        self.put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
             sdk,
             asset_lock_proof,
             asset_lock_proof_private_key,
             signer,
             settings,
         )
-        .await?;
-        let (submission, broadcast) =
-            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
-        broadcast_then_wait(broadcast, submission, |submission| async move {
-            submission.wait_for_identity(sdk, settings).await
-        })
         .await
+        .map(|waited| waited.value)
     }
 
     #[cfg(feature = "core_key_wallet")]
@@ -253,6 +247,171 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
     where
         AS: dpp::key_wallet::signer::Signer + Send + Sync,
     {
+        self.put_to_platform_and_wait_for_response_with_signer_with_wait_result(
+            sdk,
+            asset_lock_proof,
+            asset_lock_proof_path,
+            asset_lock_signer,
+            identity_signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    async fn put_with_address_funding<AS: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        sdk: &Sdk,
+        inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<(Identity, AddressInfos, u64), Error> {
+        self.put_with_address_funding_with_wait_result(
+            sdk,
+            inputs,
+            output,
+            identity_signer,
+            input_address_signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value.0, waited.value.1, waited.metadata.height))
+    }
+
+    async fn put_with_address_funding_fetching_nonces<AS: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        sdk: &Sdk,
+        inputs: BTreeMap<PlatformAddress, Credits>,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<(Identity, AddressInfos, u64), Error> {
+        self.put_with_address_funding_fetching_nonces_with_wait_result(
+            sdk,
+            inputs,
+            output,
+            identity_signer,
+            input_address_signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value.0, waited.value.1, waited.metadata.height))
+    }
+}
+
+/// The [`PutIdentity`] creates that return the created identity with what their wait
+/// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+/// before the transition's block.
+///
+/// The identity is what the create's wait stands for, as the plain method makes it: built from
+/// the keys the create names when they are its whole key set, otherwise read whole
+/// ([`identity_from_created_keys`]). A read is `value` only: the other fields are still the
+/// wait's, and `metadata` is the block of the proof of the create, not of the read. For a
+/// create, `state_before_block` shows the keys the create names as absent before its block, not
+/// a whole identity.
+#[async_trait::async_trait]
+pub trait PutIdentityWithWaitResult<IS: Signer<IdentityPublicKey>>: PutIdentity<IS> {
+    /// [`PutIdentity::put_to_platform_and_wait_for_response_with_private_key`] that returns the
+    /// identity with what the wait established. When the result wait reports the identity
+    /// already exists, the identity is read instead, as the plain method does: the result then
+    /// carries that read's metadata, the
+    /// [`AffectedState`](StateTransitionProofGuarantee::AffectedState) guarantee, no receipt and
+    /// no state before a block.
+    async fn put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_private_key: &PrivateKey,
+        signer: &IS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Self>, Error>
+    where
+        Self: Sized;
+
+    /// [`PutIdentity::put_to_platform_and_wait_for_response_with_signer`] that returns the
+    /// identity with what the wait established, as
+    /// [`Self::put_to_platform_and_wait_for_response_with_private_key_with_wait_result`] does.
+    #[cfg(feature = "core_key_wallet")]
+    async fn put_to_platform_and_wait_for_response_with_signer_with_wait_result<AS>(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_path: &dpp::key_wallet::bip32::DerivationPath,
+        asset_lock_signer: &AS,
+        identity_signer: &IS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Self>, Error>
+    where
+        Self: Sized,
+        AS: dpp::key_wallet::signer::Signer + Send + Sync;
+
+    /// [`PutIdentity::put_with_address_funding`] that returns the identity, and the input
+    /// addresses and the change output's, if there is one, as the proof shows them, with what
+    /// the wait established. The height the plain method returns is `metadata.height`.
+    async fn put_with_address_funding_with_wait_result<AS: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        sdk: &Sdk,
+        inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error>;
+
+    /// [`PutIdentity::put_with_address_funding_fetching_nonces`] that returns the identity,
+    /// and the input addresses and the change output's, if there is one, with what the wait
+    /// established, as [`Self::put_with_address_funding_with_wait_result`] does.
+    async fn put_with_address_funding_fetching_nonces_with_wait_result<
+        AS: Signer<PlatformAddress> + Send + Sync,
+    >(
+        &self,
+        sdk: &Sdk,
+        inputs: BTreeMap<PlatformAddress, Credits>,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<IS: Signer<IdentityPublicKey>> PutIdentityWithWaitResult<IS> for Identity {
+    async fn put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_private_key: &PrivateKey,
+        signer: &IS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Identity>, Error> {
+        let (state_transition, request) = identity_create_with_asset_lock_and_private_key(
+            self,
+            sdk,
+            asset_lock_proof,
+            asset_lock_proof_private_key,
+            signer,
+            settings,
+        )
+        .await?;
+        submit_identity_create_and_wait(sdk, &state_transition, request, settings).await
+    }
+
+    #[cfg(feature = "core_key_wallet")]
+    async fn put_to_platform_and_wait_for_response_with_signer_with_wait_result<AS>(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_path: &dpp::key_wallet::bip32::DerivationPath,
+        asset_lock_signer: &AS,
+        identity_signer: &IS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Identity>, Error>
+    where
+        AS: dpp::key_wallet::signer::Signer + Send + Sync,
+    {
         let (state_transition, request) = identity_create_with_asset_lock_and_signer(
             self,
             sdk,
@@ -266,12 +425,16 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
         let (submission, broadcast) =
             TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
         broadcast_then_wait(broadcast, submission, |submission| async move {
-            submission.wait_for_identity(sdk, settings).await
+            submission
+                .wait_for_identity_with_wait_result(sdk, settings)
+                .await
         })
         .await
     }
 
-    async fn put_with_address_funding<AS: Signer<PlatformAddress> + Send + Sync>(
+    async fn put_with_address_funding_with_wait_result<
+        AS: Signer<PlatformAddress> + Send + Sync,
+    >(
         &self,
         sdk: &Sdk,
         inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
@@ -279,7 +442,7 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(Identity, AddressInfos, u64), Error> {
+    ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error> {
         put_identity_with_address_funding::<IS, AS>(
             self,
             sdk,
@@ -292,7 +455,9 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
         .await
     }
 
-    async fn put_with_address_funding_fetching_nonces<AS: Signer<PlatformAddress> + Send + Sync>(
+    async fn put_with_address_funding_fetching_nonces_with_wait_result<
+        AS: Signer<PlatformAddress> + Send + Sync,
+    >(
         &self,
         sdk: &Sdk,
         inputs: BTreeMap<PlatformAddress, Credits>,
@@ -300,13 +465,13 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(Identity, AddressInfos, u64), Error> {
+    ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error> {
         // Platform's convention: transitions submit `last_used + 1`.
         // `fetch_inputs_with_nonce` reads the on-chain "last used",
-        // `nonce_inc` bumps by 1 — same helpers used by
-        // `withdraw_address_funds` / `transfer_address_funds`.
+        // `nonce_inc` bumps by 1, the same helpers
+        // `withdraw_address_funds` / `transfer_address_funds` use.
         let inputs_with_nonce = nonce_inc(fetch_inputs_with_nonce(sdk, &inputs).await?);
-        self.put_with_address_funding(
+        self.put_with_address_funding_with_wait_result(
             sdk,
             inputs_with_nonce,
             output,
@@ -336,8 +501,9 @@ const CREATED_IDENTITY_REREAD_DELAY: Duration = Duration::from_secs(1);
 /// identity may have named other keys. [`identity_from_created_keys`] turns it into the whole
 /// identity.
 ///
-/// Only [`StateTransitionWaitResult::created_identity_keys`] makes one, so the keys and the
-/// evidence about them come from one wait, and evidence of another wait cannot stand for them.
+/// Only [`StateTransitionWaitResult::created_identity_keys`] and the `created_identity_keys` of
+/// a [`TypedWaitResult`] that holds the proved result make one, both from the result and the
+/// evidence of one wait, so evidence of another wait cannot stand for the keys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreatedIdentityKeys {
     keys: PartialIdentity,
@@ -382,6 +548,24 @@ impl CreatedIdentityKeys {
     }
 }
 
+impl CreatedIdentityKeys {
+    /// The keys `result` holds when it is one of the created-identity results of protocol
+    /// version 16, with `executed`, whether the wait that proved `result` proved the create
+    /// executed. The one place that reads them out of a result, for a wait and for a typed
+    /// result alike.
+    fn from_result(result: &StateTransitionProofResult, executed: bool) -> Option<Self> {
+        let keys = match result {
+            StateTransitionProofResult::VerifiedCreatedIdentity(keys)
+            | StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(keys, _)
+            | StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(keys, _) => {
+                keys.clone()
+            }
+            _ => return None,
+        };
+        Some(CreatedIdentityKeys { keys, executed })
+    }
+}
+
 impl StateTransitionWaitResult {
     /// The keys the identity create this wait was for named, when its result is one of the
     /// created-identity results of protocol version 16
@@ -390,18 +574,18 @@ impl StateTransitionWaitResult {
     /// result, the address infos or the nullifiers, stays in `outcome`. `None` for any other
     /// result, the whole identity a producer before protocol version 16 proves included.
     pub fn created_identity_keys(&self) -> Option<CreatedIdentityKeys> {
-        let keys = match self.outcome.result() {
-            StateTransitionProofResult::VerifiedCreatedIdentity(keys)
-            | StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(keys, _)
-            | StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(keys, _) => {
-                keys.clone()
-            }
-            _ => return None,
-        };
-        Some(CreatedIdentityKeys {
-            keys,
-            executed: self.is_execution_proved(),
-        })
+        CreatedIdentityKeys::from_result(self.outcome.result(), self.is_execution_proved())
+    }
+}
+
+impl TypedWaitResult<StateTransitionProofResult> {
+    /// [`StateTransitionWaitResult::created_identity_keys`] for a typed result whose value is
+    /// the verified result of an identity create, as the create from the shielded pool returns
+    /// it: the keys the create named, with whether this result's wait proved the create
+    /// executed ([`Self::is_execution_proved`]). [`identity_from_created_keys`] turns them into
+    /// the whole identity. `None` for any other result.
+    pub fn created_identity_keys(&self) -> Option<CreatedIdentityKeys> {
+        CreatedIdentityKeys::from_result(&self.value, self.is_execution_proved())
     }
 }
 
@@ -482,15 +666,16 @@ pub(crate) async fn identity_from_create_wait(
 }
 
 /// What a wait for an address-funded identity create stands for, once the create was sent:
-/// the identity, the input addresses as the proof shows them, and the height of the proof's
-/// block, which pins those absolutes (`AddressFunds::as_of_height`).
+/// the identity, the input addresses and the change output's, if it has one, as the proof shows
+/// them, and the height of the proof's block, which pins those absolutes
+/// (`AddressFunds::as_of_height`).
 ///
 /// From protocol version 16 the proof holds the keys the create names, made whole by
 /// [`identity_from_created_keys`] with what the wait proved of the create; the whole identity a
 /// producer before protocol version 16 proves stands for the create only when the wait proved
 /// it executed, and is otherwise unconfirmed, as a strict wait after a send is. The proved
-/// identity must be the one `expected_identity_id` names, and the proved addresses those the
-/// create spends.
+/// identity must be the one `expected_identity_id` names, and the proved addresses exactly
+/// `expected_addresses`: those the create spends and its change output's.
 async fn address_funded_identity_from_wait(
     sdk: &Sdk,
     wait: StateTransitionWaitResult,
@@ -552,20 +737,43 @@ async fn address_funded_identity_from_wait(
 /// injected so it can be tested without a Platform: the same signed
 /// transition is waited for after a successful or ambiguous acknowledgement.
 /// Definite broadcast refusals are returned without invoking the wait.
-async fn broadcast_then_wait<'a, W, WFut>(
+async fn broadcast_then_wait<'a, T, W, WFut>(
     broadcast: Result<(), Error>,
     submission: TransitionSubmission<'a>,
     wait: W,
-) -> Result<Identity, Error>
+) -> Result<T, Error>
 where
     W: FnOnce(TransitionSubmission<'a>) -> WFut,
-    WFut: std::future::Future<Output = Result<Identity, Error>>,
+    WFut: std::future::Future<Output = Result<T, Error>>,
 {
     wait_after_broadcast(broadcast, async move { wait(submission).await }).await
 }
 
+/// Send a signed identity create built by
+/// [`identity_create_with_asset_lock_and_private_key`] and wait for its result: the second
+/// half of
+/// [`PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_private_key_with_wait_result`],
+/// for a caller that signed the create earlier.
+pub(crate) async fn submit_identity_create_and_wait(
+    sdk: &Sdk,
+    state_transition: &StateTransition,
+    request: BroadcastStateTransitionRequest,
+    settings: Option<PutSettings>,
+) -> Result<TypedWaitResult<Identity>, Error> {
+    let (submission, broadcast) =
+        TransitionSubmission::submit_request(state_transition, request, sdk, settings).await?;
+    broadcast_then_wait(broadcast, submission, |submission| async move {
+        submission
+            .wait_for_identity_with_wait_result(sdk, settings)
+            .await
+    })
+    .await
+}
+
 /// Build and structurally validate the identity create, without broadcasting.
-async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPublicKey>>(
+pub(crate) async fn identity_create_with_asset_lock_and_private_key<
+    S: Signer<IdentityPublicKey>,
+>(
     identity: &Identity,
     sdk: &Sdk,
     asset_lock_proof: AssetLockProof,
@@ -635,9 +843,13 @@ async fn put_identity_with_address_funding<
     identity_signer: &IS,
     input_signer: &AS,
     settings: Option<PutSettings>,
-) -> Result<(Identity, AddressInfos, u64), Error> {
-    let expected_addresses: BTreeSet<PlatformAddress> =
-        inputs.keys().copied().collect::<BTreeSet<_>>();
+) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error> {
+    // The proof of the create shows every address it touches: the inputs and the change output
+    let expected_addresses: BTreeSet<PlatformAddress> = inputs
+        .keys()
+        .copied()
+        .chain(output.map(|(address, _)| address))
+        .collect();
 
     let fee_strategy: AddressFundsFeeStrategy =
         vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
@@ -673,7 +885,12 @@ async fn put_identity_with_address_funding<
     let wait = state_transition
         .broadcast_and_wait_for_outcome(sdk, StateTransitionProofGuarantee::AffectedState, settings)
         .await?;
-    address_funded_identity_from_wait(sdk, wait, expected_identity_id, &expected_addresses).await
+    // The height the conversion returns beside the identity is the wait's `metadata.height`
+    wait.into_typed_with(|wait| {
+        address_funded_identity_from_wait(sdk, wait, expected_identity_id, &expected_addresses)
+    })
+    .await
+    .map(|waited| waited.map(|(identity, address_infos, _height)| (identity, address_infos)))
 }
 
 #[cfg(test)]
@@ -771,7 +988,7 @@ mod tests {
 
     #[tokio::test]
     async fn should_preserve_untyped_wait_failure_as_unconfirmed() {
-        let result = broadcast_then_wait(
+        let result: Result<Identity, Error> = broadcast_then_wait(
             Err(Error::AlreadyExists(
                 "state transition already in mempool".to_string(),
             )),
@@ -845,7 +1062,7 @@ mod tests {
 
     #[tokio::test]
     async fn should_preserve_failed_verification_after_ambiguous_acknowledgement() {
-        let result = broadcast_then_wait(
+        let result: Result<Identity, Error> = broadcast_then_wait(
             Err(Error::TimeoutReached(
                 std::time::Duration::from_secs(10),
                 "relay timed out".into(),
@@ -1289,5 +1506,331 @@ mod tests {
             .unwrap(),
             created()
         );
+    }
+}
+
+#[cfg(all(test, feature = "mocks"))]
+mod wait_result_tests {
+    use super::*;
+    use crate::sdk::put_test_support::{
+        assert_answered_wait, assert_no_identity_before, expect_executed, no_identity_before,
+        verify_receipts_of_test_quorum, CountingSigner, FixedAddressWitnesses, PutFixture,
+        EXECUTED_AT,
+    };
+    use crate::SdkBuilder;
+    use dpp::dashcore::Network;
+    use dpp::identity::accessors::IdentitySettersV0;
+    use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+    use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
+    use dpp::version::PlatformVersion;
+
+    /// How the identity a create's proved keys stand for is made.
+    #[derive(Clone, Copy, Debug)]
+    enum Made {
+        /// From the keys: they are at revision 0 and the receipt proves the create executed.
+        FromKeys,
+        /// Read whole: the keys are at revision 1, so an update may have added keys since.
+        ReadWhole,
+    }
+
+    fn sdk() -> Sdk {
+        let sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("a mock sdk");
+        verify_receipts_of_test_quorum(&sdk);
+        sdk
+    }
+
+    /// The identity a create registers, with its id as `id`.
+    fn identity(id: Identifier) -> Identity {
+        let mut identity =
+            Identity::random_identity(2, Some(31), PlatformVersion::latest()).expect("an identity");
+        identity.set_id(id);
+        identity
+    }
+
+    /// What the proof of `identity`'s create holds when the identity is made as `made`: the keys
+    /// the create names, with a balance and a revision.
+    fn created_keys(identity: &Identity, made: Made) -> PartialIdentity {
+        PartialIdentity {
+            id: identity.id(),
+            loaded_public_keys: identity.public_keys().clone(),
+            balance: Some(identity.balance()),
+            revision: Some(match made {
+                Made::FromKeys => 0,
+                Made::ReadWhole => 1,
+            }),
+            not_found_public_keys: Default::default(),
+        }
+    }
+
+    /// The identity a whole read of `identity` finds after an update: a key more, revision 1.
+    fn updated(identity: &Identity) -> Identity {
+        let mut whole =
+            Identity::random_identity(3, Some(33), PlatformVersion::latest()).expect("an identity");
+        whole.set_id(identity.id());
+        whole.set_revision(1);
+        whole
+    }
+
+    /// Answers `transition`'s wait with `result`, and with the state before its block, and when
+    /// the identity is read whole, the read with `identity` updated.
+    async fn answer(
+        sdk: &mut Sdk,
+        transition: &StateTransition,
+        identity: &Identity,
+        result: StateTransitionProofResult,
+        made: Made,
+    ) {
+        expect_executed(
+            sdk,
+            transition,
+            StateTransitionProofOutcome::affected_state(result),
+            Some(no_identity_before(identity.id())),
+        )
+        .await;
+        if matches!(made, Made::ReadWhole) {
+            sdk.mock()
+                .expect_fetch::<Identity, _>(identity.id(), Some(updated(identity)))
+                .await
+                .expect("the read is expected");
+        }
+    }
+
+    /// The identity the plain method returns when it is made as `made`.
+    fn expected(identity: &Identity, made: Made) -> Identity {
+        match made {
+            Made::FromKeys => {
+                let mut built = identity.clone();
+                built.set_revision(0);
+                built
+            }
+            Made::ReadWhole => updated(identity),
+        }
+    }
+
+    fn asset_lock() -> (AssetLockProof, PrivateKey) {
+        let one_time_key =
+            PrivateKey::from_byte_array(&[0x21; 32], Network::Testnet).expect("a private key");
+        (
+            instant_asset_lock_proof_fixture(Some(one_time_key.clone()), None),
+            one_time_key,
+        )
+    }
+
+    /// An SDK that answers the asset-lock create of `identity` as a node that executed it does.
+    async fn answered_asset_lock_create(identity: &Identity, made: Made) -> Sdk {
+        let mut sdk = sdk();
+        let (proof, key) = asset_lock();
+        let (transition, _) = identity_create_with_asset_lock_and_private_key(
+            identity,
+            &sdk,
+            proof,
+            &key,
+            &CountingSigner::default(),
+            PutFixture::settings(),
+        )
+        .await
+        .expect("the create is signed");
+        let result =
+            StateTransitionProofResult::VerifiedCreatedIdentity(created_keys(identity, made));
+        answer(&mut sdk, &transition, identity, result, made).await;
+        sdk
+    }
+
+    /// The asset-lock create's twin returns the identity the plain method returns, built from
+    /// the proved keys or read whole, beside the evidence of the create's own wait: its block,
+    /// its receipt and the keys absent before it, whatever block the read was of.
+    #[tokio::test]
+    async fn should_return_the_identity_of_an_asset_lock_create_with_its_waits_evidence() {
+        for made in [Made::FromKeys, Made::ReadWhole] {
+            let identity = identity(Identifier::new([0x31; 32]));
+            let (proof, key) = asset_lock();
+            let waited = identity
+                .put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
+                    &answered_asset_lock_create(&identity, made).await,
+                    proof,
+                    &key,
+                    &CountingSigner::default(),
+                    PutFixture::settings(),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{made:?}: {error:?}"));
+            let (proof, key) = asset_lock();
+            let plain = identity
+                .put_to_platform_and_wait_for_response_with_private_key(
+                    &answered_asset_lock_create(&identity, made).await,
+                    proof,
+                    &key,
+                    &CountingSigner::default(),
+                    PutFixture::settings(),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{made:?}: {error:?}"));
+
+            assert_eq!(waited.value, plain, "{made:?}");
+            assert_eq!(waited.value, expected(&identity, made), "{made:?}");
+            assert_eq!(waited.metadata.height, EXECUTED_AT, "{made:?}");
+            assert_answered_wait(&waited, Some(no_identity_before(identity.id())));
+            assert_no_identity_before(&waited, identity.id());
+        }
+    }
+
+    fn input() -> PlatformAddress {
+        PlatformAddress::P2pkh([0x41; 20])
+    }
+
+    fn inputs() -> BTreeMap<PlatformAddress, (AddressNonce, Credits)> {
+        BTreeMap::from([(input(), (1, 10_000_000_000))])
+    }
+
+    /// The change output of a create that has one. From protocol version 16 a new output is a
+    /// post-quantum address.
+    fn change() -> (PlatformAddress, Credits) {
+        (PlatformAddress::P2pqkh([0x42; 32]), 1_000_000_000)
+    }
+
+    /// The addresses the proof of a create with the change output `output` shows, with their
+    /// nonces and balances: the input's and the change output's.
+    fn proved_addresses(
+        output: Option<(PlatformAddress, Credits)>,
+    ) -> BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>> {
+        let mut proved = BTreeMap::from([(input(), Some((1, 4_000_000_000)))]);
+        proved.extend(output.map(|(address, credits)| (address, Some((0, credits)))));
+        proved
+    }
+
+    /// An SDK that answers the address-funded create of `identity` with the change output
+    /// `output` as a node that executed it does, with a proof that shows `proved`.
+    async fn answered_address_funded_create(
+        identity: &Identity,
+        made: Made,
+        output: Option<(PlatformAddress, Credits)>,
+        proved: BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>>,
+    ) -> Sdk {
+        let mut sdk = sdk();
+        let transition = IdentityCreateFromAddressesTransition::try_from_inputs_with_signer(
+            identity,
+            inputs(),
+            output,
+            vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+            &CountingSigner::default(),
+            &FixedAddressWitnesses,
+            0,
+            PlatformVersion::latest(),
+        )
+        .await
+        .expect("the create is signed");
+        let result = StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(
+            created_keys(identity, made),
+            proved,
+        );
+        answer(&mut sdk, &transition, identity, result, made).await;
+        sdk
+    }
+
+    /// The address-funded create's twin returns the identity and the proved addresses the plain
+    /// method returns, built from the proved keys or read whole, beside the evidence of the
+    /// create's own wait; the height the plain method returns is that wait's block. The proved
+    /// addresses are the input's and, when the create has a change output, that output's.
+    #[tokio::test]
+    async fn should_return_the_identity_of_an_address_funded_create_with_its_waits_evidence() {
+        for (made, output) in [
+            (Made::FromKeys, None),
+            (Made::ReadWhole, None),
+            (Made::FromKeys, Some(change())),
+            (Made::ReadWhole, Some(change())),
+        ] {
+            let case = format!("{made:?}, change output {output:?}");
+            let identity =
+                identity(identity_id_from_input_addresses(&inputs()).expect("an identity id"));
+            let proved = proved_addresses(output);
+            let waited = identity
+                .put_with_address_funding_with_wait_result(
+                    &answered_address_funded_create(&identity, made, output, proved.clone()).await,
+                    inputs(),
+                    output,
+                    &CountingSigner::default(),
+                    &FixedAddressWitnesses,
+                    PutFixture::settings(),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+            let (plain, plain_infos, height) = identity
+                .put_with_address_funding(
+                    &answered_address_funded_create(&identity, made, output, proved.clone()).await,
+                    inputs(),
+                    output,
+                    &CountingSigner::default(),
+                    &FixedAddressWitnesses,
+                    PutFixture::settings(),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+
+            assert_eq!(waited.value.0, plain, "{case}");
+            assert_eq!(waited.value.0, expected(&identity, made), "{case}");
+            assert_eq!(waited.value.1, plain_infos, "{case}");
+            let returned: BTreeMap<_, _> = plain_infos
+                .iter()
+                .map(|(address, info)| {
+                    let funds = info.as_ref().map(|info| (info.nonce, info.balance));
+                    (*address, funds)
+                })
+                .collect();
+            assert_eq!(returned, proved, "{case}");
+            assert_eq!(waited.metadata.height, height, "{case}");
+            assert_answered_wait(&waited, Some(no_identity_before(identity.id())));
+            assert_no_identity_before(&waited, identity.id());
+        }
+    }
+
+    /// The proved addresses must be exactly those the create names: a proof without the change
+    /// output's address, with an address the create does not name, or with another address in
+    /// the change output's place, is refused.
+    #[tokio::test]
+    async fn should_refuse_a_create_whose_proof_shows_other_addresses_than_it_names() {
+        const OTHER_NUMBER: &str = "proof returned different number of addresses";
+        let elsewhere = (PlatformAddress::P2pqkh([0x43; 32]), change().1);
+        for (case, output, proved, refusal) in [
+            (
+                "the change output is missing",
+                Some(change()),
+                proved_addresses(None),
+                OTHER_NUMBER,
+            ),
+            (
+                "an address the create does not name",
+                None,
+                proved_addresses(Some(change())),
+                OTHER_NUMBER,
+            ),
+            (
+                "another address in the change output's place",
+                Some(change()),
+                proved_addresses(Some(elsewhere)),
+                "proof returned different addresses",
+            ),
+        ] {
+            let identity =
+                identity(identity_id_from_input_addresses(&inputs()).expect("an identity id"));
+            let error = identity
+                .put_with_address_funding(
+                    &answered_address_funded_create(&identity, Made::FromKeys, output, proved)
+                        .await,
+                    inputs(),
+                    output,
+                    &CountingSigner::default(),
+                    &FixedAddressWitnesses,
+                    PutFixture::settings(),
+                )
+                .await
+                .expect_err(case);
+            assert!(
+                matches!(&error, Error::InvalidProvedResponse(message) if message.contains(refusal)),
+                "{case}: {error:?}"
+            );
+        }
     }
 }

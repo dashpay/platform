@@ -33,22 +33,23 @@
 //!   the Core transaction path internally.
 
 use dashcore::ecdsa::EcdsaSecretKey;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
 use dash_sdk::platform::dashpay::PrivateContactRequest;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID};
+use dpp::identity::dashpay_address_roots::DASHPAY_ADDRESS_ROOTS_PER_REQUEST;
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN;
 use platform_wallet::{
-    ContactRequest, KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeWrappingKey,
-    PlatformWalletError, PrivateDocumentKeyPaths,
+    contact_code_username, ContactRequest, KeyExchangeCryptoProvider, KeyExchangeDecapsulation,
+    KeyExchangeWrappingKey, PlatformWalletError, PrivateDocumentKeyPaths,
 };
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
@@ -62,7 +63,7 @@ use crate::error::*;
 use crate::established_contact::ESTABLISHED_CONTACT_STORAGE;
 use crate::handle::*;
 use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
-use crate::runtime::{block_on_worker, runtime};
+use crate::runtime::{block_on_worker, keeping_other_tasks_running, runtime};
 use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
@@ -256,6 +257,10 @@ pub unsafe extern "C" fn platform_wallet_contact_request_handle_array_free(
 /// already in local state). Release the array via
 /// [`platform_wallet_contact_request_handle_array_free`]; release
 /// each handle via [`crate::contact_request_destroy`].
+///
+/// It fails only when not one identity could be read from Platform. A read
+/// that missed some succeeds and does not say so:
+/// [`crate::platform_wallet_sync_contact_requests_reporting`] does.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_sync_contact_requests(
     wallet_handle: Handle,
@@ -458,6 +463,37 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
     PlatformWalletFFIResult::ok()
 }
 
+/// Write to `out_username` the username a scanned contact code names
+/// (`dash:?du=<username>&dapk=<key_blob>`), for a host to show and look up
+/// before anything is sent (`contact_code_username`). It signs, sends and looks
+/// up nothing, and needs no wallet.
+///
+/// A text that is no contact code, or one whose key does not read, is an error,
+/// and [`platform_wallet_send_contact_request_from_qr`] refuses the same ones.
+/// The message says what is wrong and holds nothing of the key.
+///
+/// Release the string with `platform_wallet_string_free`. `out_username` is
+/// reset to null first.
+///
+/// # Safety
+/// - `code` must be a valid NUL-terminated UTF-8 C string.
+/// - `out_username` must be a valid, writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_contact_code_username(
+    code: *const c_char,
+    out_username: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_username);
+    unsafe { *out_username = std::ptr::null_mut() };
+    check_ptr!(code);
+    let code = unwrap_result_or_return!(unsafe { CStr::from_ptr(code) }.to_str());
+    let username = unwrap_result_or_return!(contact_code_username(code));
+    // Read from a C string, it holds no NUL
+    let username = unwrap_result_or_return!(CString::new(username));
+    unsafe { *out_username = username.into_raw() };
+    PlatformWalletFFIResult::ok()
+}
+
 /// Accept an incoming contact request using an externally-supplied
 /// signer for the reciprocal request's document state-transition.
 ///
@@ -621,8 +657,11 @@ pub unsafe extern "C" fn platform_wallet_fetch_sent_contact_requests(
 // Send payment
 // ---------------------------------------------------------------------------
 
-/// Reserve a fresh contact Core address for a Platform or shielded withdrawal.
+/// Reserve a contact Core address for a Platform or shielded withdrawal.
 /// The address is durably consumed before success; callers must not reuse it.
+/// It is one no earlier call returned while the contact watches such an address;
+/// after that an earlier one is returned again, so an address does not identify
+/// a payout.
 /// This does not submit a payment or record payment history.
 ///
 /// # Safety
@@ -1173,7 +1212,6 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
 /// As [`resolver_contact_crypto_provider`]; `secret_store` must be a valid,
 /// non-destroyed handle from `dash_sdk_key_exchange_secret_store_create`,
 /// pinned for the duration of the provider's use.
-#[allow(dead_code)] // the key exchange entry points come with the hosts' sync export
 pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
     core_signer_handle: *mut MnemonicResolverHandle,
     wallet_id: [u8; 32],
@@ -1191,7 +1229,9 @@ pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
 
 /// The key exchange half of the resolver-backed provider: the sender recovery
 /// secret and the `ML_KEM_768_ECDH_P384` private keys are derived inside the
-/// signer and never leave it; only a row and one exchange's secret do.
+/// signer and never leave it; only a row, one exchange's secret, the two
+/// derived keys of an identity's contact requests and the roots of the
+/// addresses a request gives do, into the Rust wallet.
 #[async_trait::async_trait]
 impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
     async fn key_exchange_row(
@@ -1202,6 +1242,31 @@ impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
         self.signer
             .key_exchange_row(identity_index, identity_id.as_bytes())
             .map_err(private_document_signer_error)
+    }
+
+    async fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<platform_encryption::ContactRequestV2Keys, PlatformWalletError> {
+        self.signer
+            .contact_request_v2_keys(identity_index)
+            .map_err(private_document_signer_error)
+    }
+
+    async fn contact_request_v2_address_roots(
+        &self,
+        account: u32,
+        own_id: &Identifier,
+        contact_id: &Identifier,
+        version: u32,
+    ) -> Result<[[u8; 32]; DASHPAY_ADDRESS_ROOTS_PER_REQUEST], PlatformWalletError> {
+        // Not on a thread of its own: the caller pins the resolver for the call only, and a call
+        // that is dropped would leave the thread with a freed one
+        keeping_other_tasks_running(|| {
+            self.signer
+                .contact_request_v2_address_roots(account, own_id, contact_id, version)
+        })
+        .map_err(private_document_signer_error)
     }
 
     async fn open_key_exchange_recovery(
@@ -1318,6 +1383,19 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
         // key-unavailable outcome, as for `receiving_xpub`.
         self.signer
             .extended_public_keys(paths)
+            .map_err(private_document_signer_error)
+    }
+
+    async fn master_key_hash(
+        &self,
+        network: key_wallet::Network,
+        key_type: KeyType,
+        identity_index: u32,
+    ) -> Result<[u8; 20], platform_wallet::PlatformWalletError> {
+        // From the seed, for every type: the post-quantum MASTER key of an identity registered
+        // from protocol version 16 has no extended key to derive it from.
+        self.signer
+            .identity_master_key_hash(network, key_type, identity_index)
             .map_err(private_document_signer_error)
     }
 
@@ -1984,6 +2062,54 @@ pub unsafe extern "C" fn platform_wallet_drainable_contact_crypto_count(
 mod tests {
     use super::*;
 
+    /// The username of a code the wallet's own encoder makes, and the wallet's refusal of a text
+    /// that is none, without the key the code holds.
+    #[test]
+    fn should_read_the_username_of_a_scanned_contact_code() {
+        let read = |code: *const c_char| {
+            let mut username = std::ptr::NonNull::<c_char>::dangling().as_ptr();
+            let result = unsafe { platform_wallet_contact_code_username(code, &mut username) };
+            (result, username)
+        };
+        // A key blob: its type, its expiry, its length and a secp256k1 key
+        let mut blob = vec![0, 0, 0, 3, 231, 32];
+        blob.extend([0x11; 32]);
+        let key = bs58::encode(&blob).into_string();
+        let code = CString::new(format!("dash:?du=bobspizza&dapk={key}")).expect("no NUL");
+        let (result, username) = read(code.as_ptr());
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::Success,
+            "{}",
+            crate::test_fixtures::message(&result)
+        );
+        let name = unsafe { CStr::from_ptr(username) }
+            .to_str()
+            .expect("UTF-8")
+            .to_string();
+        unsafe { crate::platform_wallet_string_free(username) };
+        assert_eq!(name, "bobspizza");
+
+        let cut = CString::new(format!("dash:?du=bobspizza&dapk={}", &key[..20])).expect("no NUL");
+        for refused in [
+            c"bobspizza".as_ptr(),
+            cut.as_ptr(),
+            c"\xff".as_ptr(),
+            std::ptr::null(),
+        ] {
+            let (result, username) = read(refused);
+            assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+            assert!(username.is_null());
+            assert!(!crate::test_fixtures::message(&result).contains(&key[..20]));
+        }
+        let no_output =
+            unsafe { platform_wallet_contact_code_username(code.as_ptr(), std::ptr::null_mut()) };
+        assert_eq!(
+            no_output.code,
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+    }
+
     mod private_store_scan_errors {
         use super::*;
         use platform_wallet::ContactCryptoProvider;
@@ -2197,6 +2323,72 @@ mod tests {
             contract_id,
             "privateContactRequest",
             &[(0, &first)],
+        ));
+        assert!(
+            matches!(refused, Err(PlatformWalletError::Sdk(_))),
+            "the key is unavailable: {refused:?}"
+        );
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(missing) };
+    }
+
+    /// The resolver-backed provider, the one both apps send contact requests through, derives
+    /// an identity's MASTER key hash from the resolved seed for every type: the composite
+    /// post-quantum key a new identity registers, which the trait's default refuses, and the
+    /// secp256k1 key of an older one. Each is the SDK's hash for the wallet's seed at that
+    /// index. A missing mnemonic is the key-unavailable error.
+    #[test]
+    fn should_derive_the_master_key_hash_of_every_type_from_the_resolved_seed() {
+        use dash_sdk::platform::identity_keys::master_key_hash_of_type;
+        use platform_wallet::ContactCryptoProvider;
+
+        const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                              abandon abandon abandon about";
+        let seed = *key_wallet::Mnemonic::from_phrase(PHRASE)
+            .expect("a valid mnemonic")
+            .to_seed("");
+        let resolves = std::sync::atomic::AtomicUsize::new(0);
+        let resolver = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                &resolves as *const std::sync::atomic::AtomicUsize as *mut std::ffi::c_void,
+                counting_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe {
+            resolver_contact_crypto_provider(resolver, [0u8; 32], key_wallet::Network::Testnet)
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+
+        for key_type in [KeyType::ML_DSA_65_ECDSA_P384, KeyType::ECDSA_SECP256K1] {
+            let hash = runtime
+                .block_on(provider.master_key_hash(key_wallet::Network::Testnet, key_type, 3))
+                .unwrap_or_else(|e| panic!("{key_type}: {e}"));
+            assert_eq!(
+                hash,
+                master_key_hash_of_type(&seed, key_wallet::Network::Testnet, key_type, 3)
+                    .expect("derives"),
+                "{key_type}"
+            );
+        }
+        assert_eq!(resolves.load(std::sync::atomic::Ordering::SeqCst), 2);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+
+        let missing = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                std::ptr::null_mut(),
+                missing_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe {
+            resolver_contact_crypto_provider(missing, [0u8; 32], key_wallet::Network::Testnet)
+        };
+        let refused = runtime.block_on(provider.master_key_hash(
+            key_wallet::Network::Testnet,
+            KeyType::ML_DSA_65_ECDSA_P384,
+            3,
         ));
         assert!(
             matches!(refused, Err(PlatformWalletError::Sdk(_))),

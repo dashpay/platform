@@ -56,11 +56,11 @@ class EmergencySwitchesFfiTest {
     private fun exports(name: String): Map<String, () -> Unit> = mapOf(
         "getFlips" to { EmergencySwitchesNative.getFlips(handle, name, null, 0) },
         "vote" to {
-            EmergencySwitchesNative.vote(handle, name, true, proTxHash, votingKey, 1)
+            EmergencySwitchesNative.vote(handle, name, true, proTxHash, votingKey, 1, false)
         },
         // The signer handle is never used: the name is refused before the voter is read.
         "voteWithSigner" to {
-            EmergencySwitchesNative.voteWithSigner(handle, name, true, proTxHash, votingAddress, 0L)
+            EmergencySwitchesNative.voteWithSigner(handle, name, true, proTxHash, votingAddress, 0L, false)
         },
     )
 

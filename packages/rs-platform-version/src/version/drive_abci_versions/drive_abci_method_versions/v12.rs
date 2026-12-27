@@ -1,7 +1,7 @@
 use super::v11::DRIVE_ABCI_METHOD_VERSIONS_V11;
 use super::{
     DriveAbciBlockFeeProcessingMethodVersions, DriveAbciCoreBasedUpdatesMethodVersions,
-    DriveAbciFeePoolInwardsDistributionMethodVersions,
+    DriveAbciEngineMethodVersions, DriveAbciFeePoolInwardsDistributionMethodVersions,
     DriveAbciFeePoolOutwardsDistributionMethodVersions,
     DriveAbciIdentityCreditWithdrawalMethodVersions,
     DriveAbciMasternodeIdentitiesUpdatesMethodVersions, DriveAbciMethodVersions,
@@ -11,6 +11,8 @@ use super::{
 /// Drive ABCI method versions 12, introduced in protocol version 16 with the emergency
 /// switches. Differs from v11 in:
 ///
+/// - InitChain and consensus updates install the full parameter commitment. CheckTx,
+///   proposal execution and raw transition processing accept separated witnesses.
 /// - Block fees include the archive pool. Epoch changes check the horizon before spreading
 ///   either pool, recycle skipped archive shares and pay proposers with wide products.
 /// - `state_transition_processing.validate_fees_of_event` (2) and `execute_event` (3)
@@ -32,7 +34,8 @@ use super::{
 ///   behind it, among the first `withdrawal_pooling_candidates_per_block_limit` it reads,
 ///   where version 2 stops at the first that does not fit: protocol version 16 lets a
 ///   withdrawal be larger than the Core-anchored limit of a small credit pool ever gets.
-/// - `update_masternode_list` 3 keeps the kind of each payout in the identity diff.
+/// - `update_masternode_list` 3 and the step of it that changed, `update_state_masternode_list` 3,
+///   keep the kind of each payout in the identity diff.
 /// - `create_owner_identity` 3 accepts a single script payout, including a sole list entry.
 /// - `create_operator_identity` 1 keeps the kind of the operator payout.
 /// - `get_owner_identity_withdrawal_key` 1 builds a TRANSFER key of the payout's kind.
@@ -43,6 +46,7 @@ use super::{
 pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMethodVersions {
     core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
         update_masternode_list: 3,
+        update_state_masternode_list: 3,
         masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
             get_operator_identity_keys: 1,
             get_owner_identity_withdrawal_key: 1,
@@ -56,6 +60,13 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMet
                 .masternode_updates
         },
         ..DRIVE_ABCI_METHOD_VERSIONS_V11.core_based_updates
+    },
+    engine: DriveAbciEngineMethodVersions {
+        init_chain: 1,
+        check_tx: 1,
+        run_block_proposal: 1,
+        consensus_params_update: 3,
+        ..DRIVE_ABCI_METHOD_VERSIONS_V11.engine
     },
     block_fee_processing: DriveAbciBlockFeeProcessingMethodVersions {
         add_process_epoch_change_operations: 1,
@@ -72,6 +83,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMet
         ..DRIVE_ABCI_METHOD_VERSIONS_V11.fee_pool_outwards_distribution
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+        process_raw_state_transitions: 1,
         decode_raw_state_transitions: 2,
         validate_fees_of_event: 2,
         execute_event: 3,

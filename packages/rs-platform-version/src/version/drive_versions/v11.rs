@@ -1,12 +1,18 @@
 use crate::version::drive_versions::drive_address_funds_method_versions::v3::DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::drive_contract_method_versions::{
-    DriveContractApplyMethodVersions, DriveContractCostsMethodVersions, DriveContractMethodVersions,
+    DriveContractApplyMethodVersions, DriveContractCostsMethodVersions,
+    DriveContractMethodVersions, DriveContractUpdateMethodVersions,
 };
 use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDIT_POOL_METHOD_VERSIONS_V2;
+use crate::version::drive_versions::drive_document_method_versions::{
+    DriveDocumentIndexUniquenessMethodVersions, DriveDocumentMethodVersions,
+    DriveDocumentQueryMethodVersions,
+};
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
     DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysFetchMethodVersions,
-    DriveIdentityKeysMethodVersions, DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
+    DriveIdentityKeysInsertMethodVersions, DriveIdentityKeysMethodVersions,
+    DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
 };
 use crate::version::drive_versions::drive_state_transition_method_versions::v6::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6;
 use crate::version::drive_versions::drive_token_method_versions::{
@@ -80,9 +86,10 @@ use crate::version::drive_versions::{
 ///   `document_update_price_transition` 2 write a replace and a price update in the name of
 ///   the stored document's owner, its storage flags naming whoever holds its storage, and bump
 ///   the signer's nonce, for the writes document permissions grant to another identity. A write
-///   by the owner is written as before. `estimated_contract_fetch_cost` `Some(0)` (`None` in
-///   every earlier table) prices, without reading state, the fetch of a stored contract of the
-///   most it can take, which check tx reserves for each other contract a permission role reads.
+///   by the owner is written as before, its storage flags naming the owner, whoever held the
+///   storage. `estimated_contract_fetch_cost` `Some(0)` (`None` in every earlier table) prices,
+///   without reading state, the fetch of a stored contract of the most it can take, which check
+///   tx reserves for each other contract a permission role reads.
 /// * **Batch final state**: `prove_batch_state_transition` is `Some(0)`.
 ///   It and verifier generation 2 require a batch limit above one. The singleton
 ///   layout is the one `prove_state_transition` 1 introduced.
@@ -97,6 +104,19 @@ use crate::version::drive_versions::{
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_token_pre_programmed_distributions` 1.
 /// * **Withdrawal destination** (protocol v16 note 42): `fetch_withdrawal_destination_key`
 ///   1 selects the enabled TRANSFER key with the highest numeric id and charges for the read.
+/// * **An update sets a contract's search entries** (protocol v16 note 51): `contract.update`
+///   `update_keywords` 1 builds the deletes of the keywords an update drops knowing the rest of
+///   the update, so the delete of a contract's only keyword leaves the trees of the index group
+///   the new keywords go into, and the deletes of all of them take the group with them.
+///   `update_contract` 4 runs it also for a contract that lists no keywords, and
+///   `update_description` 1 for one without a description, to delete what the search contract
+///   still holds of them. `apply_contract_with_serialization` 2 prices those deletes in the
+///   estimate. An update with nothing to delete is written as before, for the same fee.
+/// * **Masternode identities found by their keys** (protocol v16 note 53):
+///   `create_key_tree_with_keys` 1 lists a new masternode identity under the hashes of its owner
+///   and payout keys, where generation 0 listed none of the keys such an identity is created
+///   with. The upgrade to protocol v16 adds the entries of those created before
+///   (`Drive::add_missing_non_unique_key_hash_references`).
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -129,13 +149,33 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 estimated_contract_fetch_cost: Some(0), // changed in v11: check tx reserves the fetch of another contract a permission role reads (note 28)
                 ..DRIVE_VERSION_V10.methods.contract.costs
             },
+            update: DriveContractUpdateMethodVersions {
+                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists (protocol v16 note 51)
+                update_description: 1, // changed in v11: a contract without a description has its description entries deleted (protocol v16 note 51)
+                update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced, and clearing them all leaves no empty group (protocol v16 note 51)
+            },
             ..DRIVE_VERSION_V10.methods.contract
+        },
+        document: DriveDocumentMethodVersions {
+            query: DriveDocumentQueryMethodVersions {
+                aggregate_index_shape: Some(0), // count and sum queries require full filter coverage (note 50)
+                ..DRIVE_VERSION_V10.methods.document.query
+            },
+            index_uniqueness: DriveDocumentIndexUniquenessMethodVersions {
+                validate_uniqueness_of_data: 3, // check every position of a stored unique index (note 50)
+                ..DRIVE_VERSION_V10.methods.document.index_uniqueness
+            },
+            ..DRIVE_VERSION_V10.methods.document
         },
         identity: DriveIdentityMethodVersions {
             keys: DriveIdentityKeysMethodVersions {
                 fetch: DriveIdentityKeysFetchMethodVersions {
                     fetch_withdrawal_destination_key: 1, // changed in v11: choose the highest enabled TRANSFER id from the complete set
                     ..DRIVE_VERSION_V10.methods.identity.keys.fetch
+                },
+                insert: DriveIdentityKeysInsertMethodVersions {
+                    create_key_tree_with_keys: 1, // changed in v11: a masternode identity is created with its owner and payout keys listed under their hashes (protocol v16 note 53)
+                    ..DRIVE_VERSION_V10.methods.identity.keys.insert
                 },
                 insert_key_hash_identity_reference:
                     DriveIdentityKeyHashesToIdentityInsertMethodVersions {

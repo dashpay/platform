@@ -66,6 +66,11 @@ pub struct DataContractMethodVersions {
     pub validate_update: FeatureVersion,
     pub schema: FeatureVersion,
     pub validate_groups: FeatureVersion,
+    /// `DataContract::validate_new_contract_description`: what the length of a new contract's
+    /// description is counted in. 0 counts bytes of UTF-8, 1 (protocol version 16) characters,
+    /// as an update does at every version. Contract create reads it in its shared
+    /// `validate_basic_structure` 0, which every later generation runs first.
+    pub validate_new_contract_description: FeatureVersion,
     /// `ContractModerationConfig::validate` (protocol version 14); never reached before.
     pub validate_moderation_config: FeatureVersion,
     pub equal_ignoring_time_fields: FeatureVersion,
@@ -86,6 +91,9 @@ pub struct DataContractMethodVersions {
     /// nothing there, so the shipped contract create and update and batch transformers that call
     /// it are inert.
     pub validate_no_transient_summed_property: OptionalFeatureVersion,
+    /// Registration and update require each property to appear once per index.
+    /// `None` leaves the contract unchanged.
+    pub validate_distinct_index_properties: OptionalFeatureVersion,
     /// `DataContract::validate_gained_requirements`: refuses a contract that gains an object
     /// (in a type it has, in a type an update adds, or anywhere in a contract being registered)
     /// with a `required` list no document could meet, or a type whose parsed requiredness

@@ -9,6 +9,7 @@ use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use crate::error::Error;
+use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::uniqueness::validate_uniqueness_with_fee;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_base_transaction_action::DocumentBaseTransitionActionValidation;
 use crate::platform_types::platform::PlatformStateRef;
@@ -66,17 +67,25 @@ impl DocumentPurchaseTransitionActionStateValidationV0 for DocumentPurchaseTrans
         // We need to verify that the resultant document doesn't violate any unique properties
 
         if document_type.indexes().values().any(|index| index.unique) {
-            platform
-                .drive
-                .validate_document_purchase_transition_action_uniqueness(
-                    contract,
-                    document_type,
-                    self,
-                    owner_id,
-                    transaction,
-                    platform_version,
-                )
-                .map_err(Error::Drive)
+            validate_uniqueness_with_fee(
+                platform.drive,
+                block_info,
+                execution_context,
+                |operations| {
+                    platform
+                        .drive
+                        .validate_document_purchase_transition_action_uniqueness(
+                            contract,
+                            document_type,
+                            self,
+                            owner_id,
+                            transaction,
+                            operations,
+                            platform_version,
+                        )
+                },
+                platform_version,
+            )
         } else {
             Ok(SimpleConsensusValidationResult::new())
         }

@@ -4,13 +4,17 @@
 #[cfg(test)]
 pub(crate) mod fixtures;
 #[cfg(test)]
+pub(crate) mod outbox;
+#[cfg(test)]
 pub(crate) mod prelude;
+#[cfg(test)]
+pub(crate) mod scenario;
+#[cfg(test)]
+pub(crate) mod signing;
 
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::Mutex;
 
 use async_trait::async_trait;
 use dashcore::blockdata::script::Builder;
@@ -23,6 +27,8 @@ use dashcore::PublicKey as AddressPublicKey;
 #[cfg(test)]
 use dashcore::Txid;
 use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
+#[cfg(feature = "shielded")]
+use dpp::prelude::Identifier;
 #[cfg(all(test, feature = "shielded"))]
 use dpp::shielded::builder::OrchardProver;
 #[cfg(all(test, feature = "shielded"))]
@@ -43,6 +49,8 @@ use tokio::sync::RwLock;
 
 #[cfg(test)]
 use crate::wallet::identity::DashPayView;
+#[cfg(feature = "shielded")]
+use crate::wallet::identity::ManagedIdentity;
 #[cfg(test)]
 use dash_sdk::sdk::min_protocol_version;
 #[cfg(test)]
@@ -58,10 +66,7 @@ use crate::broadcaster::SpvBroadcaster;
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
 use crate::changeset::changeset::fold_same_txid_records;
 #[cfg(test)]
-use crate::changeset::{
-    ClientStartState, DurableCursors, PersistenceCapabilities, PersistenceError,
-    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
-};
+use crate::changeset::{DurableCursors, PlatformWalletPersistence};
 #[cfg(test)]
 use crate::events::PlatformEventManager;
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
@@ -425,9 +430,10 @@ pub(crate) async fn funded_wallet_manager_from_seed(
     WalletSigner,
 ) {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::Seed;
 
-    let wallet = Wallet::from_seed_bytes(
-        seed,
+    let wallet = Wallet::from_seed(
+        Seed::new(seed),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -931,6 +937,17 @@ where
     target
 }
 
+/// Holds `contact` for a request through a key exchange from `identity`, as a send does while it
+/// pays for one, for a test outside the crate.
+#[cfg(feature = "shielded")]
+pub fn hold_for_key_exchange_request(identity: &mut ManagedIdentity, contact: Identifier) {
+    identity
+        .claim_key_exchange_request(contact, [0xe4; 32])
+        .expect("nothing else holds the contact");
+}
+
+#[cfg(test)]
+mod outbox_doubles_guard;
 pub mod persistence_conformance;
 #[cfg(test)]
 mod persister_doubles_guard;
@@ -945,14 +962,6 @@ macro_rules! noop_persistence {
             &self,
             _: $crate::wallet::platform_wallet::WalletId,
             _: $crate::changeset::PlatformWalletChangeSet,
-        ) -> Result<(), $crate::changeset::PersistenceError> {
-            Ok(())
-        }
-    };
-    (flush) => {
-        fn flush(
-            &self,
-            _: $crate::wallet::platform_wallet::WalletId,
         ) -> Result<(), $crate::changeset::PersistenceError> {
             Ok(())
         }
@@ -986,10 +995,6 @@ impl crate::changeset::PlatformWalletPersistence for NoopTestPersister {
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
-        Ok(())
-    }
-
     fn load(
         &self,
     ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
@@ -1011,10 +1016,6 @@ impl crate::changeset::PlatformWalletPersistence for P2pqkhStoringTestPersister 
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
-        Ok(())
-    }
-
     fn load(
         &self,
     ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
@@ -1023,135 +1024,6 @@ impl crate::changeset::PlatformWalletPersistence for P2pqkhStoringTestPersister 
 
     fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
         crate::changeset::PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
-    }
-}
-
-/// What a [`DurabilityTestPersister`] answers a flush with.
-#[cfg(test)]
-#[derive(Clone, Copy, Default)]
-pub(crate) enum FlushAnswer {
-    /// The flush succeeds.
-    #[default]
-    Commits,
-    /// The flush fails with this kind.
-    Fails(PersistenceErrorKind),
-    /// The flush succeeds over a buffer another drain of the backend emptied and dropped, which the
-    /// backend reports ([`PlatformWalletPersistence::buffered_writes_dropped`]).
-    FindsTheBufferDropped,
-}
-
-/// A backend for tests of a write that has to be durable: it buffers or commits a store inline as
-/// it is built, answers every flush as it was last told to, and counts its stores and flushes.
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct DurabilityTestPersister {
-    commits_inline: bool,
-    commits_in_one_step: bool,
-    refuses_before_staging: Mutex<Option<PersistenceErrorKind>>,
-    capabilities: PersistenceCapabilities,
-    flush_answer: Mutex<FlushAnswer>,
-    pub(crate) stored: Mutex<Vec<PlatformWalletChangeSet>>,
-    pub(crate) flushes: AtomicUsize,
-    dropped: AtomicU64,
-}
-
-#[cfg(test)]
-impl DurabilityTestPersister {
-    pub(crate) fn buffered(capabilities: PersistenceCapabilities) -> Self {
-        Self {
-            capabilities,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn inline(capabilities: PersistenceCapabilities) -> Self {
-        Self {
-            commits_inline: true,
-            capabilities,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn one_step(capabilities: PersistenceCapabilities) -> Self {
-        Self {
-            commits_in_one_step: true,
-            capabilities,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn refuse_before_staging_with(&self, kind: PersistenceErrorKind) {
-        *self.refuses_before_staging.lock().expect("refusal") = Some(kind);
-    }
-
-    pub(crate) fn answer_flushes_with(&self, answer: FlushAnswer) {
-        *self.flush_answer.lock().expect("flush answer") = answer;
-    }
-
-    pub(crate) fn flush_count(&self) -> usize {
-        self.flushes.load(Ordering::SeqCst)
-    }
-}
-
-#[cfg(test)]
-impl PlatformWalletPersistence for DurabilityTestPersister {
-    fn store_commits_inline(&self) -> bool {
-        self.commits_inline
-    }
-
-    fn persistence_capabilities(&self) -> PersistenceCapabilities {
-        self.capabilities
-    }
-
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.stored.lock().expect("stored").push(changeset);
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.flushes.fetch_add(1, Ordering::SeqCst);
-        let answer = *self.flush_answer.lock().expect("flush answer");
-        match answer {
-            FlushAnswer::Commits => Ok(()),
-            FlushAnswer::Fails(kind) => Err(PersistenceError::backend_with_kind(
-                kind,
-                "injected flush failure",
-            )),
-            FlushAnswer::FindsTheBufferDropped => {
-                self.dropped.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-        }
-    }
-
-    fn offers_store_and_commit(&self) -> bool {
-        self.commits_in_one_step
-    }
-
-    fn store_and_commit(
-        &self,
-        _wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), StoreAndCommitError> {
-        if let Some(kind) = *self.refuses_before_staging.lock().expect("refusal") {
-            return Err(StoreAndCommitError::NotStaged(
-                PersistenceError::backend_with_kind(kind, "injected refusal before staging"),
-            ));
-        }
-        self.stored.lock().expect("stored").push(changeset);
-        Ok(())
-    }
-
-    fn buffered_writes_dropped(&self, _wallet_id: WalletId) -> Option<u64> {
-        Some(self.dropped.load(Ordering::SeqCst))
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
     }
 }
 
@@ -1324,6 +1196,16 @@ pub(crate) fn sync_test_platform_wallet() -> Arc<crate::wallet::platform_wallet:
     wallet
 }
 
+/// Encrypt a contact's 69-byte DIP-15 compact receiving xpub under
+/// `shared_key` into the 96-byte `encryptedPublicKey` wire form of a contact
+/// request (fixed IV), so tests in crates without a `platform-encryption`
+/// dependency can drive
+/// [`DashPayView::register_external_contact_account`](crate::wallet::identity::DashPayView::register_external_contact_account)
+/// offline. Test scaffolding only: the fixed IV is not fit for real use.
+pub fn encrypt_contact_xpub_for_test(shared_key: &[u8; 32], compact_xpub: &[u8]) -> Vec<u8> {
+    platform_encryption::encrypt_extended_public_key(shared_key, &[0x11u8; 16], compact_xpub)
+}
+
 #[cfg(test)]
 pub(crate) const MESSAGE_SIGNING_TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon \
@@ -1439,7 +1321,7 @@ pub(crate) async fn platform_wallet_with_sdk_and_persister(
         wallet_manager,
         generation,
         Arc::new(Notify::new()),
-        persister,
+        Arc::new(crate::changeset::CommitQueue::new(persister)),
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(AtomicBool::new(false)),
         DurableCursors::default(),
@@ -1531,6 +1413,7 @@ pub(crate) mod tracing_capture {
     #[derive(Clone, Default)]
     pub(crate) struct RecordedEvents {
         events: Arc<Mutex<Vec<(Level, String)>>>,
+        fields: Arc<Mutex<Vec<(&'static str, String)>>>,
         on_event: Option<EventHook>,
     }
 
@@ -1541,6 +1424,7 @@ pub(crate) mod tracing_capture {
         pub(crate) fn with_hook(hook: impl Fn(&str) + Send + Sync + 'static) -> Self {
             Self {
                 events: Arc::default(),
+                fields: Arc::default(),
                 on_event: Some(Arc::new(hook)),
             }
         }
@@ -1549,16 +1433,29 @@ pub(crate) mod tracing_capture {
             self.events.lock().expect("recorded events mutex").clone()
         }
 
+        /// What every event with a field `name` recorded gave it, as its `Debug` prints it.
+        pub(crate) fn values_of(&self, name: &str) -> Vec<String> {
+            let fields = self.fields.lock().expect("recorded fields mutex");
+            fields
+                .iter()
+                .filter(|(field, _)| *field == name)
+                .map(|(_, value)| value.clone())
+                .collect()
+        }
+
         fn record(&self, event: &tracing::Event<'_>) {
-            struct MessageVisitor(String);
-            impl Visit for MessageVisitor {
+            struct MessageVisitor<'a>(String, &'a Mutex<Vec<(&'static str, String)>>);
+            impl Visit for MessageVisitor<'_> {
                 fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
                     if field.name() == "message" {
                         self.0 = format!("{value:?}");
+                    } else {
+                        let mut fields = self.1.lock().expect("recorded fields mutex");
+                        fields.push((field.name(), format!("{value:?}")));
                     }
                 }
             }
-            let mut visitor = MessageVisitor(String::new());
+            let mut visitor = MessageVisitor(String::new(), &self.fields);
             event.record(&mut visitor);
             if let Some(hook) = &self.on_event {
                 hook(&visitor.0);

@@ -12,6 +12,7 @@ import { Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
+import { StartSpv } from '../sync/StartSpv';
 import { newOperationId } from './shieldedLogic';
 import { IdText } from '../../components/identified';
 
@@ -44,6 +45,8 @@ export function ShieldedSeedScreen() {
 
   return (
     <>
+      <StartSpv name="shieldedSeed" managerId={managerId} />
+
       <Section
         title="Seed the pool"
         note="Each batch adds one real note to the wallet and zero-value fillers, behind one proof, and waits for its execution: 250 notes from an empty pool is about 16 batches. Reads the stored mnemonic."

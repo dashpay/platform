@@ -1,27 +1,43 @@
 //! In-memory transport fixtures for the real public combined put methods.
 use super::{SdkBuilder, SdkInstance};
-use crate::platform::transition::broadcast::default_wait_request;
+use crate::platform::transition::broadcast::{
+    default_wait_request, StateBeforeBlock, StateBeforeBlockVerification, TypedWaitResult,
+};
 use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::{
+    Result as WaitResult, TransactionReceipt,
+};
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+    StateBeforeBlock as StateBeforeBlockInResponse, WaitForStateTransitionResultResponseV1,
+};
 use dapi_grpc::platform::v0::{
-    BroadcastStateTransitionRequest, WaitForStateTransitionResultRequest,
+    BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultRequest,
     WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::tonic::Status;
-use dpp::address_funds::AddressWitness;
+use dpp::address_funds::{AddressWitness, PlatformAddress};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::document_type::DocumentType;
 use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters};
+use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
+use dpp::state_transition::proof_result::{
+    BatchItemResult, EntryState, StateEntry, StateKey, StateTransitionProofOutcome,
+    StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use drive_proof_verifier::block_proof::fixtures::{
+    owner_answer, state_proofs_around, TestQuorum, CHAIN_ID,
+};
 use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::{DapiClientError, ExecutionError, ExecutionResponse, RequestSettings};
@@ -96,6 +112,11 @@ impl PutFixture {
             key,
             signer: CountingSigner::default(),
         }
+    }
+
+    /// The id of the contract a new fixture holds.
+    pub fn new_contract_id() -> Identifier {
+        SystemDataContract::DPNS.id()
     }
 
     pub fn settings() -> Option<PutSettings> {
@@ -215,4 +236,245 @@ pub(crate) async fn expect_refused_broadcast(sdk: &Sdk, request: &BroadcastState
 /// How many times the mock DAPI received `request`.
 pub(crate) async fn broadcast_count(sdk: &Sdk, request: &BroadcastStateTransitionRequest) -> usize {
     sdk.mock_dapi().lock().await.request_count(request)
+}
+
+/// Witnesses every input address with fixed bytes, a P2PKH signature, so that a test can build
+/// the exact transition the SDK sends.
+#[derive(Debug)]
+pub(crate) struct FixedAddressWitnesses;
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for FixedAddressWitnesses {
+    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+        Ok(BinaryData::new(vec![7; 65]))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &PlatformAddress,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Ok(AddressWitness::P2pkh {
+            signature: BinaryData::new(vec![7; 65]),
+        })
+    }
+
+    fn can_sign_with(&self, _: &PlatformAddress) -> bool {
+        true
+    }
+}
+
+/// What the proof of the state before an identity create's block holds of the identity's
+/// balance and revision, the keys the reader names for them: absent, as no identity was there
+/// yet. No owner's balance is read beside them.
+pub(crate) fn no_identity_before(identity_id: Identifier) -> StateBefore {
+    StateBefore::of(StateTransitionProofResult::VerifiedStateEntries(vec![
+        StateEntry {
+            key: StateKey::IdentityCreditBalance { identity_id },
+            state: EntryState::Absent,
+        },
+        StateEntry {
+            key: StateKey::IdentityRevision { identity_id },
+            state: EntryState::Absent,
+        },
+    ]))
+}
+
+/// Checks, through the typed result, that the state before an identity create's block shows the
+/// identity's balance and revision absent, with no owner's balance beside them.
+pub(crate) fn assert_no_identity_before<T>(waited: &TypedWaitResult<T>, identity_id: Identifier) {
+    assert!(
+        matches!(
+            entries_before(waited),
+            [
+                StateEntry {
+                    key: StateKey::IdentityCreditBalance { identity_id: balance_of },
+                    state: EntryState::Absent,
+                },
+                StateEntry {
+                    key: StateKey::IdentityRevision { identity_id: revision_of },
+                    state: EntryState::Absent,
+                },
+            ] if *balance_of == identity_id && *revision_of == identity_id
+        ),
+        "{:?}",
+        entries_before(waited)
+    );
+    assert_eq!(
+        waited
+            .verified_state_before_block()
+            .map(|before| before.owner_balance),
+        Some(None)
+    );
+}
+
+/// The entries of the state before the block `waited` carries, when it is read as entries.
+pub(crate) fn entries_before<T>(waited: &TypedWaitResult<T>) -> &[StateEntry] {
+    match waited
+        .verified_state_before_block()
+        .map(|before| &before.state)
+    {
+        Some(StateTransitionProofResult::VerifiedStateEntries(entries)) => entries,
+        other => panic!("expected the state before the block as entries, got {other:?}"),
+    }
+}
+
+/// The entries of the one item of the batch whose state before the block `waited` carries.
+pub(crate) fn batch_item_before<T>(waited: &TypedWaitResult<T>) -> &BatchItemResult {
+    match waited
+        .verified_state_before_block()
+        .map(|before| &before.state)
+    {
+        Some(StateTransitionProofResult::VerifiedBatchFinalState(batch)) => {
+            match batch.items.as_slice() {
+                [item] => item,
+                items => panic!("expected one batch item, got {}", items.len()),
+            }
+        }
+        other => panic!("expected the state before the block as a batch's, got {other:?}"),
+    }
+}
+
+/// The block a wait [`expect_executed`] answers reports executed its transition.
+pub(crate) const EXECUTED_AT: u64 = 42;
+
+/// The owner's balance the stubbed state before the block of [`expect_executed`] holds, for
+/// the kinds whose proof of that state carries one ([`StateBefore::with_owner_balance`]).
+pub(crate) const OWNER_BALANCE_BEFORE: Credits = 5_000_000;
+
+/// What the proof of the state before a transition's block holds, as the proof verifier reads
+/// it (`Drive::verify_state_transition_prior_state_with_proof`): a batch's as
+/// `VerifiedBatchFinalState`, a credit transfer's as `VerifiedBalanceTransfer`, and the kinds
+/// read as entries (contracts, votes, address funds, identity creates) as
+/// `VerifiedStateEntries`.
+pub(crate) struct StateBefore {
+    pub state: StateTransitionProofResult,
+    pub owner_balance: Option<Credits>,
+}
+
+impl StateBefore {
+    /// `state`, for a kind whose proof of the state before its block carries no owner's
+    /// balance beside it: credit moves, address funds, votes and identity creates.
+    pub(crate) fn of(state: StateTransitionProofResult) -> Self {
+        Self {
+            state,
+            owner_balance: None,
+        }
+    }
+
+    /// `state` with the owner's balance [`OWNER_BALANCE_BEFORE`], for a kind whose proof of
+    /// the state before its block carries one: a batch, a contract create or update, an
+    /// identity update, a key limits update and a contract moderation.
+    pub(crate) fn with_owner_balance(state: StateTransitionProofResult) -> Self {
+        Self {
+            state,
+            owner_balance: Some(OWNER_BALANCE_BEFORE),
+        }
+    }
+}
+
+/// The metadata of a response about block `height` of the test chain.
+fn metadata_at(height: u64) -> ResponseMetadata {
+    ResponseMetadata {
+        height,
+        chain_id: CHAIN_ID.into(),
+        protocol_version: PlatformVersion::latest().protocol_version,
+        ..Default::default()
+    }
+}
+
+/// Makes `sdk` verify receipts with the test quorum that signs the blocks
+/// [`expect_executed`] answers with.
+pub(crate) fn verify_receipts_of_test_quorum(sdk: &Sdk) {
+    sdk.set_context_provider(TestQuorum::new())
+        .expect("the test quorum is set as the context provider");
+}
+
+/// The state before the block [`expect_executed`] answers with, when given `before`: as the
+/// proof verifier reads it from block [`EXECUTED_AT`] - 1.
+pub(crate) fn verified_state_before(before: StateBefore) -> StateBeforeBlock {
+    StateBeforeBlock {
+        state: before.state,
+        owner_balance: before.owner_balance,
+        metadata: metadata_at(EXECUTED_AT - 1),
+        proof: Proof::default(),
+    }
+}
+
+/// Answers the broadcast of `transition` and its wait as a node that executed it in block
+/// [`EXECUTED_AT`] does: the answer carries the receipt of its inclusion with code 0, the
+/// proof of the state that block left and, when `state_before` is given, the proof of the
+/// state the block before it left. The receipt is verified against the bytes sent, so `sdk`
+/// must verify with the test quorum ([`verify_receipts_of_test_quorum`]). Only the reading of
+/// the two state proofs is stubbed: `outcome` is what the proof of the state after the block
+/// holds, and `state_before` what the proof of the state before it holds
+/// ([`verified_state_before`]); without it the answer carries no state before the block.
+pub(crate) async fn expect_executed(
+    sdk: &mut Sdk,
+    transition: &StateTransition,
+    outcome: StateTransitionProofOutcome,
+    state_before: Option<StateBefore>,
+) {
+    let transaction = transition
+        .broadcast_request_for_state_transition()
+        .expect("the transition is sent in the legacy form")
+        .state_transition;
+    let mut block = owner_answer(EXECUTED_AT, &[(transaction, 0, vec![], 123)], &[0]);
+    let included = block
+        .transactions
+        .pop()
+        .expect("the block holds the transition");
+    let block_proof = block.proof.expect("the block is proved");
+    let (before_proof, after_proof) = state_proofs_around(&block_proof);
+    let (in_response, read) = match state_before {
+        Some(state) => (
+            Some(StateBeforeBlockInResponse {
+                proof: Some(before_proof),
+                metadata: Some(metadata_at(EXECUTED_AT - 1)),
+            }),
+            StateBeforeBlockVerification::Verified(Box::new(verified_state_before(state))),
+        ),
+        None => (None, StateBeforeBlockVerification::NotInResponse),
+    };
+    let answer = WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitResult::Proof(after_proof)),
+        metadata: Some(metadata_at(EXECUTED_AT)),
+        state_before_block: in_response,
+        transaction_receipt: Some(TransactionReceipt {
+            code: 0,
+            result_data: included.result_data,
+            gas_used: included.gas_used,
+            block_proof: Some(block_proof),
+            transaction_proof: included.proof,
+        }),
+    };
+    sdk.mock()
+        .expect_wait_with_state_before_block(transition, answer.into(), outcome, read)
+        .await
+        .expect("the wait is expected");
+}
+
+/// Checks that `waited` carries what [`expect_executed`] answered: the receipt of the
+/// transition's inclusion in block [`EXECUTED_AT`] with code 0, that block's metadata, and
+/// the state before it read as `state_before`, or `NotInResponse` without one.
+pub(crate) fn assert_answered_wait<T>(
+    waited: &TypedWaitResult<T>,
+    state_before: Option<StateBefore>,
+) {
+    assert_eq!(waited.metadata.height, EXECUTED_AT);
+    let receipt = waited.receipt.expect("the answer carried a receipt");
+    assert_eq!((receipt.block_height, receipt.code), (EXECUTED_AT, 0));
+    assert!(waited.is_execution_proved());
+    match state_before {
+        Some(state) => {
+            assert_eq!(
+                waited.verified_state_before_block(),
+                Some(&verified_state_before(state))
+            );
+        }
+        None => assert_eq!(
+            waited.state_before_block,
+            StateBeforeBlockVerification::NotInResponse
+        ),
+    }
 }

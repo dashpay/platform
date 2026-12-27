@@ -23,9 +23,12 @@ import DashSDKFFI
 /// `payment` is Rust's class of the failure, read from the result like
 /// `PlatformWalletError.payment` (`.maybeSent` for this outcome); `nil` when
 /// the result carried none.
+/// `consensusError` is set when the only node the create was sent to refused
+/// it: the reason to show, and that node's word rather than a proof.
 public struct ShieldedIdentityCreateUnconfirmedError: LocalizedError {
     public let identityId: Data
     public let message: String
+    public var consensusError: PlatformConsensusError? = nil
     public let payment: PlatformPaymentClass?
     public var errorDescription: String? { message }
 
@@ -168,7 +171,7 @@ extension ShieldedSpendPlan {
 
 /// Run `body` with a pointer to `plan`'s 32-byte digest, or `nil` with no
 /// plan; a digest of any other length throws before any FFI call.
-private func withPlanDigest<R>(
+func withPlanDigest<R>(
     _ plan: ShieldedSpendPlan?,
     _ body: (UnsafePointer<UInt8>?) throws -> R
 ) throws -> R {
@@ -997,15 +1000,24 @@ extension PlatformWalletManager {
         return present ? isOwn : nil
     }
 
-    /// Build the Halo 2 proving key on a background thread so the
+    /// Build the Halo 2 proving key in the background so the
     /// first shielded send doesn't pay the ~30 s build cost
-    /// inline. Idempotent and safe to call from any thread; later
+    /// inline, and return once it is built. Safe to call from any
+    /// thread; a call made during the build waits for it, and later
     /// calls return immediately. Independent of any wallet — the
     /// cache is process-global on the Rust side.
+    ///
+    /// There is no failure to handle: the build reads no input, and a panic
+    /// in it ends the process, as any Rust panic does in the iOS builds.
     public static func warmUpShieldedProver() async {
-        await Task.detached(priority: .background) {
-            platform_wallet_shielded_warm_up_prover()
-        }.value
+        // The C call blocks for the whole build, so it parks a GCD
+        // thread and not one of Swift's cooperative pool.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                platform_wallet_shielded_warm_up_prover()
+                continuation.resume()
+            }
+        }
     }
 
     /// Whether the Halo 2 proving key has been built yet. Useful
@@ -1051,7 +1063,9 @@ extension PlatformWalletManager {
     /// estimate can't drift from the carved fee even when the connected
     /// network hasn't activated the client's latest protocol version yet.
     /// No network round-trip; just the handle → version lookup and a pure
-    /// computation. A single-note spend with change is `numActions: 2`.
+    /// computation. `configureShielded` learns the network's version in the
+    /// background; an estimate read before that, or offline, is priced at the
+    /// version the SDK starts from and can be lower. A single-note spend with change is `numActions: 2`.
     public func estimateShieldedFee(
         kind: ShieldedFeeKind,
         numActions: Int = 2
@@ -1360,7 +1374,9 @@ extension PlatformWalletManager {
     }
 
     /// Return the cached amount a Platform Payment account can currently
-    /// shield without signing, proving, broadcasting, or querying DAPI.
+    /// shield without signing, proving, broadcasting, or asking for balances.
+    /// One proved read learns the network's protocol version first when it is
+    /// not known yet.
     ///
     /// Rust sorts funded addresses lexicographically, excludes the leading
     /// prefix before the first address that can retain the fee reserve, omits
@@ -1475,11 +1491,20 @@ extension PlatformWalletManager {
     /// wallet, which can wait for a ChainLock with no deadline, so
     /// `shutdown()` then waits as long and `deleteWallet` stays refused; do
     /// not stop SPV while a funding is in flight (#6003).
+    ///
+    /// `maxFeeCredits`, when given, is the most the shield may keep for its
+    /// fee: the `feeReserveCredits` [`shieldedShieldPreflight`] showed. Rust
+    /// plans the inputs again when the shield runs, and one that would keep
+    /// more throws `.addressFeeAboveLimit(feeCredits:maxFeeCredits:payment:)`
+    /// before anything is signed, proved or sent (`payment` is not sent).
+    /// Show `feeCredits` and shield again with it as the limit once the user
+    /// accepts it. `nil` sets no limit.
     public func shieldedShield(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
         paymentAccount: UInt32 = 0,
         amount: UInt64,
+        maxFeeCredits: UInt64? = nil,
         addressSigner: KeychainSigner
     ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
@@ -1513,9 +1538,16 @@ extension PlatformWalletManager {
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try calls.shield(
-                        handle, widPtr, shieldedAccount, paymentAccount, amount, signerHandle
-                    ).check()
+                    if let maxFeeCredits {
+                        try calls.shieldWithinFeeLimit(
+                            handle, widPtr, shieldedAccount, paymentAccount, amount,
+                            maxFeeCredits, signerHandle
+                        ).check()
+                    } else {
+                        try calls.shield(
+                            handle, widPtr, shieldedAccount, paymentAccount, amount, signerHandle
+                        ).check()
+                    }
                 }
             }
         }
@@ -1761,6 +1793,8 @@ extension PlatformWalletManager {
     /// Admitted until its result is delivered, as [`shieldedTransfer`] is.
     /// It queues behind an asset-lock funding on the same wallet, with the
     /// shutdown caveat of [`shieldedShield`] (#6003).
+    ///
+    /// `maxFeeCredits` holds the shield to a fee as in [`shieldedShield`].
     public func shieldedShieldToRecipient(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -1768,6 +1802,7 @@ extension PlatformWalletManager {
         recipientRaw43: Data,
         amount: UInt64,
         memo: String? = nil,
+        maxFeeCredits: UInt64? = nil,
         addressSigner: KeychainSigner
     ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
@@ -1812,10 +1847,17 @@ extension PlatformWalletManager {
                         // pass the text as a C string — Rust validates the
                         // 32-byte limit and does the 36-byte encoding.
                         let send: (UnsafePointer<CChar>?) throws -> Void = { memoCStr in
-                            try calls.shieldToRecipient(
-                                handle, widPtr, shieldedAccount, paymentAccount,
-                                recipientPtr, amount, memoCStr, signerHandle
-                            ).check()
+                            if let maxFeeCredits {
+                                try calls.shieldToRecipientWithinFeeLimit(
+                                    handle, widPtr, shieldedAccount, paymentAccount,
+                                    recipientPtr, amount, memoCStr, maxFeeCredits, signerHandle
+                                ).check()
+                            } else {
+                                try calls.shieldToRecipient(
+                                    handle, widPtr, shieldedAccount, paymentAccount,
+                                    recipientPtr, amount, memoCStr, signerHandle
+                                ).check()
+                            }
                         }
                         if let memo, !memo.isEmpty {
                             try memo.withCString { try send($0) }
@@ -3177,8 +3219,9 @@ extension PlatformWalletManager {
     /// smallest unit) of the token at `tokenContractPosition` of
     /// `dataContractId` would take from `walletId`'s notes on `account`, as
     /// Rust chooses them: its fee in credits and the token and credit pool
-    /// note counts. Local state only: no network read, nothing reserved, no
-    /// mnemonic. Throws Rust's refusal (a zero amount, too few tokens, too few
+    /// note counts. Local notes, priced at the network's protocol version,
+    /// which one proved read learns first when it is not known yet. Nothing
+    /// reserved, no mnemonic. Throws Rust's refusal (a zero amount, too few tokens, too few
     /// credits for the fee, too many notes) exactly as the spend would refuse
     /// on these notes. Async because it waits for a shielded sync pass that
     /// holds the store.
@@ -3725,6 +3768,7 @@ extension PlatformWalletManager {
                 throw ShieldedIdentityCreateUnconfirmedError(
                     identityId: identityId,
                     message: wrapped.message ?? "shielded identity-create broadcast unconfirmed",
+                    consensusError: wrapped.consensusError,
                     payment: wrapped.paymentClass
                 )
             default:

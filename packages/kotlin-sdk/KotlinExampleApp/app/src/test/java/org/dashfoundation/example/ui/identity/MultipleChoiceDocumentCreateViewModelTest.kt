@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.dashfoundation.example.testing.consensusRefusal
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,10 +85,10 @@ class MultipleChoiceDocumentCreateViewModelTest {
     fun shouldRecordAFailureAndAllowAnotherSubmit() = runTest(dispatcher) {
         val submission = MultipleChoiceDocumentCreateViewModel()
 
-        submission.submit { throw IllegalStateException("Platform refused the proposal") }
+        submission.submit { throw consensusRefusal("Platform refused the proposal", 40156, null) }
         advanceUntilIdle()
         assertFalse(submission.isSubmitting)
-        assertEquals("Platform refused the proposal", submission.error)
+        assertEquals("Platform refused the proposal\n\nConsensus error code: 40156", submission.error)
         assertNull(submission.createdId)
 
         submission.submit { proposalId }

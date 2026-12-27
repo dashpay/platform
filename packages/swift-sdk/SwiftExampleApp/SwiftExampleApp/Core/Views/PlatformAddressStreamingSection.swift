@@ -62,10 +62,9 @@ struct PlatformAddressStreamingSection: View {
         do {
             watchRunning = try walletManager.isStateTransitionWatchRunning()
             streaming = try walletManager.isStateTransitionWatchStreaming()
-            let applied = try walletManager.streamsPlatformAddresses()
-            errorText = applied == streamEnabled
-                ? nil
-                : "The wallet manager did not take this setting; it streams platform addresses: \(applied ? "on" : "off")."
+            errorText = PlatformAddressStreamingPreference.mismatchText(
+                applied: try walletManager.streamsPlatformAddresses()
+            )
         } catch {
             watchRunning = nil
             streaming = nil

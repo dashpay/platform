@@ -72,7 +72,7 @@ extension KeychainManager {
     /// Store a masternode or evonode identity that
     /// ``SDK/loadMasternodeForVoting(proTxHash:votingAddress:)`` loaded, with
     /// its voting key, so a host that writes no rows of its own can vote with
-    /// the stored key (``KeychainSigner/withStoredMasternodeVotingKey(identityId:isolation:perform:)``)
+    /// the stored key (``KeychainSigner/withStoredMasternodeVotingKey(identityId:proTxHash:sdk:isolation:perform:)``)
     /// and list it among the stored voters. The counterpart of the Kotlin
     /// SDK's `MasternodeVotingKeyStore.storeLoadedIdentity`.
     ///
@@ -210,6 +210,9 @@ extension KeychainManager {
             alias: alias,
             in: modelContext
         )
+        if row.wallet == nil {
+            row.raiseRevision(toFetched: identityObject)
+        }
         try Self.save(modelContext)
 
         guard let votingPrivateKey else { return .saved(key: nil) }

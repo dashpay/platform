@@ -575,7 +575,7 @@ async fn should_prepare_proposal_and_process_proposal_under_a_committed_pause() 
 
 #[tokio::test]
 async fn should_prepare_proposal_and_process_proposal_as_legacy_before_activation() {
-    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
+    for version in [PlatformVersion::get(15).unwrap(), &TEST_PLATFORM_V7] {
         let mut p = platform();
         let pairs = transfers(&mut p).await;
         ready(&mut p, version);
@@ -633,11 +633,12 @@ async fn should_prepare_proposal_and_process_proposal_only_after_checking_posses
 
 #[tokio::test]
 async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy_at_upgrade() {
-    let mut p = platform();
+    let mut p = platform().with_no_core_masternodes();
+    let activated = PlatformVersion::latest();
     let pairs = transfers(&mut p).await;
     // Height three starts the next epoch, six seconds after genesis.
     p.config.execution.epoch_time_length_s = 6;
-    let shipped = PlatformVersion::latest();
+    let shipped = PlatformVersion::get(15).unwrap();
     ready(&mut p, shipped);
     // The epoch payout reads the fees and proposer counts of the two skipped blocks.
     let epoch = Epoch::default();
@@ -649,14 +650,17 @@ async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy
         .unwrap();
     fast_forward_to_block(&p, 1_003_000, 2, 1, 0, false);
     let mut state = p.state.load().as_ref().clone();
-    state.set_next_epoch_protocol_version(VERSION.protocol_version);
+    state.set_next_epoch_protocol_version(activated.protocol_version);
     assert!(!state.split_form_active_at_height(3).unwrap());
     p.state.store(state.into());
 
     let app = FullAbciApplication::new(&p.platform);
-    let mixed = process(&pairs[..2]);
-    let prepared = app.prepare_proposal(prepare(&mixed, 1000)).unwrap();
-    assert_eq!(prepared.app_version, u64::from(VERSION.protocol_version));
+    let mixed = process_at(&pairs[..2], activated);
+    let mut request = prepare(&mixed, 1000);
+    // ABCI reports the last committed app version, before the epoch change.
+    request.version.as_mut().unwrap().app = shipped.protocol_version.into();
+    let prepared = app.prepare_proposal(request).unwrap();
+    assert_eq!(prepared.app_version, u64::from(activated.protocol_version));
     assert_eq!(prepared.tx_records[0].action(), TxAction::Unmodified);
     assert_eq!(prepared.tx_records[1].action(), TxAction::Removed);
     assert_eq!(
@@ -682,7 +686,7 @@ async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy
     );
     assert_eq!(p.state.load().last_committed_block_height(), 2);
 
-    let legacy = process(&pairs[..1]);
+    let legacy = process_at(&pairs[..1], activated);
     let accepted = app.process_proposal(legacy.clone()).unwrap();
     assert_eq!(accepted.status(), ProposalStatus::Accept);
     assert_eq!(accepted.app_hash, prepared.app_hash);
@@ -693,10 +697,10 @@ async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy
     replay
         .finalize_block(finalize(&p, &legacy, accepted.app_hash.clone()))
         .unwrap();
-    assert_eq!(root(&p, VERSION).to_vec(), accepted.app_hash);
+    assert_eq!(root(&p, activated).to_vec(), accepted.app_hash);
     assert_eq!(
         p.state.load().current_protocol_version_in_consensus(),
-        VERSION.protocol_version
+        activated.protocol_version
     );
     assert!(p.state.load().split_form_active_at_height(4).unwrap());
 }

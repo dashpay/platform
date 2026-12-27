@@ -19,12 +19,19 @@
 //! or give it to a signer: the keys this module signs with are those of the seed's hardened
 //! and P-384 trees.
 
+use dpp::consensus::state::identity::identity_public_key_already_expired_error::IdentityPublicKeyAlreadyExpiredError;
 use dpp::consensus::ConsensusError;
-use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
-use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::fee::Credits;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel, TimestampMillis};
+use dpp::state_transition::public_key_in_creation::{
+    IdentityPublicKeyInCreation, TemporaryClassicalKeyBounds,
+};
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 
-use crate::Sdk;
+use crate::{Error, Sdk};
 
 #[cfg(feature = "core_key_wallet")]
 pub use derivation::*;
@@ -129,7 +136,7 @@ pub enum IdentityCreateKeysError {
         /// The network's protocol version.
         network: u32,
     },
-    /// Platform's key structure check at the network's protocol version refuses the keys.
+    /// Platform's key structure or expiry check refuses the keys.
     #[error("Platform at protocol version {network} would refuse these identity keys: {error}")]
     Refused {
         /// The network's protocol version.
@@ -140,7 +147,7 @@ pub enum IdentityCreateKeysError {
     /// The check itself failed.
     #[error("could not check the identity keys: {0}")]
     Check(#[source] Box<dpp::ProtocolError>),
-    /// The network's protocol version could not be proved, so the keys cannot be checked.
+    /// The network's protocol version or block time could not be proved.
     #[error("could not prove the network's protocol version to check the identity keys: {0}")]
     NetworkVersion(#[source] Box<crate::Error>),
 }
@@ -151,6 +158,9 @@ pub enum IdentityCreateKeysError {
 /// transition's activation check uses: a key type added later, a key bound to a contract group,
 /// a key in the version 1 format), or a key set Platform's key structure check of that version
 /// refuses. A version this build has no tables for is refused, as the keys cannot be checked.
+///
+/// This offline check cannot bound expiry relative to a block. Before funding, use
+/// [`check_identity_create_keys_now`].
 ///
 /// The check reads the keys alone. It does not tell whether a unique key is registered
 /// already (to another identity, or because the identity index was used before), which only
@@ -165,6 +175,13 @@ pub fn check_identity_create_keys<'a>(
     network_version: u32,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
 ) -> Result<(), IdentityCreateKeysError> {
+    check_identity_create_keys_structure(network_version, keys).map(|_| ())
+}
+
+fn check_identity_create_keys_structure<'a>(
+    network_version: u32,
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+) -> Result<&'static PlatformVersion, IdentityCreateKeysError> {
     let platform_version = PlatformVersion::get(network_version).map_err(|_| {
         IdentityCreateKeysError::UnknownProtocolVersion {
             network: network_version,
@@ -189,7 +206,7 @@ pub fn check_identity_create_keys<'a>(
     )
     .map_err(|e| IdentityCreateKeysError::Check(Box::new(e)))?;
     match result.errors.first() {
-        None => Ok(()),
+        None => Ok(platform_version),
         Some(error) => Err(IdentityCreateKeysError::Refused {
             network: network_version,
             error: Box::new(error.clone()),
@@ -197,7 +214,124 @@ pub fn check_identity_create_keys<'a>(
     }
 }
 
-/// [`check_identity_create_keys`] at the protocol version the network runs as of this call
+enum TemporaryKeyError {
+    Refused(Box<ConsensusError>),
+    Check(Box<ProtocolError>),
+    MissingProvedTime(KeyID),
+}
+
+impl From<TemporaryKeyError> for Error {
+    fn from(error: TemporaryKeyError) -> Self {
+        match error {
+            TemporaryKeyError::Refused(error) => {
+                Error::Protocol(ProtocolError::ConsensusError(error))
+            }
+            TemporaryKeyError::Check(error) => Error::Protocol(*error),
+            TemporaryKeyError::MissingProvedTime(id) => Error::InvalidProvedResponse(format!(
+                "cannot check the expiry of temporary key {id}: proved no block time"
+            )),
+        }
+    }
+}
+
+/// An extension may revive a key. Check the resulting timestamp without copying key material.
+fn expired_key_error(
+    id: KeyID,
+    expires_at: Option<TimestampMillis>,
+    proved_time: Option<TimestampMillis>,
+) -> Option<ConsensusError> {
+    let expiry = expires_at?;
+    let time = proved_time?;
+    (time >= expiry).then(|| IdentityPublicKeyAlreadyExpiredError::new(id, expiry, time).into())
+}
+
+/// Check the resulting limits, including each unchanged limit. Every expiring key must
+/// expire strictly after the proved block time when known. Temporary classical keys also
+/// require a proved time and must stay within the budget and lifetime bounds.
+/// The block taking the transition can only move the upper expiry bound later.
+pub fn check_temporary_key_limits(
+    key: &IdentityPublicKey,
+    total_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+    proved_time: Option<TimestampMillis>,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    validate_temporary_key_limits(key, total_budget, expires_at, proved_time, platform_version)
+        .map_err(Into::into)
+}
+
+fn validate_temporary_key_limits(
+    key: &IdentityPublicKey,
+    total_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+    proved_time: Option<TimestampMillis>,
+    platform_version: &PlatformVersion,
+) -> Result<(), TemporaryKeyError> {
+    let expiry = expires_at.or(key.expires_at());
+    // Drive checks that the key is still usable before enforcing the temporary bounds.
+    if let Some(error) = expired_key_error(key.id(), expiry, proved_time) {
+        return Err(TemporaryKeyError::Refused(Box::new(error)));
+    }
+    let Some(bounds) = TemporaryClassicalKeyBounds::for_key(key, platform_version)
+        .map_err(|error| TemporaryKeyError::Check(Box::new(error)))?
+    else {
+        return Ok(());
+    };
+    if let Some(error) = bounds.budget_error(key.id(), total_budget.or(key.total_budget())) {
+        return Err(TemporaryKeyError::Refused(Box::new(error.into())));
+    }
+    let time = proved_time.ok_or_else(|| TemporaryKeyError::MissingProvedTime(key.id()))?;
+    if let Some(error) = bounds.expiry_error(key.id(), expiry, time) {
+        return Err(TemporaryKeyError::Refused(Box::new(error.into())));
+    }
+    Ok(())
+}
+
+/// Check the limits of keys added by an identity update before requesting a nonce or signing.
+/// Only an expiring key can need the network's current limits and proved time.
+pub async fn check_added_key_limits_now(
+    sdk: &Sdk,
+    keys: &[IdentityPublicKey],
+) -> Result<(), Error> {
+    if !keys.iter().any(|key| key.expires_at().is_some()) {
+        return Ok(());
+    }
+    let version = PlatformVersion::get(sdk.network_protocol_version_now().await?)?;
+    let time = sdk.verified_block_time_ms();
+    keys.iter()
+        .try_for_each(|key| check_temporary_key_limits(key, None, None, time, version))
+}
+
+/// [`check_identity_create_keys`] and the key expiry check at the network version
+/// and time proved by one query. Returns the version for the wallet's own admission rules.
+pub async fn check_identity_create_keys_and_version_now<'a>(
+    sdk: &Sdk,
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+) -> Result<u32, IdentityCreateKeysError> {
+    let network = sdk
+        .network_protocol_version_now()
+        .await
+        .map_err(|e| IdentityCreateKeysError::NetworkVersion(Box::new(e)))?;
+    let keys: Vec<_> = keys.into_iter().collect();
+    let version = check_identity_create_keys_structure(network, keys.iter().copied())?;
+    let proved_time = sdk.verified_block_time_ms();
+    for key in keys {
+        validate_temporary_key_limits(key, None, None, proved_time, version).map_err(|error| {
+            match error {
+                TemporaryKeyError::Refused(error) => {
+                    IdentityCreateKeysError::Refused { network, error }
+                }
+                TemporaryKeyError::Check(error) => IdentityCreateKeysError::Check(error),
+                missing @ TemporaryKeyError::MissingProvedTime(_) => {
+                    IdentityCreateKeysError::NetworkVersion(Box::new(missing.into()))
+                }
+            }
+        })?;
+    }
+    Ok(network)
+}
+
+/// [`check_identity_create_keys`] including key expiry, at the network's version and time
 /// ([`Sdk::network_protocol_version_now`], one proved query). Refused when that version cannot
 /// be proved: the version the network applies is then not known, and neither is whether it
 /// takes the keys.
@@ -205,11 +339,9 @@ pub async fn check_identity_create_keys_now<'a>(
     sdk: &Sdk,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
 ) -> Result<(), IdentityCreateKeysError> {
-    let network_version = sdk
-        .network_protocol_version_now()
+    check_identity_create_keys_and_version_now(sdk, keys)
         .await
-        .map_err(|e| IdentityCreateKeysError::NetworkVersion(Box::new(e)))?;
-    check_identity_create_keys(network_version, keys)
+        .map(|_| ())
 }
 
 #[cfg(feature = "core_key_wallet")]
@@ -867,14 +999,42 @@ mod derivation {
             .collect()
     }
 
+    /// The [`master_key_types`] that `identity` carries as an AUTHENTICATION key at MASTER, in
+    /// their order: the types a seed can prove the identity's index by, so that a proof makes
+    /// only the key pairs of those types ([`master_key_hash_of_type`]). A type the identity
+    /// holds only in another role, and a type outside [`master_key_types`] (a hash-only key
+    /// among them), is left out, so an identity with no such key gives none.
+    pub fn master_key_types_of(identity: &Identity) -> Result<Vec<KeyType>, Error> {
+        let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        Ok(master_key_types()?
+            .into_iter()
+            .filter(|&key_type| {
+                identity.public_keys().values().any(|key| {
+                    key.key_type() == key_type
+                        && key.purpose() == purpose
+                        && key.security_level() == security_level
+                })
+            })
+            .collect())
+    }
+
     /// Whether `identity` carries the MASTER key `asked` is the hash of: an AUTHENTICATION
     /// key at MASTER, of that type, with that hash. The proof of a lookup by a key's hash
     /// shows that the identity holds a key with the hash, not what the key is for, and an
     /// identity that holds the key in another role was not registered with it as its MASTER
     /// key. A disabled key counts: an identity that replaced its MASTER key was still
     /// registered at the index.
-    fn carries_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
+    ///
+    /// The same check proves to a wallet that an identity it holds at an index is its own:
+    /// the identity carries a MASTER key whose hash the wallet's seed derives there
+    /// ([`master_key_hash_of_type`]). Only a unique key proves it
+    /// (`KeyType::is_unique_key_type`): a hash-only key's data is its hash, which several
+    /// identities may hold, so a key of such a type carries nothing whatever its hash.
+    pub fn carries_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
         let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        if !asked.key_type.is_unique_key_type() {
+            return false;
+        }
         identity.public_keys().values().any(|key| {
             key.key_type() == asked.key_type
                 && key.purpose() == purpose
@@ -2032,6 +2192,81 @@ mod tests {
             )
             .expect("derives")
             .is_empty());
+        }
+
+        /// A new identity is proved by its composite MASTER key alone: its other keys are not at
+        /// MASTER, so only that type's key pair is made, and its hash is the one the identity
+        /// carries at its own index and not at another. An identity of the secp256k1 type is
+        /// proved by it the same way. A key held only below MASTER, or a hash-only key, gives no
+        /// type to prove the identity by, and a hash-only MASTER key carries nothing even when
+        /// asked for by its own type and hash.
+        #[test]
+        fn should_prove_an_identity_by_the_master_key_types_it_carries() {
+            let hash_at = |key_type: KeyType, identity_index: u32| MasterKeyHash {
+                key_type,
+                hash: master_key_hash_of_type(&seed(), Network::Testnet, key_type, identity_index)
+                    .expect("derives"),
+            };
+            let identity = identity_at(2);
+            assert_eq!(
+                master_key_types_of(&identity).expect("the rule"),
+                vec![KeyType::ML_DSA_65_ECDSA_P384]
+            );
+            let composite = hash_at(KeyType::ML_DSA_65_ECDSA_P384, 2);
+            assert_eq!(
+                composite,
+                master_key_hashes(&seed(), Network::Testnet, 2).expect("derives")[0]
+            );
+            assert!(carries_master_key(&identity, &composite));
+            assert!(!carries_master_key(
+                &identity,
+                &hash_at(KeyType::ML_DSA_65_ECDSA_P384, 3)
+            ));
+
+            let secp256k1 = identity_with_master(4, KeyType::ECDSA_SECP256K1, 0x05);
+            assert_eq!(
+                master_key_types_of(&secp256k1).expect("the rule"),
+                vec![KeyType::ECDSA_SECP256K1]
+            );
+            assert!(carries_master_key(
+                &secp256k1,
+                &hash_at(KeyType::ECDSA_SECP256K1, 4)
+            ));
+
+            let below_master = identity_with_key(
+                0,
+                KeyType::ML_DSA_65,
+                dpp::identity::SecurityLevel::HIGH,
+                0x06,
+            );
+            let hash_only = Identity::V0(IdentityV0 {
+                id: Identifier::new([0x07; 32]),
+                public_keys: [(
+                    MASTER_KEY_ID,
+                    super::key(
+                        MASTER_KEY_ID,
+                        KeyType::ECDSA_HASH160,
+                        dpp::identity::SecurityLevel::MASTER,
+                        vec![0x07; 20],
+                    ),
+                )]
+                .into(),
+                balance: 0,
+                revision: 0,
+            });
+            assert!(!carries_master_key(
+                &hash_only,
+                &MasterKeyHash {
+                    key_type: KeyType::ECDSA_HASH160,
+                    hash: [0x07; 20],
+                }
+            ));
+            for identity in [below_master, hash_only] {
+                assert_eq!(
+                    master_key_types_of(&identity).expect("the rule"),
+                    Vec::<KeyType>::new()
+                );
+            }
         }
 
         /// An identity that holds the key asked for in another role (here at HIGH) was not

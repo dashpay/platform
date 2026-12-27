@@ -86,7 +86,7 @@ export function TransferScreen({ params }: ScreenProps) {
 
       <Action
         call="transferPlatformCreditsToDestinations"
-        note="Uses managerId, walletId and the accountIndex above. One recipient of any type by its storage bytes."
+        note="Uses managerId, walletId and the accountIndex above. One recipient of any type by its storage bytes; Rust picks the inputs, post-quantum addresses included."
         run={() =>
           transferPlatformCreditsToDestinations(managerId, walletId, requiredNumberArg(accountIndex), [
             { destination, credits: destinationCredits },

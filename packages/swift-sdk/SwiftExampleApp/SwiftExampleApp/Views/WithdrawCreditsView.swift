@@ -313,6 +313,7 @@ struct WithdrawCreditsView: View {
     // MARK: - Submit
 
     private func submit() {
+        Keyboard.close()
         // Re-validate at submit time — the balance could have moved
         // (a concurrent sync) and the address/amount could have been
         // cleared between render and tap. Same shape as

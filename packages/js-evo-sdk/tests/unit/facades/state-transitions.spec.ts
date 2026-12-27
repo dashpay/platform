@@ -67,6 +67,31 @@ describe('StateTransitionsFacade', () => {
     }
   });
 
+  it('should return the state before the block and forward proveStateBeforeBlock', async function test() {
+    const wait = {
+      stateBeforeBlock: { type: 'verified', verified: { ownerBalance: 7n } },
+    } as unknown as wasmSDKPackage.StateTransitionWaitResult;
+    const rawWait = this.sinon.stub(wasmSdk, 'waitForRawStateTransition').resolves(wait);
+    waitForResponseStub.resolves(wait);
+    broadcastAndWaitForAffectedStateStub.resolves(wait);
+    const st = {} as wasmSDKPackage.StateTransition;
+    const raw = {} as wasmSDKPackage.RawStateTransition;
+    const settings: wasmSDKPackage.PutSettings = { proveStateBeforeBlock: false };
+    const results = [
+      await client.stateTransitions.waitForResponse(st, settings),
+      await client.stateTransitions.broadcastAndWaitForAffectedState(st, settings),
+      await client.stateTransitions.waitForRawStateTransition(raw, 'AffectedState', settings),
+    ];
+    results.forEach((result) => {
+      expect(result).to.equal(wait);
+      expect(result.stateBeforeBlock.type).to.equal('verified');
+      expect(result.stateBeforeBlock.verified?.ownerBalance).to.equal(7n);
+    });
+    expect(waitForResponseStub).to.be.calledOnceWithExactly(st, settings);
+    expect(broadcastAndWaitForAffectedStateStub).to.be.calledOnceWithExactly(st, settings);
+    expect(rawWait).to.be.calledOnceWithExactly(raw, 'AffectedState', settings);
+  });
+
   it('should return the WASM identity intent directly', async function test() {
     const intent = {} as wasmSDKPackage.IdentityTransitionIntent;
     const sign = this.sinon.stub(wasmSdk, 'signIdentityTransition').resolves(intent);

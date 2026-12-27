@@ -90,6 +90,7 @@ pub const CONTRACT_VERSIONS_V7: DPPContractVersions = DPPContractVersions {
         // changed: a contract's schemas hold a bounded number of patterns of bounded size
         validate_schema_patterns: Some(0),
         validate_no_transient_summed_property: Some(0),
+        validate_distinct_index_properties: None,
         // changed: the objects a contract gains have required lists a document can meet (note 49)
         validate_gained_requirements: Some(0),
         // changed: the fee estimate bills an index without compiling its field matches

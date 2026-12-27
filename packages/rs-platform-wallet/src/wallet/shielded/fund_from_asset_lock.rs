@@ -228,7 +228,8 @@ impl PlatformWallet {
                 surplus_output.as_ref(),
             )
             .await?;
-        validate_shielded_recipients(&recipients)?;
+        validate_shielded_recipients(&recipients)
+            .map_err(|error| funding.refused_before_funding(error))?;
         let (requested_recipient, _) = *recipients.first().expect("preflight enforces len() == 1");
 
         // A resume pays the recipient its lock was built for. The row recorded
@@ -494,7 +495,8 @@ impl PlatformWallet {
                         settings,
                         cl_wait,
                         "shielded fund-from-asset-lock",
-                        move |proof, s| {
+                        asset_lock_signer,
+                        move |proof, s, asset_lock_signer| {
                             let bundle_state = Arc::clone(&bundle_state_for_submit);
                             let sdk = sdk.clone();
                             let path = path_for_retry.clone();
@@ -515,7 +517,7 @@ impl PlatformWallet {
                                         &state.bundle,
                                         proof.clone(),
                                         path.clone(),
-                                        asset_lock_signer,
+                                        &*asset_lock_signer,
                                         s,
                                         state.quote,
                                         state.platform_version,
@@ -523,7 +525,11 @@ impl PlatformWallet {
                                     .await;
                                     drop(state);
                                     match result {
-                                        Err(ShieldAttemptError::VersionMoved { .. }) if !version_retry => {
+                                        Err(moved @ ShieldAttemptError::VersionMoved { .. }) => {
+                                            asset_lock_signer.last_was_thrown_away();
+                                            if version_retry {
+                                                return Err(moved.into());
+                                            }
                                             version_retry = true;
                                         }
                                         result => return result.map_err(dash_sdk::Error::from),

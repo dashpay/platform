@@ -48,14 +48,13 @@ enum InvitationAmount: Equatable {
 /// link carries one) is shown before they commit. The amount isn't in the link:
 /// the sheet asks the network for it and warns, without blocking the claim, when
 /// Rust says the voucher may be too small. Claiming
-/// derives the invitee's own identity keys exactly like a normal registration,
-/// the set Rust decides, and adds the classical DashPay Encryption/Decryption
-/// pair after them only where Rust's `takesClassicalDashPayKeys` says the
-/// network takes it (before protocol version 16, where the keys Rust gives
-/// already include the two for key exchanges), so the new identity can send
-/// the contact request back. It funds the identity from the voucher instead
-/// of a wallet UTXO. Mirrors `AddViaQRSheet`'s paste + async +
-/// `KeychainSigner` idiom.
+/// provisions the invitee's new identity exactly like a normal registration:
+/// the wallet picks its slot and decides its keys, with the classical DashPay
+/// Encryption/Decryption pair after them where the network takes it (before
+/// protocol version 16; from there the keys Rust gives already include the
+/// two for key exchanges), so the new identity can send the contact request
+/// back. It funds the identity from the voucher instead of a wallet UTXO.
+/// Mirrors `AddViaQRSheet`'s paste + async + `KeychainSigner` idiom.
 struct ClaimInvitationSheet: View {
     /// The wallet the new identity is registered under (must be loaded).
     let walletId: Data
@@ -67,8 +66,8 @@ struct ClaimInvitationSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
-    /// Existing identities on this network — used to pick the next unused
-    /// registration index for the new identity.
+    /// Existing identities on this network, used to find the identity an
+    /// invitation already created in this wallet.
     @Query private var identities: [PersistentIdentity]
 
     @State private var uri: String
@@ -76,17 +75,29 @@ struct ClaimInvitationSheet: View {
     /// What the network said about the previewed link's amount.
     @State private var amount: InvitationAmount = .loading
     @State private var isClaiming = false
+    /// The contact request to the inviter is being sent.
+    @State private var isSendingContact = false
+    /// The sender's request may be on its way or paid for: the sheet only
+    /// offers to close.
+    @State private var closingNotice: ContactRequestClosingNotice?
     @State private var errorMessage: String?
     @State private var contactPrompt: ContactPrompt?
+    @FocusState private var linkFieldFocused: Bool
 
     /// Post-claim "establish contact with <sender>?" prompt payload. Carries the
     /// inviter's DPNS username (`du`) rather than an identity id — the legacy link
-    /// has no id, so it is resolved via DPNS when the request is actually sent.
+    /// has no id, so it is resolved via DPNS after the claim, with how that
+    /// identity is reached: the prompt says when the request is paid for.
     private struct ContactPrompt: Identifiable {
         let id = UUID()
         let newIdentityId: Identifier
         let username: String
+        let inviterId: Identifier
+        let route: ContactRequestRoute
     }
+
+    /// Whether the sheet has to stay: a claim or a send is running.
+    private var isBusy: Bool { isClaiming || isSendingContact }
 
     init(walletId: Data, network: Network, initialURI: String = "") {
         self.walletId = walletId
@@ -118,13 +129,13 @@ struct ClaimInvitationSheet: View {
                     // Gated while a claim is in flight: dismissing mid-claim
                     // would leave the unstructured task to finish (and show its
                     // contact prompt) behind a gone sheet, and a re-open could
-                    // start an overlapping claim racing the same unused
-                    // identity index. Mirrors ReclaimInvitationSheet.
+                    // start an overlapping claim of the same invitation.
+                    // Mirrors ReclaimInvitationSheet.
                     Button("Cancel") { dismiss() }
-                        .disabled(isClaiming)
+                        .disabled(isBusy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if isClaiming {
+                    if isBusy {
                         ProgressView()
                     } else {
                         Button("Claim") { claim() }
@@ -137,7 +148,7 @@ struct ClaimInvitationSheet: View {
             .onAppear { refreshPreview() }
             .task(id: amountRequest) { await loadAmount(uri: amountRequest) }
             // Swipe-to-dismiss is gated for the same reason as Cancel above.
-            .interactiveDismissDisabled(isClaiming)
+            .interactiveDismissDisabled(isBusy)
             .alert(
                 contactPrompt.map { "Add \($0.username)?" } ?? "",
                 isPresented: Binding(
@@ -148,8 +159,20 @@ struct ClaimInvitationSheet: View {
             ) { prompt in
                 Button("Add") { sendContact(prompt) }
                 Button("Not now", role: .cancel) { dismiss() }
-            } message: { _ in
-                Text("Send a contact request to the person who invited you.")
+            } message: { prompt in
+                Text(["Send a contact request to the person who invited you.", prompt.route.note]
+                    .compactMap { $0 }.joined(separator: " "))
+            }
+            .alert(
+                closingNotice?.title ?? "",
+                isPresented: .constant(closingNotice != nil)
+            ) {
+                Button("Done") { dismiss() }
+                    .accessibilityIdentifier("dashpay.invite.claim.contactNotice.done")
+            } message: {
+                if let closingNotice {
+                    Text("Identity claimed. \(closingNotice.message)")
+                }
             }
         }
     }
@@ -159,7 +182,7 @@ struct ClaimInvitationSheet: View {
     }
 
     private var canClaim: Bool {
-        guard let preview, !isClaiming, !trimmedURI.isEmpty else { return false }
+        guard let preview, !isBusy, !trimmedURI.isEmpty else { return false }
         // The legacy link carries only the funding txid — the amount, proof type,
         // and (for a chainlock invite) the instant lock are resolved by fetching
         // the tx on-chain. The only pre-claim gate is a structurally valid link.
@@ -176,7 +199,12 @@ struct ClaimInvitationSheet: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .lineLimit(2...4)
-                .disabled(isClaiming)
+                .focused($linkFieldFocused)
+                .disabled(isBusy)
+                // A scrolled vertical field that loses focus reports a first
+                // baseline moved down by its scroll offset. The form row aligns
+                // on it and grows by that much, past the line limit.
+                .alignmentGuide(.firstTextBaseline) { $0[.top] }
                 .accessibilityIdentifier("dashpay.invite.claim.uriField")
         } header: {
             Text("Paste an invitation link")
@@ -256,6 +284,8 @@ struct ClaimInvitationSheet: View {
         // submits exactly what was previewed (the field is also disabled while
         // claiming, so this is belt-and-suspenders coherence).
         let submittedURI = trimmedURI
+        // Closes the keyboard, which would cover the reason of a refusal.
+        linkFieldFocused = false
         isClaiming = true
         // Published so DashPayTabView defers a second invite link instead of
         // re-presenting (and thereby recreating) this sheet mid-claim.
@@ -272,49 +302,26 @@ struct ClaimInvitationSheet: View {
                     return
                 }
                 let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
-                let identityIndex = nextUnusedIdentityIndex()
 
-                // Register the invitee's own keys exactly like a normal
-                // registration: the set Rust decides from the network's
-                // protocol version, registered as returned. Where the key
-                // set's own answer says the network takes it, a classical
-                // DashPay enc/dec pair follows at the next two key ids so the
-                // new identity can send the contact request back; where it
-                // does not (protocol version 16 on), the keys already hold
-                // the two for key exchanges and no pair is added.
-                let keySet = try await wallet.prePersistIdentityKeysForRegistration(
-                    identityIndex: identityIndex
+                // Provision the invitee's new identity exactly like a normal
+                // registration: the wallet picks and holds its slot, decides
+                // its keys from the network's protocol version, adds the
+                // classical DashPay enc/dec pair where the network takes it
+                // (so the new identity can send the contact request back;
+                // from protocol version 16 the keys already hold the two for
+                // key exchanges and no pair is added), and stores each
+                // private key. The rows are registered at that slot as
+                // returned.
+                let provisioned = try await wallet.provisionNewIdentity(
+                    withClassicalDashPayKeys: true
                 )
-                var keys = keySet.keys
-                // This view, not Rust's persister, writes the DashPay pair to
-                // the Keychain, so it checks that the wallet was not deleted
-                // (or re-created) while the keys were derived. The check and
-                // the writes run on the main actor with no suspension between
-                // them, as `deleteWallet` does, so a deletion either finished
-                // before the check or sweeps these keys after them.
-                guard walletManager.wallet(for: walletId) === wallet else {
-                    errorMessage = "The wallet was removed while the identity keys were derived."
-                    return
-                }
-                if IdentityRegistrationKeys.registersClassicalDashPayPair(
-                    networkTakesIt: keySet.takesClassicalDashPayKeys,
-                    userChoseIt: true
-                ) {
-                    keys.append(contentsOf: try IdentityRegistrationKeys.makeDashpayKeyPair(
-                        managedWallet: wallet,
-                        walletId: walletId,
-                        identityIndex: identityIndex,
-                        firstKeyId: IdentityRegistrationKeys.dashpayFirstKeyId(after: keys),
-                        network: network
-                    ))
-                }
 
                 let newIdentityId: Identifier
                 do {
                     let managed = try await wallet.claimInvitation(
                         uri: submittedURI,
-                        identityIndex: identityIndex,
-                        identityPubkeys: keys,
+                        identityIndex: provisioned.identityIndex,
+                        identityPubkeys: provisioned.keys,
                         signer: signer,
                         nowUnix: UInt32(Date().timeIntervalSince1970)
                     )
@@ -335,14 +342,9 @@ struct ClaimInvitationSheet: View {
                 kickDashPaySync(walletManager)
 
                 // Offer the contact-bootstrap when the link carried an inviter
-                // (its username); otherwise the claim is done. The inviter's
-                // identity id is resolved from the username via DPNS when the
-                // request is sent, not from the link.
+                // (its username); otherwise the claim is done.
                 if preview.hasInviter, let username = preview.inviterUsername {
-                    contactPrompt = ContactPrompt(
-                        newIdentityId: newIdentityId,
-                        username: username
-                    )
+                    await offerContact(username: username, newIdentityId: newIdentityId, wallet: wallet)
                 } else {
                     dismiss()
                 }
@@ -357,59 +359,117 @@ struct ClaimInvitationSheet: View {
         }
     }
 
+    /// Asks whether to add the inviter, once it is known who that is and how
+    /// they are reached. The identity is claimed by now, so whatever stops
+    /// this is shown and changes nothing about it.
+    private func offerContact(
+        username: String, newIdentityId: Identifier, wallet: ManagedPlatformWallet
+    ) async {
+        // The legacy link carries only the inviter's username, not their
+        // identity id: resolve it via DPNS (mirrors Android's
+        // identityRepository.getUser(invite.user)).
+        let foundId: Identifier?
+        do {
+            foundId = try await wallet.resolveDpnsName(username)
+        } catch {
+            errorMessage = "Identity claimed, but \(username) could not be looked up, so no contact "
+                + "request was sent. \(PlatformRefusalText.describe(error))"
+            return
+        }
+        guard let inviterId = foundId else {
+            errorMessage = "Identity claimed, but \(username) couldn't be found to add."
+            return
+        }
+        do {
+            let route = try await contactRequestRoute(
+                wallet: wallet, identityId: newIdentityId, contactId: inviterId)
+            guard route.missingKeys == nil else {
+                errorMessage = "Identity claimed, but \(username) can't be added yet. Choose the new "
+                    + "identity on the DashPay tab. \(route.note ?? "")"
+                return
+            }
+            contactPrompt = ContactPrompt(
+                newIdentityId: newIdentityId, username: username, inviterId: inviterId, route: route)
+        } catch {
+            errorMessage = "Identity claimed, but \(username) can't be added now: "
+                + ContactReadError.text(ofRead: error)
+        }
+    }
+
     private func sendContact(_ prompt: ContactPrompt) {
+        let pair = ContactRequestPair(identityId: prompt.newIdentityId, contactId: prompt.inviterId)
+        let request = ContactRequestActivity.Submission(
+            kind: .request, way: prompt.route == .keyExchange ? .privately : .publicly,
+            contactName: prompt.username)
+        guard ContactRequestActivity.shared.begin(pair, .sending(request)) else {
+            errorMessage = "Identity claimed. \(ContactRequestActivity.shared.refusedMessage(of: pair))"
+            return
+        }
+        isSendingContact = true
+        // As for the claim: a second invite link must not replace the sheet,
+        // and with it the outcome of a request that is being paid for.
+        appUIState.invitationClaimInFlight = true
         Task { @MainActor in
+            defer {
+                isSendingContact = false
+                appUIState.invitationClaimInFlight = false
+                ContactRequestActivity.shared.end(pair)
+            }
             guard let wallet = walletManager.wallet(for: walletId) else {
                 dismiss()
                 return
             }
+            // The route the send takes, once it is one
+            var sendingOn: ContactRequestRoute?
             do {
-                // The legacy link carries only the inviter's username, not their
-                // identity id — resolve it via DPNS before sending the request
-                // (mirrors Android's identityRepository.getUser(invite.user)).
-                guard let inviterId = try await wallet.resolveDpnsName(prompt.username) else {
-                    errorMessage = "Identity claimed, but \(prompt.username) couldn't be found to add."
+                let route = try await contactRequestRoute(
+                    wallet: wallet, identityId: prompt.newIdentityId, contactId: prompt.inviterId)
+                guard route == prompt.route else {
+                    errorMessage = "Identity claimed. \(ContactRequestRoute.changedMessage)"
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
-                _ = try await wallet.sendContactRequest(
-                    senderIdentityId: prompt.newIdentityId,
-                    recipientIdentityId: inviterId,
-                    signer: signer
-                )
+                sendingOn = route
+                if route == .keyExchange {
+                    let sent = try await walletManager.sendContactRequestThroughKeyExchange(
+                        wallet: wallet, from: prompt.newIdentityId, to: prompt.inviterId, intent: .first)
+                    if case .alreadySent = sent {
+                        closingNotice = .alreadySent
+                        return
+                    }
+                } else {
+                    let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
+                    _ = try await wallet.sendContactRequest(
+                        senderIdentityId: prompt.newIdentityId,
+                        recipientIdentityId: prompt.inviterId,
+                        signer: signer
+                    )
+                }
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
                 // The identity is already registered; a failed contact request
                 // is non-fatal. Surface it but keep the sheet so the user sees
-                // the outcome. One that may have gone through (18, 20), or that
-                // the wallet refused while an earlier one awaits its outcome
-                // (76), is not a failure: the sync settles it.
-                switch ContactRequestSubmissionOutcome.of(error) {
-                case .mayHaveGoneThrough, .publicRequestUnconfirmed:
+                // the outcome. One that may have gone through (18, 20), is paid
+                // for and not read back (71), or that the wallet refused while
+                // an earlier one is not settled (71, 76, 124) is not a failure:
+                // a sync settles it.
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
+                closingNotice = .after(outcome, error: error)
+                ContactRequestActivity.shared.keepRefusal(
+                    outcome, error: error, of: pair,
+                    holds: contactHoldsNow(
+                        wallet: wallet, identityId: pair.identityId, contactId: pair.contactId))
+                switch outcome {
+                case .mayHaveGoneThrough, .paidNotReadBack:
                     kickDashPaySync(walletManager)
-                    errorMessage = "Identity claimed. "
-                        + ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage
-                default:
-                    errorMessage = "Identity claimed, but the contact request failed: \(error.localizedDescription)"
+                case .publicRequestUnconfirmed:
+                    kickDashPaySync(walletManager)
+                    errorMessage = outcome.textAfterClaim(for: error)
+                case .privateRequestPending, .keyExchangePending, .privatePaymentsNotRestored,
+                     .privateStoreNotRead, .failed:
+                    errorMessage = outcome.textAfterClaim(for: error)
                 }
             }
         }
-    }
-
-    /// One past the highest used registration index on this wallet, else 0.
-    /// Registration keys aren't gap-limited, so "next unused" is `max + 1`.
-    /// A slot held by an in-flight registration counts as used: its identity
-    /// row only lands after Platform accepts it, and reusing the slot would
-    /// register the same keys twice.
-    private func nextUnusedIdentityIndex() -> UInt32 {
-        let recorded = identities
-            .filter { $0.wallet?.walletId == walletId }
-            .map(\.identityIndex)
-        let held = walletManager.registrationCoordinator.controllers.keys
-            .filter { $0.walletId == walletId }
-            .map(\.identityIndex)
-        guard let highest = (recorded + held).max() else { return 0 }
-        return highest == UInt32.max ? UInt32.max : highest + 1
     }
 }

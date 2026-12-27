@@ -72,7 +72,8 @@ pub struct EstablishedContact {
     pub external_account_reference: Option<u32>,
 
     /// The shielded payment address the contact gave us in their contact request: the raw 43 bytes
-    /// `incoming_request.encrypted_shielded_address` decrypts to under the request's shared key.
+    /// `incoming_request.encrypted_shielded_address` decrypts to under the request's shared key,
+    /// or what a request through a key exchange carries.
     #[cfg_attr(
         feature = "serde",
         serde(

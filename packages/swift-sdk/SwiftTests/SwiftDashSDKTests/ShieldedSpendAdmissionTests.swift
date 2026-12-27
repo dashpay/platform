@@ -205,6 +205,18 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             shieldToRecipientWithP2pqkh: { h, w, _, _, _, _, _, _, _ in
                 r.enter("shieldToRecipientWithP2pqkh", handle: h, walletId: w)
             },
+            shieldWithinFeeLimit: { h, w, _, _, _, _, _ in
+                r.enter("shieldWithinFeeLimit", handle: h, walletId: w)
+            },
+            shieldToRecipientWithinFeeLimit: { h, w, _, _, _, _, _, _, _ in
+                r.enter("shieldToRecipientWithinFeeLimit", handle: h, walletId: w)
+            },
+            shieldWithP2pqkhWithinFeeLimit: { h, w, _, _, _, _, _, _ in
+                r.enter("shieldWithP2pqkhWithinFeeLimit", handle: h, walletId: w)
+            },
+            shieldToRecipientWithP2pqkhWithinFeeLimit: { h, w, _, _, _, _, _, _, _, _ in
+                r.enter("shieldToRecipientWithP2pqkhWithinFeeLimit", handle: h, walletId: w)
+            },
             unshield: { h, w, _, _, _, _ in r.enter("unshield", handle: h, walletId: w) },
             unshieldWithPlan: { h, w, _, _, _, _, _ in
                 r.enter("unshieldWithPlan", handle: h, walletId: w)
@@ -330,6 +342,33 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             ) { m in
                 try await m.shieldedShieldToRecipientWithP2pqkh(
                     walletId: wid, recipientRaw43: raw43, amount: 1, addressSigner: signer)
+            },
+            Spend(wrapper: "shieldedShield(maxFeeCredits:)", native: "shieldWithinFeeLimit") { m in
+                try await m.shieldedShield(
+                    walletId: wid, amount: 1, maxFeeCredits: 2, addressSigner: signer)
+            },
+            Spend(
+                wrapper: "shieldedShieldToRecipient(maxFeeCredits:)",
+                native: "shieldToRecipientWithinFeeLimit"
+            ) { m in
+                try await m.shieldedShieldToRecipient(
+                    walletId: wid, recipientRaw43: raw43, amount: 1, maxFeeCredits: 2,
+                    addressSigner: signer)
+            },
+            Spend(
+                wrapper: "shieldedShieldWithP2pqkh(maxFeeCredits:)",
+                native: "shieldWithP2pqkhWithinFeeLimit"
+            ) { m in
+                try await m.shieldedShieldWithP2pqkh(
+                    walletId: wid, amount: 1, maxFeeCredits: 2, addressSigner: signer)
+            },
+            Spend(
+                wrapper: "shieldedShieldToRecipientWithP2pqkh(maxFeeCredits:)",
+                native: "shieldToRecipientWithP2pqkhWithinFeeLimit"
+            ) { m in
+                try await m.shieldedShieldToRecipientWithP2pqkh(
+                    walletId: wid, recipientRaw43: raw43, amount: 1, maxFeeCredits: 2,
+                    addressSigner: signer)
             },
             Spend(wrapper: "shieldedUnshield", native: "unshield") { m in
                 try await m.shieldedUnshield(

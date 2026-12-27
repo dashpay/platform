@@ -1,0 +1,116 @@
+name: Finalize Dashmate release
+on:
+  workflow_dispatch:
+    inputs:
+      release_id: {description: GitHub release ID, required: true}
+      tag: {description: Protected release tag, required: true}
+      commit: {description: Approved tag commit, required: true}
+      asset_id: {description: SHA256SUMS asset ID, required: true}
+      sha256: {description: SHA256SUMS digest, required: true}
+      build_run: {description: Release build run ID, required: true}
+
+concurrency:
+  group: dashmate-finalize-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+env:
+  GH_TOKEN: ${{ github.token }}
+  RELEASE_ID: ${{ inputs.release_id }}
+  TAG: ${{ inputs.tag }}
+  COMMIT: ${{ inputs.commit }}
+  ASSET_ID: ${{ inputs.asset_id }}
+  SUM: ${{ inputs.sha256 }}
+  BUILD_RUN: ${{ inputs.build_run }}
+jobs:
+  plan:
+    outputs:
+      matrix: ${{ steps.images.outputs.matrix }}
+    if: github.ref_type == 'tag' && github.ref_protected && github.ref_name == inputs.tag && github.sha == inputs.commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+      - name: Verify approvals and select image digests
+        id: images
+        env:
+          FINALIZE_MODE: plan
+        run: python3 scripts/release/finalize_dashmate.py
+
+  attach:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    concurrency:
+      group: dashmate-cosign-${{ matrix.repository }}-${{ matrix.digest }}
+      cancel-in-progress: false
+    if: github.ref_type == 'tag' && github.ref_protected && github.ref_name == inputs.tag && github.sha == inputs.commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Docker Hub sign-in uses the OIDC connection of release-docker-image.yml, so
+    # no Docker credential is stored. Docker Hub issues a token only to a job
+    # whose identity is `repo:dashpay/platform:environment:release`, spelled
+    # exactly so.
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+      - name: Check the Docker Hub connection is configured
+        env:
+          CONNECTION_ID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+        run: |
+          if [ -z "$CONNECTION_ID" ]; then
+            echo "::error::DOCKERHUB_OIDC_CONNECTIONID is not set on the release environment"
+            exit 1
+          fi
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: dashpay
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+      - name: Attach missing approved pairs and verify registry readback
+        env:
+          FINALIZE_MODE: attach
+          IMAGE_REPO: ${{ matrix.repository }}
+          IMAGE_DIGEST: ${{ matrix.digest }}
+        run: |
+          export COSIGN="$(python3 scripts/release/cosign_binary.py "$RUNNER_TEMP")"
+          python3 scripts/release/finalize_dashmate.py
+
+  finalize:
+    needs: attach
+    if: github.ref_type == 'tag' && github.ref_protected && github.ref_name == inputs.tag && github.sha == inputs.commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+      - name: Recheck registry evidence and publish the compatibility signature
+        run: |
+          export COSIGN="$(python3 scripts/release/cosign_binary.py "$RUNNER_TEMP")"
+          python3 scripts/release/finalize_dashmate.py

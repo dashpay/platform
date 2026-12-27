@@ -129,7 +129,7 @@ async fn registration_sdk(pending_preorder: bool) -> dash_sdk::Sdk {
 
 #[tokio::test]
 async fn should_class_a_domain_refusal_after_a_revealed_preorder_as_dispatched() {
-    use super::super::signing_key::tests::wallet_with_signing_keys_on;
+    use crate::test_support::signing::wallet_with_signing_keys_on;
 
     let owner = Identifier::default();
     let wallet = wallet_with_signing_keys_on(
@@ -154,7 +154,7 @@ async fn should_class_a_domain_refusal_after_a_revealed_preorder_as_dispatched()
 
 #[tokio::test]
 async fn should_register_with_the_next_key_the_signer_holds() {
-    use super::super::signing_key::tests::{
+    use crate::test_support::signing::{
         assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
 
@@ -177,7 +177,7 @@ async fn should_register_with_the_next_key_the_signer_holds() {
 
 #[tokio::test]
 async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
-    use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+    use crate::test_support::signing::wallet_and_signer_disabling_key_2;
 
     let owner = Identifier::default();
     let (wallet, signer) = wallet_and_signer_disabling_key_2(registration_sdk(false).await).await;
@@ -203,8 +203,8 @@ async fn recorded_after_registering(
     label: &str,
     owned: &[&str],
 ) -> [(Vec<String>, Vec<String>); 2] {
-    use super::super::signing_key::tests::wallet_with_signing_keys_on;
     use crate::test_support::persisters::RecordingPersister;
+    use crate::test_support::signing::wallet_with_signing_keys_on;
 
     let owner = Identifier::default();
     let persister = Arc::new(RecordingPersister::new());
@@ -302,7 +302,7 @@ async fn should_record_an_uncontested_registration_as_owned() {
 
 #[tokio::test]
 async fn should_reveal_a_pending_preorder_with_the_next_key_the_signer_holds() {
-    use super::super::signing_key::tests::{
+    use crate::test_support::signing::{
         assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
 

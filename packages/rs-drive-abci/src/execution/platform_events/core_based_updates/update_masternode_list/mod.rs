@@ -669,39 +669,15 @@ mod test {
 
                 let transaction = platform.drive.grove.start_transaction();
                 let update = |state: &mut PlatformState, core_height, from_scratch| {
-                    match platform_version
-                        .drive_abci
-                        .methods
-                        .core_based_updates
-                        .update_masternode_list
-                    {
-                        0 => platform.update_state_masternode_list_v0(
-                            state,
-                            core_height,
-                            from_scratch,
-                        ),
-                        1 => platform.update_state_masternode_list_v1(
-                            state,
-                            core_height,
-                            from_scratch,
-                        ),
-                        2 => platform.update_state_masternode_list_v2(
+                    platform
+                        .update_state_masternode_list(
                             state,
                             core_height,
                             from_scratch,
                             &transaction,
                             platform_version,
-                        ),
-                        3 => platform.update_state_masternode_list_v3(
-                            state,
-                            core_height,
-                            from_scratch,
-                            &transaction,
-                            platform_version,
-                        ),
-                        version => panic!("unknown update_masternode_list {version}"),
-                    }
-                    .expect("expected to apply the masternode list")
+                        )
+                        .expect("expected to apply the masternode list")
                 };
                 update(&mut state, init_core_height, true);
                 assert_validators_from_legacy_ports(&state, &listed, context);

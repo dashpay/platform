@@ -46,10 +46,10 @@ pub struct DescriptionDocumentFFI {
 }
 
 /// What a new multiple choice proposal asks
-/// (`platform_wallet_multiple_choice_proposal_create`). Platform refuses
-/// values outside the limits noted here when the proposal is created, and
-/// a proposal that gives neither a description document nor a url;
-/// nothing is checked before.
+/// (`platform_wallet_multiple_choice_proposal_create`). The wallet refuses
+/// values outside the limits noted here, and a proposal that gives neither
+/// a description document nor a url, before it signs, by the proposals
+/// contract.
 #[repr(C)]
 pub struct MultipleChoiceProposalParamsFFI {
     /// The question, in one line: 1 to 128 characters. NUL-terminated
@@ -69,9 +69,10 @@ pub struct MultipleChoiceProposalParamsFFI {
 
 /// What a multiple choice proposal changes to
 /// (`platform_wallet_multiple_choice_proposal_edit`). A field left null
-/// keeps its value. Platform accepts the edit for two hours after the
-/// proposal was created, and refuses one that leaves it with neither a
-/// description document nor a url; whether it is open never changes.
+/// keeps its value. The wallet refuses an edit that leaves the proposal
+/// outside the limits of `MultipleChoiceProposalParamsFFI` before it signs.
+/// Platform accepts the edit for two hours after the proposal was created;
+/// whether it is open never changes.
 #[repr(C)]
 pub struct MultipleChoiceProposalEditFFI {
     /// The new title, NUL-terminated UTF-8; null keeps it.
@@ -92,9 +93,9 @@ pub struct MultipleChoiceProposalEditFFI {
 }
 
 /// An answer to enter for a multiple choice proposal
-/// (`platform_wallet_multiple_choice_proposal_enter_choice`). Platform
-/// refuses values outside the limits noted here; nothing is checked
-/// before.
+/// (`platform_wallet_multiple_choice_proposal_enter_choice`). The wallet
+/// refuses values outside the limits noted here before it signs, by the
+/// proposals contract.
 #[repr(C)]
 pub struct ChoiceParamsFFI {
     /// The answer, in one line: 1 to 128 characters. NUL-terminated
@@ -302,8 +303,10 @@ pub unsafe extern "C" fn platform_wallet_multiple_choice_proposal_create(
 /// between, Platform refuses this one (`consensus_code` 40106,
 /// `InvalidDocumentRevisionError`) rather than overwrite it, and the host
 /// reads the proposal again before offering the edit anew. Platform also
-/// refuses an edit more than two hours after the proposal was created, and
-/// one that leaves it with neither a description document nor a url.
+/// refuses an edit more than two hours after the proposal was created. One
+/// outside the contract's limits, or that leaves it with neither a
+/// description document nor a url, is refused before anything is signed, as
+/// not sent.
 ///
 /// On success the confirmed document's canonical JSON, at its new
 /// revision, is written to `*out_document_json`; release it with

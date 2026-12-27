@@ -19,6 +19,7 @@ import { Section, TextField } from '../../components/fields';
 import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { StartSpv } from '../sync/StartSpv';
 import { SPV_FIRST } from './common';
 
 export function FundFromCoreScreen({ params }: ScreenProps) {
@@ -41,6 +42,7 @@ export function FundFromCoreScreen({ params }: ScreenProps) {
   return (
     <>
       <Section title="Before you fund" note={SPV_FIRST} testID="fundPlatformAddresses-spv" />
+      <StartSpv name="fundPlatformAddresses" managerId={managerId} />
 
       <Section title="Asset lock" testID="fundPlatformAddresses-form">
         <TextField

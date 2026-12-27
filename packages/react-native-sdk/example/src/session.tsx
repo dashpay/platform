@@ -13,6 +13,7 @@ import React, {
   useState,
 } from 'react';
 import type { Network } from '@dashevo/react-native-sdk';
+import { storeName } from './networks';
 
 export interface Session {
   managerId: string;
@@ -29,7 +30,13 @@ export interface Session {
    * is left and opened again, whatever order overlapping calls end in.
    */
   managerNetworks: Readonly<Record<string, Network>>;
-  recordManagerNetwork: (managerId: string, network: Network) => void;
+  /** The name of each manager's own files (`storeName`), by manager id: a devnet's names which devnet. */
+  managerStoreNames: Readonly<Record<string, string>>;
+  recordManagerNetwork: (
+    managerId: string,
+    network: Network,
+    devnetName?: string,
+  ) => void;
   forgetManagerNetwork: (managerId: string) => void;
   /**
    * The app's own files folder, from the native side at launch: the iOS
@@ -40,6 +47,16 @@ export interface Session {
 }
 
 const SessionContext = createContext<Session | null>(null);
+
+/** `known` without the entry of `id`. */
+function without<T>(
+  known: Readonly<Record<string, T>>,
+  id: string,
+): Readonly<Record<string, T>> {
+  const rest = { ...known };
+  delete rest[id];
+  return rest;
+}
 
 export function SessionProvider({
   filesDirectory,
@@ -54,20 +71,23 @@ export function SessionProvider({
   const [managerNetworks, setManagerNetworks] = useState<
     Readonly<Record<string, Network>>
   >({});
+  const [managerStoreNames, setManagerStoreNames] = useState<
+    Readonly<Record<string, string>>
+  >({});
   const recordManagerNetwork = useCallback(
-    (id: string, network: Network) =>
-      setManagerNetworks(known => ({ ...known, [id]: network })),
+    (id: string, network: Network, devnetName?: string) => {
+      setManagerNetworks(known => ({ ...known, [id]: network }));
+      setManagerStoreNames(known => ({
+        ...known,
+        [id]: storeName(network, devnetName),
+      }));
+    },
     [],
   );
-  const forgetManagerNetwork = useCallback(
-    (id: string) =>
-      setManagerNetworks(known => {
-        const rest = { ...known };
-        delete rest[id];
-        return rest;
-      }),
-    [],
-  );
+  const forgetManagerNetwork = useCallback((id: string) => {
+    setManagerNetworks(known => without(known, id));
+    setManagerStoreNames(known => without(known, id));
+  }, []);
   const session = useMemo(
     () => ({
       managerId,
@@ -77,6 +97,7 @@ export function SessionProvider({
       setWalletId,
       setIdentityId,
       managerNetworks,
+      managerStoreNames,
       recordManagerNetwork,
       forgetManagerNetwork,
       filesDirectory,
@@ -86,6 +107,7 @@ export function SessionProvider({
       walletId,
       identityId,
       managerNetworks,
+      managerStoreNames,
       recordManagerNetwork,
       forgetManagerNetwork,
       filesDirectory,

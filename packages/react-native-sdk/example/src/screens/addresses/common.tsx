@@ -109,7 +109,7 @@ export const MAX_FEE_PER_BYTE = 10_000;
  */
 export const SPV_FIRST =
   'The asset lock is broadcast through the SPV client and spends the Core funds SPV has synced. '
-  + 'Start it first: Sync tab > Core (SPV) > startSpv, and let it sync.';
+  + 'Start it first, below or on Sync tab > Core (SPV) > startSpv, and let it sync.';
 
 /**
  * What a screen that shows the wallet's Platform balances says first: they
@@ -141,6 +141,8 @@ export function statusLabel(statusRaw: number): string {
       return 'RecoveredFromChain';
     case 6:
       return 'DrainCompleted';
+    case 7:
+      return 'Refunded';
     default:
       return `Unknown(${statusRaw})`;
   }
@@ -163,6 +165,8 @@ export function topUpStage(statusRaw: number): string {
       return 'Done: the lock is consumed';
     case 5:
       return 'Recovered from chain: Platform has not confirmed it yet';
+    case 7:
+      return 'Refunded: the value went back to this wallet';
     default:
       return statusLabel(statusRaw);
   }
@@ -170,7 +174,8 @@ export function topUpStage(statusRaw: number): string {
 
 /**
  * Whether a tracked address top-up lock is offered for resume here: every
- * status but the terminal ones, consumed (4) and drain completed (6). Rust
+ * status but the terminal ones, consumed (4), drain completed (6) and refunded
+ * (7). Rust
  * resumes a lock from any of them, a built one (0) included: it broadcasts
  * it again, waits for its proof and refuses a lock already consumed. The
  * reference apps hide a built lock (they offer 1 to 3 and 5); this app
@@ -180,7 +185,7 @@ export function topUpStage(statusRaw: number): string {
  * is running. Shielded top-ups (5) resume on the shielded screens.
  */
 export function isResumableTopUp(lock: Pick<AssetLockRow, 'fundingTypeRaw' | 'statusRaw'>): boolean {
-  return lock.fundingTypeRaw === ADDRESS_TOP_UP && lock.statusRaw !== 4 && lock.statusRaw !== 6;
+  return lock.fundingTypeRaw === ADDRESS_TOP_UP && ![4, 6, 7].includes(lock.statusRaw);
 }
 
 /**

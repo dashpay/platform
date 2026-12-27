@@ -1,13 +1,21 @@
 /**
  * Create an identity, as the reference apps' create screen: the key plan
- * reads, the keys Rust decides (their private keys stored by the SDK), the
- * optional classical DashPay pair, then one of three fundings: a new Core
- * asset lock, the wallet's Platform addresses, or a tracked asset lock (a
- * resumable registration, opened from the Identities list with its outpoint
- * and slot). Each registration's progress shows in the list below.
+ * reads, then the new identity as the wallet provisions it
+ * (`provisionNewIdentity`: the slot it picks and holds, the keys Rust decides
+ * with the optional classical DashPay pair, their private keys stored by the
+ * SDK), then one of three fundings: a new Core asset lock, the wallet's
+ * Platform addresses, or a tracked asset lock (a resumable registration,
+ * opened from the Identities list with its outpoint and slot). Each
+ * registration's progress shows in the list below. A provisioned slot that
+ * will take no registration is given back with
+ * `releaseProvisionedIdentitySlot`; each button here is one call, so this
+ * screen gives nothing back by itself.
  *
- * A resume sends one slot, the key set's: the prepared keys' slot, or the
- * opened lock's until keys are prepared.
+ * The lower-level path stays for a custom key set: the keys at a typed slot
+ * (`prepareNewIdentityKeys`) and the pair derived key by key. A resume uses
+ * it, as a lock funds only the keys of its own slot: it sends one slot, the
+ * key set's, the prepared keys' slot, or the opened lock's until keys are
+ * prepared. Provisioning does not change that slot.
  *
  * Opened from a tracked lock, it uses the manager and wallet the lock was
  * listed under (`managerId`, `walletId` params); otherwise the session's.
@@ -17,8 +25,10 @@ import {
   newIdentityFundingMinimumCredits,
   newIdentityTakesClassicalDashPayKeys,
   prepareNewIdentityKeys,
+  provisionNewIdentity,
   registerIdentityFromAddresses,
   registerIdentityWithFunding,
+  releaseProvisionedIdentitySlot,
   resumeIdentityWithAssetLock,
 } from '@dashevo/react-native-sdk';
 import type { IdentityKey } from '@dashevo/react-native-sdk';
@@ -27,6 +37,7 @@ import { Button, ChoiceField, Section, TextField } from '../../components/fields
 import { jsonArg, requiredNumberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { StartSpv } from '../sync/StartSpv';
 import { Link } from './rows';
 import { RegistrationsList } from './RegistrationsList';
 import {
@@ -51,6 +62,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
   const ownStaged = stagedKeysOf(stagedKeys, managerId, walletId);
   const [identityIndex, setIdentityIndex] = useState(params.identityIndex ?? '');
   const [includeDashPayKeys, setIncludeDashPayKeys] = useState<'true' | 'false'>('false');
+  const [withClassicalDashPayKeys, setWithClassicalDashPayKeys] = useState<'true' | 'false'>('false');
   const [keysText, setKeysText] = useState('');
   const [ownKeyCount, setOwnKeyCount] = useState<number | null>(null);
   // A resume's one slot, sent as keySet.identityIndex: the opened lock's
@@ -102,8 +114,49 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="provisionNewIdentity"
+        note="Uses managerId and walletId. The wallet picks the next slot and holds it, decides the keys (with the classical DashPay pair when asked for and the network takes it, before protocol version 16) and the SDK stores their private keys. Fills identityIndex and the keys field below, which the registrations use. The resume keeps its own slot."
+        run={() =>
+          provisionNewIdentity(managerId, walletId, {
+            withClassicalDashPayKeys: withClassicalDashPayKeys === 'true',
+          })
+        }
+        onSuccess={provisioned => {
+          if (
+            provisioned === null ||
+            typeof provisioned !== 'object' ||
+            !Array.isArray(provisioned.keys)
+          ) {
+            return;
+          }
+          setKeysText(JSON.stringify(provisioned.keys));
+          setOwnKeyCount(provisioned.keys.length);
+          setIdentityIndex(String(provisioned.identityIndex));
+        }}
+      >
+        <ChoiceField
+          testID="provisionNewIdentity-withClassicalDashPayKeys"
+          label="withClassicalDashPayKeys"
+          options={['false', 'true'] as const}
+          value={withClassicalDashPayKeys}
+          onChange={setWithClassicalDashPayKeys}
+        />
+      </Action>
+
+      <Action
+        call="releaseProvisionedIdentitySlot"
+        note="Uses managerId and walletId and identityIndex below, which provisionNewIdentity fills. Gives back a slot the wallet holds for a provisioned identity nothing will be registered at, so the next provisioning can take it; resolves whether the wallet held it. Never while a registration at the slot may run, or after one returned: it ends the hold itself when nothing was sent."
+        run={() => releaseProvisionedIdentitySlot(managerId, walletId, index())}
+      />
+
+      <Section
+        title="Lower level: keys at a slot of your own"
+        note="For a custom key set, or the keys of a tracked lock's slot for a resume. The wallet holds no slot for these and adds no DashPay pair: derive it with the links below."
+      />
+
+      <Action
         call="prepareNewIdentityKeys"
-        note="Uses managerId and walletId. Rust decides the keys and the SDK stores their private keys; the rows fill the keys field below."
+        note="Uses managerId and walletId. Rust decides the keys at the typed slot and the SDK stores their private keys; the rows fill the keys field below, and the slot the resume's keySet.identityIndex."
         run={() => prepareNewIdentityKeys(managerId, walletId, index())}
         onSuccess={set => {
           if (set === null || typeof set !== 'object' || !Array.isArray(set.keys)) {
@@ -116,7 +169,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
       >
         <TextField
           testID="prepareNewIdentityKeys-identityIndex-input"
-          label="identityIndex (also used by the registrations)"
+          label="identityIndex (also used by the registrations; provisionNewIdentity fills it)"
           value={identityIndex}
           onChangeText={setIdentityIndex}
         />
@@ -124,7 +177,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
 
       <Section
         title="Keys to register"
-        note="The keys of prepareNewIdentityKeys, unchanged, then any DashPay pair. Edit freely: the registration takes this JSON as it is."
+        note="The keys of provisionNewIdentity, or of prepareNewIdentityKeys then any DashPay pair, unchanged. Edit freely: the registration takes this JSON as it is."
       >
         <TextField
           testID="identity-create-keys-input"
@@ -134,13 +187,13 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
         />
         <Link
           testID="identity-create-derive-encryption"
-          title="Derive the DashPay ENCRYPTION key"
+          title="Derive the DashPay ENCRYPTION key (lower level)"
           screen="identity-key-derive"
           params={pairParams(0, '1')}
         />
         <Link
           testID="identity-create-derive-decryption"
-          title="Derive the DashPay DECRYPTION key"
+          title="Derive the DashPay DECRYPTION key (lower level)"
           screen="identity-key-derive"
           params={pairParams(1, '2')}
         />
@@ -156,6 +209,8 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
           }}
         />
       </Section>
+
+      <StartSpv name="identity-create" managerId={managerId} />
 
       <Action
         call="registerIdentityWithFunding"
@@ -191,7 +246,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
 
       <Action
         call="registerIdentityFromAddresses"
-        note="Uses managerId and walletId, identityIndex, accountIndex and keys above. Rust picks the Platform addresses of the account."
+        note="Uses managerId and walletId, identityIndex, accountIndex and keys above. Rust picks the Platform addresses of the account, post-quantum ones included."
         run={() =>
           identitiesStore.track(
             'addresses',

@@ -145,7 +145,10 @@ where
     #[cfg(debug_assertions)]
     phases.end_phase_if(executed_again, "execute_block_again");
 
-    let transaction_guard = app.transaction().read().unwrap();
+    let transaction_guard = app
+        .transaction()
+        .read()
+        .expect("poisoned only after a panic, which stops the node");
     let transaction =
         transaction_guard
             .as_ref()
@@ -157,7 +160,7 @@ where
     let block_execution_context = app
         .block_execution_context()
         .write()
-        .unwrap()
+        .expect("poisoned only after a panic, which stops the node")
         .take()
         .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
             "block execution context must be set in block begin handler for finalize block",
@@ -206,15 +209,13 @@ where
 
     //FIXME: tell tenderdash about the problem instead
     // This can not go to production!
-    if !block_finalization_outcome.validation_result.is_valid() {
-        return Err(Error::Abci(
-            block_finalization_outcome
-                .validation_result
-                .errors
-                .into_iter()
-                .next()
-                .unwrap(),
-        ));
+    if let Some(error) = block_finalization_outcome
+        .validation_result
+        .errors
+        .into_iter()
+        .next()
+    {
+        return Err(Error::Abci(error));
     }
 
     let result = app.commit_transaction(platform_version);
@@ -414,7 +415,6 @@ mod tests {
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
-    use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
     use dpp::version::PlatformVersion;
     use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
     use drive::error::{drive::DriveError, Error as StorageError};
@@ -682,7 +682,7 @@ mod tests {
         config.testing_configs.block_commit_signature_verification = false;
         let platform = TestPlatformBuilder::new()
             .with_config(config)
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc()
             .set_genesis_state();
         let app = FullAbciApplication::new(&platform.platform);
@@ -698,7 +698,7 @@ mod tests {
             .unwrap()
             .replace(proposal);
         let votes = &platform.drive.cache.protocol_versions_counter;
-        let next_version = TEST_PLATFORM_V8.protocol_version;
+        let next_version = PlatformVersion::latest().protocol_version;
         votes.write().set_block_cache_version_count(next_version, 1);
 
         let request =
@@ -714,12 +714,12 @@ mod tests {
 
     #[test]
     fn should_persist_only_the_finalized_consensus_params_record_across_restart() {
-        let version = &TEST_PLATFORM_V8;
+        let version = PlatformVersion::latest();
         let mut config = PlatformConfig::default_testnet();
         config.testing_configs.block_commit_signature_verification = false;
         let platform = TestPlatformBuilder::new()
             .with_config(config.clone())
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc()
             .set_genesis_state();
         let params = activation_consensus_params(config.network, version).unwrap();
@@ -1480,6 +1480,151 @@ mod tests {
         finalize_real_block(&platform, &app, 3, next_interval_time, Some(second_time))
             .expect("third block after the restart");
         assert_eq!(registered_checkpoint_heights(&platform), vec![3]);
+    }
+
+    fn restart(platform: TempPlatform<MockCoreRPCLike>) -> TempPlatform<MockCoreRPCLike> {
+        let TempPlatform { platform, tempdir } = platform;
+        drop(platform);
+        TempPlatform::open_with_tempdir(tempdir, checkpointing_config())
+    }
+
+    /// Whether a block is due a checkpoint, on a schedule of one checkpoint a second.
+    fn checkpoint_is_due(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        block_time_ms: u64,
+        previous_block_time_ms: u64,
+    ) -> bool {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version.drive_abci.checkpoints.frequency_seconds = 1;
+        let context = block_execution_context(
+            (**platform.state.load()).clone(),
+            2,
+            block_time_ms,
+            Some(previous_block_time_ms),
+        );
+        platform
+            .should_checkpoint(&context, &platform_version)
+            .expect("should checkpoint")
+            .is_some()
+    }
+
+    /// A restart opens the checkpoint, which touches its directory, so a schedule that counted
+    /// from the directory's time would skip the boundary the restart straddled.
+    #[test]
+    fn a_restart_should_not_move_the_checkpoint_schedule() {
+        let platform = checkpointing_platform();
+        let app = FullAbciApplication::new(&platform.platform);
+        let now = now_ms();
+        let first_time = now - now % 1_000 - 5_000;
+        finalize_real_block(&platform, &app, 1, first_time, None).expect("first block");
+        assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+        drop(app);
+
+        let same_interval = first_time + 1;
+        let next_interval = first_time + 1_000;
+        assert!(!checkpoint_is_due(&platform, same_interval, first_time));
+        assert!(checkpoint_is_due(&platform, next_interval, first_time));
+
+        let platform = restart(platform);
+
+        assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+        assert_eq!(
+            platform
+                .drive
+                .checkpoints
+                .load()
+                .get(&1)
+                .map(|checkpoint| checkpoint.timestamp_ms),
+            Some(first_time)
+        );
+        assert!(!checkpoint_is_due(&platform, same_interval, first_time));
+        assert!(checkpoint_is_due(&platform, next_interval, first_time));
+    }
+
+    /// A node stopped between a checkpoint's database and its platform state is left with a
+    /// latest checkpoint that no proof can be served from.
+    #[test]
+    fn a_restart_should_delete_a_checkpoint_without_a_readable_platform_state() {
+        for unreadable in [None, Some(b"not a state".as_slice())] {
+            let platform = checkpointing_platform();
+            let app = FullAbciApplication::new(&platform.platform);
+            let [first_time, _, next_interval_time] = block_times_around_a_checkpoint_interval();
+            finalize_real_block(&platform, &app, 1, first_time, None).expect("first block");
+            finalize_real_block(&platform, &app, 2, next_interval_time, Some(first_time))
+                .expect("second block");
+            assert_eq!(registered_checkpoint_heights(&platform), vec![1, 2]);
+            drop(app);
+            let checkpoints_path = platform.config.db_path.join("checkpoints");
+            let state_path = checkpoints_path.join("2").join("platform_state.bin");
+            match unreadable {
+                None => std::fs::remove_file(&state_path).expect("remove the state"),
+                Some(bytes) => std::fs::write(&state_path, bytes).expect("overwrite the state"),
+            }
+
+            let platform = restart(platform);
+
+            assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+            assert!(checkpoints_path.join("1").is_dir());
+            assert!(!checkpoints_path.join("2").exists());
+            assert_eq!(
+                platform
+                    .checkpoint_platform_states
+                    .load()
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                vec![1]
+            );
+        }
+    }
+
+    /// A node that comes back after several intervals reaches recent blocks part way through
+    /// one. A checkpoint there would be at a height no other node has.
+    #[test]
+    fn a_node_catching_up_should_wait_for_the_next_checkpoint_boundary() {
+        let platform = checkpointing_platform();
+        let app = FullAbciApplication::new(&platform.platform);
+        let now = now_ms();
+        let first_time = now - now % 1_000 - 5_000;
+        finalize_real_block(&platform, &app, 1, first_time, None).expect("first block");
+        drop(app);
+        let platform = restart(platform);
+
+        let interval_start = first_time + 3_000;
+        assert!(!checkpoint_is_due(
+            &platform,
+            interval_start + 200,
+            interval_start + 100
+        ));
+        assert!(checkpoint_is_due(
+            &platform,
+            interval_start + 1_000,
+            interval_start + 200
+        ));
+    }
+
+    /// Without a checkpoint a node serves no address proofs, so it takes one part way through
+    /// an interval too, though not in the interval of an attempt that failed.
+    #[test]
+    fn a_node_without_a_checkpoint_should_not_wait_for_a_boundary() {
+        let platform = checkpointing_platform();
+        let now = now_ms();
+        let attempt_time = now - now % 1_000 - 5_000;
+        platform
+            .last_checkpoint_attempt_block_time_ms
+            .store(attempt_time, Ordering::Relaxed);
+        assert!(registered_checkpoint_heights(&platform).is_empty());
+
+        assert!(!checkpoint_is_due(
+            &platform,
+            attempt_time + 200,
+            attempt_time + 100
+        ));
+        assert!(checkpoint_is_due(
+            &platform,
+            attempt_time + 3_200,
+            attempt_time + 3_100
+        ));
     }
 
     mod state_transition_execution_proofs {

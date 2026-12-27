@@ -2,7 +2,9 @@
 
 use crate::{ResponseMetadataWasm, WasmSdkError};
 use dash_sdk::platform::transition::batch::{BatchError, VerifiedTransactionReceipt};
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionWaitResult,
+};
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::consensus_error::{BatchErrorCodeWasm, ConsensusErrorWasm};
@@ -47,6 +49,13 @@ pub struct StateTransitionWaitResultWasm {
     /// Includes execution proved by a receipt even when the state proof is a snapshot.
     #[wasm_bindgen(readonly, js_name = executionProved)]
     pub execution_proved: bool,
+    /// The state of the transition's keys at the block before the one that executed it, when
+    /// the node proved it. Often absent: a node proves it only when the wait reached it before
+    /// that block was finalized, and sends it only beside the transition's receipt in that
+    /// block, so `receipt` is set whenever this is not `notInResponse`. One that was carried
+    /// and did not verify fails the wait.
+    #[wasm_bindgen(readonly, js_name = stateBeforeBlock)]
+    pub state_before_block: StateBeforeBlockVerificationWasm,
 }
 
 impl TryFrom<StateTransitionWaitResult> for StateTransitionWaitResultWasm {
@@ -62,7 +71,98 @@ impl TryFrom<StateTransitionWaitResult> for StateTransitionWaitResultWasm {
             metadata: wait.metadata.into(),
             receipt: wait.receipt.map(Into::into),
             execution_proved,
+            state_before_block: wait.state_before_block.try_into()?,
         })
+    }
+}
+
+/// The verified state of a transition's keys at the block before the one that executed it.
+#[wasm_bindgen(js_name = StateBeforeBlock, getter_with_clone)]
+#[derive(Clone)]
+pub struct StateBeforeBlockWasm {
+    /// The state of the keys in that block, in the classes of the wait's own `result`: a
+    /// `VerifiedBalanceTransfer` for a credit transfer, a `VerifiedPartialIdentity` for a top-up
+    /// or a credit withdrawal, a `VerifiedBatchFinalState` for a batch and `VerifiedStateEntries`
+    /// for the other kinds.
+    #[wasm_bindgen(readonly)]
+    pub result: StateTransitionProofResultTypeJs,
+    /// The owner's credit balance in that block, for the kinds whose proof carries it beside
+    /// their own keys (a batch, a contract create or update, an identity update, a key limits
+    /// update and a contract moderation). Undefined when the owner had no balance yet, and
+    /// always for the other kinds.
+    #[wasm_bindgen(readonly, js_name = ownerBalance)]
+    pub owner_balance: Option<u64>,
+    /// The block the state is of: the one right before the wait's `metadata.height`.
+    #[wasm_bindgen(readonly)]
+    pub metadata: ResponseMetadataWasm,
+}
+
+#[derive(Clone)]
+enum StateBeforeBlockCase {
+    NotInResponse,
+    NotReadable,
+    Verified(StateBeforeBlockWasm),
+}
+
+/// What a wait's answer says about the state before the transition's block.
+#[wasm_bindgen(js_name = StateBeforeBlockVerification)]
+#[derive(Clone)]
+pub struct StateBeforeBlockVerificationWasm(StateBeforeBlockCase);
+
+#[wasm_bindgen(js_class = StateBeforeBlockVerification)]
+impl StateBeforeBlockVerificationWasm {
+    /// `verified`: read `verified`. `notInResponse`: the answer does not carry it (the wait
+    /// reached the node after the block was finalized, the node was at its limits or could not
+    /// build the receipt it goes with, the network runs a protocol version before 16, or the
+    /// settings said `proveStateBeforeBlock: false`).
+    /// `notReadable`: the answer carries it, but this SDK has no reader for that kind of
+    /// transition or for the protocol version of the node that proved it. Both are ordinary
+    /// results.
+    #[wasm_bindgen(
+        getter = type,
+        unchecked_return_type = "'notInResponse' | 'notReadable' | 'verified'"
+    )]
+    pub fn kind(&self) -> String {
+        match &self.0 {
+            StateBeforeBlockCase::NotInResponse => "notInResponse",
+            StateBeforeBlockCase::NotReadable => "notReadable",
+            StateBeforeBlockCase::Verified(_) => "verified",
+        }
+        .into()
+    }
+
+    /// The verified state before the block. Undefined unless `type` is `verified`.
+    #[wasm_bindgen(getter)]
+    pub fn verified(&self) -> Option<StateBeforeBlockWasm> {
+        match &self.0 {
+            StateBeforeBlockCase::Verified(state) => Some(state.clone()),
+            StateBeforeBlockCase::NotInResponse | StateBeforeBlockCase::NotReadable => None,
+        }
+    }
+}
+
+impl TryFrom<StateBeforeBlockVerification> for StateBeforeBlockVerificationWasm {
+    type Error = WasmSdkError;
+
+    fn try_from(value: StateBeforeBlockVerification) -> Result<Self, Self::Error> {
+        Ok(Self(match value {
+            StateBeforeBlockVerification::NotInResponse => StateBeforeBlockCase::NotInResponse,
+            StateBeforeBlockVerification::NotReadable => StateBeforeBlockCase::NotReadable,
+            StateBeforeBlockVerification::Verified(state) => {
+                // The proof stays in Rust, as the proof of the wait's own block does
+                let StateBeforeBlock {
+                    state,
+                    owner_balance,
+                    metadata,
+                    proof: _,
+                } = *state;
+                StateBeforeBlockCase::Verified(StateBeforeBlockWasm {
+                    result: convert_proof_result(state)?,
+                    owner_balance,
+                    metadata: metadata.into(),
+                })
+            }
+        }))
     }
 }
 
@@ -211,14 +311,114 @@ mod tests {
         StateTransitionProofOutcome, StateTransitionProofResult,
     };
     use dash_sdk::error::StateTransitionBroadcastError;
+    #[cfg(target_arch = "wasm32")]
+    use dash_sdk::platform::proto::Proof;
     use dash_sdk::platform::proto::ResponseMetadata;
     use dash_sdk::platform::transition::batch::{
         BatchItemKind, BatchItemResult, BatchRefusal, EntryState, StateEntry, StateKey, StateValue,
         VerifiedBatchFinalState,
     };
-    use dash_sdk::platform::transition::broadcast::StateBeforeBlockVerification;
     use dash_sdk::Error as SdkError;
     use wasm_dpp2::state_transitions::proof_result::BatchItemResultWasm;
+
+    /// A batch's state at block 41, the block before the one [`batch_wait`] is of.
+    #[cfg(target_arch = "wasm32")]
+    fn verified_before_block(owner_balance: Option<u64>) -> StateBeforeBlockVerification {
+        StateBeforeBlockVerification::Verified(Box::new(StateBeforeBlock {
+            state: StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
+                items: vec![BatchItemResult {
+                    item_index: 0,
+                    kind: BatchItemKind::DocumentCreate,
+                    entries: vec![StateEntry {
+                        key: StateKey::Other {
+                            path: vec![vec![4]],
+                            key: vec![5],
+                        },
+                        state: EntryState::Absent,
+                    }],
+                }],
+                batch_entries: vec![],
+            }),
+            owner_balance,
+            metadata: ResponseMetadata {
+                height: 41,
+                time_ms: 1_700_000_000_000,
+                ..Default::default()
+            },
+            proof: Proof {
+                grovedb_proof: vec![1, 2, 3],
+                ..Default::default()
+            },
+        }))
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_a_state_before_the_block_that_was_not_proved_or_cannot_be_read() {
+        for kind in ["notInResponse", "notReadable"] {
+            let case = || match kind {
+                "notInResponse" => StateBeforeBlockVerification::NotInResponse,
+                _ => StateBeforeBlockVerification::NotReadable,
+            };
+            let verification = StateBeforeBlockVerificationWasm::try_from(case()).unwrap();
+            assert_eq!(verification.kind(), kind);
+            assert!(verification.verified().is_none());
+            #[cfg(target_arch = "wasm32")]
+            {
+                let mut wait = batch_wait(Some(receipt(0)));
+                wait.state_before_block = case();
+                let js = JsValue::from(StateTransitionWaitResultWasm::try_from(wait).unwrap());
+                let before = js_sys::Reflect::get(&js, &"stateBeforeBlock".into()).unwrap();
+                assert_eq!(js_sys::Reflect::get(&before, &"type".into()).unwrap(), kind);
+                assert!(js_sys::Reflect::get(&before, &"verified".into())
+                    .unwrap()
+                    .is_undefined());
+                // The after side is unchanged
+                assert_eq!(
+                    js_sys::Reflect::get(&js, &"ownerBalance".into()).unwrap(),
+                    JsValue::from(u64::MAX)
+                );
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn should_return_the_verified_state_owner_balance_and_block_before_the_wait_block() {
+        for owner_balance in [Some(400), None] {
+            let mut wait = batch_wait(Some(receipt(0)));
+            wait.state_before_block = verified_before_block(owner_balance);
+            let result = StateTransitionWaitResultWasm::try_from(wait).unwrap();
+            assert_eq!(result.metadata.height(), 42);
+            assert_eq!(result.owner_balance, Some(u64::MAX));
+            assert_eq!(result.state_before_block.kind(), "verified");
+            let before = result.state_before_block.verified().unwrap();
+            assert_eq!(before.owner_balance, owner_balance);
+            assert_eq!(before.metadata.height(), 41);
+            assert_eq!(before.metadata.time_ms(), 1_700_000_000_000);
+            let items = js_sys::Reflect::get(&before.result, &"items".into()).unwrap();
+            assert_eq!(js_sys::Array::from(&items).length(), 1);
+
+            let js = JsValue::from(result);
+            let get =
+                |value: &JsValue, name: &str| js_sys::Reflect::get(value, &name.into()).unwrap();
+            let state = get(&js, "stateBeforeBlock");
+            assert_eq!(get(&state, "type"), "verified");
+            let verified = get(&state, "verified");
+            assert_eq!(
+                get(&verified, "ownerBalance"),
+                owner_balance.map_or(JsValue::UNDEFINED, JsValue::from)
+            );
+            assert_eq!(
+                get(&get(&verified, "metadata"), "height"),
+                JsValue::from(41u64)
+            );
+            assert!(get(&verified, "result").is_object());
+            // The raw proof is not handed out, as the after side's is not
+            assert!(get(&verified, "proof").is_undefined());
+            assert!(get(&js, "proof").is_undefined());
+        }
+    }
 
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen_test::wasm_bindgen_test]

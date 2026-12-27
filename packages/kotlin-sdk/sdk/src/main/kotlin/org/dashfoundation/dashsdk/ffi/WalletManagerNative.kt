@@ -126,6 +126,27 @@ internal object WalletManagerNative {
         outWalletId: ByteArray,
     )
 
+    /**
+     * [createWalletFromMnemonicWithBirthHeight] with the wallet's BIP-39
+     * [passphrase] (the "25th word"), taken as typed
+     * (`platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase`).
+     * `null` or empty creates the wallet of the phrase alone; any other value
+     * creates a different wallet with a different id. Rust does not keep the
+     * passphrase and refuses one of 1024 UTF-8 bytes or more; one with a NUL
+     * is refused before the create (`InvalidParameter`).
+     */
+    external fun createWalletFromMnemonicWithPassphrase(
+        managerHandle: Long,
+        mnemonic: String,
+        passphrase: String?,
+        network: Int,
+        createDefaultAccounts: Boolean,
+        hasBirthHeightOverride: Boolean,
+        birthHeightOverride: Int,
+        outWalletHandle: LongArray,
+        outWalletId: ByteArray,
+    )
+
     /** Rehydrate the manager from its persister (fires `onLoadWalletList`). */
     external fun loadFromPersistor(managerHandle: Long)
 
@@ -787,6 +808,63 @@ internal object WalletManagerNative {
         outPointVout: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * The Platform addresses a tracked asset lock recorded when an external
+     * funding built it, as the recipient blob of
+     * [walletFundFromAssetLockTyped] in the wallet's order, or null when it
+     * records none or is not tracked; binds
+     * `platform_wallet_get_asset_lock_platform_address_recipients`.
+     */
+    external fun walletAssetLockPlatformAddressRecipients(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): ByteArray?
+
+    /**
+     * Resume an external Platform-address funding to the recipients its
+     * tracked lock recorded, without naming them; binds
+     * `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`.
+     * Same changeset blob return as [walletResumeFundFromAssetLock].
+     */
+    external fun walletResumeFundFromAssetLockToRecordedRecipients(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * Whether the external Platform-address funding tracked at the outpoint
+     * can no longer be paid; binds
+     * `platform_address_wallet_external_funding_is_unpayable`. Asks the
+     * network and blocks.
+     */
+    external fun walletExternalFundingIsUnpayable(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): Boolean
+
+    /**
+     * Take back an external Platform-address funding that can no longer be
+     * paid; binds
+     * `platform_address_wallet_refund_unpayable_external_funding_signer`.
+     * [confirmedRecipientsBlob] is the recipient blob of
+     * [walletFundFromAssetLockTyped]. Same changeset blob return as
+     * [walletResumeFundFromAssetLock], which lists P2PKH addresses only and
+     * so is empty here.
+     */
+    external fun walletRefundUnpayableExternalFunding(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        confirmedRecipientsBlob: ByteArray,
         signerHandle: Long,
         coreSignerHandle: Long,
     ): ByteArray

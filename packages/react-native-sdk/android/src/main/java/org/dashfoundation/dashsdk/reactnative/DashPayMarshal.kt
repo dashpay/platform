@@ -13,6 +13,11 @@ import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.json.JSONArray
 import java.util.Date
 
@@ -66,6 +71,13 @@ internal object DashPayMarshal {
         }
     }
 
+    /** `KeyExchangeRequestIntent`: which request the user asked for. */
+    fun keyExchangeRequestIntent(intent: String, field: String): KeyExchangeRequestIntent = when (intent) {
+        "first" -> KeyExchangeRequestIntent.FIRST
+        "rotation" -> KeyExchangeRequestIntent.ROTATION
+        else -> throw BridgeException("$field must be 'first' or 'rotation'")
+    }
+
     // ── Registration keys ──────────────────────────────────────────────
 
     /**
@@ -85,6 +97,41 @@ internal object DashPayMarshal {
         "shielded" to support.shielded,
     )
 
+    /** `ContactRequestRoute`: Rust's answer, by name. */
+    fun contactRequestRoute(route: Dashpay.ContactRequestRoute): String = when (route) {
+        Dashpay.ContactRequestRoute.CLASSICAL -> "classical"
+        Dashpay.ContactRequestRoute.KEY_EXCHANGE -> "keyExchange"
+        Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING -> "keyExchangeKeysMissing"
+        Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING -> "classicalKeysMissing"
+    }
+
+    /** `KeyExchangeRequestOutcome`. The request itself is the pair of ids the caller passed. */
+    fun keyExchangeRequestOutcome(outcome: KeyExchangeRequestOutcome): String = when (outcome) {
+        KeyExchangeRequestOutcome.SENT -> "sent"
+        KeyExchangeRequestOutcome.ALREADY_SENT -> "alreadySent"
+    }
+
+    /** `LatestContactRequests`: Rust's three answers, by name. */
+    fun latestContactRequests(latest: LatestContactRequests): Map<String, Any?> = mapOf(
+        "sent" to latestContactRequest(latest.sent),
+        "received" to latestContactRequest(latest.received),
+        "rotation" to keyExchangeRotation(latest.rotation),
+    )
+
+    fun latestContactRequest(request: LatestContactRequest): String = when (request) {
+        LatestContactRequest.NONE -> "none"
+        LatestContactRequest.OLDER_TYPE -> "olderType"
+        LatestContactRequest.KEY_EXCHANGE -> "keyExchange"
+    }
+
+    fun keyExchangeRotation(rotation: KeyExchangeRotation): String = when (rotation) {
+        KeyExchangeRotation.POSSIBLE -> "possible"
+        KeyExchangeRotation.NOTHING_TO_FOLLOW -> "nothingToFollow"
+        KeyExchangeRotation.EARLIER_UNSETTLED -> "earlierUnsettled"
+        KeyExchangeRotation.REFERENCES_USED_UP -> "referencesUsedUp"
+        KeyExchangeRotation.NOT_READ_YET -> "notReadYet"
+    }
+
     fun contactInfoOutcome(outcome: ContactInfoPublishOutcome): String = when (outcome) {
         ContactInfoPublishOutcome.PUBLISHED -> "published"
         ContactInfoPublishOutcome.DEFERRED_UNTIL_TWO_CONTACTS -> "deferredUntilTwoContacts"
@@ -96,6 +143,39 @@ internal object DashPayMarshal {
         "privateStoreRead" to readiness.privateStoreRead,
         "unresolvedPrivatePayment" to readiness.unresolvedPrivatePayment,
         "privatePaymentsRestoreFailed" to readiness.privatePaymentsRestoreFailed,
+    )
+
+    /** `KeyExchangeContactSyncReport`: Rust's 64-bit counts as decimal strings, the 32-bit ones as numbers. */
+    fun keyExchangeSync(result: Dashpay.KeyExchangeContactSyncResult): Map<String, Any?> = mapOf(
+        "newRequestCount" to result.newRequestCount.toDouble(),
+        "entriesRead" to Marshal.decimal(result.entriesRead),
+        "requestsOpened" to Marshal.decimal(result.requestsOpened),
+        "requestsRejected" to Marshal.decimal(result.requestsRejected),
+        "entriesNotYet" to Marshal.decimal(result.entriesNotYet),
+        "entriesNotServed" to Marshal.decimal(result.entriesNotServed),
+        "bucketsReadCount" to result.bucketsReadCount.toDouble(),
+        "identitiesWaitingCount" to result.identitiesWaitingCount.toDouble(),
+        "unpersistedIdentityCount" to result.unpersistedIdentityCount.toDouble(),
+        "identitiesReplacedCount" to result.identitiesReplacedCount.toDouble(),
+        "wrappingKeyUnavailable" to result.wrappingKeyUnavailable,
+        "disposition" to keyExchangeReadDisposition(result.disposition),
+    )
+
+    /** `KeyExchangeReadDisposition`: Rust's answer, by name. */
+    fun keyExchangeReadDisposition(disposition: Dashpay.KeyExchangeReadDisposition): String = when (disposition) {
+        Dashpay.KeyExchangeReadDisposition.COMPLETE -> "complete"
+        Dashpay.KeyExchangeReadDisposition.BLOCKED -> "blocked"
+        Dashpay.KeyExchangeReadDisposition.READ_AGAIN -> "readAgain"
+    }
+
+    /** `ContactRequestSyncReport`, every identity in the list the SDK has it in. */
+    fun contactRequestSync(report: Dashpay.ContactSyncReport): Map<String, Any?> = mapOf(
+        "failedIdentityIds" to report.failedIdentities.map(Marshal::hex),
+        "degradedIdentityIds" to report.degradedIdentities.map(Marshal::hex),
+        "unpersistedIdentityIds" to report.unpersistedIdentities.map(Marshal::hex),
+        "identitiesAttempted" to report.attemptedCount.toDouble(),
+        "complete" to report.isComplete,
+        "reachedNone" to report.reachedNone,
     )
 
     /**

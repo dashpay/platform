@@ -6,7 +6,7 @@ use crate::WalletResult;
 use dash_sdk::dapi_client::CanRetry;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::Fetch;
-use dash_sdk::query_types::IdentityBalance;
+use dash_sdk::query_types::{IdentityBalance, IdentityBalanceAndRevision};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
@@ -82,6 +82,37 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let (balance, metadata) = self.fetch_identity_balance(identity_id).await?;
         self.store_fetched_balance(identity_id, balance, metadata)
             .await
+    }
+
+    /// Read the credit balance and the revision of `identity_id` with one proof and store the
+    /// balance as [`Self::refresh_identity_balance`] does. Returns whether Platform holds a
+    /// later revision than the wallet, which means its keys changed and
+    /// [`Self::refresh_identity`] has to read them, and the height the answer was proved at.
+    ///
+    /// The background read of an identity: the identity coordinator runs it on its timer and
+    /// when a state transition match says the identity's balance may have changed.
+    pub(crate) async fn refresh_balance_and_revision(
+        &self,
+        identity_id: &Identifier,
+    ) -> WalletResult<(bool, u64)> {
+        self.ensure_wallet_identity(identity_id).await?;
+        let (state, metadata) =
+            IdentityBalanceAndRevision::fetch_with_metadata(&self.core.sdk, *identity_id, None)
+                .await?;
+        let (balance, revision) = state.ok_or(PlatformWalletError::IdentityBalanceUnavailable(
+            *identity_id,
+        ))?;
+        let proved_at = metadata.height;
+        self.store_fetched_balance(identity_id, balance, metadata)
+            .await?;
+        let info = self.core.ledger().read().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
+        })?;
+        let revision_ahead = info
+            .identity_manager
+            .wallet_identity(&self.core.wallet_id, identity_id)
+            .is_some_and(|managed| revision > managed.identity.revision());
+        Ok((revision_ahead, proved_at))
     }
 
     /// Bring the credit balance of `identity_id` up to date after an operation it paid for, when
