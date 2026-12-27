@@ -961,8 +961,9 @@ fn reserve_addresses(path: &str, entries: &[AddressEntry]) -> Result<Vec<u32>, S
 }
 
 /// Every private key the credentials file holds for the identity key `id`, in the forms it
-/// is written in: hex for a key `add-key` made, the seed of an ML_DSA_65 key and the WIF
-/// of any other key `register-identity` made.
+/// is written in: hex for a key `add-key` made and for the ML_DSA_65_ECDSA_P384 master key
+/// `register-identity` made, the seed of an ML_DSA_65 key and the WIF of any other key
+/// `register-identity` made.
 fn identity_private_keys(
     creds: &BTreeMap<String, String>,
     id: KeyID,

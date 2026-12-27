@@ -352,11 +352,11 @@ impl WasmSdk {
     /// Finds the identities a wallet's seed registered, on the SDK's network: for each identity
     /// index from `startIndex` on, it looks up the identity holding the MASTER key derived
     /// there (key id 0), a proved query by the key's unique hash, and stops after `gapLimit`
-    /// indices in a row hold none. The index is looked up by the `ML_DSA_65` key
-    /// `newIdentityKeys` registers, by the secp256k1 key of a wallet's BIP32 identity path
+    /// indices in a row hold none. The index is looked up by the `ML_DSA_65_ECDSA_P384`
+    /// key `newIdentityKeys` registers, by the secp256k1 key of a wallet's BIP32 identity path
     /// (every identity a wallet registered before protocol version 16 carries it), and by a
-    /// MASTER key of each other post-quantum signature type the seed derives and Platform
-    /// indexes by its hash (`SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`). Resolves
+    /// MASTER key of each other type the seed derives and Platform takes a new MASTER key of
+    /// (`SLH_DSA_SHA2_128S`). Resolves
     /// to the identities found, in index order, each with its index. Identities registered at
     /// the same index with MASTER keys of different types are all returned, under that index.
     ///

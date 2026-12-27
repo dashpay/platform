@@ -5,8 +5,9 @@ use crate::version::PlatformVersion;
 use crate::ProtocolError;
 
 use crate::identity::contract_bounds::ContractBounds;
+use dashcore::Network;
 use rand::rngs::StdRng;
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 
 pub type UsedKeyMatrix = Vec<bool>;
 
@@ -691,21 +692,78 @@ impl IdentityPublicKey {
             >= 2
     }
 
+    /// [`Self::random_key_with_known_attributes`] for a key of any type, its private key being of
+    /// the size the type has ([`KeyType::private_key_size`]).
+    ///
+    /// A private key that is not 32 bytes is expanded from 32 bytes drawn from `rng`, as many as a
+    /// post-quantum key of 32 bytes draws, so the type of a key does not change what a caller
+    /// draws after it.
+    pub fn random_key_with_private_key_bytes(
+        id: KeyID,
+        rng: &mut StdRng,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+        key_type: KeyType,
+        contract_bounds: Option<ContractBounds>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Self, Vec<u8>), ProtocolError> {
+        if key_type.private_key_size() == 32 {
+            return Self::random_key_with_known_attributes(
+                id,
+                rng,
+                purpose,
+                security_level,
+                key_type,
+                contract_bounds,
+                platform_version,
+            )
+            .map(|(key, private_key)| (key, private_key.to_vec()));
+        }
+        let mut seed = [0u8; 32];
+        rng.fill(&mut seed);
+        let mut key_rng = StdRng::from_seed(seed);
+        // Nearly every string of 48 bytes is a P-384 scalar and every seed is a key, so the loop
+        // runs once.
+        loop {
+            let mut private_key = vec![0u8; key_type.private_key_size()];
+            key_rng.fill(private_key.as_mut_slice());
+            // Key data is the same on every network.
+            if let Ok(data) =
+                key_type.public_key_data_from_private_key_slice(&private_key, Network::Mainnet)
+            {
+                let key = IdentityPublicKeyV0 {
+                    id,
+                    purpose,
+                    security_level,
+                    contract_bounds: contract_bounds.clone(),
+                    key_type,
+                    read_only: false,
+                    data: data.into(),
+                    disabled_at: None,
+                };
+                return Ok((key.into(), private_key));
+            }
+        }
+    }
+
     /// A random authentication key at `security_level` that a transition may add at
     /// `platform_version`, and its private key: an ECDSA_SECP256K1 key where that version lets one
-    /// be added, an ML_DSA_65 key (the private key being its 32 byte seed) where it does not.
+    /// be added. Where it does not, an ML_DSA_65_ECDSA_P384 key at MASTER, whose private key is 80
+    /// bytes, and an ML_DSA_65 key at every other level, whose private key is its 32 byte seed.
     pub fn random_addable_authentication_key_with_rng(
         id: KeyID,
         rng: &mut StdRng,
         security_level: SecurityLevel,
         platform_version: &PlatformVersion,
-    ) -> Result<(Self, [u8; 32]), ProtocolError> {
-        let key_type = if Self::new_classical_keys_are_refused(platform_version) {
-            KeyType::ML_DSA_65
-        } else {
+    ) -> Result<(Self, Vec<u8>), ProtocolError> {
+        let key_type = if !Self::new_classical_keys_are_refused(platform_version) {
             KeyType::ECDSA_SECP256K1
+        } else if security_level == SecurityLevel::MASTER {
+            KeyType::ML_DSA_65_ECDSA_P384
+        } else {
+            KeyType::ML_DSA_65
         };
-        Self::random_key_with_known_attributes(
+        Self::random_key_with_private_key_bytes(
             id,
             rng,
             Purpose::AUTHENTICATION,
@@ -721,7 +779,7 @@ impl IdentityPublicKey {
         id: KeyID,
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
-    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+    ) -> Result<(Self, Vec<u8>), ProtocolError> {
         Self::random_addable_authentication_key_with_rng(
             id,
             rng,
@@ -735,7 +793,7 @@ impl IdentityPublicKey {
         id: KeyID,
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
-    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+    ) -> Result<(Self, Vec<u8>), ProtocolError> {
         Self::random_addable_authentication_key_with_rng(
             id,
             rng,
@@ -749,7 +807,7 @@ impl IdentityPublicKey {
         id: KeyID,
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
-    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+    ) -> Result<(Self, Vec<u8>), ProtocolError> {
         Self::random_addable_authentication_key_with_rng(
             id,
             rng,
@@ -764,7 +822,7 @@ impl IdentityPublicKey {
         id: KeyID,
         seed: Option<u64>,
         platform_version: &PlatformVersion,
-    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+    ) -> Result<(Self, Vec<u8>), ProtocolError> {
         let mut rng = match seed {
             None => StdRng::from_entropy(),
             Some(seed_value) => StdRng::seed_from_u64(seed_value),
@@ -783,7 +841,7 @@ impl IdentityPublicKey {
         id: KeyID,
         seed: Option<u64>,
         platform_version: &PlatformVersion,
-    ) -> Result<(Self, [u8; 32]), ProtocolError> {
+    ) -> Result<(Self, Vec<u8>), ProtocolError> {
         let mut rng = match seed {
             None => StdRng::from_entropy(),
             Some(seed_value) => StdRng::seed_from_u64(seed_value),

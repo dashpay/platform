@@ -42,10 +42,10 @@
 //!   `wallet_id`), turn it into the wallet's BIP-39 seed, and drive
 //!   `load_identity_by_index_from_seed` (the index is looked up by the
 //!   MASTER key the seed derives there in each type it finds an identity
-//!   by: the post-quantum types whose keys are unique, so that Platform
-//!   indexes an identity by them, and the ECDSA key of the BIP32 path. An
-//!   identity whose MASTER key is an `ML_DSA_65_HASH256` key is not looked
-//!   up, so "no identity" does not rule one out. Each
+//!   by: the post-quantum types Platform takes a new MASTER key of, and
+//!   the ECDSA key of the BIP32 path. An identity whose MASTER key is of
+//!   another type is not looked up, so "no identity" does not rule one
+//!   out. Each
 //!   found key's breadcrumb
 //!   candidate is derived by key type, the keys of the hardened tree and
 //!   the P-384 tree from the seed those trees start at). The mnemonic and

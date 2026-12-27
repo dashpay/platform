@@ -16,7 +16,8 @@ impl IdentityPublicKeyInCreation {
     /// before protocol version 16, every key type may be added wherever the other rules allow;
     /// from 16 a classical key type only in the exceptions of generation 2 (a temporary
     /// ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384 key at MEDIUM, an ECDSA_SECP256K1
-    /// ENCRYPTION or DECRYPTION key). The other rules of the structure check (purposes a type
+    /// ENCRYPTION or DECRYPTION key), and at MASTER only an ML_DSA_65_ECDSA_P384 or an
+    /// SLH_DSA_SHA2_128S key. The other rules of the structure check (purposes a type
     /// serves, security levels, limits) still apply, and so does an emergency switch that turns
     /// a key type off, which is chain state this function does not read. A temporary key is
     /// also held to the two bounds of [`Self::is_temporary_classical_key`]. For a wallet or a

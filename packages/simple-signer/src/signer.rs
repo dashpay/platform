@@ -85,13 +85,20 @@ impl Debug for SimpleSigner {
 }
 
 impl SimpleSigner {
-    /// Add a key to the signer
+    /// Add a key to the signer, with its private key of whatever size the key's type has
     pub fn add_identity_public_key(
         &mut self,
         public_key: IdentityPublicKey,
-        private_key: [u8; 32],
+        private_key: impl AsRef<[u8]>,
     ) {
-        self.private_keys.insert(public_key, private_key);
+        let private_key = private_key.as_ref();
+        match private_key.try_into() {
+            Ok(private_key) => {
+                self.private_keys.insert(public_key, private_key);
+            }
+            Err(_) => self
+                .add_identity_public_key_with_private_key_bytes(public_key, private_key.to_vec()),
+        }
     }
 
     /// Add a key whose private key is not 32 bytes to the signer: an ECDSA_P384 key and its 48

@@ -7754,6 +7754,171 @@ mod tests {
         }
     }
 
+    mod new_master_keys {
+        use super::ml_dsa_65_keys::{
+            check_tx, new_platform, owner, process_block, stored_identity, ADDED_KEY_ID,
+        };
+        use super::*;
+        use dpp::consensus::basic::BasicError;
+        use dpp::identity::accessors::IdentitySettersV0;
+        use dpp::identity::{Identity, IdentityPublicKey};
+        use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
+
+        /// The new master key of `key_type`, with the id [`ADDED_KEY_ID`].
+        fn new_master_key(
+            key_type: KeyType,
+            platform_version: &PlatformVersion,
+        ) -> (IdentityPublicKey, Vec<u8>) {
+            IdentityPublicKey::random_key_with_private_key_bytes(
+                ADDED_KEY_ID,
+                &mut StdRng::seed_from_u64(1_201),
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                key_type,
+                None,
+                platform_version,
+            )
+            .expect("expected a key")
+        }
+
+        /// An identity update that replaces the owner's master key, key 0, with one of
+        /// `key_type`: it adds the new key and disables the old one, and the old one signs it.
+        async fn rotation(
+            platform: &crate::test::helpers::setup::TempPlatform<crate::rpc::core::MockCoreRPCLike>,
+            held: KeyType,
+            key_type: KeyType,
+            platform_version: &PlatformVersion,
+        ) -> (super::ml_dsa_65_keys::Owner, StateTransition) {
+            let mut owner = owner(platform, held, platform_version);
+            let (key, private_key) = new_master_key(key_type, platform_version);
+            owner
+                .signer
+                .add_identity_public_key(key.clone(), private_key);
+            let mut next: Identity = owner.identity.clone();
+            next.set_revision(1);
+            let transition = IdentityUpdateTransition::try_from_identity_with_signer(
+                &next,
+                &owner.master_key.id(),
+                vec![key],
+                vec![owner.master_key.id()],
+                1,
+                0,
+                &owner.signer,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expected an identity update");
+            (owner, transition)
+        }
+
+        /// A master key is replaced by one of an allowed type whatever the type of the key it
+        /// replaces: a classical key every identity registered before protocol version 16 holds,
+        /// or an ML-DSA key an identity may have registered while the rule did not exist. Those
+        /// keys are on the identity already, so they are not judged and still sign.
+        #[tokio::test]
+        async fn should_replace_a_master_key_of_any_type_with_one_of_an_allowed_type() {
+            let platform_version = PlatformVersion::latest();
+            for held in [
+                ECDSA_SECP256K1,
+                KeyType::ML_DSA_65,
+                KeyType::ML_DSA_65_HASH256,
+                KeyType::ML_DSA_44,
+            ] {
+                for added in [KeyType::ML_DSA_65_ECDSA_P384, KeyType::SLH_DSA_SHA2_128S] {
+                    let platform = new_platform(platform_version);
+                    let (owner, transition) =
+                        rotation(&platform, held, added, platform_version).await;
+
+                    let errors = check_tx(&platform, &transition, platform_version);
+                    assert!(errors.is_empty(), "{held} to {added}: {errors:?}");
+                    assert_matches!(
+                        process_block(&platform, &transition, platform_version),
+                        StateTransitionExecutionResult::SuccessfulExecution { .. },
+                        "{held} to {added}"
+                    );
+                    let identity = stored_identity(&platform, &owner, platform_version);
+                    assert!(
+                        identity.public_keys()[&0].is_disabled(),
+                        "{held} to {added}"
+                    );
+                    let master_key = &identity.public_keys()[&ADDED_KEY_ID];
+                    assert_eq!(master_key.key_type(), added);
+                    assert_eq!(master_key.security_level(), SecurityLevel::MASTER);
+                    assert!(!master_key.is_disabled());
+                }
+            }
+        }
+
+        /// A new master key that rests on ML-DSA alone fails basic structure validation: check_tx
+        /// refuses the update and a block refuses it unpaid, with the error that names the key
+        /// and its type. A classical one keeps the error every classical key gets. The identity
+        /// is left as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_a_new_master_key_of_another_type() {
+            let platform_version = PlatformVersion::latest();
+            for (key_type, code) in [
+                (KeyType::ML_DSA_65, 10543),
+                (KeyType::ML_DSA_65_HASH256, 10543),
+                (KeyType::ML_DSA_44, 10543),
+                (ECDSA_SECP256K1, 10541),
+                (KeyType::ECDSA_P384, 10541),
+            ] {
+                let platform = new_platform(platform_version);
+                let (owner, transition) =
+                    rotation(&platform, KeyType::ML_DSA_65, key_type, platform_version).await;
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_eq!(
+                    errors.iter().map(|error| error.code()).collect::<Vec<_>>(),
+                    [code],
+                    "{key_type}: {errors:?}"
+                );
+                if code == 10543 {
+                    assert_matches!(
+                        errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(error)
+                        )] if error.public_key_id() == ADDED_KEY_ID
+                            && error.key_type() == key_type
+                    );
+                }
+                let StateTransitionExecutionResult::UnpaidConsensusError(error) =
+                    process_block(&platform, &transition, platform_version)
+                else {
+                    panic!("{key_type}: expected an unpaid refusal");
+                };
+                assert_eq!(error.code(), code, "{key_type}");
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before,
+                    "{key_type}"
+                );
+            }
+        }
+
+        /// Protocol version 15 takes a new classical master key, as it always did.
+        #[tokio::test]
+        async fn should_take_a_new_classical_master_key_at_protocol_version_15() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version);
+            let (_, transition) = rotation(
+                &platform,
+                ECDSA_SECP256K1,
+                ECDSA_SECP256K1,
+                platform_version,
+            )
+            .await;
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+        }
+    }
+
     mod ml_dsa_44_keys {
         use super::ml_dsa_65_keys::{
             check_tx, new_platform, owner, process_block, stored_identity, update,

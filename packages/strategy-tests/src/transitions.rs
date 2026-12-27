@@ -431,18 +431,19 @@ fn key_type_may_be_added(key: &IdentityPublicKey, platform_version: &PlatformVer
 }
 
 /// Replaces each of `keys` that a transition may no longer add at `platform_version` with one it
-/// may, of the same id, purpose, security level and bounds. A key that signs becomes an
+/// may, of the same id, purpose, security level and bounds. A MASTER key becomes an
+/// ML_DSA_65_ECDSA_P384 key, whose private key is 80 bytes. Another key that signs becomes an
 /// ML_DSA_65_HASH256 key, the hash of an ML-DSA-65 key: 32 bytes with no proof of possession, so
-/// an identity create stays about the size it was with ECDSA keys and as many fit in a block as
-/// before; a transition signed with one carries the 1,952 byte public key in front of its
-/// signature. An ENCRYPTION or DECRYPTION key, which a signing key cannot serve, becomes an
-/// ECDSA_SECP256K1 key where the version admits one for that purpose. Before protocol version 16
-/// the keys are given back as they are.
+/// only the MASTER key makes an identity create larger than it was with ECDSA keys; a transition
+/// signed with one carries the 1,952 byte public key in front of its signature. An ENCRYPTION or
+/// DECRYPTION key, which a signing key cannot serve, becomes an ECDSA_SECP256K1 key where the
+/// version admits one for that purpose. Before protocol version 16 the keys are given back as
+/// they are.
 pub fn make_keys_addable(
-    keys: Vec<(IdentityPublicKey, [u8; 32])>,
+    keys: Vec<(IdentityPublicKey, Vec<u8>)>,
     rng: &mut StdRng,
     platform_version: &PlatformVersion,
-) -> Vec<(IdentityPublicKey, [u8; 32])> {
+) -> Vec<(IdentityPublicKey, Vec<u8>)> {
     if !IdentityPublicKey::new_classical_keys_are_refused(platform_version) {
         return keys;
     }
@@ -453,10 +454,12 @@ pub fn make_keys_addable(
             }
             let key_type = if matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION) {
                 KeyType::ECDSA_SECP256K1
+            } else if key.security_level() == MASTER {
+                KeyType::ML_DSA_65_ECDSA_P384
             } else {
                 KeyType::ML_DSA_65_HASH256
             };
-            IdentityPublicKey::random_key_with_known_attributes(
+            IdentityPublicKey::random_key_with_private_key_bytes(
                 key.id(),
                 rng,
                 key.purpose(),
@@ -497,7 +500,7 @@ pub fn make_identity_keys_addable(
         signer.private_keys_in_creation.remove(key);
         signer.private_keys_of_other_sizes.remove(key);
     }
-    let to_replace = to_replace.into_iter().map(|key| (key, [0u8; 32])).collect();
+    let to_replace = to_replace.into_iter().map(|key| (key, vec![])).collect();
     for (key, private_key) in make_keys_addable(to_replace, rng, platform_version) {
         signer.add_identity_public_key(key.clone(), private_key);
         public_keys.insert(key.id(), key);
@@ -566,11 +569,22 @@ pub async fn create_identity_update_transition_add_keys(
         rng,
         platform_version,
     )
-    .expect("expected to get random keys");
+    .expect("expected to get random keys")
+    .into_iter()
+    .map(|(key, private_key)| (key, private_key.to_vec()))
+    .collect();
     let keys = make_keys_addable(keys, rng, platform_version);
 
     let add_public_keys: Vec<IdentityPublicKey> = keys.iter().map(|(key, _)| key.clone()).collect();
-    signer.private_keys_in_creation.extend(keys);
+    for (key, private_key) in keys {
+        match <[u8; 32]>::try_from(private_key.as_slice()) {
+            Ok(private_key) => {
+                signer.private_keys_in_creation.insert(key, private_key);
+            }
+            // The signer has no list of keys in creation for a private key of another size.
+            Err(_) => signer.add_identity_public_key_with_private_key_bytes(key, private_key),
+        }
+    }
     let master_key_id = *identity
         .public_keys()
         .iter()
@@ -1501,6 +1515,7 @@ mod tests {
             .private_keys
             .keys()
             .chain(signer.private_keys_in_creation.keys())
+            .chain(signer.private_keys_of_other_sizes.keys())
             .cloned()
             .collect();
         assert_eq!(signer_keys, identity_keys);
@@ -1533,7 +1548,7 @@ mod tests {
     fn should_keep_an_ml_dsa_44_key_as_it_is() {
         let platform_version = PlatformVersion::latest();
         let mut rng = StdRng::seed_from_u64(44);
-        let (key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
+        let (key, private_key) = IdentityPublicKey::random_key_with_private_key_bytes(
             3,
             &mut rng,
             Purpose::AUTHENTICATION,
@@ -1545,7 +1560,11 @@ mod tests {
         .expect("expected an ML_DSA_44 key");
         assert!(key_type_may_be_added(&key, platform_version));
         assert_eq!(
-            make_keys_addable(vec![(key.clone(), private_key)], &mut rng, platform_version),
+            make_keys_addable(
+                vec![(key.clone(), private_key.clone())],
+                &mut rng,
+                platform_version
+            ),
             vec![(key, private_key)]
         );
         assert!(signing_key_types().contains(&KeyType::ML_DSA_44));
@@ -1584,6 +1603,14 @@ mod tests {
             .map(|(slot, key)| (*slot, key.id()))
             .collect();
         assert_eq!(ids, vec![(2, 2), (3, 3)]);
+        assert_eq!(
+            identity.public_keys()[&2].key_type(),
+            KeyType::ML_DSA_65_ECDSA_P384
+        );
+        assert_eq!(
+            identity.public_keys()[&3].key_type(),
+            KeyType::ML_DSA_65_HASH256
+        );
         for key in identity.public_keys().values() {
             assert!(key_type_may_be_added(key, platform_version), "{key:?}");
             assert!(signer.can_sign_with(key), "{key:?}");
@@ -1598,7 +1625,10 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(16);
         for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
             let replaced = make_keys_addable(
-                vec![(classical_key(4, purpose, SecurityLevel::MEDIUM), [0u8; 32])],
+                vec![(
+                    classical_key(4, purpose, SecurityLevel::MEDIUM),
+                    vec![0u8; 32],
+                )],
                 &mut rng,
                 platform_version,
             );
@@ -1618,7 +1648,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(16);
         let keys = vec![(
             classical_key(0, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
-            [0u8; 32],
+            vec![0u8; 32],
         )];
         assert_eq!(
             make_keys_addable(keys.clone(), &mut rng, platform_version),

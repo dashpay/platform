@@ -491,8 +491,9 @@ pub(super) fn refuse_keys_the_identity_already_holds(
 /// - dpp's key structure check, the one the network runs on the keys an identity update adds
 ///   (`IdentityPublicKeyInCreation::validate_identity_public_keys_structure`): from protocol
 ///   version 16 it refuses a key of a classical type that may no longer be added, such as
-///   `ECDSA_HASH160` (consensus error 10541), and a temporary classical key with no total
-///   budget or one above `SystemLimits::max_temporary_classical_key_budget` (10542);
+///   `ECDSA_HASH160` (consensus error 10541), a MASTER key of a type that may not be one, such
+///   as `ML_DSA_65` (10543), and a temporary classical key with no total budget or one above
+///   `SystemLimits::max_temporary_classical_key_budget` (10542);
 /// - the bounds a key limits update holds a temporary classical key to
 ///   ([`check_temporary_key_limits`]), for the expiry: at most
 ///   `SystemLimits::max_temporary_classical_key_lifetime_ms` after `proved_time`, the last

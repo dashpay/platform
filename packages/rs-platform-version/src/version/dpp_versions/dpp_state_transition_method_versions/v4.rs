@@ -8,7 +8,8 @@ use crate::version::dpp_versions::dpp_state_transition_method_versions::{
 /// registered with a new one, except as a temporary key (an ECDSA_SECP256K1 or ECDSA_P384 key
 /// with an expiry, and a total budget of at most `max_temporary_classical_key_budget`), as an
 /// ECDSA_P384 key at the MEDIUM security level, and as an
-/// ECDSA_SECP256K1 key for ENCRYPTION or DECRYPTION. Keys already registered keep working.
+/// ECDSA_SECP256K1 key for ENCRYPTION or DECRYPTION; and a key added at MASTER is an
+/// ML_DSA_65_ECDSA_P384 or an SLH_DSA_SHA2_128S key. Keys already registered keep working.
 /// `verify_p2sh_witness` 0 -> 1: a P2SH witness carries exactly `threshold` signatures, each a
 /// 65-byte compact signature in the one form its signer makes, so nobody can pad a signed
 /// transition with entries the check never reads or rewrite a signature; the witness of a script
