@@ -201,20 +201,26 @@ impl EvidencePool {
         if !self.is_enabled() {
             return Ok(taken);
         }
-        // Each piece takes more than a hundred bytes.
-        let limit = (max_bytes / 100).max(1) as usize;
-        for evidence in self.list(limit)? {
-            list.evidence.push(Evidence {
-                sum: Some(Sum::DuplicateVoteEvidence(evidence.clone())),
-            });
-            let size = list.encoded_len() as i64;
-            if size > max_bytes {
-                break;
+        // A piece can be large, so no more of them are read than fit.
+        let mut from = PENDING.to_vec();
+        loop {
+            let found = self.store.database().scan(&from, &end(PENDING), 1)?;
+            let Some((key, _)) = found.first() else {
+                return Ok(taken);
+            };
+            from = [key.as_slice(), &[0]].concat();
+            for evidence in decode(found)? {
+                list.evidence.push(Evidence {
+                    sum: Some(Sum::DuplicateVoteEvidence(evidence.clone())),
+                });
+                let size = list.encoded_len() as i64;
+                if size > max_bytes {
+                    return Ok(taken);
+                }
+                taken.0.push(evidence);
+                taken.1 = size;
             }
-            taken.0.push(evidence);
-            taken.1 = size;
         }
-        Ok(taken)
     }
 
     /// Up to `limit` pieces of evidence that wait for a block.

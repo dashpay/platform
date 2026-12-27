@@ -252,6 +252,22 @@ fn should_refuse_blocks_that_are_larger_than_the_parameters_allow() {
 }
 
 #[test]
+fn should_check_the_commit_before_the_block() {
+    let history = History::read();
+    let record = &history.chain.records[2];
+    let refusal = |block: &[u8], commit: &Commit| {
+        let commit = commit.to_proto().encode_to_vec();
+        let refused = history.states[2].verify(&Bls, block, &commit);
+        refused.expect_err("no block").to_string()
+    };
+    let good = Commit::decode(&record.commit).expect("a commit");
+    let mut forged = good.clone();
+    forged.block_id.part_set_header = PartSet::from_bytes(b"no block").header().clone();
+    assert!(refusal(b"no block", &forged).contains("signature"));
+    assert!(refusal(b"no block", &good).contains("commit block ID"));
+}
+
+#[test]
 fn should_not_trust_a_block_before_the_first_one() {
     let history = Arc::new(History::read());
     let trusting = |height| {
@@ -462,6 +478,14 @@ fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
         let verdict = pool.take_from_peer(again).expect("no damage");
         assert_eq!(verdict, Verdict::Pending);
     }
+
+    // No more of it goes into a block than fits.
+    let size = pool.pending(10_000).expect("no damage").1;
+    assert_eq!(
+        pool.pending(size).expect("no damage"),
+        (vec![good.clone()], size)
+    );
+    assert_eq!(pool.pending(size - 1).expect("no damage"), (Vec::new(), 0));
 
     // Written in another way, it is still the same, also after a start.
     let mut other = good.clone();
