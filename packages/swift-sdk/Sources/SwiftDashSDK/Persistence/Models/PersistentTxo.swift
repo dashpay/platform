@@ -138,8 +138,8 @@ public final class PersistentTxo {
     public var account: PersistentAccount?
 
     /// Owning `PersistentCoreAddress` row, if it exists in the
-    /// account's address pool: only ever a row of this output's own
-    /// wallet. Linked alongside `address` (the
+    /// account's address pool: a row of this output's own wallet, and of
+    /// its own `account` where that is known. Linked alongside `address` (the
     /// Base58Check string) — the string is the authoritative
     /// identifier and survives even when the address pool is rebuilt
     /// or the TXO was paid to an address never in our pool (e.g. an

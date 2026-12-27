@@ -14,6 +14,12 @@ on:
         description: Load local network data from cache
         default: false
 
+# A fetch that stalls for a minute fails, and actions/checkout tries again. Git
+# otherwise waits until the time limit of the job.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   dashmate-test:
     name: Run ${{ inputs.name }} tests
@@ -27,8 +33,6 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Login to GHCR
         id: registry
@@ -78,7 +82,7 @@ jobs:
       - name: Get dashmate fingerprint
         id: dashmate-fingerprint
         run: |
-          echo "sha=$(git log -1 --format="%h" -- packages/dashmate)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD:packages/dashmate)" >> "$GITHUB_OUTPUT"
         if: inputs.restore_local_network_data == true
 
       - name: Set HOME variable to github context
