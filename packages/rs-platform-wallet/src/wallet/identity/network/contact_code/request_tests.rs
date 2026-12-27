@@ -10,7 +10,7 @@ use crate::wallet::identity::crypto::auto_accept::{
     encode_auto_accept_key_blob, encode_dashpay_contact_uri, read_contact_code,
     sign_auto_accept_proof, ContactCodeKey,
 };
-use crate::ContactCodeKind;
+use crate::{contact_code_kind, ContactCodeKind};
 
 /// Of a code that expired long before this test runs.
 const EXPIRY: u32 = 1_700_000_000;
@@ -323,6 +323,33 @@ async fn should_take_neither_kind_of_proof_on_the_other_kind_of_request() {
     }
 }
 
+/// A wallet shows codes of its own identities only. Any other, one it observes among them, is refused
+/// before its username is looked up.
+#[tokio::test]
+async fn should_show_no_code_of_an_identity_that_is_not_the_wallets_own() {
+    let owner = Sender::new().await;
+    let observed = Party::new(0xC5, &[(5, 0x49)]);
+    {
+        let handle = owner.wallet.identity();
+        let mut info = handle.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .add_out_of_wallet_identity(observed.identity(), &handle.persister)
+            .unwrap();
+    }
+    let dashpay = owner.wallet.identity().dashpay();
+    for identity in [observed.id, Identifier::from([0xEE; 32])] {
+        for username in ["alice", ""] {
+            let refused = dashpay
+                .show_contact_code(&identity, username, &owner.crypto)
+                .await;
+            assert!(
+                matches!(&refused, Err(PlatformWalletError::IdentityNotFound(id)) if *id == identity),
+                "{refused:?}"
+            );
+        }
+    }
+}
+
 /// A code that could not be recorded is shown all the same, and its caller is told.
 #[tokio::test]
 async fn should_say_when_a_shown_code_was_not_recorded() {
@@ -339,6 +366,16 @@ async fn should_say_when_a_shown_code_was_not_recorded() {
     assert_eq!(
         (shown.kind, shown.recorded),
         (ContactCodeKind::KeyExchangeRequest, false)
+    );
+    // The text alone, as Rust callers of the releases before 5.2 ask for it
+    #[allow(deprecated)]
+    let text = dashpay
+        .build_auto_accept_qr(&owner.alice.id, "alice", &owner.crypto)
+        .await
+        .expect("a code");
+    assert_eq!(
+        contact_code_kind(&text).unwrap(),
+        ContactCodeKind::KeyExchangeRequest
     );
     let unknown = dashpay
         .requests_from_contact_code(&Identifier::from([0xEE; 32]))

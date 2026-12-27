@@ -5729,6 +5729,8 @@ struct HookedCrypto {
     sealed: Mutex<Vec<Vec<u8>>>,
     /// Does not give the keys of the Core accounts kept per contact.
     withholds_contact_accounts: AtomicBool,
+    /// Whether it was asked for the private key of a contact code.
+    exported: AtomicBool,
 }
 
 impl HookedCrypto {
@@ -5741,6 +5743,7 @@ impl HookedCrypto {
             before_contact_info_open: None,
             sealed: Mutex::default(),
             withholds_contact_accounts: AtomicBool::new(false),
+            exported: AtomicBool::new(false),
         }
     }
 }
@@ -5775,6 +5778,7 @@ impl ContactCryptoProvider for HookedCrypto {
         &self,
         path: &DerivationPath,
     ) -> WalletResult<EcdsaSecretKey> {
+        self.exported.store(true, Ordering::SeqCst);
         self.inner.export_auto_accept_private_key(path).await
     }
 
@@ -12773,6 +12777,30 @@ async fn should_show_a_private_key_only_in_the_code_of_an_identity_without_key_e
             .await
             .expect("a code without a connection");
         assert_eq!(contact_code_kind(&shown.code).unwrap(), kind);
+    }
+}
+
+/// A provider that does not say how it derives the key of a code for key exchanges is refused, with
+/// its private key not asked for. The code of the older types needs nothing new of it.
+#[tokio::test]
+async fn should_not_ask_a_provider_for_a_private_key_in_place_of_the_code_key() {
+    let latest = PlatformVersion::latest();
+    let (classical, _) = participants();
+    let both = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    for (identity, exported) in [(&both, false), (&classical, true)] {
+        let version = latest.protocol_version;
+        let (_manager, wallet) =
+            wallet_proved_at(ALICE_PHRASE, identity, &[identity], latest, version).await;
+        let crypto = HookedCrypto::new(ALICE_PHRASE);
+        let shown = wallet
+            .test_dashpay()
+            .show_contact_code(&identity.id(), "alice", &crypto)
+            .await;
+        assert_eq!(shown.is_ok(), exported, "{shown:?}");
+        assert_eq!(crypto.exported.load(Ordering::SeqCst), exported);
+        if let Err(error) = shown {
+            assert!(error.to_string().contains("not supported"), "{error}");
+        }
     }
 }
 

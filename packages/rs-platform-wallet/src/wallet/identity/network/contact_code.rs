@@ -113,12 +113,23 @@ impl DashPayView<'_> {
     ///
     /// Where the network does not answer, the wallet's copy of the identity decides. One that lacks a
     /// key added since on another device then shows DIP-15's.
+    ///
+    /// # Errors
+    /// [`PlatformWalletError::IdentityNotFound`] for an identity that is not one of this wallet's own,
+    /// one it only observes among them: the key of a code is the wallet's.
     pub async fn show_contact_code<P: ContactCryptoProvider + Sync>(
         &self,
         owner_identity_id: &Identifier,
         username: &str,
         provider: &P,
     ) -> WalletResult<ShownContactCode> {
+        self.core
+            .ledger()
+            .read()
+            .await?
+            .identity_manager
+            .wallet_identity(&self.core.wallet_id, owner_identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
         let resolved_name;
         let username = if username.is_empty() {
             let names = self
@@ -170,6 +181,23 @@ impl DashPayView<'_> {
             valid_until,
             recorded,
         })
+    }
+
+    /// The text alone of the code [`Self::show_contact_code`] gives.
+    #[deprecated(
+        since = "5.2.0",
+        note = "use `show_contact_code`, which also says which kind of request the code is for, \
+                when it expires and whether it was recorded"
+    )]
+    pub async fn build_auto_accept_qr<P: ContactCryptoProvider + Sync>(
+        &self,
+        owner_identity_id: &Identifier,
+        username: &str,
+        provider: &P,
+    ) -> WalletResult<String> {
+        self.show_contact_code(owner_identity_id, username, provider)
+            .await
+            .map(|shown| shown.code)
     }
 
     async fn shows_a_key_exchange_code(&self, owner: &Identifier) -> bool {

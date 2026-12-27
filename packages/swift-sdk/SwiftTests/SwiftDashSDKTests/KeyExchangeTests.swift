@@ -707,6 +707,10 @@ final class KeyExchangeTests: XCTestCase {
         await assertHoldsTheManagersAdmission(handle: 0x7FFF_FD49, "showContactCode") { wallet, _ in
             _ = try await wallet.showContactCode(ownerIdentityId: identityId, username: "alice")
         }
+        // The text of the same code alone
+        await assertHoldsTheManagersAdmission(handle: 0x7FFF_FD4D, "showContactCode") { wallet, _ in
+            _ = try await wallet.buildAutoAcceptQR(ownerIdentityId: identityId, username: "alice")
+        }
         await assertHoldsTheManagersAdmission(handle: 0x7FFF_FD4A, "contactRequestsFromCode") { wallet, _ in
             _ = try await wallet.contactRequestsFromCode(identityId: identityId)
         }
@@ -718,6 +722,8 @@ final class KeyExchangeTests: XCTestCase {
         for call in [
             { _ = try await wallet.showContactCode(ownerIdentityId: short, username: "alice") },
             { _ = try await wallet.showContactCode(ownerIdentityId: id, username: "ali\0ce") },
+            { _ = try await wallet.buildAutoAcceptQR(ownerIdentityId: short, username: "alice") },
+            { _ = try await wallet.buildAutoAcceptQR(ownerIdentityId: id, username: "ali\0ce") },
             { _ = try await wallet.contactRequestsFromCode(identityId: short) },
         ] as [() async throws -> Void] {
             do {
