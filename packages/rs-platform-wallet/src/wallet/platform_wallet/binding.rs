@@ -450,9 +450,8 @@ impl PlatformWallet {
         // The wallet keeps its batches in the store its manager configured from before any bind.
         // Bound on a coordinator over another store, it would read that one from then on and
         // lose sight of the batches it left unresolved in the first.
-        self.shielded()
-            .configured_batch_store
-            .admit_bind_on(Arc::as_ptr(coordinator.store()))
+        let store = Arc::as_ptr(coordinator.store()) as *const dyn PendingBatchStore;
+        self.shielded().configured_batch_store.admit_bind_on(store)
     }
 
     /// The coordinator this wallet is bound on, read once no bind of the wallet is running: a

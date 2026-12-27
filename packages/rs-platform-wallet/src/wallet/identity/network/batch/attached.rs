@@ -116,9 +116,9 @@ impl ConfiguredBatchStore {
     /// bind while a configuration runs: the wallet would read that coordinator's store for its
     /// batches and lose sight of the ones it keeps in its manager's. `store` is the store of
     /// the coordinator the bind names. A configured store that has closed refuses nothing.
-    pub(crate) fn admit_bind_on<T: ?Sized>(
+    pub(crate) fn admit_bind_on(
         &self,
-        store: *const T,
+        store: *const dyn PendingBatchStore,
     ) -> Result<(), PlatformWalletError> {
         let refusal = match &*lock(&self.0) {
             Configuration::None => return Ok(()),

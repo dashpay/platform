@@ -508,6 +508,65 @@ async fn should_refuse_to_configure_while_a_wallet_is_bound_on_another_coordinat
     ));
 }
 
+/// A bind that passed its coordinator check before the configuration began: the configuration
+/// waits for it under the wallet's configuration lock and then finds the wallet bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn should_refuse_to_configure_once_a_bind_on_another_coordinator_in_flight_has_ended() {
+    let directory = tempfile::tempdir().unwrap();
+    let testnet = SdkBuilder::new_mock().with_network(Network::Testnet);
+    let sdk = batch_sdk_from(testnet, 0).await;
+    let persistence = Arc::new(CapturingPersistence::default());
+    let (manager, wallet) = scenario(&sdk)
+        .persisting_to(Arc::clone(&persistence))
+        .build()
+        .await;
+    let other_path = directory.path().join("other.sqlite");
+    let other = Arc::new(NetworkShieldedCoordinator::new(
+        Arc::new(sdk.clone()),
+        sdk.network,
+        other_path.clone(),
+        FileBackedShieldedStore::open_path(&other_path, 100).unwrap(),
+    ));
+    let path = directory.path().join("shielded.sqlite");
+
+    // The bind has checked its coordinator and holds the wallet's configuration lock while its
+    // load of the wallet's saved state is held open: nothing is installed yet.
+    let release = persistence.gate_next_load();
+    let bind = {
+        let (wallet, other) = (Arc::clone(&wallet), Arc::clone(&other));
+        tokio::spawn(async move { wallet.bind_shielded(&SEED, &[0], &other).await })
+    };
+    persistence.gated_load_entered().await;
+    assert!(!wallet.is_shielded_bound().await);
+
+    let mut configure = {
+        let (manager, path) = (Arc::clone(&manager), path.clone());
+        tokio::spawn(async move { manager.configure_shielded(path).await })
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut configure)
+            .await
+            .is_err(),
+        "the configuration waits for the bind in flight"
+    );
+    assert!(no_store(&wallet), "no configured store is published");
+    assert!(!path.exists());
+
+    release.send(()).unwrap();
+    bind.await.unwrap().unwrap();
+    let refused = configure.await.unwrap().unwrap_err();
+
+    assert!(
+        matches!(&refused, PlatformWalletError::InvalidParameter(message)
+            if message.contains("bound on another shielded coordinator")),
+        "{refused}"
+    );
+    assert!(manager.shielded_coordinator().await.is_none());
+    assert!(!path.exists());
+    let bound: Arc<dyn PendingBatchStore> = other.store().clone();
+    assert!(Arc::ptr_eq(&wallet.pending_batch_store().unwrap(), &bound));
+}
+
 #[test]
 fn should_refuse_every_bind_while_a_configuration_runs_and_only_other_stores_after_it() {
     let cell = ConfiguredBatchStore::default();
