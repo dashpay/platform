@@ -112,6 +112,14 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   inside it, and the document validator holds a value to its range. A contract a node
 ///   keeps as JSON schemas is still read with `"type": "integer"` and the type its bounds
 ///   give.
+/// - `document_type_versions.methods.fill_generated_properties`, `Some(1)` rather than
+///   `Some(0)`: the `generatedFrom` values the platform writes into a document that leaves them
+///   out take at most `max_document_generated_bytes` bytes together (65,535), each counted as
+///   the longer of itself and the text it is generated from. The total is
+///   known before any value is written, and a document over it is refused with nothing
+///   written (`DocumentGeneratedPropertiesTooLargeError`, 10435). A value the document sends
+///   is not counted, and a client setting the values of a document it is about to send is not
+///   limited.
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
@@ -160,6 +168,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         },
         methods: DocumentTypeMethodVersions {
             authorize_document_action: Some(0), // decides a document action under permissions
+            fill_generated_properties: Some(1), // changed: holds what the platform writes into one document to `max_document_generated_bytes`
             ..CONTRACT_VERSIONS_V7.document_type_versions.methods
         },
         ..CONTRACT_VERSIONS_V7.document_type_versions

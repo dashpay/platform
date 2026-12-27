@@ -71,6 +71,9 @@ fn identity_at_revision_1() -> Identity {
     identity.add_public_key(key(0, SecurityLevel::MASTER));
     identity.add_public_key(key(1, SecurityLevel::HIGH));
     identity.add_public_key(key(2, SecurityLevel::CRITICAL));
+    // Second keys of the two levels, so that a test may disable 1 or 2.
+    identity.add_public_key(key(5, SecurityLevel::HIGH));
+    identity.add_public_key(key(6, SecurityLevel::CRITICAL));
     identity.set_revision(1);
     identity.set_balance(BALANCE_BEFORE);
     identity

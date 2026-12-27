@@ -36,6 +36,7 @@ import {
   contactRequests,
   pairKey,
 } from '../src/screens/dashpay/contactRequests';
+import { contactRequestReads } from '../src/screens/dashpay/contactRequestReads';
 
 const OURS = '11'.repeat(32);
 const BOB = '22'.repeat(32);
@@ -212,6 +213,23 @@ async function openAddContact() {
   await open('dashpay-add-contact');
   await type('dashpay.addContact.idInput', BOB);
   await press('dashpay.addContact.check');
+}
+
+/** A contact code of Bob's, as the wallet and the names read it. */
+const CODE = 'dash:?du=bob&dapk=secret';
+function ownsCode(owner: string | null = BOB) {
+  nativeModule.contactCodeUsername.mockResolvedValue('bob');
+  nativeModule.resolveName.mockResolvedValue(owner);
+  nativeModule.sendKeyExchangeContactRequestFromCode.mockResolvedValue({
+    outcome: 'sent',
+    hasContactCodeProof: true,
+  });
+}
+
+async function readCode(code = CODE) {
+  await open('dashpay-add-from-qr');
+  await type('dashpay.qr.code', code);
+  await press('dashpay.qr.read');
 }
 
 const openRequest = () =>
@@ -3750,6 +3768,21 @@ describe('the same two identities in another wallet', () => {
     ]),
   ];
 
+  asks.push([
+    'Read the code, at the read before the wallet is asked',
+    async () => {
+      const requests = deferred<unknown>();
+      ownsCode();
+      await open('dashpay-add-from-qr');
+      await type('dashpay.qr.code', CODE);
+      nativeModule.syncKeyExchangeContactRequests.mockReturnValueOnce(
+        requests.promise,
+      );
+      await press('dashpay.qr.read');
+      return () => settle(() => requests.resolve(COMPLETE));
+    },
+  ]);
+
   test.each(asks)(
     'should not end what may be paid for by what the deleted wallet was asked: %s',
     async (_name, ask) => {
@@ -4894,4 +4927,665 @@ describe('the keyboard over a form', () => {
       expect(await page.sees('dashpay.addContact.send', 4)).toBe(true);
     },
   );
+});
+
+describe('a request from a contact code', () => {
+  const codeSends = () =>
+    nativeCalls().sendKeyExchangeContactRequestFromCode ?? [];
+  const WITH_PROOF =
+    'Sent, with the proof that it came from their code. They have to accept it.';
+  const WITHOUT_PROOF = 'Sent. They will see it as an ordinary request.';
+  const MOVED =
+    'The username of this code belongs to somebody else now. Scan the code again to see whom a request would go to.';
+
+  beforeEach(() => ownsCode());
+
+  test('should go from the code, to the owner that was shown, only on a tap', async () => {
+    const made: string[] = [];
+    (
+      [
+        ['contactCodeUsername', 'bob'],
+        ['resolveName', BOB],
+        ['syncKeyExchangeContactRequests', COMPLETE],
+        ['contactRequestRoute', 'keyExchange'],
+        [
+          'sendKeyExchangeContactRequestFromCode',
+          { outcome: 'sent', hasContactCodeProof: true },
+        ],
+      ] as const
+    ).forEach(([call, answer]) =>
+      nativeModule[call].mockImplementation(async () => {
+        made.push(call);
+        return answer;
+      }),
+    );
+    await readCode(` ${CODE}\n`);
+
+    expect(made).toStrictEqual([
+      'contactCodeUsername',
+      'resolveName',
+      'syncKeyExchangeContactRequests',
+      'contactRequestRoute',
+    ]);
+    expect(nativeCalls().contactCodeUsername).toStrictEqual([[CODE]]);
+    expect(nativeCalls().resolveName).toStrictEqual([['m', 'w', 'bob']]);
+    expect(text('dashpay.qr.route.note')).toMatch(
+      /paid from this wallet's shielded balance.* bob \(identity 3JF3sEqM796h…\) has to accept it\.$/,
+    );
+    expect(isOff('dashpay.qr.send')).toBe(false);
+
+    await press('dashpay.qr.send');
+    expect(codeSends()).toStrictEqual([
+      ['m', 'w', { account: 0, senderId: OURS, recipientId: BOB, code: CODE }],
+    ]);
+    expect(sends()).toHaveLength(0);
+  });
+
+  test.each([
+    [
+      true,
+      WITH_PROOF,
+      `was ${WITH_PROOF[0].toLowerCase()}${WITH_PROOF.slice(1)}`,
+    ],
+    [
+      false,
+      WITHOUT_PROOF,
+      `was ${WITHOUT_PROOF[0].toLowerCase()}${WITHOUT_PROOF.slice(1)}`,
+    ],
+    [null, 'Your private request to bob was sent.', 'was sent.'],
+  ])(
+    'should say whether it carries the proof as the wallet does: %s',
+    async (hasContactCodeProof, said_, line) => {
+      nativeModule.sendKeyExchangeContactRequestFromCode.mockResolvedValue({
+        outcome: 'sent',
+        hasContactCodeProof,
+      });
+      await readCode();
+      await press('dashpay.qr.send');
+      const page = textContent(screen('dashpay-add-from-qr'));
+      expect(page).toContain(said_);
+      [WITH_PROOF, WITHOUT_PROOF]
+        .filter(other => other !== said_)
+        .forEach(other => expect(page).not.toContain(other));
+
+      await press('tab-dashpay');
+      while (!isShown('home-dashpay')) {
+        await press('back-button');
+      }
+      expect(text('dashpay.privateRequest.notice')).toBe(
+        `Your private request to bob ${line}`,
+      );
+      // The code has a key in it.
+      expect(textContent(allByTestId('home-dashpay')[0])).not.toContain(
+        'secret',
+      );
+    },
+  );
+
+  test('should say of one that was sent before that nothing was paid, whatever its proof', async () => {
+    nativeModule.sendKeyExchangeContactRequestFromCode.mockResolvedValue({
+      outcome: 'alreadySent',
+      hasContactCodeProof: false,
+    });
+    await readCode();
+    await press('dashpay.qr.send');
+    const page = textContent(screen('dashpay-add-from-qr'));
+    expect(page).toContain('This contact already has your request.');
+    expect(page).not.toContain(WITHOUT_PROOF);
+  });
+
+  test.each<[string, () => void, string]>([
+    [
+      'the wallet refuses the code',
+      () =>
+        nativeModule.contactCodeUsername.mockRejectedValue(
+          rejection(3, 'notSent', 'the key was cut'),
+        ),
+      'This contact code could not be read, so nothing was sent. the key was cut',
+    ],
+    [
+      'nobody has the name',
+      () => ownsCode(null),
+      "bob couldn't be found. Nothing was sent.",
+    ],
+    [
+      'the name cannot be looked up',
+      () =>
+        nativeModule.resolveName.mockRejectedValue(
+          rejection(6, 'notSent', 'no node answered'),
+        ),
+      'bob could not be looked up, so nothing was sent. Try again. no node answered',
+    ],
+  ])('should ask nothing further where %s', async (_why, says, message) => {
+    says();
+    await readCode();
+    expect(text('dashpay.qr.refused')).toBe(message);
+    expect(isShown('dashpay.qr.send')).toBe(false);
+    expect(nativeCalls().contactRequestRoute).toBeUndefined();
+    expect(nativeCalls().syncKeyExchangeContactRequests).toBeUndefined();
+  });
+
+  test('should leave an older request to its own button, and say nothing of a proof', async () => {
+    nativeModule.contactRequestRoute.mockResolvedValue('classical');
+    await readCode();
+    expect(text('dashpay.qr.route.note')).toBe(
+      'The owner of this code is reached with an older contact request. Send it with sendContactRequestFromQr below.',
+    );
+    expect(isOff('dashpay.qr.send')).toBe(true);
+
+    await press('sendContactRequestFromQr-button');
+    expect(nativeCalls().sendContactRequestFromQr).toStrictEqual([
+      ['m', 'w', OURS, CODE],
+    ]);
+    expect(textContent(screen('dashpay-add-from-qr'))).not.toMatch(
+      /with the proof|ordinary request/,
+    );
+    expect(codeSends()).toHaveLength(0);
+  });
+
+  test('should drop what was read of a code that was changed meanwhile', async () => {
+    const owner = deferred<string>();
+    nativeModule.resolveName.mockReturnValueOnce(owner.promise);
+    await readCode();
+    await type('dashpay.qr.code', 'dash:?du=carol&dapk=other');
+    await settle(() => owner.resolve(BOB));
+    expect(isShown('dashpay.qr.send')).toBe(false);
+    expect(nativeCalls().contactRequestRoute).toBeUndefined();
+  });
+
+  test.each([
+    ['before', true],
+    ['after', false],
+  ])(
+    'should be read anew where its text was changed and is back, also where the read before ended %s that',
+    async (_when, isBefore) => {
+      const owner = deferred<string>();
+      nativeModule.resolveName.mockReturnValueOnce(owner.promise);
+      await readCode();
+      expect(isOff('dashpay.qr.read')).toBe(true);
+      await type('dashpay.qr.code', 'dash:?du=carol&dapk=other');
+      if (isBefore) {
+        await settle(() => owner.resolve(BOB));
+      }
+      await type('dashpay.qr.code', CODE);
+      if (!isBefore) {
+        await settle(() => owner.resolve(BOB));
+      }
+      expect(isShown('dashpay.qr.reading')).toBe(false);
+      expect(isShown('dashpay.qr.send')).toBe(false);
+      expect(isOff('dashpay.qr.read')).toBe(false);
+
+      await press('dashpay.qr.read');
+      expect(isOff('dashpay.qr.send')).toBe(false);
+    },
+  );
+
+  describe('whose username belongs to somebody else by now', () => {
+    const CAROL = '33'.repeat(32);
+    const moved = () =>
+      nativeModule.sendKeyExchangeContactRequestFromCode.mockRejectedValueOnce(
+        rejection(86, 'notSent', 'belongs to identity x'),
+      );
+
+    test('should say so, and send to nobody until the code was read again', async () => {
+      moved();
+      await readCode();
+      await press('dashpay.qr.send');
+      expect(text('dashpay.qr.error')).toBe(`Nothing was sent. ${MOVED}`);
+      expect(isOff('dashpay.qr.send')).toBe(true);
+      expect(codeSends()).toHaveLength(1);
+
+      ownsCode(CAROL);
+      await press('dashpay.qr.read');
+      expect(isOff('dashpay.qr.send')).toBe(false);
+      await press('dashpay.qr.send');
+      expect(codeSends().map(([, , args]) => args)).toStrictEqual([
+        { account: 0, senderId: OURS, recipientId: BOB, code: CODE },
+        { account: 0, senderId: OURS, recipientId: CAROL, code: CODE },
+      ]);
+    });
+
+    test.each([
+      ['its text', 'dashpay.qr.code', 'dash:?du=carol&dapk=other', CODE],
+      ['the identity', 'session-identityId-input', CAROL, OURS],
+    ])(
+      'should show the earlier owner no more where %s was changed and is back',
+      async (_what, field, other, back) => {
+        moved();
+        await readCode();
+        await press('dashpay.qr.send');
+        await type(field, other);
+        await type(field, back);
+        expect(isShown('dashpay.qr.send')).toBe(false);
+
+        ownsCode(CAROL);
+        await press('dashpay.qr.read');
+        await press('dashpay.qr.send');
+        expect(
+          codeSends().map(
+            ([, , args]) => (args as { recipientId: string }).recipientId,
+          ),
+        ).toStrictEqual([BOB, CAROL]);
+      },
+    );
+
+    test('should be sent from again once it was read again and names the same one', async () => {
+      moved();
+      await readCode();
+      await press('dashpay.qr.send');
+      await press('dashpay.qr.read');
+      expect(isShown('dashpay.qr.error')).toBe(false);
+      expect(isOff('dashpay.qr.send')).toBe(false);
+    });
+
+    test('should not be turned on again by a Check, and stand in the way of no request that is sent by the id', async () => {
+      moved();
+      await readCode();
+      await press('dashpay.qr.send');
+      expect(isOff('dashpay.qr.check')).toBe(true);
+
+      await open('dashpay-add-contact');
+      await type('dashpay.addContact.idInput', BOB);
+      expect(isOff('dashpay.addContact.check')).toBe(false);
+      await press('dashpay.addContact.check');
+      expect(isOff('dashpay.addContact.send')).toBe(false);
+      await open('dashpay-add-from-qr');
+      expect(isOff('dashpay.qr.send')).toBe(true);
+      expect(text('dashpay.qr.error')).toBe(`Nothing was sent. ${MOVED}`);
+
+      // It can be theirs again.
+      await press('dashpay.qr.read');
+      expect(isOff('dashpay.qr.send')).toBe(false);
+    });
+
+    test('should keep the hold of an earlier request that may have been sent', async () => {
+      nativeModule.sendKeyExchangeContactRequestFromCode.mockImplementationOnce(
+        mayLand(rejection(18, 'maybeSent')),
+      );
+      await readCode();
+      await press('dashpay.qr.send');
+      await press('dashpay.qr.submitted.done');
+      moved();
+      await press('dashpay.qr.retryHeld');
+      await press('dashpay.qr.retryHeld.confirm');
+
+      expect(textContent(screen('dashpay-add-from-qr'))).toContain(
+        `Nothing new was sent. ${MOVED}`,
+      );
+      expect(text('dashpay.qr.pending')).toMatch(/may have gone through/);
+      expect(contactRequests.current().unsettled.has(KEY)).toBe(true);
+      await press('dashpay.qr.read');
+      expect(isOff('dashpay.qr.send')).toBe(true);
+    });
+  });
+
+  test('should hold the contact on every page while it may have been sent, and be asked about again from the same code', async () => {
+    nativeModule.sendKeyExchangeContactRequestFromCode.mockImplementationOnce(
+      mayLand(rejection(18, 'maybeSent')),
+    );
+    await readCode();
+    await press('dashpay.qr.send');
+    await press('dashpay.qr.submitted.done');
+    expect(isOff('dashpay.qr.send')).toBe(true);
+    await press('dashpay.qr.read');
+    expect(isOff('dashpay.qr.send')).toBe(true);
+
+    await openAddContact();
+    expect(isOff('dashpay.addContact.send')).toBe(true);
+    await press('dashpay.addContact.retryHeld');
+    await press('dashpay.addContact.retryHeld.confirm');
+    expect(sends()).toHaveLength(0);
+    expect(codeSends()).toHaveLength(2);
+    expect(codeSends()[1]).toStrictEqual(codeSends()[0]);
+    expect(textContent(screen('dashpay-add-contact'))).toContain(WITH_PROOF);
+  });
+
+  test('should say of one that is found when asked about again what the wallet says of it', async () => {
+    nativeModule.sendKeyExchangeContactRequestFromCode.mockImplementationOnce(
+      mayLand(rejection(18, 'maybeSent')),
+    );
+    await readCode();
+    await press('dashpay.qr.send');
+    await press('dashpay.qr.submitted.done');
+    nativeModule.sendKeyExchangeContactRequestFromCode.mockResolvedValue({
+      outcome: 'alreadySent',
+      hasContactCodeProof: true,
+    });
+    await press('dashpay.qr.retryHeld');
+    await press('dashpay.qr.retryHeld.confirm');
+    expect(textContent(screen('dashpay-add-from-qr'))).toContain(WITH_PROOF);
+  });
+
+  test('should still go from the code where the owner sent a request first, and the user goes on', async () => {
+    requestWaits();
+    await readCode();
+    await press('dashpay.qr.send');
+    expect(codeSends()).toHaveLength(0);
+    await press('dashpay.qr.collision.continue');
+    expect(codeSends()).toHaveLength(1);
+    expect(sends()).toHaveLength(0);
+  });
+
+  test('should count as possibly sent where the answer cannot be understood', async () => {
+    nativeModule.sendKeyExchangeContactRequestFromCode.mockResolvedValue(null);
+    await readCode();
+    await press('dashpay.qr.send');
+    expect(textContent(screen('dashpay-add-from-qr'))).toContain(
+      'This may have gone through.',
+    );
+    expect(contactRequests.current().unsettled.has(KEY)).toBe(true);
+  });
+
+  test('should be offered to nobody a request runs to, wherever that began', async () => {
+    const payment = deferred<string>();
+    nativeModule.sendKeyExchangeContactRequest.mockReturnValueOnce(
+      payment.promise,
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await readCode();
+    expect(isOff('dashpay.qr.send')).toBe(true);
+    expect(text('dashpay.qr.running')).toContain(
+      'Sending your private request',
+    );
+    await settle(() => payment.resolve('sent'));
+    expect(codeSends()).toHaveLength(0);
+  });
+
+  test('should be one at a time from its own button too, and say there what the wallet says', async () => {
+    const payment = deferred<unknown>();
+    nativeModule.sendKeyExchangeContactRequestFromCode.mockReturnValueOnce(
+      payment.promise,
+    );
+    await open('dashpay-add-from-qr');
+    await type('dashpay.qr.code', CODE);
+    await type('sendKeyExchangeContactRequestFromCode-recipientId-input', BOB);
+    await press('sendKeyExchangeContactRequestFromCode-button');
+    await press('sendKeyExchangeContactRequestFromCode-button');
+    expect(codeSends()).toHaveLength(1);
+    await settle(() =>
+      payment.resolve({ outcome: 'sent', hasContactCodeProof: false }),
+    );
+    expect(text('sendKeyExchangeContactRequestFromCode-output')).toContain(
+      WITHOUT_PROOF,
+    );
+  });
+});
+
+describe('what a call says of the request before it goes out', () => {
+  const PUBLIC =
+    'This request is public: anybody can see on chain which two identities it connects.';
+  const note = (key: string, call: string) =>
+    textContent(allByTestId(`${call}-section`, screen(key))[0]);
+
+  test.each([
+    ['contacts', 'sendContactRequest'],
+    ['dashpay-add-from-qr', 'sendContactRequestFromQr'],
+  ])('should be that it is public, on %s for %s', async (key, call) => {
+    await open(key);
+    expect(note(key, call)).toContain(PUBLIC);
+  });
+
+  test.each([
+    ['contacts', 'sendPrivateContactRequest'],
+    ['contacts', 'sendKeyExchangeContactRequest'],
+    ['dashpay-add-from-qr', 'sendKeyExchangeContactRequestFromCode'],
+  ])(
+    'should be that it is paid from the shielded account, on %s for %s',
+    async (key, call) => {
+      await open(key);
+      expect(note(key, call)).toContain('Paid from the shielded account');
+      expect(note(key, call)).not.toContain('public');
+    },
+  );
+});
+
+describe('the contact code an identity shows', () => {
+  const shown = (over: Record<string, unknown> = {}) => ({
+    code: CODE,
+    kind: 'keyExchangeRequest',
+    validUntil: 1_798_243_200,
+    recorded: true,
+    ...over,
+  });
+  const show = async (over?: Record<string, unknown>) => {
+    nativeModule.showContactCode.mockResolvedValue(shown(over));
+    await open('dashpay-profile');
+    await press('showContactCode-button');
+  };
+
+  test('should stand with what a scan of it does, and until when it is valid', async () => {
+    await show();
+    expect(isShown('dashpay.profile.qr')).toBe(true);
+    expect(text('dashpay.profile.qrKind')).toBe(
+      'Scan to send me a private contact request. Requests that came from your code are shown first, and nothing is paid without a tap.',
+    );
+    const time = new Date(1_798_243_200_000).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    expect(text('dashpay.profile.qrValidUntil')).toBe(`Valid until ${time}.`);
+    expect(isShown('dashpay.profile.qrNotRecorded')).toBe(false);
+
+    await type('session-identityId-input', BOB);
+    expect(isShown('dashpay.profile.qr')).toBe(false);
+  });
+
+  test('should be shown without a record too, with a line that its requests arrive as ordinary ones', async () => {
+    await show({ recorded: false });
+    expect(isShown('dashpay.profile.qr')).toBe(true);
+    expect(text('dashpay.profile.qrNotRecorded')).toContain(
+      'requests from it will arrive as ordinary ones here',
+    );
+  });
+
+  test('should miss no record where it is for the older requests, which have none', async () => {
+    await show({ kind: 'olderRequest', recorded: false });
+    expect(text('dashpay.profile.qrKind')).toBe(
+      'Scan to send me a contact request. It is accepted automatically for 1 hour.',
+    );
+    expect(isShown('dashpay.profile.qrNotRecorded')).toBe(false);
+  });
+});
+
+describe('the requests that came from the contact code', () => {
+  const ids = ['55', '44', '33', '22'].map(byte => byte.repeat(32));
+  const titles = () =>
+    ids.map((_, index) => {
+      const row = `incoming-requests-row-${index}`;
+      return `${text(`${row}-title`).slice(0, 2)}${
+        textContent(allByTestId(row)[0]).includes('From your code') ? '*' : ''
+      }`;
+    });
+  const refresh = () => press('contactRequests-refresh-button');
+
+  beforeEach(() => {
+    nativeModule.inMemoryIdentityIds.mockResolvedValue([OURS]);
+    nativeModule.dashPayContactRequests.mockResolvedValue(
+      ids.map(id => storedRequest(id, false)),
+    );
+  });
+
+  test('should stand first with their mark, each group in the order it had, and wait for a tap', async () => {
+    // The wallet's order says nothing of time.
+    nativeModule.contactRequestsFromCode.mockResolvedValue([
+      ids[3].toUpperCase(),
+      ids[1],
+    ]);
+    await open('dashpay-contact-list');
+    await refresh();
+    expect(nativeCalls().contactRequestsFromCode).toContainEqual([
+      'm',
+      'w',
+      OURS,
+    ]);
+    expect(titles()).toStrictEqual(['44*', '22*', '55', '33']);
+    expect(accepts()).toHaveLength(0);
+    expect(nativeCalls().acceptContactRequest).toBeUndefined();
+
+    await press('incoming-requests-row-0');
+    expect(isShown('dashpay.request.accept')).toBe(true);
+    expect(accepts()).toHaveLength(0);
+  });
+
+  test('should be asked for with every refresh and whenever the list is shown again, with no answer kept', async () => {
+    nativeModule.contactRequestsFromCode.mockResolvedValue([ids[3]]);
+    await open('dashpay-contact-list');
+    expect(nativeCalls().contactRequestsFromCode).toBeUndefined();
+    await refresh();
+    expect(titles()[0]).toBe('22*');
+
+    nativeModule.contactRequestsFromCode.mockResolvedValue([]);
+    await press('incoming-requests-row-0');
+    await press('back-button');
+    expect(titles()).toStrictEqual(['55', '44', '33', '22']);
+  });
+
+  test('should be ordinary ones where the wallet cannot say, with nothing to warn about', async () => {
+    nativeModule.contactRequestsFromCode.mockResolvedValue([ids[3]]);
+    await open('dashpay-contact-list');
+    await refresh();
+    nativeModule.contactRequestsFromCode.mockRejectedValue(
+      new Error('the store is closed'),
+    );
+    await refresh();
+    expect(titles()).toStrictEqual(['55', '44', '33', '22']);
+    expect(textContent(screen('dashpay-contact-list'))).not.toContain(
+      'the store is closed',
+    );
+  });
+
+  test('should follow the last ask, also where the one before ends after it', async () => {
+    const older = deferred<string[]>();
+    await open('dashpay-contact-list');
+    nativeModule.contactRequestsFromCode.mockReturnValueOnce(older.promise);
+    await refresh();
+    nativeModule.contactRequestsFromCode.mockResolvedValue([ids[3]]);
+    await refresh();
+    await settle(() => older.resolve([]));
+    expect(titles()[0]).toBe('22*');
+  });
+
+  test('should follow the last ask, also where its own button asked before and ends after it', async () => {
+    const older = deferred<string[]>();
+    await open('dashpay-contact-list');
+    nativeModule.contactRequestsFromCode.mockReturnValueOnce(older.promise);
+    await press('contactRequestsFromCode-button');
+    nativeModule.contactRequestsFromCode.mockResolvedValue([ids[3]]);
+    await refresh();
+    await settle(() => older.resolve([ids[1]]));
+    expect(titles()).toStrictEqual(['22*', '55', '44', '33']);
+
+    // Its answer counts like any other where it is the last one.
+    nativeModule.contactRequestsFromCode.mockResolvedValue([ids[1]]);
+    await press('contactRequestsFromCode-button');
+    expect(titles()).toStrictEqual(['44*', '55', '33', '22']);
+    nativeModule.contactRequestsFromCode.mockRejectedValue(
+      new Error('the store is closed'),
+    );
+    await press('contactRequestsFromCode-button');
+    expect(titles()).toStrictEqual(['55', '44', '33', '22']);
+    expect(text('contactRequestsFromCode-output')).toContain(
+      'the store is closed',
+    );
+  });
+
+  describe.each([
+    ['time', { createdAtMillis: '1700000999000' }],
+    ['proof', { autoAcceptProof: 'ab' }],
+  ])(
+    'with a row of another %s than the wallet was asked for',
+    (_what, other) => {
+      /** The sender of the last row sent another request. */
+      const another = () =>
+        nativeModule.dashPayContactRequests.mockResolvedValue(
+          ids.map(id => ({
+            ...storedRequest(id, false),
+            ...(id === ids[3] ? other : {}),
+          })),
+        );
+
+      beforeEach(async () => {
+        nativeModule.contactRequestsFromCode.mockResolvedValue([
+          ids[1],
+          ids[3],
+        ]);
+        await open('dashpay-contact-list');
+        await refresh();
+        expect(titles()).toStrictEqual(['44*', '22*', '55', '33']);
+        another();
+      });
+
+      test('should stay marked alone where the row is the same, until the wallet said it for these', async () => {
+        const answer = deferred<string[]>();
+        nativeModule.contactRequestsFromCode.mockReturnValueOnce(
+          answer.promise,
+        );
+        await refresh();
+        expect(titles()).toStrictEqual(['44*', '55', '33', '22']);
+        await settle(() => answer.resolve([ids[3]]));
+        expect(titles()).toStrictEqual(['22*', '55', '44', '33']);
+      });
+
+      test('should not be marked by the load of the rows alone, or by an answer that was asked for before it', async () => {
+        const before = deferred<string[]>();
+        nativeModule.contactRequestsFromCode.mockReturnValueOnce(
+          before.promise,
+        );
+        await press('contactRequestsFromCode-button');
+        await press('dashPayContactRequests-button');
+        expect(titles()).toStrictEqual(['44*', '55', '33', '22']);
+        await settle(() => before.resolve([ids[3]]));
+        expect(titles()).toStrictEqual(['44*', '55', '33', '22']);
+      });
+    },
+  );
+
+  test('should not be listed or marked for a restored wallet by a button pressed before the deletion', async () => {
+    const rows = deferred<unknown[]>();
+    const answer = deferred<string[]>();
+    await open('dashpay-contact-list');
+    nativeModule.dashPayContactRequests.mockReturnValueOnce(rows.promise);
+    await press('dashPayContactRequests-button');
+    nativeModule.contactRequestsFromCode.mockReturnValue(answer.promise);
+    await press('contactRequestsFromCode-button');
+    await open('wallet');
+    await press('deleteWallet-button');
+    await settle(() => rows.resolve(ids.map(id => storedRequest(id, false))));
+    await settle(() => answer.resolve([ids[3]]));
+    const { rows: kept, fromCode } = contactRequestReads.current();
+    expect([kept, fromCode]).toStrictEqual([{}, {}]);
+
+    await open('dashpay-contact-list');
+    expect(isShown('incoming-requests-row-0')).toBe(false);
+  });
+
+  test('should each have a mark of its own to be found by', async () => {
+    nativeModule.contactRequestsFromCode.mockResolvedValue([ids[1], ids[3]]);
+    await open('dashpay-contact-list');
+    await refresh();
+    [ids[1], ids[3]].forEach(id =>
+      expect(text(`dashpay.request.fromCode.${id}`)).toBe('From your code'),
+    );
+  });
+
+  test('should not be marked for a restored wallet by what the deleted one said', async () => {
+    const answer = deferred<string[]>();
+    await open('dashpay-contact-list');
+    nativeModule.contactRequestsFromCode.mockResolvedValueOnce([ids[2]]);
+    await refresh();
+    expect(titles()[0]).toBe('33*');
+    nativeModule.contactRequestsFromCode.mockReturnValue(answer.promise);
+    await refresh();
+    await open('wallet');
+    await press('deleteWallet-button');
+    await settle(() => answer.resolve([ids[3]]));
+
+    expect(contactRequestReads.current().fromCode).toStrictEqual({});
+
+    // Its rows are loaded alone, before the restored wallet was asked.
+    await open('dashpay-contact-list');
+    await press('dashPayContactRequests-button');
+    expect(titles()).toStrictEqual(['55', '44', '33', '22']);
+  });
 });

@@ -2248,6 +2248,22 @@ mod tests {
     }
 
     #[test]
+    fn should_declare_the_contact_code_exports_in_kotlin_as_they_are_taken() {
+        let declared = |name| kotlin_signature_in(TOKENS_NATIVE_KT, name);
+        assert_eq!(
+            declared("contactRequestsFromCode"),
+            (
+                ["Long", "ByteArray"].map(String::from).to_vec(),
+                "ByteArray?".to_string()
+            )
+        );
+        assert_eq!(
+            declared("contactRequestHasContactCodeProof"),
+            (vec!["Long".to_string()], "Boolean".to_string())
+        );
+    }
+
+    #[test]
     fn should_lay_out_a_contact_sync_report_as_kotlin_reads_it() {
         use platform_wallet_ffi::{
             platform_wallet_contact_sync_report_free, ContactSyncReportFFI, IdentifierArray,

@@ -568,6 +568,10 @@ requests through a key exchange of version 16.
 | Ask which kind of request goes to a contact now | `contactRequestRoute(manager, walletId, identityId, contactId)`, after `syncKeyExchangeContactRequests` |
 | Send, or rotate, through a key exchange | `sendKeyExchangeContactRequest(manager, walletId, { account, senderId, recipientId, intent, accountLabel })` |
 | Accept through a key exchange | `acceptContactRequestThroughKeyExchange(manager, walletId, ourIdentityId, senderIdentityId, account)` |
+| Show a contact code | `showContactCode(manager, walletId, identityId, username)` |
+| Read a scanned one | `contactCodeUsername(code)`, then `resolveName(manager, walletId, username)`; `contactCodeKind(code)` |
+| Send from a scanned one, through a key exchange | `sendKeyExchangeContactRequestFromCode(manager, walletId, { account, senderId, recipientId, code })` |
+| Tell the requests that came from the identity's code | `contactRequestsFromCode(manager, walletId, identityId)`, after `syncKeyExchangeContactRequests` |
 | Read how a contact was made, and its shielded address | `privateContact(manager, walletId, ourIdentityId, contactIdentityId)` |
 | Get the next Core address to pay a contact | `reserveContactPaymentAddress(manager, walletId, fromIdentityId, toContactIdentityId)` |
 
@@ -591,9 +595,9 @@ requests through a key exchange of version 16.
   `'readAgain'`, or `'blocked'` where another read right now would not help.
 - **Through a key exchange** (protocol version 16). Before each send or accept run
   `syncKeyExchangeContactRequests`, then `contactRequestRoute`, and follow it:
-  `'keyExchange'` names the two calls above, `'classical'` the older ones, and the other two
-  answers name keys the identity has to add first. Both calls are paid from the shielded
-  account and take a minute or two, so keep them running when the user leaves the screen, and
+  `'keyExchange'` names the calls above, `'classical'` the older ones, and the other two
+  answers name keys the identity has to add first. Each is paid from the shielded
+  account and takes a minute or two, so keep it running when the user leaves the screen, and
   start no second one for the pair meanwhile. `intent` is the user's:
   - `'first'`: the first one through a key exchange to the contact. One already sent that way
     is the answer (`'alreadySent'`), and nothing is paid for it again. So is one of an older
@@ -602,6 +606,15 @@ requests through a key exchange of version 16.
   - `'rotation'` gives the contact a new shielded address and can pay on every call. Offer it
     only where `latestContactRequests(manager, walletId, identityId, contactId)` answers
     `rotation: 'possible'`.
+- **A contact code** belongs to the identity that showed it. Show one with its `validUntil`,
+  and where its `kind` is `'keyExchangeRequest'` and `recorded` is `false`, say that requests
+  from it arrive as ordinary ones on this device. Who scans one is asked about the owner of
+  its username before anything is sent. `hasContactCodeProof` of the answer says whether the
+  request carries the proof that it came from the code. Where the username belongs to somebody
+  else by then, the send rejects with `wallet` code 86 and `delivery` `notSent`: nothing was
+  sent, so resolve it again and ask the user about the new owner. The owner of the code shows
+  the requests of `contactRequestsFromCode` first. Each waits for the user as any other does:
+  nothing is paid without a tap. A code has a key in it, so never log it.
 - **A contact's Core address.** `reserveContactPaymentAddress` returns the next address as
   text and consumes it for good, so call it only once the user has confirmed the payment.
   The wallet then pays it with its own Core transaction. `sendDashPayPayment` does both steps
@@ -681,7 +694,7 @@ Every function rejects with a `DashSdkError` for an error the SDK or the module 
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering, see [Error Codes](../error-handling/error-codes.md)), and `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state`, or `unknown` (Android only). `null` when `consensusCode` is `null` |
 | `documentActionNotPermitted` | For code 40156 with a typed refusal, `documentId` and `actorId` in lowercase hex, `documentTypeName`, `action` and `reason` (`FieldsNotGranted` or `NotPermitted`). Otherwise `null`, including when either ID cannot be decoded as 32 bytes. |
-| `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and for every `keystore` and `bridge` error, but for the two calls that pay for a contact request through a key exchange: every rejection of those by the module carries one |
+| `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and for every `keystore` and `bridge` error, but for the calls that pay for a contact request through a key exchange: every rejection of those by the module carries one |
 | `retryable` | Whether the SDK says the same call may be made again. Always `false` for `keystore` and `bridge` |
 | `heldAssetLock` | With `delivery` `lockHeld`, the asset lock the failed payment holds: `txid`, `vout` and `outPointHex`. `null` otherwise |
 | `platformRefusal` | `true` for a `maybeSent` rejection to show as Platform's refusal, with its `consensusCode`. The payment stays one that may have been sent |
@@ -695,8 +708,9 @@ are the SDKs' own; the package does not map them.
 `delivery` is passed on with every `wallet` error Rust classified, but it is about money only
 on a call that pays: `sendShieldedTip`, `shieldedTransfer`, `shieldFromPlatformAddress`,
 `shieldFromIdentity`, `sendContactRequest`, `sendPrivateContactRequest`,
-`acceptContactRequest`, `sendKeyExchangeContactRequest` and
-`acceptContactRequestThroughKeyExchange`. On those calls:
+`acceptContactRequest`, `sendKeyExchangeContactRequest`,
+`sendKeyExchangeContactRequestFromCode` and `acceptContactRequestThroughKeyExchange`. On
+those calls:
 
 - **`maybeSent`**: the payment may have left and may still execute. Show it as pending and
   never send it again. How it settles depends on what was sent:
@@ -813,9 +827,8 @@ The module passes the differences between the two SDKs on rather than hiding the
   Core wallet the SDK holds, not funds the host keeps under another mnemonic.
 - **Regtest and explicit DAPI addresses.** The Swift SDK takes no DAPI configuration
   at construction yet.
-- **A contact code answered through a key exchange.** `sendContactRequestFromQr` sends the older
-  public request only. For a contact reached through a key exchange, resolve the code's name
-  with `resolveName` and send to the identity ([Contacts](#contacts)); its owner accepts by hand.
+- **The contact step of an invitation.** No call sends the request to the inviter: resolve the
+  name the invitation gives with `resolveName` and send to the identity ([Contacts](#contacts)).
 
 ## More
 

@@ -84,9 +84,10 @@ extension ManagedPlatformWallet {
     /// The username that `code`, the text of a scanned contact code
     /// (`dash:?du=<username>&dapk=<key>`), names, to show and look up before
     /// anything is sent. Bridges `platform_wallet_contact_code_username`: Rust
-    /// reads the code as the send from it does
-    /// (`sendContactRequestFromQR(senderIdentityId:uri:signer:)`) and refuses the
-    /// same ones. Nothing is signed, sent or looked up.
+    /// reads the code as the sends from it do
+    /// (`sendContactRequestFromQR(senderIdentityId:uri:signer:)` and
+    /// `PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned text)
+    /// and refuses the same ones. Nothing is signed, sent or looked up.
     ///
     /// - Throws: Rust's error for a text that is no contact code or whose key
     ///   does not read. Its message holds nothing of the key.

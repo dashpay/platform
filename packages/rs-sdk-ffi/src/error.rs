@@ -467,6 +467,7 @@ fn identity_create_keys_refusal_code_and_message(
         }
         IdentityCreateKeysError::UnknownProtocolVersion { .. }
         | IdentityCreateKeysError::NotActive { .. }
+        | IdentityCreateKeysError::DisabledKey { .. }
         | IdentityCreateKeysError::Refused { .. }
         | IdentityCreateKeysError::Check(_) => (
             DashSDKErrorCode::IdentityCreateKeysRefused,
@@ -708,6 +709,7 @@ mod tests {
                 active_from: 16,
                 network: 15,
             },
+            IdentityCreateKeysError::DisabledKey { key_id: 1 },
             IdentityCreateKeysError::Refused {
                 network: 16,
                 error: Box::new(consensus),

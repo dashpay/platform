@@ -17,6 +17,7 @@ impl IdentityPublicKeyInCreation {
         Self: Sized,
         Self: From<IdentityPublicKey>,
     {
+        Self::refuse_disabled(&public_key)?;
         let key_type = public_key.key_type();
         let mut public_key_with_witness: Self = public_key.into();
         // Only a key of a unique type is registered with a proof of possession, the rule

@@ -190,6 +190,7 @@ impl PlatformWalletError {
             | Self::DocumentTypeClosedToNewDocuments { .. }
             // The same keys or limits meet the same refusal.
             | Self::IdentityKeysUpdateRefused(_)
+            | Self::IdentityKeyDisableRefused(_)
             | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             // The same keys meet the same refusal.

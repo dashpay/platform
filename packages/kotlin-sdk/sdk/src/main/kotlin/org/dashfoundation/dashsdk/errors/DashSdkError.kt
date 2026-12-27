@@ -1252,6 +1252,9 @@ sealed class DashSdkError(
          * now belongs to another identity. Nothing was sent. Not retryable:
          * the user picks the recipient again, and a tip to the name's new
          * owner is started from the name, not from the contact.
+         * The same for a contact request from a scanned contact code whose
+         * username now belongs to another identity
+         * ([org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestFromCode]).
          * ← Swift `PlatformWalletError.shieldedTipRecipientMismatch`.
          */
         class ShieldedTipRecipientMismatch(message: String, cause: Throwable? = null) :
@@ -1577,6 +1580,9 @@ sealed class DashSdkError(
          * `ErrorPendingBatchStoreUnavailable` (native code 110).
          * The wallet has no durable batch store. Submission stops before signing.
          * On resolution the original submission may still execute.
+         * Every wallet of a manager has the store once
+         * `PlatformWalletManager.configureShielded` has run on that manager in
+         * this process, with no `bindShielded`.
          */
         class PendingBatchStoreUnavailable(message: String, cause: Throwable?) : PlatformWallet(message, cause)
 

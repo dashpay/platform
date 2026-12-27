@@ -352,9 +352,11 @@ impl DocumentPropertyConstraintErrorCodeWasm {
     }
 }
 
-/// Consensus error codes emitted by the `generatedFrom` check, which runs
-/// from protocol version 14 onward wherever a document is validated, on every
-/// create and replace included.
+/// Consensus error codes emitted by the `generatedFrom` checks: the check of a
+/// document's generated values, which runs from protocol version 14 onward
+/// wherever a document is validated, on every create and replace included, and
+/// from protocol version 16 the limit on what the platform generates into one
+/// document.
 ///
 /// Branch on an error's `code` against this instead of matching its message:
 ///
@@ -376,6 +378,11 @@ pub enum DocumentGeneratedFromErrorCodeWasm {
     /// function generates from its params, or is present while a param is
     /// absent.
     DocumentPropertyNotGenerated = 10424,
+    /// The `generatedFrom` properties a document leaves out take more text
+    /// than the platform writes into one document (protocol version 16+).
+    /// Shorten the source text, or send some of the generated values, which
+    /// are not counted, while the transition stays within its own size limit.
+    DocumentGeneratedPropertiesTooLarge = 10435,
 }
 
 impl DocumentGeneratedFromErrorCodeWasm {
@@ -383,6 +390,7 @@ impl DocumentGeneratedFromErrorCodeWasm {
     fn from_code(code: u32) -> Option<Self> {
         match code {
             10424 => Some(Self::DocumentPropertyNotGenerated),
+            10435 => Some(Self::DocumentGeneratedPropertiesTooLarge),
             _ => None,
         }
     }
@@ -608,8 +616,8 @@ impl ConsensusErrorWasm {
         DocumentPropertyConstraintErrorCodeWasm::from_code(self.0.code())
     }
 
-    /// The generatedFrom error this is, or `undefined` when it is not code
-    /// 10424.
+    /// The generatedFrom error this is, or `undefined` when it is neither code
+    /// 10424 nor 10435.
     #[wasm_bindgen(getter = "documentGeneratedFromErrorCode")]
     pub fn document_generated_from_error_code(&self) -> Option<DocumentGeneratedFromErrorCodeWasm> {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())
@@ -986,7 +994,9 @@ mod tests {
     #[test]
     fn should_mirror_the_dpp_generated_from_error_code() {
         use dpp::consensus::basic::BasicError;
-        use dpp::consensus::basic::document::DocumentPropertyNotGeneratedError;
+        use dpp::consensus::basic::document::{
+            DocumentGeneratedPropertiesTooLargeError, DocumentPropertyNotGeneratedError,
+        };
 
         let error: ConsensusError =
             BasicError::DocumentPropertyNotGeneratedError(DocumentPropertyNotGeneratedError::new(
@@ -1011,6 +1021,23 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentGeneratedFromErrorCodeWasm::from_code(10423), None);
+
+        let too_large: ConsensusError = BasicError::DocumentGeneratedPropertiesTooLargeError(
+            DocumentGeneratedPropertiesTooLargeError::new(
+                "note".to_string(),
+                "lowerBody".to_string(),
+                65_535,
+            ),
+        )
+        .into();
+        assert_eq!(
+            DocumentGeneratedFromErrorCodeWasm::DocumentGeneratedPropertiesTooLarge as u32,
+            too_large.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(too_large).document_generated_from_error_code(),
+            Some(DocumentGeneratedFromErrorCodeWasm::DocumentGeneratedPropertiesTooLarge)
+        );
     }
 
     /// The six reference-validation errors, paired with the JS enum variant

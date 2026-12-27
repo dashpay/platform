@@ -204,12 +204,12 @@ private fun requireId(name: String, id: ByteArray) =
     require(id.size == 32) { "$name must be exactly 32 bytes, got ${id.size}" }
 
 /**
- * Refuses a [label] that cannot be handed to Rust as a C string. The native call refuses it too, but
+ * Refuses a [text] that cannot be handed to Rust as a C string. The native call refuses it too, but
  * by then the caller was told that the call that pays has started.
  */
-internal fun requireAccountLabel(label: String?) =
-    require(label == null || ('\u0000' !in label && Charsets.UTF_8.newEncoder().canEncode(label))) {
-        "accountLabel must be valid text without a NUL character"
+internal fun requireNativeText(name: String, text: String?) =
+    require(text == null || ('\u0000' !in text && Charsets.UTF_8.newEncoder().canEncode(text))) {
+        "$name must be valid text without a NUL character"
     }
 
 /**
@@ -289,7 +289,7 @@ suspend fun PlatformWalletManager.sendKeyExchangeContactRequest(
     requireId("walletId", walletId)
     requireId("senderIdentityId", senderIdentityId)
     requireId("recipientIdentityId", recipientIdentityId)
-    requireAccountLabel(accountLabel)
+    requireNativeText("accountLabel", accountLabel)
     val resolverHandle = mnemonicResolverHandle
     val sent = payingOverSecretStore("the sent contact request", walletStorage, onPaying) { secretStoreHandle ->
         KeyExchangesNative.sendContactRequest(
@@ -302,6 +302,49 @@ suspend fun PlatformWalletManager.sendKeyExchangeContactRequest(
             recipientIdentityId,
             intent.ffiValue,
             accountLabel,
+        )
+    }
+    KeyExchangeContactRequestResult.of(sent)
+}
+
+/**
+ * Send a first contact request through a key exchange to [recipientIdentityId], the owner of the
+ * scanned contact [code] that the user was asked about. It is [sendKeyExchangeContactRequest] with
+ * [KeyExchangeRequestIntent.FIRST], in its order, errors, [onPaying] and result, and carries a proof
+ * that it came from the code where the code holds a key for this kind and has not expired:
+ * [ContactRequestRef.hasContactCodeProof] of the result tells.
+ *
+ * Rust looks the code's username up again. Where it belongs to another identity by now, nothing is
+ * sent ([DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch]): ask the user about the new owner.
+ *
+ * Only where [Dashpay.contactRequestRoute] says [Dashpay.ContactRequestRoute.KEY_EXCHANGE]. A request
+ * that has to go the older way is refused as not sent, and [Dashpay.sendContactRequestFromQr] sends it.
+ */
+suspend fun PlatformWalletManager.sendKeyExchangeContactRequestFromCode(
+    walletId: ByteArray,
+    senderIdentityId: ByteArray,
+    recipientIdentityId: ByteArray,
+    code: String,
+    account: Int = 0,
+    onPaying: () -> Unit = {},
+): KeyExchangeContactRequestResult = teardownGate.opReturningCompletedResult {
+    requireShieldedBuild()
+    require(account >= 0) { "account must be non-negative, got $account" }
+    requireId("walletId", walletId)
+    requireId("senderIdentityId", senderIdentityId)
+    requireId("recipientIdentityId", recipientIdentityId)
+    requireNativeText("code", code)
+    val resolverHandle = mnemonicResolverHandle
+    val sent = payingOverSecretStore("the sent contact request", walletStorage, onPaying) { secretStoreHandle ->
+        KeyExchangesNative.sendContactRequestFromCode(
+            managerHandle,
+            walletId,
+            resolverHandle,
+            secretStoreHandle,
+            account,
+            senderIdentityId,
+            recipientIdentityId,
+            code,
         )
     }
     KeyExchangeContactRequestResult.of(sent)
