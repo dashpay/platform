@@ -34,6 +34,7 @@ use dpp::data_contract::DataContract;
 use dpp::document::property_names::{ID, OWNER_ID};
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
+use dpp::errors::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
 use dpp::errors::consensus::state::document::referenced_document_preceded_error::ReferencedDocumentPrecededError;
 use dpp::errors::consensus::state::document::referenced_document_property_mismatch_error::ReferencedDocumentPropertyMismatchError;
 use dpp::errors::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
@@ -100,7 +101,9 @@ use crate::platform_types::platform::PlatformStateRef;
 /// are never read one for the other. Unlike generation 1 it bills an `inList` list, for a
 /// reference or a permission role leaf: each element of the list is billed
 /// `where_list_credits_per_element` on its first collection, before membership is checked, so a
-/// refused lookup pays for the collection too. A role leaf does not hold by a document past its
+/// refused lookup pays for the collection too. The references of one write read at most
+/// `max_referenced_contracts_per_document` different contracts, and the reference that reaches one
+/// more refuses the write before that contract is read. A role leaf does not hold by a document past its
 /// `ttl`, removed by the block-end cleanup or not. A write's ordinary existence check still finds
 /// such a document until it is removed; its other conditions, `chooseFirst` among them, still
 /// apply.
@@ -244,7 +247,10 @@ impl ReferencedContract {
 type ReferencedContracts = BTreeMap<Identifier, ReferencedContract>;
 
 /// The foreign contract `contract_id`: read from state and built on the first call naming it,
-/// and taken from `referenced_contracts` on the others. Nothing is billed here; the caller
+/// and taken from `referenced_contracts` on the others. `None` when it would be one more
+/// different contract than `max_referenced_contracts_per_document`: it is not read, and the
+/// caller refuses the reference, which fails an operand of an `anyOf` as any refusal does.
+/// Nothing is billed here; the caller
 /// bills its reference with [`ReferencedContract::fee_of_a_contract_reference`] or
 /// [`ReferencedContract::fee_of_a_document_reference`].
 fn resolve_referenced_contract<'a>(
@@ -254,9 +260,14 @@ fn resolve_referenced_contract<'a>(
     block_info: &BlockInfo,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
-) -> Result<&'a mut ReferencedContract, Error> {
+) -> Result<Option<&'a mut ReferencedContract>, Error> {
+    let at_the_limit = platform_version
+        .system_limits
+        .max_referenced_contracts_per_document
+        .is_some_and(|limit| referenced_contracts.len() >= usize::from(limit));
     match referenced_contracts.entry(contract_id) {
-        Entry::Occupied(resolved) => Ok(resolved.into_mut()),
+        Entry::Occupied(resolved) => Ok(Some(resolved.into_mut())),
+        Entry::Vacant(_) if at_the_limit => Ok(None),
         Entry::Vacant(unresolved) => {
             let (read_fee, fetch_info) = platform.drive.get_contract_with_fetch_info_and_fee(
                 contract_id.to_buffer(),
@@ -269,13 +280,36 @@ fn resolve_referenced_contract<'a>(
                 read_fee.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
                     "fee must exist when fetching a referenced contract with an epoch",
                 )))?;
-            Ok(unresolved.insert(ReferencedContract {
+            Ok(Some(unresolved.insert(ReferencedContract {
                 fetch_info,
                 read_fee,
                 billed_to_a_document_reference: false,
-            }))
+            })))
         }
     }
+}
+
+/// The refusal of a write whose reference at `path` reaches one more different contract than
+/// the references of one write read ([`resolve_referenced_contract`]).
+///
+/// A role leaf never gets it: registration holds the contracts a type's roles name to the same
+/// number. Were one to, the leaf would not be held, and the action refused.
+fn too_many_contracts(
+    document_type: DocumentTypeRef<'_>,
+    path: &str,
+    platform_version: &PlatformVersion,
+) -> SimpleConsensusValidationResult {
+    SimpleConsensusValidationResult::new_with_error(
+        DocumentReferencesTooManyContractsError::new(
+            document_type.name().clone(),
+            path.to_string(),
+            platform_version
+                .system_limits
+                .max_referenced_contracts_per_document
+                .unwrap_or(u16::MAX),
+        )
+        .into(),
+    )
 }
 
 /// Whether `actor_id` holds the role leaf `reference_target`, a reference in the grammar
@@ -1242,14 +1276,17 @@ fn validate_reference_target_v2(
         DocumentPropertyReferenceTarget::Contract {
             contract_requirements,
         } => {
-            let referenced_contract = resolve_referenced_contract(
+            let Some(referenced_contract) = resolve_referenced_contract(
                 Identifier::from(referenced_id),
                 referenced_contracts,
                 platform,
                 block_info,
                 transaction,
                 platform_version,
-            )?;
+            )?
+            else {
+                return Ok(too_many_contracts(document_type, path, platform_version));
+            };
 
             // The cost is added even if the referenced contract does not exist, was cached
             // or was read already for another reference of this write
@@ -1392,14 +1429,17 @@ fn validate_reference_target_v2(
                 // Every reference of the write resolves a contract once: the
                 // first reference to one of its documents is billed the read
                 // and the rest reuse it
-                let resolved = resolve_referenced_contract(
+                let Some(resolved) = resolve_referenced_contract(
                     effective_contract_id,
                     referenced_contracts,
                     platform,
                     block_info,
                     transaction,
                     platform_version,
-                )?;
+                )?
+                else {
+                    return Ok(too_many_contracts(document_type, path, platform_version));
+                };
                 // The cost is added even if the referenced contract does not exist or was cached
                 if let Some(fee) = resolved.fee_of_a_document_reference() {
                     execution_context
@@ -2962,6 +3002,7 @@ mod tests {
             PlatformVersion::latest(),
         )
         .expect("expected to resolve the contract")
+        .expect("expected the contract to be within the limit")
     }
 
     /// The references of one write naming a contract share the one its first reference

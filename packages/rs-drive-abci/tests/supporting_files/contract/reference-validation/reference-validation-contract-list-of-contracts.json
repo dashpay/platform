@@ -1,0 +1,61 @@
+{
+  "$formatVersion": "1",
+  "id": "6D5FHKgyufoVd6sJ9BKnonrZvCpUFxQhL6soXiQ8JY9M",
+  "ownerId": "2b994p95akyNFKtkDnDvBRUotDbkH54MHwGbhQLr5gcU",
+  "version": 1,
+  "documentSchemas": {
+    "list": {
+      "type": "object",
+      "documentsMutable": true,
+      "properties": {
+        "contracts": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 20,
+          "items": {
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "refersTo": {
+              "type": "contract"
+            }
+          },
+          "position": 0
+        },
+        "featuredContractId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 1,
+          "refersTo": {
+            "type": "contract"
+          }
+        },
+        "noteId": {
+          "type": "array",
+          "byteArray": true,
+          "minItems": 32,
+          "maxItems": 32,
+          "contentMediaType": "application/x.dash.dpp.identifier",
+          "position": 2,
+          "refersTo": {
+            "type": "permanentDocument",
+            "contractId": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
+            "documentType": "note"
+          }
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 64,
+          "position": 3
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+}

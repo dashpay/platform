@@ -3195,6 +3195,78 @@ fn should_count_the_leaves_of_named_roles_against_the_reference_budget() {
     );
 }
 
+/// The other contracts a type names in its references and in the roles its rules name are at
+/// most `max_referenced_contracts_per_document`, each counted once however often it is named,
+/// and the contract's own id is none of them.
+#[test]
+fn should_limit_the_other_contracts_a_type_names() {
+    let limit = PlatformVersion::latest()
+        .system_limits
+        .max_referenced_contracts_per_document
+        .expect("expected the latest version to limit the contracts a type names");
+    let reference = |position: usize, contract_id: String| {
+        json!({
+            "type": "identifier",
+            "position": position,
+            "refersTo": {
+                "type": "deletableDocument",
+                "contractId": contract_id,
+                "documentType": "admin"
+            }
+        })
+    };
+    // The event names two roles, and references one document of each of `count` contracts,
+    // then of the first again and of its own contract
+    let naming = |count: u16| {
+        let mut contract = club();
+        let properties = &mut contract["documentSchemas"]["event"]["properties"];
+        let ids = (1..=count).map(|index| base58_of(1000 + index));
+        for (index, id) in ids.chain([base58_of(1001), base58(7)]).enumerate() {
+            properties[format!("ref{index}")] = reference(2 + index, id);
+        }
+        contract
+    };
+    accepted(&naming(limit));
+    refused(
+        &naming(limit + 1),
+        &format!(
+            "document type \"event\" names {} other contracts in its references and the roles of \
+             its permission rules, above the maximum of {limit}",
+            limit + 1
+        ),
+    );
+
+    // A role finding its document in another contract names that contract for the type
+    let with_role = |count: u16, role_contract: u16| {
+        let mut contract = naming(count);
+        contract["config"]["roles"]["member"]["contractId"] = json!(base58_of(role_contract));
+        contract
+    };
+    accepted(&with_role(limit, 1001));
+    accepted(&with_role(limit - 1, 2000));
+    refused(
+        &with_role(limit, 2000),
+        &format!("names {} other contracts", limit + 1),
+    );
+
+    // Each leaf of a reference expression names its own contract
+    let mut expression = naming(limit - 1);
+    let leaf = |seed: u16| {
+        json!({
+            "type": "deletableDocument",
+            "contractId": base58_of(seed),
+            "documentType": "admin",
+            "findBy": { "identityId": "." }
+        })
+    };
+    expression["documentSchemas"]["event"]["properties"]["either"] = json!({
+        "type": "identifier",
+        "position": 2 + limit + 1,
+        "refersTo": { "anyOf": [leaf(2001), leaf(2002)] }
+    });
+    refused(&expression, &format!("names {} other contracts", limit + 1));
+}
+
 /// A commitment naming the contract's own id is a commitment within it, judged as one that
 /// omits the id; one naming another contract is not in commitment form.
 #[test]

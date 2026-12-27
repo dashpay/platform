@@ -425,6 +425,7 @@ impl ErrorWithCode for StateError {
             Self::DocumentSumOverflowError(_) => 40154,
             Self::PrivateDocumentBucketNotFoundError(_) => 40155,
             Self::DocumentActionNotPermittedError(_) => 40156,
+            Self::DocumentReferencesTooManyContractsError(_) => 40157,
 
             // Identity Errors: 40200-40299
             Self::IdentityAlreadyExistsError(_) => 40200,

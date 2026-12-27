@@ -13,7 +13,8 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   below), so a definition may declare `permissions`.
 /// - `try_from_schema`, 5 rather than 4: document permissions. A document type's `permissions`
 ///   are parsed, and the shared roles of the contract config (`config.roles`) its rules name
-///   are compiled with them; a type declaring none parses as with generation 4.
+///   are compiled with them; a type declaring none parses as with generation 4. A type's
+///   references and roles name at most `max_referenced_contracts_per_document` other contracts.
 /// - `parse_permission_condition`, `validate_permissions` and `compile_role`, `Some(0)` rather
 ///   than `None`: the `when` of a rule; the registration checks of the rules and the roles,
 ///   held to the permission limits of `SystemLimits` under full validation; and a shared role
