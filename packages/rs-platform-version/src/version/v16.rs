@@ -1335,7 +1335,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       this version inserts it through the same helper
 ///       (`Drive::insert_time_range_ttl_windows_tree`). A window created before this version
 ///       has no entry until a write adds a tree to it; it also goes when a later window of
-///       its grid expires. One of a grid no write reaches again stays.
+///       its grid expires. One stays when no write creates a tree in its grid again: a
+///       delete, or any write that creates none, queues nothing.
 ///
 ///     No query can address an expired window at any of these versions, so what a client
 ///     reads does not change. What a write under such an index pays does.

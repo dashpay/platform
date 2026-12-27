@@ -160,8 +160,11 @@ per block, not the price, is what bounds the work.
 gets an entry when a write adds a tree to it, which the write pays for with
 the tree. It is also removed when a later window of its grid expires, since
 a drain takes every expired bucket of the grid; that removal prepaid
-nothing, and the per-block limit bounds it. A grid that is never written
-again after the upgrade keeps them.
+nothing, and the per-block limit bounds it. A grid in which no write creates
+a tree after the upgrade keeps them: one never written again, and one that
+only sees writes that create none, such as deletes. No more of them can
+appear, since a new window is a new tree and gets an entry, and the first
+such entry to come due takes the old windows with it.
 
 **Order**: one queue serves every contract, oldest entry first. A large
 backlog in one grid delays the physical removal of other grids' windows,

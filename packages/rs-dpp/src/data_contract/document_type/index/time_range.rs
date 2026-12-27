@@ -96,9 +96,9 @@ pub struct TimeRangeTransform {
     /// the buckets in its queue of windows, within a limit per block, so a
     /// backlog takes several blocks. A bucket made before protocol version 16
     /// joins the queue only when a later write adds a tree to it, or goes with
-    /// a later bucket of its grid that expires; one of a grid no write reaches
-    /// again stays. `None` means entries live forever, exactly as before the
-    /// key existed.
+    /// a later bucket of its grid that expires; one stays when no write creates
+    /// a tree in its grid again (a delete creates none). `None` means entries
+    /// live forever, exactly as before the key existed.
     ///
     /// Deliberately **not part of the grid identity**: [`Self::storage_key`]
     /// excludes it, so a TTL never forks the storage level, and query-side
