@@ -46,8 +46,8 @@ dashcore = { workspace = true }
 key-wallet = { workspace = true }
 # `lowmemory`: the signing tables shrink from about 1 MiB to 64 KiB. This
 # library signs nothing on a hot path, so the slower table costs nothing a user
-# would notice. Cargo unifies features, so this holds only while no other crate
-# in the same build needs the large tables.
+# would notice. Cargo unifies features, so crates built together with this one
+# (`--workspace`) get the small tables too: slower signatures, same results.
 secp256k1 = { workspace = true, features = ["lowmemory"] }
 
 hex = "0.4"
@@ -62,6 +62,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [build-dependencies]
 uniffi = { version = "0.29", features = ["build"] }
+
+[package.metadata.cargo-machete]
+ignored = [
+  # No code names it: the dependency is here only to turn on `lowmemory`.
+  "secp256k1",
+]
 
 [[bin]]
 name = "uniffi-bindgen"
