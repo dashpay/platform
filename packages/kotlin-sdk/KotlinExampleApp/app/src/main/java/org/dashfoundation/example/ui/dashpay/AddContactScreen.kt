@@ -122,7 +122,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         walletId?.let { manager?.wallet(forWalletId = it) }
     }
 
-    val form = rememberAddContactForm()
+    val form = rememberAddContactForm(container.scannedCodes)
     // The looks before a send, for the form or for a scanned code. They end with this screen.
     val looks = rememberSavedLooks()
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -947,7 +947,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         AlertDialog(
             onDismissRequest = { form.ownerToConfirm = null },
             title = { Text("Send a private request?") },
-            text = { Text("$PRIVATE_AND_PAID_NOTE ${owner.username} has to accept it.") },
+            text = { Text(questionAbout(owner)) },
             confirmButton = {
                 TextButton(
                     onClick = {

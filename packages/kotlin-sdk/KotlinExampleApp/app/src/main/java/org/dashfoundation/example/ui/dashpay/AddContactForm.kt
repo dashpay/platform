@@ -24,8 +24,10 @@ internal sealed interface SearchState {
     data class Found(val results: List<DpnsSearchResult>) : SearchState
 }
 
-/** The owner of the scanned contact [code]. */
-internal data class ScannedOwner(val username: String, val identityIdHex: String, val code: String)
+/** The owner of the scanned contact [code], which has a key in it: [toString] leaves it out. */
+internal data class ScannedOwner(val username: String, val identityIdHex: String, val code: String) {
+    override fun toString(): String = "ScannedOwner(username=$username, identityIdHex=$identityIdHex)"
+}
 
 /**
  * What the user put into the Add Contact form and what it waits for. It is
@@ -114,8 +116,14 @@ internal class AddContactForm {
     }
 
     companion object {
-        val Saver: Saver<AddContactForm, Any> = Saver(
+        /**
+         * [codes] keeps the code of [ownerToConfirm], by its owner, for as long as the app runs.
+         * It has a key in it, so what Android saves leaves it out: once the app was closed the
+         * question is gone, and the code has to be scanned again.
+         */
+        fun saver(codes: MutableMap<String, String>): Saver<AddContactForm, Any> = Saver(
             save = { form ->
+                form.ownerToConfirm?.let { codes[it.identityIdHex] = it.code }
                 arrayListOf<Any?>(
                     form.mode.name,
                     form.searchText,
@@ -126,7 +134,6 @@ internal class AddContactForm {
                     form.sendPrivately,
                     form.ownerToConfirm?.username,
                     form.ownerToConfirm?.identityIdHex,
-                    form.ownerToConfirm?.code,
                     form.submittedTo,
                     form.submittedFromQr,
                     form.collision?.recipient?.toHex(),
@@ -147,8 +154,9 @@ internal class AddContactForm {
                     idText = text()!!
                     accountLabel = text()!!
                     sendPrivately = flag()
-                    val owner = both(text(), text(), ::Pair)
-                    ownerToConfirm = both(owner, text()) { (username, id), code -> ScannedOwner(username, id, code) }
+                    ownerToConfirm = both(text(), text()) { username, id ->
+                        codes.remove(id)?.let { ScannedOwner(username, id, it) }
+                    }
                     submittedTo = text()
                     submittedFromQr = flag()
                     val recipient = text()
@@ -169,10 +177,11 @@ internal class AddContactForm {
             },
         )
 
-        private fun <A : Any, T> both(first: A?, second: String?, make: (A, String) -> T): T? =
+        private fun <T> both(first: String?, second: String?, make: (String, String) -> T): T? =
             if (first != null && second != null) make(first, second) else null
     }
 }
 
 @Composable
-internal fun rememberAddContactForm(): AddContactForm = rememberSaveable(saver = AddContactForm.Saver) { AddContactForm() }
+internal fun rememberAddContactForm(codes: MutableMap<String, String>): AddContactForm =
+    rememberSaveable(saver = AddContactForm.saver(codes)) { AddContactForm() }

@@ -68,7 +68,11 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         val isRetry: Boolean = false,
         val accountLabel: String? = null,
         val code: String? = null,
-    )
+    ) {
+        /** Without the [code]. */
+        override fun toString(): String =
+            "Request(kind=$kind, contactName=$contactName, way=$way, isRetry=$isRetry, accountLabel=$accountLabel)"
+    }
 
     /**
      * The last request of a pair that ended. [number] counts the ends, so that

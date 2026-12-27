@@ -1445,7 +1445,12 @@ class ContactRequestRef internal constructor(handle: Long) : AutoCloseable {
      * means that the code holds a key for the other kind ([Dashpay.contactCodeKind]), that
      * it had expired, or that the request had been sent before without one.
      */
-    fun hasContactCodeProof(): Boolean = mapNativeErrors { TokensNative.contactRequestHasContactCodeProof(value) }
+    fun hasContactCodeProof(): Boolean = try {
+        mapNativeErrors { TokensNative.contactRequestHasContactCodeProof(value) }
+    } finally {
+        // Only the number crosses: without this the cleaner could free the handle during the call.
+        java.lang.ref.Reference.reachabilityFence(this)
+    }
 
     /** Idempotent: destroys the handle exactly once, on [close] or the GC backstop. */
     override fun close() {

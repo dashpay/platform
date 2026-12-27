@@ -25,6 +25,8 @@ import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.ShownContactCode
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
 /**
@@ -49,7 +51,7 @@ internal fun ShownContactCodeContent(shown: ShownContactCode, qr: Bitmap?) {
                     .padding(8.dp),
             )
         }
-        CodeLine(shown.kind.scanText, "dashpay.profile.qrKind")
+        CodeLine(shown.scanText, "dashpay.profile.qrKind")
         CodeLine("Valid until ${validUntilText(shown)}.", "dashpay.profile.qrValidUntil")
         if (shown.lacksRecord) CodeLine(CODE_NOT_RECORDED_MESSAGE, "dashpay.profile.qrNotRecorded")
         Text(
@@ -71,12 +73,15 @@ private fun CodeLine(text: String, tag: String) = Text(
     modifier = Modifier.testTag(tag),
 )
 
-private val ContactCodeKind.scanText: String
-    get() = when (this) {
+private val ShownContactCode.scanText: String
+    get() = when (kind) {
         ContactCodeKind.OLDER_REQUEST -> "Scan to send me a contact request — auto-accepted for 1 hour."
         ContactCodeKind.KEY_EXCHANGE_REQUEST ->
-            "Scan to send me a private contact request. Requests that came from your code are shown first, and " +
-                "nothing is paid without a tap."
+            "Scan to send me a private contact request. " + if (recorded) {
+                "Requests that came from your code are shown first, and nothing is paid without a tap."
+            } else {
+                "Nothing is paid without a tap."
+            }
     }
 
 internal fun validUntilText(shown: ShownContactCode): String =
@@ -89,6 +94,15 @@ private val ShownContactCode.lacksRecord: Boolean
 internal const val CODE_NOT_RECORDED_MESSAGE =
     "This device could not keep a record of this code. It works, but requests from it will arrive as ordinary ones " +
         "here. Close this page and open it again to try once more."
+
+/**
+ * Asked before a request through a key exchange goes out to the [owner] of a scanned code. With
+ * the start of the identity's id, as a username can move to another one.
+ */
+internal fun questionAbout(owner: ScannedOwner): String {
+    val id = Base58.encode(owner.identityIdHex.hexToBytes()).take(12)
+    return "$PRIVATE_AND_PAID_NOTE ${owner.username} (identity $id…) has to accept it."
+}
 
 /** The mark of a request that came from a code this identity showed. */
 internal const val FROM_YOUR_CODE = "From your code"

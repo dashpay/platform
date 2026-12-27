@@ -2,6 +2,7 @@ package org.dashfoundation.example.ui.dashpay
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -35,12 +36,19 @@ class RecreatedContactRequestScreenTest {
 
     private val recipient = ByteArray(32) { it.toByte() }
 
-    private fun recreated(change: AddContactForm.() -> Unit): AddContactForm {
+    /** [isClosed]: Android closed the app meanwhile, and with it all that it only had in memory. */
+    private fun recreated(isClosed: Boolean = false, change: AddContactForm.() -> Unit): AddContactForm {
         val restoration = StateRestorationTester(compose)
         var shown: AddContactForm? = null
-        restoration.setContent { shown = rememberAddContactForm() }
+        var memory = mutableMapOf<String, String>()
+        restoration.setContent { shown = rememberAddContactForm(memory) }
         val before = shown!!
         compose.runOnIdle { before.change() }
+        if (isClosed) {
+            val saved = AddContactForm.saver(memory).run { SaverScope { true }.save(before) }
+            assertFalse("$saved", saved.toString().contains("dapk"))
+            memory = mutableMapOf()
+        }
         restoration.emulateSavedInstanceStateRestore()
         assertNotSame("the screen was made anew", before, shown)
         return shown!!
@@ -71,6 +79,17 @@ class RecreatedContactRequestScreenTest {
         assertArrayEquals(recipient, form.collision!!.recipient)
         assertEquals(KEY_EXCHANGE, form.collision!!.route)
         assertEquals("bob", form.collision!!.dpnsLabel)
+    }
+
+    /** The code has a key in it. The rest of the form comes back, and the code is scanned again. */
+    @Test
+    fun `should not ask about a scanned code any more once the app was closed`() {
+        val form = recreated(isClosed = true) {
+            search("bob")
+            ownerToConfirm = ScannedOwner("carol", "0a", "dash:?du=carol&dapk=x")
+        }
+        assertEquals(null, form.ownerToConfirm)
+        assertEquals("bob", form.searchText)
     }
 
     @Test
