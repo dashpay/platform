@@ -645,14 +645,20 @@ impl PlatformWallet {
     /// this wallet's shielded accounts are bound on, else the one its manager opened in
     /// `PlatformWalletManager::configure_shielded`. So a wallet of a manager with shielded support
     /// configured keeps its batches with no shielded binding and no seed, whether it was added
-    /// before or after the configuration. A manager has one coordinator, so both are the same
-    /// store object, and a later bind changes nothing about where the batches are kept.
+    /// before or after the configuration. A manager has one coordinator and its wallets bind on
+    /// no other, so both are the same store object, and a later bind changes nothing about where
+    /// the batches are kept.
     ///
-    /// The wallet does not keep the configured store open: its manager's coordinator owns it.
-    /// A handle that outlives its manager has no store
-    /// ([`PlatformWalletError::PendingBatchStoreUnavailable`]), as has any wallet before the
-    /// configuration and every wallet of a build without the `shielded` feature that attached
-    /// none.
+    /// The wallet does not itself keep the configured store or its file open. The store's owners
+    /// do: the manager's coordinator, and any caller that keeps the `Arc` this returns. The
+    /// wallet reaches the store until the last of them releases it; dropping the manager alone
+    /// does not end that while such an `Arc` is still held.
+    ///
+    /// With no store available this returns
+    /// [`PlatformWalletError::PendingBatchStoreUnavailable`]: none was attached, and the manager
+    /// has not configured one, or the configured one was released, or the build has no
+    /// `shielded` feature. Batches themselves do not need that feature: a wallet with an
+    /// attached store signs and keeps them in any build.
     pub fn pending_batch_store(&self) -> Result<Arc<dyn PendingBatchStore>, PlatformWalletError> {
         if let Some(store) = self.session.identity.operations.attached_batch_store.get() {
             return Ok(store);
@@ -708,7 +714,9 @@ impl PlatformWallet {
     /// Attach a durable store for unresolved atomic batches, in place of the shielded store a
     /// wallet of a manager with shielded support configured already has
     /// ([`Self::pending_batch_store`]). A store that still keeps unresolved batches of this wallet
-    /// is not replaced.
+    /// is not replaced, and that includes a shielded store that becomes the wallet's while this
+    /// call runs. From then on the wallet writes its unresolved batches only into the attached
+    /// store: a batch being signed into another store is refused, not kept where nothing reads it.
     pub async fn set_pending_batch_store(
         &self,
         store: Arc<dyn PendingBatchStore>,
@@ -726,32 +734,49 @@ impl PlatformWallet {
         {
             return Ok(());
         }
-        let previous = self.pending_batch_store().ok();
-        if let Some(previous) = previous
-            .as_ref()
-            .filter(|previous| !Arc::ptr_eq(previous, &store))
-        {
-            if previous
-                .unresolved_batches()
-                .await?
-                .iter()
-                .any(|batch| batch.wallet_id == self.wallet_id() && !batch.is_resolved())
+        let mut restored = false;
+        loop {
+            let previous = self.pending_batch_store().ok();
+            if let Some(previous) = previous
+                .as_ref()
+                .filter(|previous| !Arc::ptr_eq(previous, &store))
             {
-                return Err(PlatformWalletError::InvalidParameter(
-                    "the wallet's pending-batch store still keeps unresolved batches of the wallet; it is replaced only once they are resolved".into(),
-                ));
+                if previous
+                    .unresolved_batches()
+                    .await?
+                    .iter()
+                    .any(|batch| batch.wallet_id == self.wallet_id() && !batch.is_resolved())
+                {
+                    return Err(PlatformWalletError::InvalidParameter(
+                        "the wallet's pending-batch store still keeps unresolved batches of the wallet; it is replaced only once they are resolved".into(),
+                    ));
+                }
+            }
+            if !restored {
+                self.core()
+                    .sdk
+                    .register_persisted_batch_source(Arc::new(StoreBatchNonces::of(&store)));
+                self.core()
+                    .sdk
+                    .restore_persisted_batch_nonces()
+                    .await
+                    .map_err(PlatformWalletError::Sdk)?;
+                restored = true;
+            }
+            // While this waited, the wallet may have gained another store: the one its manager
+            // configured meanwhile, or the one of a coordinator it was bound on. That store is
+            // replaced as well, so it is checked like the first before anything is attached.
+            let current = self.pending_batch_store().ok();
+            let checked = match (&current, &previous) {
+                (Some(current), Some(previous)) => Arc::ptr_eq(current, previous),
+                (None, None) => true,
+                _ => false,
+            };
+            if checked {
+                attached.attach(store);
+                return Ok(());
             }
         }
-        self.core()
-            .sdk
-            .register_persisted_batch_source(Arc::new(StoreBatchNonces::of(&store)));
-        self.core()
-            .sdk
-            .restore_persisted_batch_nonces()
-            .await
-            .map_err(PlatformWalletError::Sdk)?;
-        attached.attach(store, previous.as_ref());
-        Ok(())
     }
 
     /// Access the platform address wallet.

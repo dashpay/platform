@@ -1805,10 +1805,9 @@ export interface BatchResult {
  * whether it was created or loaded before or after that call, with no
  * `bindShielded` and no seed. A wallet that later binds its shielded
  * account keeps its batches in the same store. Rust can also attach a store
- * directly, but neither SDK exposes that, so on both platforms
- * `configureShielded` is the only way, and the batch calls exist only in
- * builds with shielded support. Without the store the wallet signs nothing
- * and the call rejects as above.
+ * directly, in any build, but neither SDK exposes that, so on both
+ * platforms `configureShielded` is the only way. While the wallet has no
+ * store available it signs nothing and the call rejects as above.
  *
  * **A batch that may still execute must never be signed again**, its items
  * neither together nor one by one. A failure rejects with the signed batch

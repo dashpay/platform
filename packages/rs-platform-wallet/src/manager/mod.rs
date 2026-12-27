@@ -700,8 +700,17 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// opened here ([`PlatformWallet::pending_batch_store`]): the wallets it holds now and the
     /// ones created or loaded later, with no `bind_shielded` and no seed. It is the store a later
     /// bind uses too, one per database file, so a batch and the pool deposits it carries stay in
-    /// one transaction. The wallets do not keep it open: once the manager is dropped, a wallet
-    /// handle that is still held has no store for its batches.
+    /// one transaction.
+    ///
+    /// A wallet handle does not keep that store or its file open by itself. The manager's
+    /// coordinator owns the store, and so does any caller that keeps the `Arc` a wallet returned
+    /// from `pending_batch_store`: a wallet handle reaches the store until the last of them
+    /// releases it, and has no store for its batches after that.
+    ///
+    /// A wallet has one coordinator, this manager's. Configure before binding: the call is
+    /// refused while a wallet of the manager is bound on a coordinator built elsewhere that
+    /// still exists, and once it has begun, a bind of such a wallet on any other coordinator is
+    /// refused ([`PlatformWallet::bind_shielded`]).
     ///
     /// It also starts to learn the network's protocol version in the background, without waiting
     /// for it: a fee estimate makes no request, so the version has to be known before the first.
@@ -727,6 +736,21 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 existing.db_path().display(),
                 db_path.display(),
             )));
+        }
+
+        // A wallet has one coordinator. From the claim on, no wallet of this manager starts a
+        // bind on another one; a bind that started before holds its wallet's configuration lock,
+        // so reading each wallet's coordinator under that lock finds it. Refused before the
+        // store is opened: nothing of this configuration is left behind.
+        let claim = self.configured_batch_store.claim();
+        for wallet in self.wallets.load_full().values() {
+            if wallet.settled_coordinator().await.is_some() {
+                return Err(PlatformWalletError::InvalidParameter(format!(
+                    "wallet {} is bound on another shielded coordinator, which still exists; a \
+                     wallet has one coordinator",
+                    hex::encode(wallet.wallet_id()),
+                )));
+            }
         }
 
         let store =
@@ -783,7 +807,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
         let batch_store: Arc<dyn PendingBatchStore> = coordinator.store().clone();
-        self.configured_batch_store.configure(&batch_store);
+        claim.publish(&batch_store);
         *slot = Some(Arc::clone(&coordinator));
         drop(slot);
         // The store was registered with the SDK when the coordinator was built; read it now,

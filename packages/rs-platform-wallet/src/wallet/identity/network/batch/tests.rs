@@ -1762,6 +1762,34 @@ async fn should_sign_no_batch_without_a_durable_store() {
     assert!(wallet.pending_batch_store().unwrap().is_durable());
 }
 
+#[tokio::test]
+async fn should_keep_no_new_batch_in_a_store_other_than_the_attached_one() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let attached = Arc::new(DurableStore::default());
+    wallet
+        .set_pending_batch_store(attached.clone())
+        .await
+        .unwrap();
+    // A store the wallet never kept its batches in, so no replacement moved them away from it.
+    let other = DurableStore::default();
+
+    let error = wallet
+        .identity()
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &other)
+        .await
+        .err()
+        .expect("only the attached store keeps the wallet's new batches");
+
+    // Refused before anything is reserved or signed.
+    assert!(matches!(
+        error,
+        WalletBatchError::Wallet(PlatformWalletError::InvalidParameter(_))
+    ));
+    assert!(other.unresolved_batches().await.unwrap().is_empty());
+    assert_eq!(next_singleton_nonce(&sdk).await, 1, "nothing was reserved");
+}
+
 /// Without the `shielded` feature no manager configures a store, and with it none has yet: a
 /// wallet whose manager is alive keeps no batch until a store is configured or attached.
 #[tokio::test]

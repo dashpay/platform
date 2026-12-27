@@ -1670,9 +1670,9 @@ pub enum PlatformWalletError {
     /// leave nothing that outlives the process to hold its attempts and nonces until a proof
     /// resolves it. Refused before anything is reserved or signed. Every wallet of a manager
     /// keeps its batches in the shielded store once
-    /// `PlatformWalletManager::configure_shielded` has succeeded, with no shielded binding; a
-    /// build without the `shielded` feature attaches a durable store first
-    /// (`PlatformWallet::set_pending_batch_store`).
+    /// `PlatformWalletManager::configure_shielded` has succeeded, with no shielded binding. In
+    /// any build, with or without the `shielded` feature, a host can attach a durable store of
+    /// its own instead (`PlatformWallet::set_pending_batch_store`).
     #[error(
         "Signing a batch needs a durable pending-batch store, so the signed batch outlives a \
          restart: configure shielded support on the wallet manager or attach a store"

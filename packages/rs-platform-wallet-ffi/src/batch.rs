@@ -137,10 +137,11 @@ unsafe fn write_json(out: *mut *mut c_char, json: &Value) -> Result<(), Platform
 /// The wallet keeps the batch in its durable store until a proof resolves it: the shielded
 /// store its manager opened in `platform_wallet_manager_configure_shielded`, which every wallet
 /// of that manager has from then on, whether it was created or loaded before or after. No
-/// `platform_wallet_manager_bind_shielded` and no seed is needed. A wallet whose manager has not
-/// configured shielded support, and every wallet of a build without the `shielded` feature,
-/// signs nothing and returns the error of `PlatformWalletError::PendingBatchStoreUnavailable`
-/// (code 110), with no envelope. `platform_wallet_batch_list_pending`,
+/// `platform_wallet_manager_bind_shielded` and no seed is needed. A wallet with no store
+/// available signs nothing and returns the error of
+/// `PlatformWalletError::PendingBatchStoreUnavailable` (code 110), with no envelope: its
+/// manager has not configured shielded support (which a build without the `shielded` feature
+/// cannot), and no Rust caller attached a store with `PlatformWallet::set_pending_batch_store`. `platform_wallet_batch_list_pending`,
 /// `platform_wallet_batch_retry_pending` and `platform_wallet_batch_resolve_pending` read the
 /// same store and return the same code without it.
 ///
