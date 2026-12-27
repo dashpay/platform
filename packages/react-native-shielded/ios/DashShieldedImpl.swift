@@ -19,12 +19,15 @@ public typealias DashShieldedReject = @Sendable (String, String, NSError?) -> Vo
 /// `module_name`), which always means the library's function.
 @objc(DashShieldedImpl)
 public final class DashShieldedImpl: NSObject, Sendable {
-    private let wallets = OpenWallets()
+    /// Names this instance as the owner of the wallets it opens. The library keeps them for the
+    /// process, longer than React Native keeps the instance.
+    private let owner = UUID().uuidString
 
-    /// React Native drops this instance, as on a reload: gives up the wallets it opened. The library
-    /// finishes a payment before it closes its wallet.
+    /// React Native drops this instance, as on a reload: has the library close the wallets the
+    /// instance opened, so the next instance can open them. Returns at once. A payment is finished
+    /// before its wallet closes.
     @objc public func invalidate() {
-        wallets.abandonAll()
+        abandon(owner: owner)
     }
 
     // MARK: - Opening and syncing a wallet
@@ -42,28 +45,24 @@ public final class DashShieldedImpl: NSObject, Sendable {
              defaultHost: try Self.string(defaultHost, "defaultHost"),
              defaultPort: try Self.index(defaultPort, "defaultPort"))
         }
-        Self.run(arguments, resolve, reject) { [wallets] in
-            let arguments = $0
-            try wallets.opening(arguments.alias) {
-                try DashShieldedReactNative.initialize(
-                    mnemonicSeed: arguments.mnemonicSeed,
-                    account: arguments.account,
-                    alias: arguments.alias,
-                    networkName: arguments.network,
-                    defaultHost: arguments.defaultHost,
-                    defaultPort: arguments.defaultPort
-                )
-            }
+        Self.run(arguments, resolve, reject) { [owner] in
+            try DashShieldedReactNative.initialize(
+                owner: owner,
+                mnemonicSeed: $0.mnemonicSeed,
+                account: $0.account,
+                alias: $0.alias,
+                networkName: $0.network,
+                defaultHost: $0.defaultHost,
+                defaultPort: $0.defaultPort
+            )
             return nil
         }
     }
 
     @objc(stop:resolve:reject:)
     public func stop(_ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject) {
-        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [wallets] in
-            let stopped = try DashShieldedReactNative.stop(alias: $0)
-            wallets.closed($0)
-            return stopped
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) {
+            try DashShieldedReactNative.stop(alias: $0)
         }
     }
 
@@ -375,44 +374,6 @@ public final class DashShieldedImpl: NSObject, Sendable {
             "memos": transaction.memos,
             "status": transaction.status,
         ]
-    }
-}
-
-/// The wallets one module instance has open. They outlive the instance: the library keeps them for
-/// the process. So when React Native drops the instance it gives them up, and the next one can open
-/// them.
-private final class OpenWallets: @unchecked Sendable {
-    /// Guards the rest.
-    private let lock = NSLock()
-    private var aliases: Set<String> = []
-    private var gone = false
-
-    /// Runs `open`, the call that opens `alias`.
-    func opening(_ alias: String, _ open: () throws -> Void) throws {
-        // A second open of the same alias fails, and must not take the first one off the list.
-        let added = lock.withLock { aliases.insert(alias).inserted }
-        do {
-            try open()
-        } catch {
-            if added { closed(alias) }
-            throw error
-        }
-        // The instance went away before the library knew of the wallet.
-        if lock.withLock({ gone }) { abandon(alias: alias) }
-    }
-
-    func closed(_ alias: String) {
-        lock.withLock { _ = aliases.remove(alias) }
-    }
-
-    /// The instance goes away.
-    func abandonAll() {
-        let left = lock.withLock {
-            gone = true
-            defer { aliases.removeAll() }
-            return aliases
-        }
-        left.forEach { abandon(alias: $0) }
     }
 }
 

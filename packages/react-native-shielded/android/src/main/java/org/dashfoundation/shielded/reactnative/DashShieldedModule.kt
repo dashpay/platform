@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import uniffi.dash.DashException
 import uniffi.dash.Poll
 import java.io.File
+import java.util.UUID
 
 /**
  * The module `DashShielded`: the codegen spec of `src/NativeDashShielded.ts`
@@ -34,15 +35,24 @@ class DashShieldedModule(
     @Volatile
     private var directoryReady = false
 
-    private val wallets = OpenWallets { alias -> uniffi.dash.abandon(alias) }
+    /**
+     * Names this instance as the owner of the wallets it opens. The library keeps them for the
+     * process, longer than React Native keeps the instance.
+     */
+    private val owner = UUID.randomUUID().toString()
 
     /**
-     * Lets the calls under way finish on their own, their promises no longer awaited, and gives up
-     * the wallets this instance opened. The library finishes a payment before it closes its wallet.
+     * React Native drops this instance, as on a reload. Lets the calls under way finish on their own,
+     * their promises no longer awaited, and has the library close the wallets the instance opened, so
+     * the next instance can open them. A payment is finished before its wallet closes.
      */
     override fun invalidate() {
         scope.cancel()
-        wallets.abandonAll()
+        try {
+            uniffi.dash.abandon(owner)
+        } catch (_: LinkageError) {
+            // The library is not built for this device, so it opened nothing.
+        }
         super.invalidate()
     }
 
@@ -118,16 +128,20 @@ class DashShieldedModule(
         defaultPort: Double,
         promise: Promise,
     ) = run(promise) {
-        val accountIndex = index(account, "account")
-        val port = index(defaultPort, "defaultPort")
-        wallets.opening(alias) {
-            uniffi.dash.initialize(mnemonicSeed, accountIndex, alias, network, defaultHost, port)
-        }
+        uniffi.dash.initialize(
+            owner,
+            mnemonicSeed,
+            index(account, "account"),
+            alias,
+            network,
+            defaultHost,
+            index(defaultPort, "defaultPort"),
+        )
         null
     }
 
     override fun stop(alias: String, promise: Promise) = run(promise) {
-        uniffi.dash.stop(alias).also { wallets.closed(alias) }
+        uniffi.dash.stop(alias)
     }
 
     override fun startSync(alias: String, promise: Promise) = run(promise) {
