@@ -1,5 +1,6 @@
 import Foundation
 import SwiftDashSDK
+import UIKit
 
 /// What the app says of contact codes: under one it shows, on a request that came
 /// from one, and after a send from one. What a code is, whether this device has a
@@ -65,6 +66,19 @@ enum ContactCodeTexts {
         case (true, _): return ContactRequestClosingNotice(title: "Contact request", message: sentWithProof)
         case (nil, _): return .sent(submission)
         }
+    }
+}
+
+extension ShownContactCode {
+    /// Copies the whole text of the code, which holds a key: to this device only, and
+    /// until the code expires. Returns what to tell the user. One that has expired is
+    /// not copied: nothing would be left to paste.
+    func copy(to pasteboard: UIPasteboard, at now: Date = Date()) -> String {
+        guard now < validUntil else {
+            return "This code has expired. Close this page and open it again for a new one."
+        }
+        pasteboard.setSecret(code, until: validUntil)
+        return "Copied. It can be pasted on this device until \(AppDate.formatted(validUntil))."
     }
 }
 
