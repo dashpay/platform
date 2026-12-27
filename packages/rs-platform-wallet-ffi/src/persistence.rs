@@ -3422,6 +3422,9 @@ impl PlatformWalletPersistence for FFIPersister {
             && self.callbacks.on_changeset_begin_fn.is_some()
             && self.callbacks.on_changeset_end_fn.is_some()
             && self.callbacks.on_persist_identities_fn.is_some()
+            // Without the wallet list `load` returns before it asks for the heights.
+            && self.callbacks.on_load_wallet_list_fn.is_some()
+            && self.callbacks.on_load_wallet_list_free_fn.is_some()
     }
 
     fn stores_dashpay_backfill(&self) -> bool {

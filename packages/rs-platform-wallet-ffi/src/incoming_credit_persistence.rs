@@ -623,6 +623,14 @@ mod tests {
                 on_persist_identities_fn: None,
                 ..vtable(&host)
             },
+            PersistenceCallbacks {
+                on_load_wallet_list_fn: None,
+                ..vtable(&host)
+            },
+            PersistenceCallbacks {
+                on_load_wallet_list_free_fn: None,
+                ..vtable(&host)
+            },
         ] {
             assert!(!persister(incomplete, slots()).stores_incoming_credits());
         }

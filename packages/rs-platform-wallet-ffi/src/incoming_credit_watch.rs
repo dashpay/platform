@@ -35,7 +35,8 @@ pub unsafe extern "C" fn platform_wallet_manager_incoming_credit_watch_set_recor
     PlatformWalletFFIResult::ok()
 }
 
-/// Whether credits to the wallets' identities are being recorded; see
+/// Whether recording is switched on and the watch runs. It does not say that anything is
+/// stored: nothing is for a host that has not wired the persistence callbacks. See
 /// [`platform_wallet_manager_incoming_credit_watch_set_record_incoming_credits`].
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_incoming_credit_watch_records_incoming_credits(
