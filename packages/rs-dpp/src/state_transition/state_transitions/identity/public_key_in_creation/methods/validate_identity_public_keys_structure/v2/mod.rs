@@ -718,7 +718,9 @@ mod tests {
     /// The exact set of key types a master key may have from protocol version 16, over every key
     /// type there is, and the error each other type gets: a classical type the one it gets at
     /// every level, a type that encrypts the one for its purpose, and only the post-quantum
-    /// types left out of the set the one for MASTER. The public decision agrees with the check.
+    /// types left out of the set the one for MASTER. The public decision agrees with the check,
+    /// and an expiry admits no further type: whether a MASTER key may have one is not its
+    /// question.
     #[test]
     fn should_accept_only_composite_and_slh_dsa_master_keys() {
         let mut accepted = vec![];
@@ -750,6 +752,7 @@ mod tests {
             }
 
             for has_expiry in [false, true] {
+                // `result` is of a key with no expiry. Generation 1 refuses one on any MASTER key.
                 assert_eq!(
                     IdentityPublicKeyInCreation::key_type_may_be_added(
                         key_type,

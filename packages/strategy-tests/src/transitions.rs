@@ -577,13 +577,7 @@ pub async fn create_identity_update_transition_add_keys(
 
     let add_public_keys: Vec<IdentityPublicKey> = keys.iter().map(|(key, _)| key.clone()).collect();
     for (key, private_key) in keys {
-        match <[u8; 32]>::try_from(private_key.as_slice()) {
-            Ok(private_key) => {
-                signer.private_keys_in_creation.insert(key, private_key);
-            }
-            // The signer has no list of keys in creation for a private key of another size.
-            Err(_) => signer.add_identity_public_key_with_private_key_bytes(key, private_key),
-        }
+        signer.add_identity_public_key_in_creation(key, private_key);
     }
     let master_key_id = *identity
         .public_keys()

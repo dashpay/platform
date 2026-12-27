@@ -722,27 +722,43 @@ impl IdentityPublicKey {
         let mut seed = [0u8; 32];
         rng.fill(&mut seed);
         let mut key_rng = StdRng::from_seed(seed);
-        // Nearly every string of 48 bytes is a P-384 scalar and every seed is a key, so the loop
-        // runs once.
-        loop {
+        // Nearly every string of 48 bytes is a P-384 scalar and every seed is a key, so the first
+        // draw is a private key. A type that takes none of them gives its own error.
+        let mut draws_left = 16;
+        let (private_key, data) = loop {
             let mut private_key = vec![0u8; key_type.private_key_size()];
             key_rng.fill(private_key.as_mut_slice());
+            draws_left -= 1;
             // Key data is the same on every network.
-            if let Ok(data) =
-                key_type.public_key_data_from_private_key_slice(&private_key, Network::Mainnet)
-            {
+            match key_type.public_key_data_from_private_key_slice(&private_key, Network::Mainnet) {
+                Ok(data) => break (private_key, data),
+                Err(error) if draws_left == 0 => return Err(error),
+                Err(_) => {}
+            }
+        };
+        match platform_version
+            .dpp
+            .identity_versions
+            .identity_key_structure_version
+        {
+            0 => {
                 let key = IdentityPublicKeyV0 {
                     id,
                     purpose,
                     security_level,
-                    contract_bounds: contract_bounds.clone(),
+                    contract_bounds,
                     key_type,
                     read_only: false,
                     data: data.into(),
                     disabled_at: None,
                 };
-                return Ok((key.into(), private_key));
+                Ok((key.into(), private_key))
             }
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "IdentityPublicKey::random_key_with_private_key_bytes".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
         }
     }
 

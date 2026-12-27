@@ -873,6 +873,12 @@ mod derivation {
         )
     }
 
+    /// Whether a seed alone derives the keys of `key_type` and Platform finds the one identity
+    /// that holds such a key by the key's hash.
+    fn is_found_by_a_seed(key_type: KeyType) -> bool {
+        key_type.seed_derivation_tree().is_some() && key_type.is_unique_key_type()
+    }
+
     /// The key types of the MASTER keys an identity a wallet's seed registered is looked up
     /// by, in the order they are asked for and found in:
     ///
@@ -897,8 +903,7 @@ mod derivation {
         let mut key_types = vec![NEW_IDENTITY_MASTER_KEY_TYPE, KeyType::ECDSA_SECP256K1];
         for key_type in KeyType::all_key_types() {
             if !key_types.contains(&key_type)
-                && key_type.seed_derivation_tree().is_some()
-                && key_type.is_unique_key_type()
+                && is_found_by_a_seed(key_type)
                 && IdentityPublicKeyInCreation::key_type_may_be_added(
                     key_type,
                     purpose,
@@ -1028,10 +1033,7 @@ mod derivation {
         let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
         let mut key_types = master_key_types()?;
         for key_type in KeyType::all_key_types() {
-            if !key_types.contains(&key_type)
-                && key_type.seed_derivation_tree().is_some()
-                && key_type.is_unique_key_type()
-            {
+            if !key_types.contains(&key_type) && is_found_by_a_seed(key_type) {
                 key_types.push(key_type);
             }
         }

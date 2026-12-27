@@ -1567,9 +1567,12 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         BasicError::DocumentGeneratedPropertiesTooLargeError(e) => {
             generic_consensus_error!(DocumentGeneratedPropertiesTooLargeError, e).into()
         }
-        BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(e) => {
-            generic_consensus_error!(IdentityPublicKeyTypeNotAllowedForMasterError, e).into()
-        }
+        BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(e) => generic_consensus_error!(
+            IdentityPublicKeyTypeNotAllowedForMasterError,
+            e,
+            public_key_id -> u32
+        )
+        .into(),
         BasicError::NonIncreasingBatchNonceError(e) => {
             generic_consensus_error!(NonIncreasingBatchNonceError, e, item_index -> u16).into()
         }
