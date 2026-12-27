@@ -206,7 +206,14 @@ impl DocumentFromReplaceTransitionV0 for Document {
         // left out, generated on arrival. Inert before protocol version 14: the
         // `fill_generated_properties` slot is `None` there and leaves the data as it is.
         let mut data = data.clone();
-        document_type.fill_generated_properties(&mut data, platform_version)?;
+        // In place, inert before protocol version 16: generations `None` and 0 never return
+        // a refusal. Generation 1 refuses to fill a document whose left-out values pass
+        // `max_document_generated_bytes`: the platform stores no such document.
+        if let Some(refusal) =
+            document_type.fill_generated_properties(&mut data, platform_version)?
+        {
+            return Err(ProtocolError::ConsensusError(Box::new(refusal)));
+        }
 
         let id = base.id();
 
@@ -297,7 +304,14 @@ impl DocumentFromReplaceTransitionV0 for Document {
         // The document the platform stores holds every generated property the transition
         // left out, generated on arrival. Inert before protocol version 14: the
         // `fill_generated_properties` slot is `None` there and leaves the data as it is.
-        document_type.fill_generated_properties(&mut data, platform_version)?;
+        // In place, inert before protocol version 16: generations `None` and 0 never return
+        // a refusal. Generation 1 refuses to fill a document whose left-out values pass
+        // `max_document_generated_bytes`: the platform stores no such document.
+        if let Some(refusal) =
+            document_type.fill_generated_properties(&mut data, platform_version)?
+        {
+            return Err(ProtocolError::ConsensusError(Box::new(refusal)));
+        }
 
         let id = base.id();
 

@@ -376,6 +376,10 @@ pub enum DocumentGeneratedFromErrorCodeWasm {
     /// function generates from its params, or is present while a param is
     /// absent.
     DocumentPropertyNotGenerated = 10424,
+    /// The `generatedFrom` properties a document leaves out take more text
+    /// than the platform writes into one document (protocol version 16+).
+    /// Sending the generated values with the document gets it through.
+    DocumentGeneratedPropertiesTooLarge = 10435,
 }
 
 impl DocumentGeneratedFromErrorCodeWasm {
@@ -383,6 +387,7 @@ impl DocumentGeneratedFromErrorCodeWasm {
     fn from_code(code: u32) -> Option<Self> {
         match code {
             10424 => Some(Self::DocumentPropertyNotGenerated),
+            10435 => Some(Self::DocumentGeneratedPropertiesTooLarge),
             _ => None,
         }
     }
@@ -986,7 +991,9 @@ mod tests {
     #[test]
     fn should_mirror_the_dpp_generated_from_error_code() {
         use dpp::consensus::basic::BasicError;
-        use dpp::consensus::basic::document::DocumentPropertyNotGeneratedError;
+        use dpp::consensus::basic::document::{
+            DocumentGeneratedPropertiesTooLargeError, DocumentPropertyNotGeneratedError,
+        };
 
         let error: ConsensusError =
             BasicError::DocumentPropertyNotGeneratedError(DocumentPropertyNotGeneratedError::new(
@@ -1011,6 +1018,23 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentGeneratedFromErrorCodeWasm::from_code(10423), None);
+
+        let too_large: ConsensusError = BasicError::DocumentGeneratedPropertiesTooLargeError(
+            DocumentGeneratedPropertiesTooLargeError::new(
+                "note".to_string(),
+                "lowerBody".to_string(),
+                65_535,
+            ),
+        )
+        .into();
+        assert_eq!(
+            DocumentGeneratedFromErrorCodeWasm::DocumentGeneratedPropertiesTooLarge as u32,
+            too_large.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(too_large).document_generated_from_error_code(),
+            Some(DocumentGeneratedFromErrorCodeWasm::DocumentGeneratedPropertiesTooLarge)
+        );
     }
 
     /// The six reference-validation errors, paired with the JS enum variant

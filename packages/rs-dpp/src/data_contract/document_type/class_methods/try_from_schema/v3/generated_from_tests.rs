@@ -291,9 +291,10 @@ fn should_register_and_generate_with_every_string_transformation() {
             "label".to_string(),
             Value::Text("hello World-again".to_string()),
         )]);
-        document_type
+        assert!(document_type
             .fill_generated_properties(&mut properties, PlatformVersion::latest())
-            .expect("the fill runs");
+            .expect("the fill runs")
+            .is_none());
         assert_eq!(
             properties.get("value"),
             Some(&Value::Text(transformation.apply("hello World-again"))),
@@ -597,9 +598,10 @@ fn should_fill_every_left_out_property_from_its_params() {
         "label": "Bob",
         "profile": { "display": "Lil-Olive" }
     }));
-    document_type
+    assert!(document_type
         .fill_generated_properties(&mut properties, PlatformVersion::latest())
-        .expect("the fill runs");
+        .expect("the fill runs")
+        .is_none());
 
     assert_eq!(
         properties,
@@ -626,9 +628,10 @@ fn should_leave_a_supplied_property_and_an_absent_param_alone() {
         platform_value!({ "label": 7 }),
     ] {
         let mut properties = data(sent.clone());
-        document_type
+        assert!(document_type
             .fill_generated_properties(&mut properties, PlatformVersion::latest())
-            .expect("the fill runs");
+            .expect("the fill runs")
+            .is_none());
         assert_eq!(properties, data(sent.clone()), "{sent:?}");
     }
 }
@@ -638,12 +641,13 @@ fn should_fill_nothing_before_protocol_version_14() {
     // A type parsed with the keyword, filled under protocol version 13's method table
     let document_type = parse(schema());
     let mut properties = data(platform_value!({ "label": "Bob" }));
-    document_type
+    assert!(document_type
         .fill_generated_properties(
             &mut properties,
             PlatformVersion::get(13).expect("protocol version 13"),
         )
-        .expect("the fill runs");
+        .expect("the fill runs")
+        .is_none());
     assert_eq!(properties, data(platform_value!({ "label": "Bob" })));
 }
 
@@ -695,6 +699,246 @@ fn should_regenerate_every_property_from_its_current_params() {
             "profile": {}
         }))
     );
+}
+
+// ================================================================
+//  The limit on what the platform writes
+// ================================================================
+
+/// A `note` type: a `body`, and `copies` properties `copy00`, `copy01`, ... each generated
+/// from it with `function`.
+fn note_type(function: StringTransformation, copies: usize) -> DocumentType {
+    let mut properties = vec![(
+        Value::Text("body".to_string()),
+        platform_value!({ "type": "string", "maxLength": 5120, "position": 0 }),
+    )];
+    for copy in 0..copies {
+        let position = copy as u64 + 1;
+        properties.push((
+            Value::Text(format!("copy{copy:02}")),
+            platform_value!({
+                "type": "string",
+                "maxLength": 5120,
+                "generatedFrom": { "function": function.as_str(), "params": ["body"] },
+                "position": position
+            }),
+        ));
+    }
+    parse(platform_value!({
+        "type": "object",
+        "properties": Value::Map(properties),
+        "additionalProperties": false
+    }))
+}
+
+/// The limit of the latest protocol version, in bytes.
+fn generated_bytes_limit() -> usize {
+    PlatformVersion::latest()
+        .system_limits
+        .max_document_generated_bytes
+        .expect("the latest version limits what the platform writes") as usize
+}
+
+fn note(body: String) -> BTreeMap<String, Value> {
+    BTreeMap::from([("body".to_string(), Value::Text(body))])
+}
+
+/// The bytes of text `data` holds.
+fn text_bytes(data: &BTreeMap<String, Value>) -> usize {
+    data.values()
+        .map(|value| value.as_text().expect("a note holds text").len())
+        .sum()
+}
+
+fn expect_too_large(refusal: Option<ConsensusError>, property: &str) {
+    match refusal {
+        Some(ConsensusError::BasicError(BasicError::DocumentGeneratedPropertiesTooLargeError(
+            e,
+        ))) => {
+            assert_eq!(e.document_type_name(), "charter");
+            assert_eq!(e.property(), property);
+            assert_eq!(e.max_bytes() as usize, generated_bytes_limit());
+        }
+        other => panic!("expected DocumentGeneratedPropertiesTooLargeError, got {other:?}"),
+    }
+}
+
+/// Generation 0, which protocol versions 14 and 15 keep, writes every left-out value: a
+/// document grows by one copy of its `body` for each generated property, whatever the total.
+#[test]
+fn should_write_every_left_out_value_at_protocol_version_15() {
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(version_15.system_limits.max_document_generated_bytes, None);
+    let document_type = note_type(StringTransformation::Lowercase, 32);
+    let mut data = note("A".repeat(5120));
+    assert!(document_type
+        .fill_generated_properties(&mut data, version_15)
+        .expect("the fill runs")
+        .is_none());
+    assert_eq!(data.len(), 33);
+    assert_eq!(text_bytes(&data), 33 * 5120);
+    assert_eq!(data.get("copy31"), Some(&Value::Text("a".repeat(5120))));
+}
+
+/// From protocol version 16 the left-out values are written only when together they take at
+/// most the limit, and a document over it is refused as it arrived.
+#[test]
+fn should_write_left_out_values_up_to_the_limit_and_refuse_past_it() {
+    let latest = PlatformVersion::latest();
+    let limit = generated_bytes_limit();
+    assert_eq!(limit, 65_535);
+    let document_type = note_type(StringTransformation::Lowercase, 3);
+
+    // Three copies of 21,845 bytes are 65,535 bytes: exactly the limit
+    let mut at_limit = note("A".repeat(limit / 3));
+    assert!(document_type
+        .fill_generated_properties(&mut at_limit, latest)
+        .expect("the fill runs")
+        .is_none());
+    assert_eq!(text_bytes(&at_limit), 4 * (limit / 3));
+    assert_eq!(
+        at_limit.get("copy02"),
+        Some(&Value::Text("a".repeat(limit / 3)))
+    );
+
+    // One byte more in each takes the third past it
+    let sent = note("A".repeat(limit / 3 + 1));
+    let mut over_limit = sent.clone();
+    expect_too_large(
+        document_type
+            .fill_generated_properties(&mut over_limit, latest)
+            .expect("the fill runs"),
+        "copy02",
+    );
+    assert_eq!(
+        over_limit, sent,
+        "nothing is written into a refused document"
+    );
+}
+
+/// A value the document sends is not the platform's to write, so it is not counted: it
+/// travelled in the transition, whose size holds it.
+#[test]
+fn should_not_count_a_value_the_document_sends() {
+    let latest = PlatformVersion::latest();
+    let length = generated_bytes_limit() / 3 + 1;
+    let document_type = note_type(StringTransformation::Lowercase, 3);
+    let mut data = note("A".repeat(length));
+    data.insert("copy00".to_string(), Value::Text("a".repeat(length)));
+    assert!(document_type
+        .fill_generated_properties(&mut data, latest)
+        .expect("the fill runs")
+        .is_none());
+    assert_eq!(text_bytes(&data), 4 * length);
+}
+
+/// A value counts as the longer of itself and the text it is generated from. `camelCase`
+/// drops separators, so from a `body` of separators it generates nothing, and still reads all
+/// of it for every property; `snakeCase` adds one, so its value is longer than what it read.
+#[test]
+fn should_count_a_value_as_the_longer_of_itself_and_its_source() {
+    let latest = PlatformVersion::latest();
+    let limit = generated_bytes_limit();
+
+    // Read: two properties each read a body of 32,768 bytes and generate no text
+    let camel = note_type(StringTransformation::CamelCase, 2);
+    let mut within = note("-".repeat(limit / 2));
+    assert!(camel
+        .fill_generated_properties(&mut within, latest)
+        .expect("the fill runs")
+        .is_none());
+    assert_eq!(within.get("copy01"), Some(&Value::Text(String::new())));
+    let sent = note("-".repeat(limit / 2 + 1));
+    let mut over = sent.clone();
+    expect_too_large(
+        camel
+            .fill_generated_properties(&mut over, latest)
+            .expect("the fill runs"),
+        "copy01",
+    );
+    assert_eq!(over, sent);
+    // A body past the limit by itself is refused at the first property, before it is read
+    let mut far_over = note("-".repeat(limit + 1));
+    expect_too_large(
+        camel
+            .fill_generated_properties(&mut far_over, latest)
+            .expect("the fill runs"),
+        "copy00",
+    );
+
+    // Written: `AbAb...` of 2n bytes becomes `ab_ab_...` of 3n - 1
+    let snake = note_type(StringTransformation::SnakeCase, 1);
+    let mut within = note("Ab".repeat(21_845));
+    assert!(snake
+        .fill_generated_properties(&mut within, latest)
+        .expect("the fill runs")
+        .is_none());
+    assert_eq!(
+        within
+            .get("copy00")
+            .and_then(|value| value.as_text())
+            .map(str::len),
+        Some(limit - 1)
+    );
+    let sent = note("Ab".repeat(21_846));
+    let mut over = sent.clone();
+    expect_too_large(
+        snake
+            .fill_generated_properties(&mut over, latest)
+            .expect("the fill runs"),
+        "copy00",
+    );
+    assert_eq!(over, sent);
+}
+
+/// The walk stops at the first property past the limit, so a type with many properties
+/// generated from one long value costs no more than the limit and one value to refuse.
+#[test]
+fn should_stop_at_the_first_property_past_the_limit() {
+    let latest = PlatformVersion::latest();
+    let document_type = note_type(StringTransformation::Uppercase, 30);
+    let sent = note("a".repeat(5120));
+    let mut data = sent.clone();
+    // Twelve copies of 5,120 bytes fit in 65,535; the thirteenth does not
+    expect_too_large(
+        document_type
+            .fill_generated_properties(&mut data, latest)
+            .expect("the fill runs"),
+        "copy12",
+    );
+    assert_eq!(data, sent);
+}
+
+/// A client setting the values of a document it is about to send is not limited: they travel
+/// in its transition. A reader of the data as stored gets an error for data the platform
+/// refuses to fill.
+#[test]
+fn should_limit_the_arrival_fill_alone() {
+    let latest = PlatformVersion::latest();
+    let document_type = note_type(StringTransformation::Lowercase, 30);
+    let sent = note("A".repeat(5120));
+
+    let mut regenerated = sent.clone();
+    document_type
+        .regenerate_generated_properties(&mut regenerated, latest)
+        .expect("the regeneration runs");
+    assert_eq!(text_bytes(&regenerated), 31 * 5120);
+    // Every value is sent now, so the arrival fill has nothing to write
+    assert!(document_type
+        .fill_generated_properties(&mut regenerated, latest)
+        .expect("the fill runs")
+        .is_none());
+
+    assert!(matches!(
+        document_type.data_as_stored(&sent, latest),
+        Err(ProtocolError::ConsensusError(error))
+            if matches!(
+                *error,
+                ConsensusError::BasicError(
+                    BasicError::DocumentGeneratedPropertiesTooLargeError(_)
+                )
+            )
+    ));
 }
 
 // ================================================================
@@ -806,9 +1050,10 @@ fn should_refuse_a_repeated_key_on_the_way_to_a_param_or_the_property() {
         "profile".to_string(),
         map(vec![("display", text("zzz")), ("display", text("B0B"))]),
     )]);
-    document_type
+    assert!(document_type
         .fill_generated_properties(&mut repeated_param, PlatformVersion::latest())
-        .expect("the fill runs");
+        .expect("the fill runs")
+        .is_none());
     assert_eq!(repeated_param.get("slug"), Some(&text("zzz")));
 
     let repeated_property = BTreeMap::from([
