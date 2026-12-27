@@ -2636,6 +2636,10 @@ impl PlatformWalletFFIResult {
             // same class the boundary itself rejects with this code, so both
             // sides agree instead of one reporting a not-found or an internal
             // failure for a bad argument.
+            // The caller named a key the wallet does not disable; the text says why.
+            PlatformWalletError::IdentityKeyDisableRefused(_) => {
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            }
             PlatformWalletError::InvalidParameter(..) => {
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
             }
@@ -3279,6 +3283,7 @@ mod tests {
     use platform_wallet::spv::MasternodeListNotCurrentError::{
         BehindTip, Disabled, NotRunning, Syncing, TipStale,
     };
+    use platform_wallet::wallet::identity::network::KeyDisableRefusal;
     use std::ffi::CStr;
 
     #[test]
@@ -4212,6 +4217,10 @@ mod tests {
             (
                 PlatformWalletError::IdentityKeysUpdateRefused("refused".into()),
                 PlatformWalletFFIResultCode::ErrorIdentityKeysUpdateRefused,
+            ),
+            (
+                KeyDisableRefusal::LastTransferKey { key_id: 3 }.into(),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
             ),
             (
                 PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),

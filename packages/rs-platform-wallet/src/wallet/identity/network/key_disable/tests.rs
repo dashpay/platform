@@ -1,0 +1,224 @@
+use super::*;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::KeyType;
+use std::slice;
+
+const NONE_STOPPED: [KeyType; 0] = [];
+
+fn key(id: KeyID, purpose: Purpose, security_level: SecurityLevel) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id,
+        purpose,
+        security_level,
+        key_type: KeyType::ECDSA_SECP256K1,
+        data: vec![id as u8 + 2; 33].into(),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn auth(id: KeyID, security_level: SecurityLevel) -> IdentityPublicKey {
+    key(id, Purpose::AUTHENTICATION, security_level)
+}
+
+fn transfer(id: KeyID) -> IdentityPublicKey {
+    key(id, Purpose::TRANSFER, SecurityLevel::CRITICAL)
+}
+
+fn of_type(mut key: IdentityPublicKey, key_type: KeyType) -> IdentityPublicKey {
+    key.set_key_type(key_type);
+    key
+}
+
+fn disabled(mut key: IdentityPublicKey) -> IdentityPublicKey {
+    key.set_disabled_at(1);
+    key
+}
+
+fn bound(id: KeyID, security_level: SecurityLevel) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id,
+        security_level,
+        key_type: KeyType::ECDSA_SECP256K1,
+        contract_bounds: Some(ContractBounds::SingleContract {
+            id: Identifier::from([4; 32]),
+        }),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// MASTER 0, CRITICAL 1 and HIGH 2 authentication keys, TRANSFER 3, and `extra`.
+fn identity_with(extra: impl IntoIterator<Item = IdentityPublicKey>) -> Identity {
+    let mut identity = Identity::default_versioned(PlatformVersion::latest()).expect("identity");
+    for key in [
+        auth(0, SecurityLevel::MASTER),
+        auth(1, SecurityLevel::CRITICAL),
+        auth(2, SecurityLevel::HIGH),
+        transfer(3),
+    ]
+    .into_iter()
+    .chain(extra)
+    {
+        identity.add_public_key(key);
+    }
+    identity
+}
+
+fn check(
+    identity: &Identity,
+    add: &[IdentityPublicKey],
+    disable: &[KeyID],
+) -> Result<(), KeyDisableRefusal> {
+    check_keys_can_be_disabled(
+        identity,
+        add,
+        disable,
+        &StoppedKeyTypes::new(NONE_STOPPED),
+        PlatformVersion::latest(),
+    )
+}
+
+fn last_critical(key_id: KeyID) -> Result<(), KeyDisableRefusal> {
+    Err(KeyDisableRefusal::LastAuthenticationKey {
+        key_id,
+        security_level: SecurityLevel::CRITICAL,
+    })
+}
+
+#[test]
+fn should_refuse_the_last_authentication_key_of_a_level_whatever_other_levels_hold() {
+    let identity = identity_with([]);
+    for (key_id, security_level) in [
+        (0, SecurityLevel::MASTER),
+        (1, SecurityLevel::CRITICAL),
+        (2, SecurityLevel::HIGH),
+    ] {
+        assert_eq!(
+            check(&identity, &[], &[key_id]),
+            Err(KeyDisableRefusal::LastAuthenticationKey {
+                key_id,
+                security_level,
+            })
+        );
+    }
+}
+
+#[test]
+fn should_let_a_full_key_of_the_same_level_stand_in() {
+    let second = auth(4, SecurityLevel::CRITICAL);
+    assert_eq!(check(&identity_with([second.clone()]), &[], &[1]), Ok(()));
+    assert_eq!(
+        check(&identity_with([]), slice::from_ref(&second), &[1]),
+        Ok(())
+    );
+    let hash = of_type(second.clone(), KeyType::ECDSA_HASH160);
+    assert_eq!(check(&identity_with([hash]), &[], &[1]), Ok(()));
+    // Both at once leave none.
+    assert_eq!(
+        check(&identity_with([second]), &[], &[1, 4]),
+        last_critical(1)
+    );
+}
+
+#[test]
+fn should_not_let_a_key_that_cannot_replace_a_full_one_stand_in() {
+    let critical = || auth(4, SecurityLevel::CRITICAL);
+    for candidate in [
+        disabled(critical()),
+        critical().with_limits(Some(1_000), None),
+        critical().with_limits(None, Some(u64::MAX)),
+        bound(4, SecurityLevel::CRITICAL),
+        of_type(critical(), KeyType::BIP13_SCRIPT_HASH),
+        of_type(critical(), KeyType::ML_KEM_768),
+    ] {
+        assert_eq!(
+            check(&identity_with([candidate.clone()]), &[], &[1]),
+            last_critical(1),
+            "{candidate:?}"
+        );
+    }
+}
+
+#[test]
+fn should_count_an_added_key_only_when_its_type_is_active() {
+    let added = [of_type(
+        auth(4, SecurityLevel::CRITICAL),
+        KeyType::ML_DSA_65,
+    )];
+    let from = KeyType::ML_DSA_65.initial_protocol_version();
+    for (version, expected) in [(from - 1, last_critical(1)), (from, Ok(()))] {
+        let result = check_keys_can_be_disabled(
+            &identity_with([]),
+            &added,
+            &[1],
+            &StoppedKeyTypes::new(NONE_STOPPED),
+            PlatformVersion::get(version).expect("version"),
+        );
+        assert_eq!(result, expected, "protocol version {version}");
+    }
+}
+
+/// The keys an app is given: each the only one of its kind at MEDIUM.
+#[test]
+fn should_let_a_limited_or_bound_app_key_be_revoked_without_a_replacement() {
+    let medium = || auth(4, SecurityLevel::MEDIUM);
+    for app_key in [
+        medium().with_limits(Some(1_000), Some(2_000)),
+        medium().with_limits(Some(1_000), None),
+        medium().with_limits(None, Some(2_000)),
+        bound(4, SecurityLevel::MEDIUM),
+        bound(4, SecurityLevel::MEDIUM).with_limits(Some(1_000), Some(2_000)),
+    ] {
+        assert_eq!(
+            check(&identity_with([app_key.clone()]), &[], &[4]),
+            Ok(()),
+            "{app_key:?}"
+        );
+    }
+}
+
+#[test]
+fn should_refuse_the_last_transfer_key_that_can_sign() {
+    let refused = Err(KeyDisableRefusal::LastTransferKey { key_id: 3 });
+    assert_eq!(check(&identity_with([]), &[], &[3]), refused);
+    for candidate in [
+        disabled(transfer(4)),
+        of_type(transfer(4), KeyType::BIP13_SCRIPT_HASH),
+        key(4, Purpose::TRANSFER, SecurityLevel::HIGH),
+    ] {
+        assert_eq!(check(&identity_with([candidate]), &[], &[3]), refused);
+    }
+    assert_eq!(check(&identity_with([transfer(4)]), &[], &[3]), Ok(()));
+    assert_eq!(check(&identity_with([]), &[transfer(4)], &[3]), Ok(()));
+}
+
+#[test]
+fn should_not_count_a_transfer_key_an_emergency_switch_stops() {
+    let identity = identity_with([of_type(transfer(4), KeyType::ML_DSA_65)]);
+    let check = |stopped: KeyType, key_id| {
+        check_keys_can_be_disabled(
+            &identity,
+            &[],
+            &[key_id],
+            &StoppedKeyTypes::new([stopped]),
+            PlatformVersion::latest(),
+        )
+    };
+    assert_eq!(
+        check(KeyType::ML_DSA_65, 3),
+        Err(KeyDisableRefusal::LastTransferKey { key_id: 3 })
+    );
+    assert_eq!(check(KeyType::ML_DSA_65, 4), Ok(()));
+}
+
+#[test]
+fn should_not_judge_unknown_disabled_or_other_purpose_keys() {
+    let identity = identity_with([
+        disabled(auth(4, SecurityLevel::MEDIUM)),
+        key(5, Purpose::ENCRYPTION, SecurityLevel::MEDIUM),
+    ]);
+    assert_eq!(check(&identity, &[], &[4, 5, 99]), Ok(()));
+}

@@ -26,6 +26,8 @@ struct KeysListView: View {
   @State private var pendingDisableKey: IdentityPublicKey?
   @State private var isDisabling = false
   @State private var disableError: String?
+  /// The enabled keys the wallet lets be disabled, asked of Rust.
+  @State private var disableableKeyIds: Set<KeyID> = []
   /// What Platform says is left of each budgeted key, fetched once for the
   /// whole list. Absent while loading or when the query failed.
   @State private var remainingBudgets: [UInt32: (forTotal: UInt64, remaining: UInt64?)] = [:]
@@ -36,6 +38,10 @@ struct KeysListView: View {
 
   private var publicKeys: [IdentityPublicKey] {
     identity.identityPublicKeys
+  }
+
+  private var managedWallet: ManagedPlatformWallet? {
+    identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
   }
 
   var body: some View {
@@ -121,6 +127,9 @@ struct KeysListView: View {
     .onChange(of: scenePhase) { _, phase in
       if phase == .active { readAvailability() }
     }
+    .task(id: KeyDisableGate.Inputs(keys: publicKeys, wallet: managedWallet)) {
+      await loadDisableableKeys()
+    }
     .navigationTitle("Identity Keys")
     // Keyed on each budgeted key's total too: a raise makes the old
     // readings wrong, so they are read again.
@@ -198,15 +207,26 @@ struct KeysListView: View {
     }
   }
 
-  /// Trailing-edge swipe button for a row. Only shown for keys that
-  /// pass the disable gate; already-disabled or gate-failing keys get
-  /// no swipe action (the full reason is surfaced in `KeyDetailView`).
+  @MainActor
+  private func loadDisableableKeys() async {
+    var allowed: Set<KeyID> = []
+    for key in publicKeys where key.disabledAt == nil {
+      if await askDisableGate(key.id) == .allowed { allowed.insert(key.id) }
+    }
+    guard !Task.isCancelled else { return }
+    disableableKeyIds = allowed
+  }
+
+  private func askDisableGate(_ keyId: KeyID) async -> KeyDisableGate {
+    await KeyDisableGate.ask(managedWallet, identityId: identity.identityId, keyId: keyId)
+  }
+
+  /// Trailing-edge swipe button for a row. Only shown for keys the wallet
+  /// lets be disabled; the others get no swipe action (the reason is shown
+  /// in `KeyDetailView`).
   @ViewBuilder
   private func disableSwipeButton(for publicKey: IdentityPublicKey) -> some View {
-    if case .allowed = KeyDisableGate.evaluate(
-      target: publicKey,
-      allKeys: publicKeys
-    ) {
+    if disableableKeyIds.contains(publicKey.id) {
       Button(role: .destructive) {
         pendingDisableKey = publicKey
       } label: {
@@ -240,12 +260,12 @@ struct KeysListView: View {
   private func disableKey(_ publicKey: IdentityPublicKey) async {
     pendingDisableKey = nil
 
-    // Re-check the gate at submit time — the key set could have
-    // changed since the swipe (background sync, a sibling disable).
-    guard case .allowed = KeyDisableGate.evaluate(
-      target: publicKey,
-      allKeys: publicKeys
-    ) else { return }
+    // Ask again at submit time: the key set could have changed since the
+    // swipe (background sync, a sibling disable).
+    if case .refused(let reason) = await askDisableGate(publicKey.id) {
+      disableError = reason
+      return
+    }
 
     guard let walletId = identity.wallet?.walletId else {
       disableError = "Identity has no wallet linkage; cannot sign the disable transition."

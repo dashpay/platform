@@ -63,6 +63,8 @@ mod identity_provisioning;
 pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
 mod key_admission;
 pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
+mod key_disable;
+pub use key_disable::KeyDisableRefusal;
 mod key_limits;
 mod key_selection;
 mod latest_key_expiry;

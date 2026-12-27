@@ -4,6 +4,7 @@ use crate::test_support::prelude::*;
 use crate::test_support::signing::{wallet_with_signing_keys_on, CapturingStore};
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::identity_handle::derive_identity_key_from_seed;
+use crate::wallet::identity::network::KeyDisableRefusal;
 use async_trait::async_trait;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::address_funds::AddressWitness;
@@ -195,6 +196,79 @@ async fn should_refuse_an_update_adding_a_key_the_identity_already_holds() {
         refused.expect_err("refused").payment_delivery(),
         PaymentDelivery::NotSent
     );
+}
+
+/// The mock SDK knows no nonce and the signer panics, so the refusal comes before both.
+#[tokio::test]
+async fn should_refuse_to_disable_the_last_key_of_a_level_before_anything_is_signed() {
+    let identity_id = Identifier::default();
+    let wallet = wallet_at_revision(4).await;
+    let mut on_the_network = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+    for (id, purpose, security_level) in [
+        (0, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+        (1, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        (2, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+        (3, Purpose::TRANSFER, SecurityLevel::CRITICAL),
+    ] {
+        on_the_network.add_public_key(
+            IdentityPublicKeyV0 {
+                id,
+                purpose,
+                security_level,
+                key_type: KeyType::ECDSA_SECP256K1,
+                data: vec![id as u8; KeyType::ECDSA_SECP256K1.default_size()].into(),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    on_the_network.set_revision(5);
+    let mut sdk = dash_sdk::Sdk::clone(&wallet.identity().core.sdk);
+    sdk.mock()
+        .expect_fetch(identity_id, Some(on_the_network.clone()))
+        .await
+        .expect("the identity read");
+
+    let last_critical = KeyDisableRefusal::LastAuthenticationKey {
+        key_id: 2,
+        security_level: SecurityLevel::CRITICAL,
+    };
+    for (key_id, expected) in [
+        (2, last_critical.clone()),
+        (3, KeyDisableRefusal::LastTransferKey { key_id: 3 }),
+    ] {
+        let refused = wallet
+            .identity()
+            .update_identity_with_external_signer(
+                &identity_id,
+                vec![],
+                &[],
+                vec![key_id],
+                &NeverSigns,
+                None,
+                None,
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_matches!(refused, PlatformWalletError::IdentityKeyDisableRefused(refusal)
+            if refusal == expected);
+        assert_eq!(
+            wallet
+                .identity()
+                .key_disable_refusal(&identity_id, key_id)
+                .await
+                .expect("held"),
+            Some(expected)
+        );
+    }
+
+    let refused = wallet
+        .identity()
+        .update_identity_with_signer(&on_the_network, &0, vec![], vec![2], &NeverSigns, None)
+        .await
+        .expect_err("refused");
+    assert!(refused.to_string().contains(&last_critical.to_string()));
 }
 
 fn key_3() -> IdentityPublicKey {

@@ -24,6 +24,7 @@ use crate::wallet::identity::crypto::contact_info::UnreadableContactInfo;
 
 use crate::changeset::PersistenceError;
 use crate::spv::MasternodeListNotCurrentError;
+use crate::wallet::identity::network::KeyDisableRefusal;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -1227,6 +1228,12 @@ pub enum PlatformWalletError {
     /// time passes once the identity is refreshed.
     #[error("{0}")]
     IdentityKeysUpdateRefused(String),
+
+    /// The wallet does not disable a key an identity update names: the last full authentication
+    /// key of a security level, or the last transfer key that can sign. Client policy, refused
+    /// before a nonce is taken or anything is signed.
+    #[error(transparent)]
+    IdentityKeyDisableRefused(#[from] KeyDisableRefusal),
 
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`

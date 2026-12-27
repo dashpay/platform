@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.services.IdentityKeys
@@ -54,8 +53,8 @@ import org.dashfoundation.example.util.toHex
  * metadata + public key bytes, a biometric-gated private-key reveal (read
  * from [org.dashfoundation.dashsdk.security.WalletStorage]), and the Key
  * Status section with the gated destructive Disable Key action: the
- * [KeyDisableGate] pre-flight (master / last-auth / last-transfer refusals)
- * in front of `PlatformWalletManager.identityUpdates.disableKeys` — the
+ * wallet's own answer ([KeyDisableGate]) in front of
+ * `PlatformWalletManager.identityUpdates.disableKeys`, the
  * same `platform_wallet_update_identity_with_signer` call Swift's
  * `KeyDetailView.disableKey()` makes. A key with a budget or an expiry also
  * shows the [KeyLimitsSection] (← `KeyDetailView.limitsSection`), whose
@@ -93,6 +92,19 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
     var error by remember { mutableStateOf<String?>(null) }
     var showDisableConfirm by remember { mutableStateOf(false) }
     var isDisabling by remember { mutableStateOf(false) }
+    // Rust's answer to "may this key be disabled"; null while asking.
+    var disableGate by remember { mutableStateOf<KeyDisableGate?>(null) }
+
+    suspend fun askDisableGate(): KeyDisableGate {
+        val w = wallet
+        val mgr = manager
+        if (w == null || mgr == null) {
+            return KeyDisableGate.Refused("Wallet not loaded; this identity's keys cannot sign here.")
+        }
+        return KeyDisableGate.ask { mgr.identityUpdates.keyDisableRefusal(w.handle, idBytes, keyId) }
+    }
+
+    LaunchedEffect(manager, wallet, allKeys) { disableGate = askDisableGate() }
 
     LaunchedEffect(key?.publicKeyData) {
         val row = key
@@ -201,49 +213,24 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
             }
 
             FormSection(title = "Key Status") {
-                when (val evaluation = KeyDisableGate.evaluate(
-                    target = k.normalizedForGate(),
-                    allKeys = allKeys.map { it.normalizedForGate() },
-                )) {
-                    KeyDisableGate.Evaluation.AlreadyDisabled -> {
-                        LabeledContent("Disabled", "Permanent")
-                    }
-                    KeyDisableGate.Evaluation.Allowed -> {
-                        Button(
-                            onClick = { showDisableConfirm = true },
-                            enabled = !isDisabling && wallet != null && manager != null,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError,
-                            ),
-                            modifier = Modifier.fillMaxWidth().testTag("keyDetail.disable"),
-                        ) { Text(if (isDisabling) "Disabling…" else "Disable Key") }
-                        Text(
-                            "Disabling a key is permanent and irreversible on-chain.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (wallet == null) {
-                            Text(
-                                "Identity not attached to a loaded wallet — cannot sign " +
-                                    "the disable transition.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    is KeyDisableGate.Evaluation.Forbidden -> {
-                        Button(
-                            onClick = {},
-                            enabled = false,
-                            modifier = Modifier.fillMaxWidth().testTag("keyDetail.disable"),
-                        ) { Text("Disable Key") }
-                        Text(
-                            evaluation.reason,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                if (k.disabledAt != null) {
+                    LabeledContent("Disabled", "Permanent")
+                } else {
+                    Button(
+                        onClick = { showDisableConfirm = true },
+                        enabled = !isDisabling && disableGate == KeyDisableGate.Allowed,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("keyDetail.disable"),
+                    ) { Text(if (isDisabling) "Disabling…" else "Disable Key") }
+                    Text(
+                        (disableGate as? KeyDisableGate.Refused)?.reason
+                            ?: "Disabling a key is permanent and irreversible on-chain.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -264,24 +251,19 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
                 TextButton(
                     enabled = !isDisabling,
                     onClick = {
-                        // Re-check the gate at submit time — the key set could
-                        // have changed since the view rendered. Never broadcast
-                        // a doomed transition (← Swift disableKey()).
-                        val target = key ?: return@TextButton
-                        val gate = KeyDisableGate.evaluate(
-                            target.normalizedForGate(),
-                            allKeys.map { it.normalizedForGate() },
-                        )
-                        if (gate != KeyDisableGate.Evaluation.Allowed) {
-                            showDisableConfirm = false
-                            error = (gate as? KeyDisableGate.Evaluation.Forbidden)?.reason
-                            return@TextButton
-                        }
                         val w = wallet ?: return@TextButton
                         val mgr = manager ?: return@TextButton
                         isDisabling = true
                         scope.launch {
                             try {
+                                // Ask again at submit time: the key set could have changed
+                                // since the view rendered (← Swift disableKey()).
+                                val gate = askDisableGate()
+                                if (gate is KeyDisableGate.Refused) {
+                                    showDisableConfirm = false
+                                    error = gate.reason
+                                    return@launch
+                                }
                                 mgr.identityUpdates.disableKeys(
                                     walletHandle = w.handle,
                                     identityId = idBytes,
@@ -323,12 +305,3 @@ internal fun RevealedPrivateKey(keyHex: String) {
         modifier = Modifier.testTag("keyDetail.privateKey"),
     )
 }
-
-/**
- * [KeyDisableGate] compares DPP enum *names*; Room rows may store the
- * stringified rawValue. Normalize before evaluating.
- */
-private fun PublicKeyEntity.normalizedForGate(): PublicKeyEntity = copy(
-    purpose = IdentityKeys.purposeName(purpose),
-    securityLevel = IdentityKeys.securityLevelName(securityLevel),
-)

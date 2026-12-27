@@ -15,6 +15,7 @@ use dpp::identity::{IdentityPublicKey, KeyID, Purpose, TimestampMillis};
 use dpp::prelude::Identifier;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use std::collections::BTreeSet;
 use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,6 +28,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
+use super::key_disable::check_keys_can_be_disabled;
 use super::key_limits::{added_key_refusal_text, key_limits_refusal};
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::{
@@ -102,11 +104,21 @@ impl IdentityWallet {
         // What Platform's own rules refuse of the added keys is refused here too, before
         // anything is signed: the network charges for some of those refusals. An update that
         // adds no key asks the network nothing more.
-        if !add_public_keys.is_empty() {
+        let platform_version = if add_public_keys.is_empty() {
+            self.core.sdk.version()
+        } else {
             let platform_version = self.network_platform_version_now().await?;
             let (_, proved_time) = self.held_identity(identity_id).await?;
             refuse_added_keys_the_network_refuses(&add_public_keys, proved_time, platform_version)?;
-        }
+            platform_version
+        };
+        check_keys_can_be_disabled(
+            &identity,
+            &add_public_keys,
+            &disable_public_keys,
+            &self.core.sdk.stopped_key_types(),
+            platform_version,
+        )?;
 
         let transition_revision = update_revision(identity_id, identity.revision())?;
         identity.set_revision(transition_revision);
@@ -342,8 +354,10 @@ impl IdentityWallet {
     ///
     /// Builds and sends the update from `identity` as the caller gives it: it neither refreshes
     /// the identity nor refuses a key the identity already holds, so such an update is refused
-    /// only by Platform, in a block. [`Self::update_identity_with_external_signer`] (the one the
-    /// FFI and the hosts use) does both before anything is signed.
+    /// only by Platform, in a block. It does refuse, before anything is signed, to disable the
+    /// last key of a level or the last transfer key `identity` has.
+    /// [`Self::update_identity_with_external_signer`] (the one the FFI and the hosts use) does all
+    /// of it before anything is signed.
     pub async fn update_identity_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: &Identity,
@@ -359,6 +373,14 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 
         check_added_key_limits_now(&self.core.sdk, &add_public_keys).await?;
+        check_keys_can_be_disabled(
+            identity,
+            &add_public_keys,
+            &disable_public_keys,
+            &self.core.sdk.stopped_key_types(),
+            self.core.sdk.version(),
+        )
+        .map_err(|refusal| ProtocolError::Generic(refusal.to_string()))?;
         let identity_nonce = self
             .core
             .sdk

@@ -481,6 +481,17 @@ fn adds(key: IdentityPublicKey) -> StateTransition {
     .into()
 }
 
+fn disables(key_id: KeyID) -> StateTransition {
+    IdentityUpdateTransitionV0 {
+        identity_id: identifier(1),
+        revision: 1,
+        nonce: 1,
+        disable_public_keys: vec![key_id],
+        ..Default::default()
+    }
+    .into()
+}
+
 fn raises(
     key_id: KeyID,
     total_budget: Option<Credits>,
@@ -562,6 +573,7 @@ async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key()
             adds(temporary_key(most, latest + 1)),
             "expiry may be at most",
         ),
+        (disables(1), "last transfer key"),
         (raises(9, Some(2_000), None), "no key 9"),
         (raises(5, Some(2_000), None), "is disabled"),
         (

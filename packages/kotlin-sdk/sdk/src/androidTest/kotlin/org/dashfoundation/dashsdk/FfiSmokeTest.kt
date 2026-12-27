@@ -824,6 +824,9 @@ class FfiSmokeTest {
 
         assertEquals(1, code { IdentityKeyLimitsNative.latestKeyExpiry(1L, ByteArray(31), 2) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.latestKeyExpiry(unknownWallet, id, 2) })
+
+        assertEquals(1, code { TransactionsNative.identityKeyDisableRefusal(1L, ByteArray(31), 2) })
+        assertEquals(1000 + 98, code { TransactionsNative.identityKeyDisableRefusal(unknownWallet, id, 2) })
     }
 
     /**
