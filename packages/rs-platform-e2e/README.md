@@ -67,7 +67,7 @@ The `dashpay/platform-e2e` image runs the same CLI. Supply settings at runtime w
 | Tier | Cases | Faucet outputs | Cost (duffs) |
 | --- | ---: | ---: | ---: |
 | Smoke | 15 | 11 | 68819000 |
-| Full | 61 | 53 | 361744000 |
+| Full | 61 | 53 | 366744000 |
 
 Each run splits confirmed faucet coins once and waits for the transaction to be mined. Each asset lock uses a separate output. The basic document cases and the drained-identity case share one contract. Each batch, index-only and keep-history case publishes its own contract. The cost includes a 100,000-duff funding fee, 2,000 duffs per lock and 1,000 duffs per payment. The full tier reserves two locks it never broadcasts and both funding amounts for the drained identity. Only the amount for the network's protocol version is spent. Change below 10,000 duffs goes to the fee. After confirmation the summary counts the actual fee and outputs spent, including when some slots remain unused. If setup stops before confirmation, use the printed funding transaction ID and fee to check the spend in Core.
 

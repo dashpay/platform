@@ -18,6 +18,7 @@ use crate::execution::validation::state_transition::processor::v1::tests::{withd
 use crate::execution::validation::state_transition::state_transitions::tests::create_token_contract_with_owner_identity;
 use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
+use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
 use dpp::consensus::basic::state_transition::StateTransitionTakesTooLongError;
 use dpp::consensus::codes::ErrorWithCode;
@@ -30,6 +31,7 @@ use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::group::v0::GroupV0;
 use dpp::data_contract::group::Group;
+use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0, DocumentV0Setters};
 use dpp::fee::Credits;
@@ -2568,6 +2570,92 @@ async fn should_order_few_documents_that_take_longer_than_an_order_may() {
     assert_eq!(chosen(turn, &waiting, &[]), [1]);
     assert_eq!(chosen(turn, &waiting, &long[..1]), [2]);
     assert_eq!(chosen(turn, &waiting[..1], &[]), [] as [usize; 0]);
+}
+
+/// An update of a contract by somebody with so much, which skips a version, so that a block refuses it.
+/// It has 60 kB and takes nearly all the time of an order.
+async fn refused_update(p: &mut Platform, seed: u64, balance: Credits) -> (Identifier, Vec<u8>) {
+    let version = PlatformVersion::latest();
+    let owner = sender(p, seed, balance);
+    let id = owner.identity.id();
+    let content = json!({
+        "$formatVersion": "1", "id": id, "ownerId": id, "version": 1,
+        "documentSchemas": { "note": object(strings(1, None)) },
+    });
+    let mut contract = DataContract::from_json(content, true, version).unwrap();
+    p.drive
+        .insert_contract(&contract, BlockInfo::default(), true, None, version)
+        .unwrap();
+    let extra = object(strings(1, Some(&"x".repeat(60_000))));
+    contract
+        .set_document_schema("extra", extra.into(), true, &mut vec![], version)
+        .unwrap();
+    contract.set_version(3);
+    let identity = owner.identity.clone().into_partial_identity_info();
+    let update = DataContractUpdateTransition::new_from_data_contract(
+        contract,
+        &identity,
+        owner.critical_key.id(),
+        1,
+        0,
+        &owner.signer,
+        version,
+        None,
+    );
+    (id, update.await.unwrap().serialize_to_bytes().unwrap())
+}
+
+#[tokio::test]
+async fn should_run_and_charge_a_long_contract_only_for_who_can_pay_for_sure() {
+    let version = PlatformVersion::latest();
+    let mut p = platform_with_lock();
+    let (_, update) = refused_update(&mut p, 45, dash_to_credits!(5.0)).await;
+    assert!(run_cost(&p, &update).is_long(&version.consensus.ordering.unwrap().costs));
+    let needs = cost(&p, &update);
+
+    let (poor, unpaid) = refused_update(&mut p, 75, needs - 1).await;
+    let error = IdentityInsufficientBalanceError::new(poor, needs - 1, needs);
+    let error = ConsensusError::from(error);
+    assert_eq!(error.code(), 40210);
+    let info = error.response_info_with_item_index(None, version).unwrap();
+    assert_eq!(refusal(&p, &unpaid), (40210, info));
+    let turn = next_long_turn(&p);
+    let chosen = |one: &Vec<u8>| choose_for(&p, turn, ENDLESS, &[one], EarlierOrders::default());
+    assert_eq!(chosen(&unpaid), [] as [usize; 0]);
+    let balance = p
+        .drive
+        .fetch_identity_balance(poor.to_buffer(), None, version);
+    assert_eq!(balance.unwrap(), Some(needs - 1));
+
+    let (owner, paid) = refused_update(&mut p, 105, needs).await;
+    assert_eq!(check_transaction(&p, &paid, false), (0, FOR_FEW_ORDERS));
+    let chosen = choose_for(&p, turn, ENDLESS, &[&paid], EarlierOrders::default());
+    assert_eq!(chosen, [0]);
+    let transaction = p.drive.grove.start_transaction();
+    let ran = p
+        .process_raw_state_transitions(
+            &[paid],
+            &p.state.load(),
+            &BlockInfo::default(),
+            &transaction,
+            version,
+            true,
+            None,
+        )
+        .unwrap();
+    assert!(matches!(
+        ran.execution_results().as_slice(),
+        [StateTransitionExecutionResult::PaidConsensusError {
+            error: ConsensusError::BasicError(BasicError::InvalidDataContractVersionError(_)),
+            ..
+        }]
+    ));
+    let left = p
+        .drive
+        .fetch_identity_balance(owner.to_buffer(), Some(&transaction), version);
+    let left = left.unwrap().unwrap();
+    // The bytes that the chain keeps for ever cost 6,750 credits each.
+    assert!((60_000 * 6_750..needs).contains(&(needs - left)), "{left}");
 }
 
 /// They wait for few orders if others can go beside them, however many of these there are.

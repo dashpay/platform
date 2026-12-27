@@ -1,12 +1,16 @@
 use super::*;
 use crate::identity::{key_set, signer};
 use dpp::{
+    dash_to_credits,
     data_contract::{
         config::v0::DataContractConfigSettersV0,
         serialized_version::DataContractInSerializationFormat,
     },
     identity::{convert_duffs_to_credits, IdentityV0},
-    serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
+    serialization::{
+        PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
+        PlatformSerializableWithPlatformVersion,
+    },
     state_transition::{
         data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0,
         StateTransition,
@@ -103,6 +107,34 @@ fn should_cover_publication_and_registration_of_each_padded_update() {
         &[&small, &large],
         pv,
     );
+}
+
+// From protocol version 18 on somebody has to have twice the metered fee of a large update, besides
+// its registration, although a block refuses the update and only charges for keeping its bytes.
+#[test]
+fn should_cover_what_a_large_update_has_to_be_able_to_pay() {
+    let pv = PlatformVersion::latest();
+    let original = nice_documents(Identifier::from([42; 32]), 1, pv).unwrap();
+    let small = padded_update(original.clone(), 1_000, pv).unwrap();
+    let large = padded_update(original.clone(), 90_000, pv).unwrap();
+    let bytes = |contract: &DataContract| {
+        let bytes = contract.serialize_to_bytes_with_platform_version(pv);
+        bytes.unwrap().len() as u64
+    };
+    let fees = &pv.fee_version;
+    let archived = fees.archive.transaction_credit_per_byte;
+    let stored = fees.storage.storage_disk_usage_credit_per_byte
+        + fees.storage.storage_processing_credit_per_byte
+        + archived;
+    let paid = original.registration_cost(pv).unwrap()
+        + bytes(&original) * stored
+        + bytes(&small) * archived;
+    let needed = large.registration_cost(pv).unwrap() + 2 * bytes(&large) * stored;
+    // The identity, the trees of the document types, seeks, hashes and the reserve took 0.0129 DASH
+    // on a local network.
+    let required = paid + needed + dash_to_credits!(0.013);
+    let credits = convert_duffs_to_credits(ARCHIVE_DUFFS).unwrap();
+    assert!(credits >= required, "needs {required} of {credits}");
 }
 
 #[test]

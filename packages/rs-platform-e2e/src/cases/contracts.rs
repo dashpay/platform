@@ -44,6 +44,8 @@ use std::{collections::BTreeMap, sync::Arc};
 // will reject the schema. Updates must cover it again after publication.
 const CREATE_DUFFS: u64 = 30_000_000;
 const UPDATE_DUFFS: u64 = 55_000_000;
+// From protocol version 18 on a large contract is only taken from somebody who can pay for it for sure.
+const ARCHIVE_DUFFS: u64 = 60_000_000;
 
 pub fn cases() -> Vec<Case> {
     vec![
@@ -103,7 +105,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             requires: &[Requirement::Faucet, Requirement::MinProtocol(16)],
             core_blocks: 1,
-            funding: &[Funding::AssetLock(UPDATE_DUFFS)],
+            funding: &[Funding::AssetLock(ARCHIVE_DUFFS)],
             ..case!(
                 "contracts::should_charge_archive_fees_for_a_refused_contract_update",
                 Full,
@@ -483,7 +485,7 @@ fn padded_update(
 }
 
 async fn archive(ctx: Arc<CaseContext>) -> Result<()> {
-    let owner = ctx.new_identity(UPDATE_DUFFS).await?;
+    let owner = ctx.new_identity(ARCHIVE_DUFFS).await?;
     let sdk = &ctx.e2e().sdk;
     let id = owner.identity.id();
     let contract = ctx
