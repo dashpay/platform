@@ -621,6 +621,9 @@ struct IdentitiesContentView: View {
 
         do {
             _ = try removeFromLiveWallets(identityId)
+        } catch let error as IncomingCreditDeletionFailed {
+            // Not a refusal: the wallets no longer hold the identity.
+            throw error
         } catch {
             throw IdentityLiveWalletRemovalRefused(reason: error)
         }

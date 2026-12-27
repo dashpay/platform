@@ -1,6 +1,16 @@
 import Foundation
 import DashSDKFFI
 
+/// `removeIdentityFromLiveWallets(identityId:)` removed the identity from the
+/// wallets, but could not delete its incoming credit records. Call it again.
+public struct IncomingCreditDeletionFailed: LocalizedError {
+    public let underlying: Error
+
+    public var errorDescription: String? {
+        "its incoming credit records could not be deleted: \(underlying.localizedDescription)"
+    }
+}
+
 extension PlatformWalletManager {
     /// Remove `identityId` from every running wallet that manages it, so no
     /// later sync stores it again. Nothing is broadcast and the identity
@@ -22,6 +32,13 @@ extension PlatformWalletManager {
     /// Keychain items are the host's to delete, so read what identifies them
     /// before this call.
     ///
+    /// The identity's incoming credit rows, resume heights and gaps are
+    /// deleted for every wallet, one that does not hold it too. Recording is
+    /// switched off around the removal and the deletion, and back on after
+    /// every exit if it was on. It throws `IncomingCreditDeletionFailed` when
+    /// those records could not be deleted: the identity is then already
+    /// removed, so call this again.
+    ///
     /// - Returns: `true` when at least one wallet managed the identity and
     ///   removed it, `false` when none did (an identity the host loaded on
     ///   its own), in which case its rows are still there.
@@ -37,6 +54,24 @@ extension PlatformWalletManager {
                 "identityId must be 32 bytes, got \(identityId.count)"
             )
         }
+        // Off, the incoming credit watch writes nothing, so the deletion below
+        // cannot take what it stored for the identity added again. This method
+        // does not suspend, so two removals never overlap.
+        let wasRecording = try persistence != nil && recordsIncomingCredits()
+        if wasRecording {
+            try setRecordIncomingCredits(false)
+        }
+        defer {
+            if wasRecording {
+                do {
+                    try setRecordIncomingCredits(true)
+                } catch {
+                    SDKLogger.event(
+                        "incoming_credit_recording_restore_failed", category: .persistence,
+                        severity: .error, error: error)
+                }
+            }
+        }
         var wasManaged = false
         try identityId.withUnsafeBytes { raw in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: FFIByteTuple32.self) else {
@@ -47,6 +82,11 @@ extension PlatformWalletManager {
             try platform_wallet_manager_remove_identity_from_device(
                 handle, base, &wasManaged
             ).check()
+        }
+        do {
+            try persistence?.deleteIncomingCreditRecords(identityId: identityId)
+        } catch {
+            throw IncomingCreditDeletionFailed(underlying: error)
         }
         return wasManaged
     }

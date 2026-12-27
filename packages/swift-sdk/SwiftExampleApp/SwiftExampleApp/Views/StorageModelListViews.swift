@@ -1894,6 +1894,120 @@ struct TransactionAccountingStorageListView: View {
     }
 }
 
+// MARK: - PersistentIncomingCredit
+
+/// Every stored row, own senders included: this is the raw table.
+struct IncomingCreditStorageListView: View {
+    let network: Network
+    @Query private var records: [PersistentIncomingCredit]
+    @Query private var allWallets: [PersistentWallet]
+
+    private var scopedRecords: [PersistentIncomingCredit] {
+        let ids = Set(allWallets.lazy
+            .filter { $0.networkRaw == network.rawValue }
+            .map(\.walletId))
+        return records.filter { ids.contains($0.walletId) }
+    }
+
+    var body: some View {
+        let visible = scopedRecords
+        List(visible) { record in
+            NavigationLink(destination: IncomingCreditStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.identityId.toBase58String())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(record.amount.map { "\($0) credits" } ?? "unknown amount")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Incoming Credits (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Incoming Credits", systemImage: "arrow.down.circle")
+            }
+        }
+    }
+}
+
+// MARK: - PersistentIncomingCreditResumeHeight
+
+/// Every stored row, own senders included: this is the raw table.
+struct IncomingCreditResumeHeightStorageListView: View {
+    let network: Network
+    @Query private var records: [PersistentIncomingCreditResumeHeight]
+    @Query private var allWallets: [PersistentWallet]
+
+    private var scopedRecords: [PersistentIncomingCreditResumeHeight] {
+        let ids = Set(allWallets.lazy
+            .filter { $0.networkRaw == network.rawValue }
+            .map(\.walletId))
+        return records.filter { ids.contains($0.walletId) }
+    }
+
+    var body: some View {
+        let visible = scopedRecords
+        List(visible) { record in
+            NavigationLink(destination: IncomingCreditResumeHeightStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.identityId.toBase58String())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("resumes from \(record.height)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Incoming Credit Heights (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Incoming Credit Heights", systemImage: "arrow.up.to.line")
+            }
+        }
+    }
+}
+
+// MARK: - PersistentIncomingCreditGap
+
+/// Every stored row, own senders included: this is the raw table.
+struct IncomingCreditGapStorageListView: View {
+    let network: Network
+    @Query private var records: [PersistentIncomingCreditGap]
+    @Query private var allWallets: [PersistentWallet]
+
+    private var scopedRecords: [PersistentIncomingCreditGap] {
+        let ids = Set(allWallets.lazy
+            .filter { $0.networkRaw == network.rawValue }
+            .map(\.walletId))
+        return records.filter { ids.contains($0.walletId) }
+    }
+
+    var body: some View {
+        let visible = scopedRecords
+        List(visible) { record in
+            NavigationLink(destination: IncomingCreditGapStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.identityId.toBase58String())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("\(record.fromHeight.map { "\($0)" } ?? "start") ..< \(record.toHeight)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Incoming Credit Gaps (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Incoming Credit Gaps", systemImage: "square.dashed")
+            }
+        }
+    }
+}
+
 // MARK: - PersistentPendingInput
 
 /// Diagnostic list of every `PersistentPendingInput` row — one per

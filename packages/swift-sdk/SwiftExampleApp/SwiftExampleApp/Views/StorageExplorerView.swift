@@ -174,6 +174,18 @@ struct StorageExplorerView: View {
             ) {
                 TransactionAccountingStorageListView(network: network)
             }
+            modelRow("Incoming Credits", icon: "arrow.down.circle", type: PersistentIncomingCredit.self) {
+                IncomingCreditStorageListView(network: network)
+            }
+            modelRow(
+                "Incoming Credit Heights", icon: "arrow.up.to.line",
+                type: PersistentIncomingCreditResumeHeight.self
+            ) {
+                IncomingCreditResumeHeightStorageListView(network: network)
+            }
+            modelRow("Incoming Credit Gaps", icon: "square.dashed", type: PersistentIncomingCreditGap.self) {
+                IncomingCreditGapStorageListView(network: network)
+            }
             modelRow("Asset Locks", icon: "lock.shield", type: PersistentAssetLock.self) {
                 AssetLockStorageListView(network: network)
             }
@@ -374,6 +386,15 @@ struct StorageExplorerView: View {
             walletsOnNetwork.contains($0.walletId)
         }
         filteredCount(PersistentTransactionAccounting.self) {
+            walletsOnNetwork.contains($0.walletId)
+        }
+        filteredCount(PersistentIncomingCredit.self) {
+            walletsOnNetwork.contains($0.walletId)
+        }
+        filteredCount(PersistentIncomingCreditResumeHeight.self) {
+            walletsOnNetwork.contains($0.walletId)
+        }
+        filteredCount(PersistentIncomingCreditGap.self) {
             walletsOnNetwork.contains($0.walletId)
         }
         filteredCount(PersistentShieldedNote.self) {

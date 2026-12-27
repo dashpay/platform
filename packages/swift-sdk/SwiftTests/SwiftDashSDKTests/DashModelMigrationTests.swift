@@ -640,14 +640,17 @@ final class DashModelMigrationTests: XCTestCase {
     /// V7 adds one optional contact-request column, two optional asset-lock
     /// columns, post-quantum addresses, wallet transaction accounting and
     /// the two pending operation tables to the published V6, and makes a DPNS
-    /// name unique per identity and an address unique per wallet.
+    /// name unique per identity and an address unique per wallet. It also adds
+    /// the three incoming credit tables.
     func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
         let v6 = Schema(versionedSchema: DashSchemaV6.self)
         let v7 = Schema(versionedSchema: DashSchemaV7.self)
         XCTAssertEqual(
             Set(v7.entities.map(\.name)).symmetricDifference(v6.entities.map(\.name)),
             ["PersistentPendingOperation", "PersistentPendingOperationGate",
-             "PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting"])
+             "PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting",
+             "PersistentIncomingCredit", "PersistentIncomingCreditResumeHeight",
+             "PersistentIncomingCreditGap"])
         let name = "PersistentDashpayContactRequest"
         let published = try XCTUnwrap(v6.entities.first { $0.name == name })
         let added = try XCTUnwrap(v7.entities.first { $0.name == name })
@@ -789,6 +792,8 @@ final class DashModelMigrationTests: XCTestCase {
             ["PersistentDashpayPaymentAddresses", "PersistentLockedOutpoint",
              "PersistentPendingOperation", "PersistentPendingOperationGate",
              "PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting",
+             "PersistentIncomingCredit", "PersistentIncomingCreditResumeHeight",
+             "PersistentIncomingCreditGap",
              "PersistentPrivateContactRequestsPosition", "PersistentPrivateShieldedAddress"])
         XCTAssertEqual(Set(v4.entities.map(\.name)).subtracting(current.entities.map(\.name)), [])
         for name in ["PersistentDashpayProfile", "PersistentDashpayContactProfile"] {
