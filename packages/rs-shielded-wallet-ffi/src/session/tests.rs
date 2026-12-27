@@ -1,17 +1,15 @@
 use dashcore::Network;
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
-use platform_wallet::wallet::shielded::{
-    ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
-};
-use std::collections::HashSet;
+use platform_wallet::wallet::shielded::{ShieldedActivityKind, ShieldedActivityStatus};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use zeroize::Zeroizing;
 
 use super::{
     derive_shielded_address_from_seed, derive_viewing_key, destination_text, is_valid_address,
-    new_proposal_id, parse_credits, parse_network, seed_of, sent_entries, shielded_recipient,
-    status_text, unknown_proposal, wallet_directory, SessionError,
+    new_proposal_id, parse_credits, parse_network, quote_after, seed_of, shielded_recipient,
+    status_text, take_proposal, unknown_proposal, wallet_directory, Proposal, Quote, SessionError,
 };
 
 const PHRASE: &str =
@@ -38,7 +36,10 @@ fn should_refuse_a_network_it_does_not_know() {
     assert!(parse_network("regtest").is_err());
     assert!(parse_network("devnet").is_err());
     assert!(parse_network("devnet:").is_err());
-    assert!(parse_network("devnet:../alpha").is_err());
+    // The quorum provider's own rule, so a name accepted here is one a wallet can be opened on.
+    for name in ["../alpha", "alpha_beta", "-alpha", "mainnet"] {
+        assert!(parse_network(&format!("devnet:{name}")).is_err(), "{name}");
+    }
     assert!(parse_network("").is_err());
 }
 
@@ -232,39 +233,52 @@ fn should_not_call_a_proposal_it_does_not_hold_unsent() {
     assert!(matches!(unknown_proposal(), SessionError::MaybeSent(_)));
 }
 
-fn entry(id: u8, kind: ShieldedActivityKind, amount: u64, to: [u8; 43]) -> ShieldedActivityEntry {
-    ShieldedActivityEntry {
-        id: [id; 32],
-        kind,
-        direction: ShieldedDirection::Out,
+fn proposal(amount: u64) -> Proposal {
+    Proposal {
+        to_address: TESTNET_ADDRESS.into(),
+        recipient: [0; 43],
         amount,
-        fee: None,
-        counterparty: Some(to.to_vec()),
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 0,
-        min_note_position: None,
-        note_cmxs: Vec::new(),
-        spent_nullifiers: Vec::new(),
+        memo: [0; 36],
+        fee: 1,
+        plan_digest: [0; 32],
     }
 }
 
 #[test]
-fn should_find_only_the_transfer_that_was_sent() {
-    let (alice, bob) = ([1; 43], [2; 43]);
-    let sent = || ShieldedActivityKind::Sent;
-    let entries = [
-        entry(1, sent(), 5, alice),
-        entry(2, ShieldedActivityKind::Unshield, 5, alice),
-        entry(3, sent(), 5, bob),
-        entry(4, sent(), 6, alice),
-        entry(5, sent(), 5, alice),
-    ];
-    let before = HashSet::from([[1; 32]]);
-    assert_eq!(sent_entries(&entries, &before, &alice, 5), [[5; 32]]);
-    // Two that cannot be told apart are both given, and the caller names neither.
-    assert_eq!(sent_entries(&entries, &HashSet::new(), &alice, 5).len(), 2);
+fn should_give_a_waiting_proposal_out_only_once() {
+    let mut quotes = HashMap::from([("p".to_string(), Quote::Waiting(proposal(7)))]);
+    assert_eq!(
+        take_proposal(&mut quotes, "p").ok().map(|p| p.amount),
+        Some(7)
+    );
+    assert!(matches!(
+        take_proposal(&mut quotes, "p"),
+        Err(SessionError::MaybeSent(_))
+    ));
+}
+
+#[test]
+fn should_keep_a_proposal_only_while_the_wallet_would_still_send_it() {
+    let not_sent = SessionError::NotSent("the notes changed".into());
+    assert!(matches!(
+        quote_after(&not_sent, true, proposal(7)),
+        Some(Quote::Waiting(_))
+    ));
+    let refused = quote_after(&not_sent, false, proposal(7)).expect("an answer to keep");
+    let mut quotes = HashMap::from([("p".to_string(), refused)]);
+    // However often it is asked, it was not sent.
+    for _ in 0..2 {
+        assert_eq!(
+            take_proposal(&mut quotes, "p").err(),
+            Some(not_sent.clone())
+        );
+    }
+}
+
+#[test]
+fn should_forget_a_proposal_that_may_have_been_sent() {
+    let maybe_sent = SessionError::MaybeSent("no answer".into());
+    assert!(quote_after(&maybe_sent, true, proposal(7)).is_none());
 }
 
 #[test]
@@ -277,4 +291,9 @@ fn should_name_every_history_status() {
     ]
     .map(status_text);
     assert_eq!(names, ["PENDING", "CONFIRMED", "FAILED", "UNKNOWN"]);
+}
+
+#[test]
+fn should_read_one_devnet_from_every_spelling_of_its_name() {
+    assert_eq!(parse_network("devnet:Alpha"), parse_network("devnet:alpha"));
 }

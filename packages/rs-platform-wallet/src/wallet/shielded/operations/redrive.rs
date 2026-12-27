@@ -190,6 +190,9 @@ pub(super) struct ProvedSpend {
     pub(super) proof: StateTransitionProofResult,
     pub(super) metadata: ResponseMetadata,
     pub(super) execution: Option<ExecutionAmounts>,
+    /// The [`ShieldedActivityEntry::id`] of the history row this spend was recorded under. `None`
+    /// when no row was made for it: none of its outputs could be read back with the wallet's keys.
+    pub(super) activity_id: Option<[u8; 32]>,
 }
 
 /// `tip`, for a shielded transfer that pays a tip, is staged with the record
@@ -238,6 +241,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
         proof,
         metadata,
         execution,
+        activity_id: pending_entry.as_ref().map(|entry| entry.id),
     })
 }
 

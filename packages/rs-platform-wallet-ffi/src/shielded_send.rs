@@ -716,7 +716,8 @@ unsafe fn shielded_transfer_inner(
                 &prover,
                 expected_plan.as_ref(),
             )
-            .await;
+            .await
+            .map(drop);
         poke_sync_on_unconfirmed(&r, handle);
         r
     });

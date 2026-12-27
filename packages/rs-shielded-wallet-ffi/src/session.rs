@@ -4,7 +4,7 @@
 //! `platform-wallet`'s; here a host's strings become its types and its results become strings.
 //! The call names follow EdgeApp/dash-shielded-native (MIT), which this crate started from.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,7 +32,7 @@ use platform_wallet::wallet::shielded::{
 };
 use platform_wallet::PlatformWalletManager;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
-use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
+use rs_sdk_trusted_context_provider::{get_quorum_base_url, TrustedHttpContextProvider};
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
@@ -81,8 +81,8 @@ fn spend_error(what: &str, error: PlatformWalletError) -> SessionError {
     delivery_error(error.payment_delivery(), message)
 }
 
-/// A spend refused before the wallet was asked for it: text that does not parse, an alias that is
-/// not open, an unknown proposal.
+/// A spend refused before the wallet was asked for it: text that does not parse, or an alias that
+/// is not open.
 pub fn spend_refused(reason: impl ToString) -> SessionError {
     let (delivery, _) = refused_before_submission_payment_class();
     delivery_error(delivery, reason.to_string())
@@ -103,9 +103,6 @@ const HISTORY_LIMIT: usize = 500;
 /// poll then answers with the balance and history it read last.
 const STORE_WAIT: Duration = Duration::from_millis(250);
 
-/// How long a finished transfer waits for the wallet to record its history entry.
-const HISTORY_ENTRY_WAIT: Duration = Duration::from_secs(10);
-
 /// The prover is one process-wide key behind a unit handle.
 static PROVER: CachedOrchardProver = CachedOrchardProver;
 
@@ -122,8 +119,8 @@ struct Session {
     coordinator: Arc<NetworkShieldedCoordinator>,
     /// The wallet's default shielded address, encoded once at open.
     address: String,
-    /// Transfers proposed and not yet sent, by proposal id.
-    proposals: Mutex<HashMap<String, Proposal>>,
+    /// Transfers proposed and not sent, by proposal id.
+    proposals: Mutex<HashMap<String, Quote>>,
     events: Arc<SyncEvents>,
     /// The balance and history the last poll read from the note store.
     last_read: Mutex<StoreRead>,
@@ -179,6 +176,14 @@ struct Proposal {
     memo: [u8; 36],
     fee: u64,
     plan_digest: [u8; 32],
+}
+
+/// What a proposal id stands for until a transfer is sent with it.
+enum Quote {
+    Waiting(Proposal),
+    /// Not sent, and the wallet says the same transfer is refused again, as when its notes were
+    /// spent since. The id keeps that answer: forgotten, it would read as one that may have paid.
+    Refused(String),
 }
 
 /// What the wallet's note sync reports while it runs, kept for the next [`poll`].
@@ -270,16 +275,14 @@ fn parse_network(name: &str) -> Result<(Network, Option<String>), String> {
         "mainnet" => Ok((Network::Mainnet, None)),
         "testnet" => Ok((Network::Testnet, None)),
         other => match other.strip_prefix("devnet:") {
-            // The name becomes part of a folder and of the quorum service's address.
-            Some(devnet)
-                if !devnet.is_empty()
-                    && devnet
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
-            {
-                Ok((Network::Devnet, Some(devnet.to_string())))
+            Some(devnet) => {
+                // Host names have no case and folders may: one spelling, so one devnet is one
+                // folder. Which names are allowed is the quorum provider's rule.
+                let devnet = devnet.to_ascii_lowercase();
+                get_quorum_base_url(Network::Devnet, Some(&devnet)).map_err(|e| e.to_string())?;
+                Ok((Network::Devnet, Some(devnet)))
             }
-            _ => Err(format!("unknown network {other:?}")),
+            None => Err(format!("unknown network {other:?}")),
         },
     }
 }
@@ -469,7 +472,18 @@ pub async fn initialize(
         passes: Mutex::new(Vec::new()),
     };
     // From here a failure must shut the manager down, or its tasks keep the store's files.
-    match open_wallet(&workers.manager, &dir, network, &seed, account).await {
+    // On a task of its own, so that holds for a panic as well as for an error.
+    let opening = tokio::spawn(open_wallet(
+        Arc::clone(&workers.manager),
+        dir,
+        network,
+        seed,
+        account,
+    ));
+    let opened = opening
+        .await
+        .unwrap_or_else(|join| Err(format!("opening the wallet did not finish: {join}")));
+    match opened {
         Ok((wallet, coordinator, address)) => {
             reservation.open(Session {
                 network,
@@ -500,10 +514,10 @@ pub async fn initialize(
 
 /// Restore or create the wallet of `seed` in `manager` and bind its shielded keys.
 async fn open_wallet(
-    manager: &Manager,
-    dir: &Path,
+    manager: Arc<Manager>,
+    dir: PathBuf,
     network: Network,
-    seed: &[u8; 64],
+    seed: Zeroizing<[u8; 64]>,
     account: u32,
 ) -> Result<(Arc<PlatformWallet>, Arc<NetworkShieldedCoordinator>, String), String> {
     manager
@@ -528,7 +542,7 @@ async fn open_wallet(
         None => manager
             .create_wallet_from_seed_bytes(
                 network,
-                seed,
+                &seed,
                 WalletAccountCreationOptions::Default,
                 None,
             )
@@ -730,14 +744,14 @@ pub async fn propose_transfer(
     let proposal_id = new_proposal_id()?;
     lock(&session.proposals).insert(
         proposal_id.clone(),
-        Proposal {
+        Quote::Waiting(Proposal {
             to_address,
             recipient,
             amount,
             memo,
             fee: plan.fee,
             plan_digest: plan.digest,
-        },
+        }),
     );
     Ok(ProposalQuote {
         proposal_id,
@@ -756,10 +770,8 @@ fn new_proposal_id() -> Result<String, String> {
 /// Send a proposed transfer. It runs with the notes and fee the proposal quoted, or is refused
 /// before anything is sent when the wallet's notes changed since.
 ///
-/// `txid` is the id of the transfer's history entry. It is empty when the wallet had not recorded
-/// the entry within a few seconds of sending, or when another transfer of the same amount to the
-/// same address was sent at the same moment and the two cannot be told apart. The transfer is
-/// sent either way.
+/// `txid` is the id [`poll`] lists the transfer under. It is empty when the wallet could make no
+/// history entry for it; the transfer is sent either way.
 pub async fn create_transfer(
     alias: String,
     proposal_id: String,
@@ -767,15 +779,7 @@ pub async fn create_transfer(
 ) -> SessionResult<Spend> {
     let seed = seed_of(&mnemonic_seed).map_err(spend_refused)?;
     let session = session(&alias).map_err(spend_refused)?;
-    let before: HashSet<[u8; 32]> = history(&session)
-        .await
-        .map_err(spend_refused)?
-        .iter()
-        .map(|entry| entry.id)
-        .collect();
-    let proposal = lock(&session.proposals)
-        .remove(&proposal_id)
-        .ok_or_else(unknown_proposal)?;
+    let proposal = take_proposal(&mut lock(&session.proposals), &proposal_id)?;
 
     let sent = session
         .wallet
@@ -789,37 +793,45 @@ pub async fn create_transfer(
             &PROVER,
             Some(&proposal.plan_digest),
         )
-        .await
-        .map_err(|e| spend_error("shielded transfer", e));
-    if let Err(error) = sent {
-        // Nothing was sent, so the proposal still waits: the same id tried again is answered by
-        // the wallet, not as an id this session never had.
-        if matches!(error, SessionError::NotSent(_)) {
-            lock(&session.proposals).insert(proposal_id, proposal);
-        }
-        return Err(error);
-    }
-
-    // The transfer is sent. It returns no id (dashpay/platform#7936); the wallet records it as a
-    // new history entry, whose id is the one `poll` lists it under. From here nothing may fail:
-    // an error would read as a transfer that did not happen.
-    let deadline = tokio::time::Instant::now() + HISTORY_ENTRY_WAIT;
-    let txid = loop {
-        let entries = history(&session).await.unwrap_or_default();
-        match sent_entries(&entries, &before, &proposal.recipient, proposal.amount)[..] {
-            [id] => break hex::encode(id),
-            [] if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+        .await;
+    match sent {
+        Ok(activity_id) => Ok(Spend {
+            txid: activity_id.map(hex::encode).unwrap_or_default(),
+            amount_credits: proposal.amount.to_string(),
+            fee_credits: proposal.fee.to_string(),
+            to_address: proposal.to_address,
+        }),
+        Err(error) => {
+            let retryable = error.is_retryable();
+            let error = spend_error("shielded transfer", error);
+            if let Some(quote) = quote_after(&error, retryable, proposal) {
+                lock(&session.proposals).insert(proposal_id, quote);
             }
-            _ => break String::new(),
+            Err(error)
         }
-    };
-    Ok(Spend {
-        txid,
-        amount_credits: proposal.amount.to_string(),
-        fee_credits: proposal.fee.to_string(),
-        to_address: proposal.to_address,
-    })
+    }
+}
+
+/// Take the proposal `id` to send it.
+fn take_proposal(quotes: &mut HashMap<String, Quote>, id: &str) -> SessionResult<Proposal> {
+    if let Some(Quote::Refused(reason)) = quotes.get(id) {
+        return Err(SessionError::NotSent(reason.clone()));
+    }
+    match quotes.remove(id) {
+        Some(Quote::Waiting(proposal)) => Ok(proposal),
+        _ => Err(unknown_proposal()),
+    }
+}
+
+/// What the id of a transfer that failed with `error` stands for from now on. Nothing once the
+/// transfer may have been sent. Otherwise the wallet decides, by `retryable`, whether the same
+/// transfer can still go through.
+fn quote_after(error: &SessionError, retryable: bool, proposal: Proposal) -> Option<Quote> {
+    match error {
+        SessionError::NotSent(_) if retryable => Some(Quote::Waiting(proposal)),
+        SessionError::NotSent(reason) => Some(Quote::Refused(reason.clone())),
+        SessionError::MaybeSent(_) | SessionError::Failed(_) => None,
+    }
 }
 
 /// This call sent nothing, but an earlier one with the same id may have: its answer can be lost
@@ -831,25 +843,6 @@ fn unknown_proposal() -> SessionError {
          wallet was last opened"
             .into(),
     )
-}
-
-/// The ids of the transfers of `amount` to `recipient` that are not in `before`.
-fn sent_entries(
-    entries: &[ShieldedActivityEntry],
-    before: &HashSet<[u8; 32]>,
-    recipient: &[u8; 43],
-    amount: u64,
-) -> Vec<[u8; 32]> {
-    entries
-        .iter()
-        .filter(|entry| {
-            entry.kind == ShieldedActivityKind::Sent
-                && entry.amount == amount
-                && entry.counterparty.as_deref() == Some(&recipient[..])
-                && !before.contains(&entry.id)
-        })
-        .map(|entry| entry.id)
-        .collect()
 }
 
 /// Move shielded value to a transparent Platform address.
