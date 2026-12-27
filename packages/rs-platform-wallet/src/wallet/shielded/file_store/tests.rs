@@ -279,6 +279,63 @@ fn should_keep_a_rotation_nobody_was_told_of_until_it_is_told() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A shown code is kept across a restart, per wallet, identity and expiry, for 30 days past its expiry.
+#[test]
+fn should_keep_the_contact_codes_this_device_showed() {
+    const DAY: u32 = 24 * 3_600;
+    let path = temp_tree_path("shown_contact_codes");
+    let (wallet_id, other_wallet) = ([0x5A; 32], [0x5B; 32]);
+    let (owner, other_owner) = ([1; 32], [2; 32]);
+    let expiry = 1_798_243_200;
+    let record = |store: &FileBackedShieldedStore, wallet, owner, expiry, now: u32| {
+        store
+            .record_shown_contact_code(wallet, owner, expiry, &[owner[0]; 38], u64::from(now))
+            .unwrap();
+    };
+    let store = fixtures::open_store(&path);
+    for _ in 0..2 {
+        record(&store, wallet_id, &owner, expiry, expiry - 3_600);
+    }
+    record(&store, other_wallet, &owner, expiry + 1, expiry - 3_600);
+    drop(store);
+
+    let mut store = fixtures::open_store(&path);
+    let showed = |store: &FileBackedShieldedStore, wallet, owner, expiry| {
+        let code = store.shown_contact_code(wallet, owner, expiry).unwrap();
+        assert!(code.is_none_or(|code| code == [owner[0]; 38]));
+        code.is_some()
+    };
+    assert!(showed(&store, wallet_id, &owner, expiry));
+    assert!(
+        !showed(&store, wallet_id, &other_owner, expiry),
+        "another identity"
+    );
+    assert!(
+        !showed(&store, wallet_id, &owner, expiry + 1),
+        "another code"
+    );
+    assert!(
+        !showed(&store, other_wallet, &owner, expiry),
+        "another wallet"
+    );
+
+    record(&store, wallet_id, &other_owner, u32::MAX, expiry + 30 * DAY);
+    assert!(showed(&store, wallet_id, &owner, expiry), "30 days later");
+    record(
+        &store,
+        wallet_id,
+        &other_owner,
+        u32::MAX,
+        expiry + 30 * DAY + 1,
+    );
+    assert!(!showed(&store, wallet_id, &owner, expiry), "after that");
+    assert!(showed(&store, other_wallet, &owner, expiry + 1));
+    store.purge_wallet(wallet_id).unwrap();
+    assert!(!showed(&store, wallet_id, &other_owner, u32::MAX));
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
 /// A file from before a record named the two of a request through a key exchange, and before the
 /// rotations nobody was told of were kept, opens. Its spend is there, to be sent again as it is.
 #[test]
@@ -305,7 +362,9 @@ fn should_open_a_file_from_before_requests_named_their_two() {
         .unwrap();
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE shielded_untold_rotations")
+        .execute_batch(
+            "DROP TABLE shielded_untold_rotations; DROP TABLE shielded_shown_contact_codes",
+        )
         .unwrap();
 
     let store = fixtures::open_store(&path);
@@ -323,6 +382,8 @@ fn should_open_a_file_from_before_requests_named_their_two() {
         recipient: [1; 32],
     };
     assert!(!store.is_rotation_untold(wallet_id, &pair, 0).unwrap());
+    let shown = store.shown_contact_code(wallet_id, &pair.sender, 1);
+    assert_eq!(shown.unwrap(), None);
     drop(store);
     let _ = std::fs::remove_file(&path);
 }

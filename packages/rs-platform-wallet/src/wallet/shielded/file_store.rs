@@ -21,6 +21,7 @@ use rusqlite::OptionalExtension;
 use tokio::sync::watch;
 
 use super::balance::{ShieldedBalanceSource, ShieldedLocalAccountBalance};
+use super::shown_contact_codes;
 use super::store::{
     ContactRequestPair, PaidContactRequest, PendingRedrive, PrivateContactPayment,
     PrivatePaymentEntry, PrivatePaymentRecord, ShieldedNote, ShieldedOutgoingNote, ShieldedStore,
@@ -32,6 +33,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::{PendingBatch, PendingBatchStore};
 use crate::wallet::platform_wallet::WalletId;
 use dpp::prelude::Identifier;
+use platform_encryption::AUTO_ACCEPT_LEN;
 
 const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielded pool";
 
@@ -408,6 +410,33 @@ impl FileBackedShieldedStore {
         let conn = Self::lock_recovery(&self.pending_conn)?;
         untold_rotations::is_untold(&conn, wallet_id, pair, account_reference)
             .map_err(|e| FileShieldedStoreError::Storage(format!("read untold rotations: {e}")))
+    }
+
+    /// Records that `owner` shows the contact code of the bytes `code`, valid until `expiry`
+    /// ([`shown_contact_codes`]).
+    pub(crate) fn record_shown_contact_code(
+        &self,
+        wallet_id: WalletId,
+        owner: &[u8; 32],
+        expiry: u32,
+        code: &[u8; AUTO_ACCEPT_LEN],
+        now_secs: u64,
+    ) -> Result<(), FileShieldedStoreError> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        shown_contact_codes::record(&conn, wallet_id, owner, expiry, code, now_secs)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("record a shown code: {e}")))
+    }
+
+    /// The code of `owner` valid until `expiry`, where [`Self::record_shown_contact_code`] keeps it.
+    pub(crate) fn shown_contact_code(
+        &self,
+        wallet_id: WalletId,
+        owner: &[u8; 32],
+        expiry: u32,
+    ) -> Result<Option<[u8; AUTO_ACCEPT_LEN]>, FileShieldedStoreError> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        shown_contact_codes::get(&conn, wallet_id, owner, expiry)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read shown codes: {e}")))
     }
 
     fn journal_rows(
@@ -938,6 +967,9 @@ impl FileBackedShieldedStore {
         })?;
         untold_rotations::create_table(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create untold rotations table: {e}"))
+        })?;
+        shown_contact_codes::create_table(&pending_conn).map_err(|e| {
+            FileShieldedStoreError::Storage(format!("create shown codes table: {e}"))
         })?;
         let mut store = Self {
             tree: Mutex::new(tree),
@@ -2191,6 +2223,9 @@ impl ShieldedStore for FileBackedShieldedStore {
             })?;
             untold_rotations::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge untold rotations for wallet: {e}"))
+            })?;
+            shown_contact_codes::purge_wallet(&tx, wallet_id).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge shown codes for wallet: {e}"))
             })?;
             super::pending_batches::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge pending batches for wallet: {e}"))

@@ -50,6 +50,8 @@ mod tree_check;
 #[cfg(test)]
 mod tree_check_tests;
 mod untold_rotations;
+// Which contact codes this device showed.
+mod shown_contact_codes;
 pub mod wallet_drain_recovery;
 pub use tip_payment::{
     parse_shielded_tip_amount, ShieldedIdentityBalance, ShieldedTipAdmission, ShieldedTipRecipient,
