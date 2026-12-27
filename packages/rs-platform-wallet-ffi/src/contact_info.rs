@@ -40,7 +40,9 @@ pub const CONTACT_INFO_SKIPPED_WATCH_ONLY: u8 = 2;
 /// discriminant (`CONTACT_INFO_*` above): on success local state is
 /// always updated, but the cross-device document publish may have been
 /// deferred or skipped. A save refused before the document to write is
-/// known (for example over the `privateData` cap) changes nothing locally.
+/// known (over the `privateData` cap, or
+/// `ErrorContactInfoNotFullyReadable` for saved details this wallet cannot
+/// read in full) changes nothing locally.
 ///
 /// `core_signer_handle` is the wallet-HD resolver signer (as for send/accept):
 /// the contactInfo AES keys are derived through it, so no resident seed is
