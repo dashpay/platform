@@ -1,0 +1,7 @@
+# Read by `uniffi-bindgen` when it generates the bindings.
+
+[bindings.kotlin]
+# The Kotlin loads `libdashshielded`, the library this crate builds, instead of UniFFI's default
+# name `libuniffi_dash`. Without it a host would have to set a system property before its first
+# call.
+cdylib_name = "dashshielded"

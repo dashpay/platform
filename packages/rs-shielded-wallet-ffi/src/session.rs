@@ -224,12 +224,12 @@ pub struct Spend {
     pub to_address: String,
 }
 
-/// A network name as the host spells it: `mainnet`, `testnet`, `regtest`, or `devnet:<name>`.
+/// A network name as the host spells it: `mainnet`, `testnet` or `devnet:<name>`. There is no
+/// `regtest`: quorum keys come from a quorum service, and a local network has none.
 fn parse_network(name: &str) -> Result<(Network, Option<String>), String> {
     match name {
         "mainnet" => Ok((Network::Mainnet, None)),
         "testnet" => Ok((Network::Testnet, None)),
-        "regtest" => Ok((Network::Regtest, None)),
         other => match other.strip_prefix("devnet:") {
             Some(devnet) if !devnet.is_empty() => Ok((Network::Devnet, Some(devnet.to_string()))),
             _ => Err(format!("unknown network {other:?}")),
@@ -343,7 +343,8 @@ fn build_sdk(
     Ok((sdk, provider))
 }
 
-/// Where wallet files go. Without it a wallet would land in a temporary folder the system clears.
+/// Where wallet files go: each alias gets a folder of its own name in `path`. Without it a
+/// wallet would land in a temporary folder the system clears.
 pub fn set_document_directory(path: String) -> SessionResult<()> {
     *DOCUMENT_DIR.lock().map_err(|e| e.to_string())? = Some(PathBuf::from(path));
     Ok(())
@@ -369,7 +370,7 @@ pub async fn initialize(
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or("set the document directory before opening a wallet")?;
-    let dir = base.join("dash-shielded").join(&alias);
+    let dir = base.join(&alias);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {dir:?}: {e}"))?;
 
     let (sdk, provider) = build_sdk(network, devnet, &default_host, default_port)?;

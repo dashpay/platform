@@ -1,17 +1,27 @@
-//! The exported calls: each runs its [`session`](crate::session) call on the library's runtime
-//! and blocks the calling thread until it returns. A host calls them off its main thread.
+//! The exported calls: each runs its [`session`](crate::session) call on one of the library's own
+//! threads and blocks the calling thread until it returns. A host calls them off its main thread.
 
 use std::future::Future;
 use std::sync::LazyLock;
 
-use tokio::runtime::Runtime;
+use tokio::runtime::{Builder, Runtime};
 
 use crate::session::{self, Addresses, Poll, ProposalQuote, SessionError, SessionResult, Spend};
 
-/// `None` when the operating system refused the runtime's threads; every call then fails with
+/// Stack of the library's threads, the size `platform-wallet-ffi` runs the wallet on: proof
+/// checking recurses through GroveDB deeper than a host's worker thread allows (about 512 KiB
+/// on an iOS dispatch thread, 1 MiB on a Kotlin `Dispatchers.IO` thread).
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// `Err` when the operating system refused the runtime's threads; every call then fails with
 /// that as its error instead of the library ending the host's process.
-static RUNTIME: LazyLock<Result<Runtime, String>> =
-    LazyLock::new(|| Runtime::new().map_err(|e| format!("start runtime: {e}")));
+static RUNTIME: LazyLock<Result<Runtime, String>> = LazyLock::new(|| {
+    Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(WORKER_STACK_BYTES)
+        .build()
+        .map_err(|e| format!("start runtime: {e}"))
+});
 
 /// A failed call, as UniFFI hands it to Kotlin and Swift. The variant is the wallet's class of
 /// the failure; see [`SessionError`].
@@ -38,11 +48,21 @@ impl From<SessionError> for DashError {
     }
 }
 
-fn block_on<T>(future: impl Future<Output = SessionResult<T>>) -> Result<T, DashError> {
+/// Run `future` on one of the library's threads and wait for it. The calling thread only waits,
+/// so its own stack size does not matter.
+fn block_on<T: Send + 'static>(
+    future: impl Future<Output = SessionResult<T>> + Send + 'static,
+) -> Result<T, DashError> {
     let runtime = RUNTIME.as_ref().map_err(|reason| DashError::Internal {
         reason: reason.clone(),
     })?;
-    Ok(runtime.block_on(future)?)
+    match runtime.block_on(runtime.spawn(future)) {
+        Ok(result) => Ok(result?),
+        // The call panicked or the runtime is shutting down: an error for the host, not a crash.
+        Err(join) => Err(DashError::Internal {
+            reason: format!("the call did not finish: {join}"),
+        }),
+    }
 }
 
 fn ready<T>(result: SessionResult<T>) -> Result<T, DashError> {

@@ -31,7 +31,8 @@ written against that module keeps its calls.
 | `stop` | Closes the wallet and releases its files. |
 
 Every call blocks its thread until it returns, so a host calls them off its
-main thread. The interface is [`src/dash.udl`](src/dash.udl); UniFFI generates
+main thread. The work itself runs on the library's own threads, which have an
+8 MB stack, so the calling thread's stack size does not matter. The interface is [`src/dash.udl`](src/dash.udl); UniFFI generates
 the Kotlin and Swift for it.
 
 The mnemonic is a parameter of each call that spends. The library keeps no
@@ -64,7 +65,9 @@ what the wallet knows about the payment:
 - A memo is written in Platform's memo format, so another Dash wallet reads it
   as text.
 - `initialize` uses the SDK's own node list on mainnet and testnet. Its host
-  and port name the one node of a devnet (`devnet:<name>`) or `regtest`.
+  and port name the one node of a devnet (`devnet:<name>`). There is no
+  `regtest`: quorum keys come from a quorum service, and a local network has
+  none.
 - `initialize` fails when the stored wallet cannot be loaded, and refuses a
   mnemonic that is not the stored wallet's.
 - A failed spend says whether it was sent (`NotSent`, `MaybeSent`), where

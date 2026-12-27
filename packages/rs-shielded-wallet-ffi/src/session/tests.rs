@@ -20,7 +20,6 @@ const TESTNET_ADDRESS: &str =
 fn should_name_the_networks_a_host_can_open() {
     assert_eq!(parse_network("mainnet"), Ok((Network::Mainnet, None)));
     assert_eq!(parse_network("testnet"), Ok((Network::Testnet, None)));
-    assert_eq!(parse_network("regtest"), Ok((Network::Regtest, None)));
     assert_eq!(
         parse_network("devnet:mezcal"),
         Ok((Network::Devnet, Some("mezcal".to_string())))
@@ -30,6 +29,7 @@ fn should_name_the_networks_a_host_can_open() {
 #[test]
 fn should_refuse_a_network_it_does_not_know() {
     assert!(parse_network("Mainnet").is_err());
+    assert!(parse_network("regtest").is_err());
     assert!(parse_network("devnet").is_err());
     assert!(parse_network("devnet:").is_err());
     assert!(parse_network("").is_err());
