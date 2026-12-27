@@ -90,8 +90,8 @@ class ContactRequestLooksTest(private val place: Place) {
     private fun said(key: Key = contact) = state.unsettledMessage(key, free, sentThroughKeyExchange = false)
 
     private val what = if (place == Place.ACCEPT) "reply" else "request"
-    private val mayHaveBeenSent = "The app was closed while your $what to bob was being prepared, so it may have been " +
-        "sent. Sync requests to check before you try again."
+    private val mayHaveBeenSent = "The app was closed before it was known whether your $what to bob was sent. " +
+        "Sync requests to check before you try again."
 
     /** What a refresh does once it ended. */
     private fun refreshed(hasReadAll: Boolean, isSent: Boolean? = false, isHeld: Boolean? = false) = runBlocking {
@@ -198,7 +198,7 @@ class ContactRequestLooksTest(private val place: Place) {
         for (end in listOf(null, ContactRequestEnd.Sent)) {
             end?.let(sent::complete)
             val next = SavedLooks.Saver.restore(before)!!
-            CoroutineScope(Dispatchers.Unconfined).launch { next.cameBack(process.looks, process.coordinator, "aa") }
+            runBlocking { next.cameBack(process.looks, process.coordinator, "aa") }
             assertTrue("$end", next.stopped.isEmpty() && state.unseen.isEmpty())
             assertNotNull(state.running[contact] ?: state.ended[contact])
         }

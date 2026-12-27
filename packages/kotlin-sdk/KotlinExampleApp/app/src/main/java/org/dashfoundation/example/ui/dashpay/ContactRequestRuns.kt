@@ -73,6 +73,11 @@ internal sealed interface ContactRequestEnd {
                 outcome == ContactRequestSubmissionOutcome.PaidNotReadBack
     }
 
+    /** Whether it is neither known that the contact has it nor that nothing was sent. */
+    val isUnconfirmed: Boolean
+        get() = this is Failed &&
+            (mayHaveBeenSent || (outcome as? ContactRequestSubmissionOutcome.Failed)?.sentNothing == false)
+
     /** Whether the contact has the request for certain. */
     val isDelivered: Boolean get() = this == Sent || this == AlreadySent || this == Landed
 
@@ -714,7 +719,7 @@ internal val ContactRequestCoordinator.Ended.message: String
             ContactRequestEnd.Sent -> "$subject was sent."
             ContactRequestEnd.Landed -> if (mayBeEarlier) {
                 "${request.contactName} has a request from this identity. It may be an earlier one than the one " +
-                    "that was being prepared when the app was closed."
+                    "that was not settled yet when the app was closed."
             } else {
                 "$subject was sent."
             }

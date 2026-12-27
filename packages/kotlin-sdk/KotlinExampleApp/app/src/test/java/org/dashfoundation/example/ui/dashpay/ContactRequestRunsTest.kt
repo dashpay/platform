@@ -1279,8 +1279,8 @@ class ContactRequestRunsTest {
         assertNull("it may still land", refreshed(hasReadAll = true, isHeld = true))
         assertNotNull(coordinator.state.value.unseenFor(key))
         assertEquals(
-            "bob has a request from this identity. It may be an earlier one than the one that was being prepared " +
-                "when the app was closed.",
+            "bob has a request from this identity. It may be an earlier one than the one that was not settled " +
+                "yet when the app was closed.",
             refreshed(hasReadAll = true),
         )
         assertFalse("the user is told first", coordinator.state.value.offers(key, free, false).submit)
