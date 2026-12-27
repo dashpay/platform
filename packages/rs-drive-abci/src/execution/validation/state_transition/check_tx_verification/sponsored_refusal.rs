@@ -36,26 +36,27 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use drive::state_transition_action::StateTransitionAction;
 
-/// For a batch a gas sponsor is asked to pay, a bound on what the reads no reservation covers
-/// (`reserve_unvalidated_state_work`) may bill the state validation check tx left to the block,
-/// before the signer's fee increase. `None` for every other action: whoever signs it is held to
-/// its whole fee already.
+/// Whether a gas sponsor is asked to pay. Whoever signs anything else is held to its whole fee.
+pub(super) fn is_sponsored(action: &StateTransitionAction) -> bool {
+    matches!(action, StateTransitionAction::BatchAction(batch) if batch.gas_sponsor().is_some())
+}
+
+/// A bound on what the reads no reservation covers (`reserve_unvalidated_state_work`) may bill the
+/// state validation check tx left to the block, before the signer's fee increase. It is zero for
+/// everything but a batch.
 ///
 /// It is `lookup_query_credits_reserved`, set well above what reading any one entity costs, for
 /// each document action, whose own reads (its token's status and contract, a document already
 /// stored under its id or its index entries) cost less together, and again for each reference
 /// (`refersTo`) a create or a replace may check. This bound uses the document type's maximum
 /// reference count even when the admission estimate already reserves a document query.
-pub(super) fn unreserved_reads(
+pub(super) fn document_reads(
     action: &StateTransitionAction,
     platform_version: &PlatformVersion,
-) -> Result<Option<Credits>, Error> {
+) -> Result<Credits, Error> {
     let StateTransitionAction::BatchAction(batch) = action else {
-        return Ok(None);
+        return Ok(0);
     };
-    if batch.gas_sponsor().is_none() {
-        return Ok(None);
-    }
     let mut reads: u64 = 0;
     for transition in batch.transitions() {
         let BatchedTransitionAction::DocumentAction(document_action) = transition else {
@@ -73,13 +74,11 @@ pub(super) fn unreserved_reads(
             reads = reads.saturating_add(u64::from(reference.max_references()));
         }
     }
-    Ok(Some(
-        reads.saturating_mul(
-            platform_version
-                .fee_version
-                .document_reference
-                .lookup_query_credits_reserved,
-        ),
+    Ok(reads.saturating_mul(
+        platform_version
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved,
     ))
 }
 
@@ -121,7 +120,7 @@ impl CheckTxExecutionEvent<'_> {
     ///
     /// What a refusal may cost is bounded by what fee validation estimated for the batch, which
     /// is what an unsponsored signer has to hold to be admitted, plus the reads no reservation
-    /// covers ([`unreserved_reads`]), raised by the fee increase as the refusal is. A refusal
+    /// covers ([`document_reads`]), raised by the fee increase as the refusal is. A refusal
     /// bills the bytes, the checks that ran and a nonce bump. The estimate has the same bytes,
     /// the checks check tx ran, a reservation for others a block may run, and every write of the
     /// batch, its nonce among them. So the bound follows the fee schedule without a number of

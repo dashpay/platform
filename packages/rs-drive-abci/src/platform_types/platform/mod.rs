@@ -14,6 +14,7 @@ use crate::rpc::core::{CoreRPCLike, DefaultCoreRPC};
 use drive::drive::Drive;
 use std::fmt::{Debug, Formatter};
 
+use crate::execution::engine::order_rules::Bills;
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::quorum_key_share_cache::QuorumKeyShareCache;
@@ -67,6 +68,8 @@ pub struct Platform<C> {
     /// Validator quorum member key shares Core has given, sent to Tenderdash for sets Drive
     /// first saw without them
     pub(crate) quorum_key_shares: QuorumKeyShareCache,
+    /// What the transactions that wait or are ordered can cost
+    pub(crate) bills: Bills,
 }
 
 // @append_only
@@ -302,6 +305,7 @@ impl<C> Platform<C> {
             config,
             core_rpc,
             check_tx_proof_verifier: CheckTxProofVerifier::default(),
+            bills: Bills::default(),
             state_transition_execution_proofs: StateTransitionExecutionProofs::new(height),
             quorum_key_shares: QuorumKeyShareCache::default(),
         };
@@ -342,6 +346,7 @@ impl<C> Platform<C> {
             config,
             core_rpc,
             check_tx_proof_verifier: CheckTxProofVerifier::default(),
+            bills: Bills::default(),
             state_transition_execution_proofs: StateTransitionExecutionProofs::new(height),
             quorum_key_shares: QuorumKeyShareCache::default(),
         })

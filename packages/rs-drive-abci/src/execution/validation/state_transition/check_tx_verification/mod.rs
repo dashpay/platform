@@ -1,7 +1,10 @@
+mod contract_reads;
 mod split;
 mod sponsored_refusal;
 pub(crate) mod v0;
 mod v1;
+#[cfg(test)]
+pub(in crate::execution) use contract_reads::cost_of_a_contract;
 pub(in crate::execution) use split::split_check_tx_event;
 
 use crate::error::execution::ExecutionError;
@@ -38,6 +41,8 @@ pub(in crate::execution) struct CheckTxExecutionEvent<'a> {
     /// the estimate for the state to be left to the block, see
     /// `validate_state_unless_signer_covers_a_refusal`.
     pub(in crate::execution) unreserved_reads: Option<Credits>,
+    /// The same bound for any batch whose state was not validated, whoever pays for it, or zero.
+    pub(in crate::execution) state_reads: Credits,
 }
 
 /// === CHECK TX: NEW ====

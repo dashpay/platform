@@ -3,7 +3,8 @@
 
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
-use crate::execution::engine::order_rules::tests::order_and_run;
+use crate::execution::engine::order_rules::tests::{order_and_run, standing};
+use crate::execution::engine::order_rules::Standing;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::state_transitions::test_helpers::{
     create_dummy_serialized_action, dummy_transfer_fee, setup_address_with_balance,
@@ -1358,16 +1359,10 @@ async fn should_order_one_flip_of_a_switch_by_an_evonode() {
         );
         flips.push(vote.await.unwrap());
     }
-    let StateTransition::MasternodeVote(vote) = &flips[0] else {
-        panic!("a vote");
-    };
-    let (id, block) = (vote.voter_identity_id(), BlockInfo::default());
-    let rich = 10_000_000_000;
-    let drive = &platform.drive;
-    let added = drive.add_to_identity_balance(id.to_buffer(), rich, &block, true, None, version);
-    added.unwrap();
     let flips = flips.iter().map(|flip| flip.serialize_to_bytes().unwrap());
     let flips: Vec<_> = flips.collect();
     let time = now(&platform) + 1000;
+    // The identity of a voter owns nothing, and a flip is free.
+    assert_eq!(standing(&platform, &flips[0]), Standing::Funded);
     assert_eq!(order_and_run(&platform, &flips, time), (1, 0));
 }

@@ -253,20 +253,11 @@ pub trait OrderRules: Send + Sync {
     fn check(&self, order: &RequestProcessProposal) -> Result<bool, String>;
 }
 
-/// A transaction of an earlier order.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Ordered {
-    /// The transaction.
-    pub transaction: Vec<u8>,
-    /// The gas it wants, or zero if this node did not check it.
-    pub gas: i64,
-}
-
 /// The transactions of earlier orders.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Earlier {
     /// Those that may not have run yet.
-    pub open: Vec<Ordered>,
+    pub open: Vec<Vec<u8>>,
     /// Those that the last blocks lack, although nobody was short of time.
     pub left_out: Vec<Vec<u8>>,
 }
@@ -455,7 +446,7 @@ fn fill_order(
             (waiting.collect(), space)
         }
     };
-    let open: BTreeSet<&Vec<u8>> = earlier.open.iter().map(|one| &one.transaction).collect();
+    let open: BTreeSet<&Vec<u8>> = earlier.open.iter().collect();
     waiting.retain(|one| !open.contains(&one.offered.transaction));
 
     let mut space = space.for_at_most(count);
@@ -520,13 +511,8 @@ impl Application for Orderer {
         let answer = self.completed.answer(request.height).map_err(text)?;
         let known = self.previous(request.height).map_err(text)?;
         let (room, left_out) = self.look_back(request.height).map_err(text)?;
-        let mempool = self.mempool.as_ref();
-        let open = known.into_iter().map(|transaction| Ordered {
-            gas: mempool.map_or(0, |mempool| mempool.gas_of_ordered(&transaction)),
-            transaction,
-        });
         let earlier = Earlier {
-            open: open.collect(),
+            open: known.into_iter().collect(),
             left_out,
         };
         let app_version = self.app_version(request.height).map_err(text)?;
@@ -831,10 +817,7 @@ mod tests {
             ..Default::default()
         };
         let earlier = Earlier {
-            open: vec![Ordered {
-                transaction: b"b".to_vec(),
-                gas: 0,
-            }],
+            open: vec![b"b".to_vec()],
             left_out: Vec::new(),
         };
         let fill = |mempool, count| {

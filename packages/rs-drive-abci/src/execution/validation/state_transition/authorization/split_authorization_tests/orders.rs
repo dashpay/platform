@@ -4,27 +4,35 @@ use super::proposals::{finalize, prepare, process_at, ready};
 use super::*;
 use crate::abci::app::ConsensusAbciApplication;
 use crate::execution::engine::order_rules::tests::{
-    checked, order_and_run, pick, pick_priced, picks,
+    asked, check as check_transaction, choose, choose_for, cost, decoded, first_of, order_and_run,
+    pick, picks, standing, Few,
 };
-use crate::execution::engine::order_rules::{
-    BlockOrder, EarlierOrders, OpenTransaction, OrderChoice,
-};
-use crate::execution::validation::state_transition::processor::v1::tests::Sender;
+use crate::execution::engine::order_rules::{Bill, BlockOrder, EarlierOrders, Standing};
+use crate::execution::validation::state_transition::check_tx_verification::cost_of_a_contract;
+use crate::execution::validation::state_transition::processor::v1::tests::{withdrawal, Sender};
 use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
 use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock, Network, OutPoint, PrivateKey, Txid};
+use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+use dpp::data_contract::DataContract;
+use dpp::document::{Document, DocumentV0};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::identity::Identity;
 use dpp::prelude::{AssetLockProof, IdentityNonce};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
+use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
+use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
@@ -33,6 +41,7 @@ use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::tests::fixtures::{get_dashpay_contract_fixture, instant_asset_lock_proof_fixture};
+use dpp::util::hash::hash_single;
 use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
 use dpp::voting::vote_polls::VotePoll;
@@ -41,8 +50,9 @@ use dpp::voting::votes::resource_vote::ResourceVote;
 use dpp::voting::votes::Vote;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
+use serde_json::json;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
@@ -327,6 +337,9 @@ async fn should_commit_a_build_in_the_round_that_decided_it() {
     ready(&mut p, VERSION);
     let app = ConsensusAbciApplication::new(&p.platform);
     let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    for one in &order.txs {
+        p.bills.insert(hash_single(one), Bill::default());
+    }
     let block = RequestProcessProposal {
         round: 2,
         ..only(&order, &[0, 2])
@@ -347,6 +360,9 @@ async fn should_commit_a_build_in_the_round_that_decided_it() {
         state.last_committed_block_app_hash().unwrap().to_vec(),
         built.app_hash
     );
+    let has_bill = |one: &Vec<u8>| p.bills.get(&hash_single(one)).is_some();
+    let has_bill: Vec<_> = order.txs.iter().map(has_bill).collect();
+    assert_eq!(has_bill, [false, true, false], "what ran costs nobody more");
 }
 
 fn chain_lock(block_height: u32) -> ChainLock {
@@ -456,39 +472,132 @@ async fn should_order_only_what_can_run_after_the_orders_before() {
     assert_eq!(picks(&offered, &[update.transaction], &[]), [false, true]);
 }
 
-/// What the last blocks left out in the name of a signer. Nobody has checked these signatures: a
-/// proposer can put anything into its order.
-async fn forged(owner: &Sender) -> Vec<Vec<u8>> {
-    let mut left_out = Vec::new();
-    for nonce in 5..9 {
-        let mut one = payment(owner, Identifier::from([7; 32]), 1_000_000, nonce).await;
-        let last = one.transaction.len() - 1;
-        one.transaction[last] ^= 1;
-        left_out.push(one.transaction);
-    }
-    left_out
-}
-
-#[tokio::test]
-async fn should_take_some_of_a_signer_with_credits_whatever_was_left_out_in_its_name() {
+/// A platform with two payments of one identity and one of another. This node checked the last two.
+async fn two_who_pay() -> (Platform, [Vec<u8>; 3]) {
     let mut p = platform();
-    let rich = sender(&mut p, 45, dash_to_credits!(5.0));
-    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
     p.core_rpc
         .expect_get_best_chain_lock()
         .returning(|| Ok(chain_lock(2)));
-    let mut offered = Vec::new();
-    for nonce in 1..=10 {
-        offered.push(payment(&rich, to, 1_000_000, nonce).await.transaction);
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let [one, other] = [45, 75].map(|seed| sender(&mut p, seed, dash_to_credits!(1.0)));
+    let mut raw = Vec::new();
+    for (from, nonce) in [(&one, 1), (&one, 2), (&other, 1)] {
+        raw.push(payment(from, to, 1_000_000, nonce).await.transaction);
     }
-    assert_eq!(picks(&p, &offered, &[], &[]), [true; 10]);
-    let left_out = forged(&rich).await;
-    let taken = |offered, open| {
-        let picks = picks(&p, offered, open, &left_out).into_iter();
-        picks.filter(|is_taken| *is_taken).count()
+    for one in &raw[1..] {
+        assert_eq!(check_transaction(&p, one, false), (0, 0));
+    }
+    (p, raw.try_into().unwrap())
+}
+
+#[tokio::test]
+async fn should_put_a_signer_last_when_something_of_it_was_left_out() {
+    let (p, [left_out, next, other]) = two_who_pay().await;
+    let left_out = vec![left_out];
+    // Nobody checks the signatures in an order, so this one can be a forgery.
+    assert_eq!(first_of(&p, &[&next, &other], &[], &left_out), 0);
+    assert_eq!(check_transaction(&p, &left_out[0], false).0, 0);
+    assert_eq!(first_of(&p, &[&next, &other], &[], &left_out), 1);
+    assert_eq!(first_of(&p, &[&next], &[], &left_out), 0, "it still goes");
+    let long_ago = |count| [left_out.clone(), vec![b"other".to_vec(); count]].concat();
+    assert_eq!(first_of(&p, &[&next, &other], &[], &long_ago(255)), 1);
+    assert_eq!(first_of(&p, &[&next, &other], &[], &long_ago(256)), 0);
+}
+
+/// A dishonest proposer can order again what ran long ago, or can never run any more.
+#[tokio::test]
+async fn should_not_blame_a_signer_for_what_cannot_run_any_more() {
+    let (p, [old, next, other]) = two_who_pay().await;
+    assert_eq!(check_transaction(&p, &old, false).0, 0);
+    let first = || first_of(&p, &[&next, &other], &[], std::slice::from_ref(&old));
+    assert_eq!(first(), 1);
+    // Another transition used its nonce.
+    p.drive
+        .merge_identity_nonce(
+            p.payer(&old).unwrap(),
+            1,
+            &BlockInfo::default(),
+            true,
+            None,
+            VERSION,
+        )
+        .unwrap();
+    assert_eq!(first(), 0);
+}
+
+/// A sender can keep one of them from the next proposer, which then knows nothing of its cost.
+#[tokio::test]
+async fn should_put_a_signer_last_after_an_order_whose_cost_it_does_not_know() {
+    let (p, [open, next, other]) = two_who_pay().await;
+    assert_eq!(first_of(&p, &[&next, &other], &[&open], &[]), 1);
+    assert_eq!(check_transaction(&p, &open, false).0, 0);
+    assert_eq!(first_of(&p, &[&next, &other], &[&open], &[]), 0);
+}
+
+/// Its bill is gone then, and the state tells what its signer has left.
+#[tokio::test]
+async fn should_ask_nothing_of_an_order_whose_block_has_run() {
+    let (p, [ran, next, other]) = two_who_pay().await;
+    let last = p.committed_block_height_guard.load(Ordering::Relaxed);
+    let earlier = EarlierOrders {
+        open: &[&ran],
+        left_out: &[],
     };
-    assert_eq!(taken(&offered, &[]), 8);
-    assert_eq!(taken(&offered[3..], &offered[..3]), 5);
+    for (height, first) in [(last + 1, 0), (last + 2, 1)] {
+        let room = Few {
+            count: 1,
+            is_late: false,
+        };
+        let waiting: [&[u8]; 2] = [&next, &other];
+        let choices = choose_for(&p, height, room, &waiting, earlier);
+        assert_eq!(choices, [first], "{height}");
+    }
+}
+
+/// It may wait there still, as nobody checked it again since.
+#[tokio::test]
+async fn should_not_order_what_uses_a_nonce_that_has_just_been_used() {
+    let mut p = platform();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let one = sender(&mut p, 45, dash_to_credits!(1.0));
+    let ran = payment(&one, to, 1_000_000, 1).await.transaction;
+    let twin = payment(&one, to, 2_000_000, 1).await.transaction;
+    assert_eq!(check_transaction(&p, &twin, false), (0, 0));
+    let last = p.committed_block_height_guard.load(Ordering::Relaxed);
+    let earlier = EarlierOrders {
+        open: &[&ran],
+        left_out: &[],
+    };
+    for height in [last + 1, last + 2] {
+        let room = Few {
+            count: 1,
+            is_late: false,
+        };
+        let choices = choose_for(&p, height, room, &[&twin], earlier);
+        assert!(choices.is_empty(), "{height}");
+    }
+}
+
+/// Those that somebody pays for could take all the time to look at them.
+#[tokio::test]
+async fn should_look_at_doubtful_ones_when_most_of_the_time_is_over() {
+    let (p, [doubtful, sure, _]) = two_who_pay().await;
+    for (is_late, taken) in [(false, 1), (true, 0)] {
+        let room = Few { count: 1, is_late };
+        let waiting: [&[u8]; 2] = [&doubtful, &sure];
+        let choices = choose(&p, room, &waiting, EarlierOrders::default());
+        assert_eq!(choices, [taken]);
+    }
+}
+
+#[tokio::test]
+async fn should_put_last_what_it_never_checked() {
+    let (p, [unknown, _, other]) = two_who_pay().await;
+    assert_eq!(first_of(&p, &[&unknown, &other], &[], &[]), 1);
+    assert_eq!(first_of(&p, &[&unknown], &[], &[]), 0);
 }
 
 #[tokio::test]
@@ -504,7 +613,7 @@ async fn should_give_little_room_to_all_together_who_were_left_out() {
         for nonce in 1..=8 {
             offered.push(payment(&rich, to, 1_000_000, nonce).await.transaction);
         }
-        left_out.extend(forged(&rich).await);
+        left_out.push(payment(&rich, to, 1_000_000, 9).await.transaction);
     }
     let taken = |left_out: &[Vec<u8>]| {
         let picks = picks(&p, &offered, &[], left_out).into_iter();
@@ -531,35 +640,27 @@ async fn should_wait_with_a_transition_that_was_left_out_twice() {
 
 /// Each of these passes `check_tx`, and there are not enough credits for all.
 #[tokio::test]
-async fn should_take_one_at_a_time_of_a_signer_who_could_not_pay_for_all() {
+async fn should_order_no_more_of_a_signer_than_it_can_pay_for() {
     let mut p = platform();
-    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
     p.core_rpc
         .expect_get_best_chain_lock()
         .returning(|| Ok(chain_lock(2)));
-    let mut orders = Vec::new();
-    for (seed, balance) in [(45, 2_500_000), (75, 100_000_000)] {
-        let sender = sender(&mut p, seed, balance);
-        let mut raw = Vec::new();
-        for nonce in 1..7 {
-            raw.push(payment(&sender, to, 100_000, nonce).await);
-        }
-        orders.push(process_at(&raw, VERSION));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let rich = sender(&mut p, 75, dash_to_credits!(1.0));
+    let one = payment(&rich, to, 100_000, 1).await.transaction;
+    let asked = asked(&p, &one);
+    let owner = sender(&mut p, 45, asked * 5 / 2);
+    let mut raw = Vec::new();
+    for nonce in 1..=5 {
+        raw.push(payment(&owner, to, 100_000, nonce).await);
     }
-    let [poor, richer] = orders.as_slice() else {
-        unreachable!()
+    let raw = bytes(raw);
+    let taken = |open: usize| {
+        let picks = picks(&p, &raw[open..], &raw[..open], &[]).into_iter();
+        picks.filter(|is_taken| *is_taken).count()
     };
-    let one = [true, false, false, false, false, false];
-    let waiting = &poor.txs;
-    assert_eq!(picks(&p, waiting, &[], &[]), one, "it could store no more");
-    let waiting = &richer.txs;
-    assert_eq!(picks(&p, waiting, &[], &[]), [true; 6]);
-    assert_eq!(picks(&p, waiting, &[], &waiting[2..]), one, "with care");
-
-    ready(&mut p, VERSION);
-    let app = ConsensusAbciApplication::new(&p.platform);
-    let built = complete(&app, poor, &NOTHING, &go_on).unwrap();
-    assert!(kept(&built).len() < 3, "it can pay for {:?}", kept(&built));
+    assert_eq!([0, 1, 2].map(taken), [2, 1, 0]);
+    assert_eq!(order_and_run(&p, &raw, 0), (2, 0));
 }
 
 /// A vote on a poll by a masternode.
@@ -593,6 +694,11 @@ fn should_take_the_votes_of_others_when_those_of_one_voter_were_left_out() {
         index_values: vec!["dash".into(), "name".into()],
     });
     let version = PlatformVersion::latest();
+    let mut other_poll = poll.clone();
+    let VotePoll::ContestedDocumentResourceVotePoll(other) = &mut other_poll else {
+        panic!("a contest");
+    };
+    other.index_values = vec!["dash".into(), "other".into()];
     let id = poll.unique_id(version).unwrap();
     let paid = p
         .drive
@@ -602,6 +708,104 @@ fn should_take_the_votes_of_others_when_those_of_one_voter_were_left_out() {
     let offered = [vote(2, 1, &poll), vote(3, 1, &poll), vote(3, 2, &poll)];
     let picks = picks(&p, &offered, &[], &left_out);
     assert_eq!(picks, [true, true, false]);
+
+    // The credits for the poll may be gone after an open vote whose cost this node does not know.
+    let next = vote(4, 1, &poll);
+    let event = ExecutionEvent::PaidFixedCost {
+        operations: Vec::new(),
+        fees_to_add_to_pool: 1,
+    };
+    let transition = decoded(&next);
+    let bill = Bill::new(
+        &p.drive,
+        &transition,
+        &event,
+        &FeeResult::default(),
+        0,
+        version,
+    );
+    let bill = Some(bill.unwrap());
+    let standing = p.standing(&next, bill, version).unwrap();
+    assert_eq!(standing, Standing::Funded);
+    let poor = Few {
+        count: 1,
+        is_late: false,
+    };
+    let sure = vote(5, 1, &other_poll);
+    assert_eq!(
+        p.standing(&sure, Some(Bill::default()), version).unwrap(),
+        Standing::Funded
+    );
+    let open: &[&[u8]] = &[&vote(6, 1, &poll)];
+    let earlier = EarlierOrders {
+        open,
+        left_out: &[],
+    };
+    assert_eq!(choose(&p, poor, &[&next, &sure], earlier), [1]);
+}
+
+/// A block bills the read of a contract that a key is bound to, by the size that it has then.
+#[tokio::test]
+async fn should_wait_with_a_key_that_is_bound_to_a_contract_that_changes() {
+    let mut p = platform();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let owner = sender(&mut p, 45, dash_to_credits!(10.0));
+    let mut user = sender(&mut p, 60, dash_to_credits!(1.0));
+    let schemas = json!({
+        "note": {
+            "type": "object",
+            "properties": { "text": { "type": "string", "maxLength": 50, "position": 0 } },
+            "additionalProperties": false,
+        }
+    });
+    let mut contract = DataContract::from_json(
+        json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([7; 32]),
+            "ownerId": owner.identity.id(),
+            "version": 1,
+            "documentSchemas": schemas,
+        }),
+        false,
+        VERSION,
+    )
+    .unwrap();
+    p.drive
+        .insert_contract(&contract, BlockInfo::default(), true, None, VERSION)
+        .unwrap();
+    contract.increment_version();
+    let identity = owner.identity.clone().into_partial_identity_info();
+    let update = DataContractUpdateTransition::new_from_data_contract(
+        contract,
+        &identity,
+        owner.critical_key.id(),
+        1,
+        0,
+        &owner.signer,
+        VERSION,
+        None,
+    );
+    let update = [update.await.unwrap().serialize_to_bytes().unwrap()];
+    let mut key = user.critical_key.clone();
+    key.set_id(3);
+    key.set_purpose(Purpose::ENCRYPTION);
+    key.set_security_level(SecurityLevel::MEDIUM);
+    let mut random = StdRng::seed_from_u64(5);
+    let data = KeyType::ML_KEM_768.random_public_key_data(&mut random, VERSION);
+    key.set_key_type(KeyType::ML_KEM_768);
+    key.set_data(data.unwrap().into());
+    let bounds = ContractBounds::SingleContract {
+        id: Identifier::from([7; 32]),
+    };
+    let IdentityPublicKey::V0(inner) = &mut key else {
+        panic!("a key of the first version");
+    };
+    inner.contract_bounds = Some(bounds);
+    let bound = [addition(&mut user, key).await];
+    assert_eq!(picks(&p, &bound, &[], &[]), [true]);
+    assert_eq!(picks(&p, &bound, &update, &[]), [false]);
 }
 
 #[test]
@@ -676,42 +880,6 @@ async fn should_order_no_nonce_that_is_too_far_below_an_open_one() {
     let mut upwards = raw.clone();
     upwards.rotate_left(1);
     assert_eq!(picks(&p, &upwards, &[], &[]), [true; 5]);
-}
-
-#[tokio::test]
-async fn should_order_no_more_of_a_signer_than_it_can_pay_for_by_the_estimates() {
-    let mut p = platform();
-    let credits = dash_to_credits!(0.01);
-    let owner = sender(&mut p, 45, credits);
-    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
-    p.core_rpc
-        .expect_get_best_chain_lock()
-        .returning(|| Ok(chain_lock(2)));
-    let mut raw = Vec::new();
-    for nonce in 1..=5 {
-        raw.push(payment(&owner, to, 100_000, nonce).await);
-    }
-    let raw = bytes(raw);
-    let taken = |estimate: Credits, open: &[Vec<u8>], waiting: &[Vec<u8>]| {
-        let open = open.iter().map(|one| OpenTransaction {
-            transaction: one.clone(),
-            estimate,
-        });
-        let waiting = waiting.iter().map(|one| (one.clone(), estimate));
-        let earlier = EarlierOrders {
-            open: &open.collect::<Vec<_>>(),
-            left_out: &[],
-        };
-        let picked = pick_priced(&p, 1, &waiting.collect::<Vec<_>>(), earlier);
-        let choices = picked.choices.into_iter();
-        choices.filter(|one| *one == OrderChoice::Taken).count()
-    };
-    assert_eq!(taken(0, &[], &raw), 5);
-    assert_eq!(taken(credits / 3, &[], &raw), 2);
-    assert_eq!(taken(credits / 3, &raw[..1], &raw[1..]), 1);
-    assert_eq!(taken(credits / 3, &raw[..2], &raw[2..]), 0);
-    // `check_tx` found that it can pay for one.
-    assert_eq!(taken(credits, &[], &raw), 1);
 }
 
 /// Funds an address with locked coins and with some that another address has.
@@ -793,48 +961,54 @@ async fn should_order_a_key_twice_that_a_stranger_can_register_too() {
 }
 
 #[tokio::test]
-async fn should_blame_nobody_for_what_was_left_out_long_ago() {
-    let mut p = platform();
-    let owner = sender(&mut p, 45, dash_to_credits!(0.01));
-    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
-    let other = sender(&mut p, 75, dash_to_credits!(1.0));
-    p.core_rpc
-        .expect_get_best_chain_lock()
-        .returning(|| Ok(chain_lock(2)));
-    let mut raw = Vec::new();
-    for nonce in 1..=5 {
-        raw.push(payment(&owner, to, 100_000, nonce).await);
-    }
-    let raw = bytes(raw);
-    let later = bytes(vec![payment(&other, to, 100_000, 1).await]).remove(0);
-    let taken = |left_out: &[Vec<u8>]| picks(&p, &raw, &[], left_out);
-    let one = [true, false, false, false, false];
-    assert_eq!(
-        taken(&[raw.clone(), vec![later.clone(); 251]].concat()),
-        one
-    );
-    assert_eq!(
-        taken(&[raw.clone(), vec![later.clone(); 256]].concat()),
-        [true; 5]
-    );
-}
-
-#[tokio::test]
 async fn should_not_let_payments_pass_to_an_identity_that_does_not_exist() {
     let mut p = platform();
     let owner = sender(&mut p, 45, dash_to_credits!(1.0));
     let friend = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
     let nobody = Identifier::from([77; 32]);
-    for (to, count) in [(friend, 1), (nobody, 0)] {
-        let raw = bytes(vec![payment(&owner, to, 1_000_000, 1).await]);
-        assert_eq!(checked(&p, &raw).len(), count);
+    for (to, is_good) in [(friend, true), (nobody, false)] {
+        let payment = payment(&owner, to, 1_000_000, 1).await.transaction;
+        for is_again in [false, true] {
+            let (code, _) = check_transaction(&p, &payment, is_again);
+            assert_eq!(code == 0, is_good, "{is_again}");
+        }
     }
+}
+
+/// Has something else use a lock before, so that only so much of it is left.
+fn use_lock(p: &Platform, proof: &AssetLockProof, left: Credits) {
+    let AssetLockProof::Instant(instant) = proof else {
+        panic!("an instant lock");
+    };
+    let output = instant.output().unwrap();
+    let value = AssetLockValue::new(
+        output.value * 1000,
+        output.script_pubkey.0.clone(),
+        left,
+        vec![],
+        VERSION,
+    );
+    let used = SystemOperationType::AddUsedAssetLock {
+        asset_lock_outpoint: Bytes36::new(proof.out_point().unwrap().into()),
+        asset_lock_value: value.unwrap(),
+    };
+    let used = vec![DriveOperation::SystemOperation(used)];
+    p.drive
+        .apply_drive_operations(used, true, &BlockInfo::default(), None, VERSION)
+        .unwrap();
 }
 
 /// The identity pays what the locked coins do not cover, and has credits for one.
 #[tokio::test]
 async fn should_order_few_top_ups_that_the_locked_coins_do_not_pay_for() {
-    for (increase, most) in [(0, 60), (10_000, 30)] {
+    let used = Some(51_000_000);
+    for (increase, left, most) in [
+        (0, None, 60),
+        // The coins are enough, but not twice.
+        (800, None, 25),
+        (800, used, 25),
+        (10_000, None, 1),
+    ] {
         let mut p = platform();
         p.core_rpc
             .expect_get_best_chain_lock()
@@ -848,9 +1022,13 @@ async fn should_order_few_top_ups_that_the_locked_coins_do_not_pay_for() {
                 KeyType::ECDSA_SECP256K1.random_public_and_private_key_data(&mut random, version);
             let (_, secret) = key.unwrap();
             let key = PrivateKey::from_byte_array(&secret, Network::Testnet).unwrap();
+            let proof = instant_asset_lock_proof_fixture(Some(key), Some(100_000));
+            if let Some(left) = left {
+                use_lock(&p, &proof, left);
+            }
             let top_up = IdentityTopUpTransition::try_from_identity_with_private_key(
                 &owner,
-                instant_asset_lock_proof_fixture(Some(key), Some(70_000)),
+                proof,
                 secret.as_slice(),
                 increase,
                 version,
@@ -858,8 +1036,318 @@ async fn should_order_few_top_ups_that_the_locked_coins_do_not_pay_for() {
             );
             offered.push(top_up.unwrap().serialize_to_bytes().unwrap());
         }
-        let (taken, _) = order_and_run(&p, &offered, 0);
-        assert!((most / 4..=most).contains(&taken), "{taken}");
-        assert!(increase > 0 || taken == most);
+        // A check of what waits works out no fee, so what the first one found stays.
+        for is_again in [false, true] {
+            let priority = check_transaction(&p, &offered[0], is_again).1;
+            assert_eq!(priority < 0, most < 60, "{increase} {left:?} {is_again}");
+        }
+        let ran = order_and_run(&p, &offered, 0);
+        assert_eq!(ran, (most, 0), "{increase} {left:?}");
+    }
+}
+
+/// Whatever is left over only has to pay for what a block may ask beyond the fee.
+#[tokio::test]
+async fn should_order_a_payment_of_nearly_everything_before_doubtful_ones() {
+    let mut p = platform();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let owner = sender(&mut p, 45, dash_to_credits!(100.0));
+    let amount = dash_to_credits!(100.0) - 40_000_000;
+    let raw = bytes(vec![payment(&owner, to, amount, 1).await]);
+    assert_eq!(standing(&p, &raw[0]), Standing::Funded);
+    assert_eq!(order_and_run(&p, &raw, 0), (1, 0));
+}
+
+/// Somebody with little more than the fee is not refused. It waits behind those who have plenty, and
+/// on a quiet chain nobody else is there.
+#[tokio::test]
+async fn should_put_a_payment_last_that_takes_nearly_everything() {
+    let mut p = platform();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let to = sender(&mut p, 60, dash_to_credits!(1.0)).identity.id();
+    let amount = dash_to_credits!(1.0);
+    let rich = sender(&mut p, 75, 2 * amount);
+    let one = payment(&rich, to, amount, 1).await.transaction;
+    let (cost, asked) = (cost(&p, &one), asked(&p, &one));
+    let a_tenth_more = asked + (asked - amount) / 10;
+    let balances = [
+        (45, cost, 0),
+        (90, cost - 1, i64::MIN),
+        (105, a_tenth_more, i64::MIN),
+        (120, asked, i64::MIN),
+    ];
+    for (seed, balance, priority) in balances {
+        let owner = sender(&mut p, seed, balance);
+        let payment = payment(&owner, to, amount, 1).await.transaction;
+        for is_again in [false, true] {
+            assert_eq!(check_transaction(&p, &payment, is_again), (0, priority));
+        }
+        let is_first = first_of(&p, &[&payment, &one], &[], &[]) == 0;
+        assert_eq!(is_first, priority == 0);
+        assert_eq!(order_and_run(&p, &[payment], 0), (1, 0));
+    }
+}
+
+/// A withdrawal asks for more than it takes. The second one has to find that too.
+#[tokio::test]
+async fn should_order_no_more_withdrawals_than_a_block_takes() {
+    let amount = dash_to_credits!(0.1);
+    let balances = [
+        (amount + 395_000_000, 0),
+        (amount + 405_000_000, 1),
+        (2 * amount + 520_000_000, 1),
+        (2 * amount + 1_000_000_000, 2),
+    ];
+    for (balance, count) in balances {
+        let mut p = platform();
+        p.core_rpc
+            .expect_get_best_chain_lock()
+            .returning(|| Ok(chain_lock(2)));
+        let owner = sender(&mut p, 45, balance);
+        let (id, key) = (owner.identity.id(), &owner.transfer_key);
+        let mut raw = Vec::new();
+        for nonce in 1..=2 {
+            raw.push(legacy(withdrawal(id, nonce, &owner.signer, key).await).transaction);
+        }
+        let taken: Vec<_> = raw
+            .iter()
+            .filter(|one| check_transaction(&p, one, false).0 == 0)
+            .map(Vec::as_slice)
+            .collect();
+        let room = Few {
+            count: 9,
+            is_late: false,
+        };
+        let taken = choose(&p, room, &taken, EarlierOrders::default());
+        assert_eq!(taken.len() as u64, count, "{balance}");
+    }
+}
+
+/// Some 60 kilobytes, as contracts are stored now.
+fn many_types() -> serde_json::Value {
+    let schemas: serde_json::Map<_, _> = (0..40)
+        .map(|index| {
+            let properties = strings(20, Some("what this is for"));
+            (format!("type{index}"), object(properties))
+        })
+        .collect();
+    json!({ "documentSchemas": schemas })
+}
+
+/// Nearly the most that a contract may take which was stored compiled, from few bytes.
+fn one_definition_in_many_places() -> serde_json::Value {
+    let schemas: serde_json::Map<_, _> = (0..8)
+        .map(|index| {
+            let places: serde_json::Map<_, _> = (0..12)
+                .map(|position| {
+                    let place = json!({"$ref": "#/$defs/shared", "position": position});
+                    (format!("place{position}"), place)
+                })
+                .collect();
+            (format!("type{index}"), object(places))
+        })
+        .collect();
+    json!({
+        "schemaDefs": {
+            "shared": {
+                "type": "object",
+                "properties": strings(160, None),
+                "additionalProperties": false,
+            },
+        },
+        "documentSchemas": schemas,
+    })
+}
+
+fn strings(count: u32, description: Option<&str>) -> serde_json::Map<String, serde_json::Value> {
+    let one = |position: u32| {
+        let mut property = json!({"type": "string", "maxLength": 50, "position": position});
+        if let Some(description) = description {
+            property["description"] = description.into();
+        }
+        (format!("property{position}"), property)
+    };
+    (0..count).map(one).collect()
+}
+
+fn object(properties: serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+    json!({
+        "type": "object",
+        "canBeDeleted": true,
+        "properties": properties,
+        "additionalProperties": false,
+    })
+}
+
+/// A block bills every contract that a new one refers to by its size, which `check_tx` never sees.
+#[tokio::test]
+async fn should_order_first_only_a_contract_whose_signer_can_pay_for_all_it_refers_to() {
+    let mut p = platform();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let author = sender(&mut p, 45, dash_to_credits!(10.0));
+    let contract = |id: u8, owner: &Identity, mut content: serde_json::Value| {
+        content["config"] = json!({ "$formatVersion": "2", "keepsHistory": id >= 200 });
+        content["$formatVersion"] = "1".into();
+        content["id"] = json!(Identifier::from([id; 32]));
+        content["ownerId"] = json!(owner.id());
+        content["version"] = 1.into();
+        DataContract::from_json(content, false, VERSION).unwrap()
+    };
+    let cases = [
+        (100, 20, many_types(), 1_000_000),
+        (200, 7, one_definition_in_many_places(), 50_000_000),
+    ];
+    for (first, count, content, least) in cases {
+        let mut references = serde_json::Map::new();
+        for number in 0..count {
+            let large = contract(first + number, &author.identity, content.clone());
+            p.drive
+                .insert_contract(&large, BlockInfo::default(), true, None, VERSION)
+                .unwrap();
+            let (fee, _) = p
+                .drive
+                .get_contract_with_fetch_info_and_fee(
+                    large.id().to_buffer(),
+                    Some(&Default::default()),
+                    false,
+                    None,
+                    VERSION,
+                )
+                .unwrap();
+            let fee = fee.unwrap().total_base_fee();
+            let most = cost_of_a_contract(&p.drive, &Default::default(), VERSION).unwrap();
+            assert!((least..most).contains(&fee), "{fee}");
+            let reference = json!({
+                "type": "array",
+                "byteArray": true,
+                "minItems": 32,
+                "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier",
+                "position": number,
+                "refersTo": {
+                    "type": "deletableDocument",
+                    "contractId": large.id(),
+                    "documentType": "type0",
+                },
+            });
+            references.insert(format!("reference{number}"), reference);
+        }
+        let note = json!({
+            "type": "object",
+            "properties": references,
+            "additionalProperties": false,
+        });
+        let content = json!({ "documentSchemas": { "note": note } });
+        let create = async |who: &Sender| {
+            let identity = who.identity.clone().into_partial_identity_info();
+            let create = DataContractCreateTransition::new_from_data_contract(
+                contract(1, &who.identity, content.clone()),
+                1,
+                &identity,
+                who.critical_key.id(),
+                &who.signer,
+                VERSION,
+                None,
+            );
+            create.await.unwrap().serialize_to_bytes().unwrap()
+        };
+        let one = create(&author).await;
+        let (asked, cost) = (asked(&p, &one), cost(&p, &one));
+        let cases = [(first + 25, asked, i64::MIN, 1), (first + 40, cost, 0, 0)];
+        for (seed, balance, priority, unpaid) in cases {
+            let who = sender(&mut p, seed.into(), balance);
+            let one = create(&who).await;
+            assert_eq!(check_transaction(&p, &one, false), (0, priority));
+            assert_eq!(order_and_run(&p, &[one], 0), (1, unpaid), "{priority}");
+        }
+    }
+}
+
+/// The writer of a document can name the contracts itself.
+#[tokio::test]
+async fn should_order_first_only_a_document_whose_writer_can_pay_for_all_it_names() {
+    const COUNT: u8 = 16;
+    let mut p = platform();
+    p.core_rpc
+        .expect_get_best_chain_lock()
+        .returning(|| Ok(chain_lock(2)));
+    let author = sender(&mut p, 45, dash_to_credits!(10.0));
+    let insert = |id: u8, mut content: serde_json::Value| {
+        content["config"] = json!({ "$formatVersion": "2", "keepsHistory": id >= 100 });
+        content["$formatVersion"] = "1".into();
+        content["id"] = json!(Identifier::from([id; 32]));
+        content["ownerId"] = json!(author.identity.id());
+        content["version"] = 1.into();
+        let contract = DataContract::from_json(content, false, VERSION).unwrap();
+        p.drive
+            .insert_contract(&contract, BlockInfo::default(), true, None, VERSION)
+            .unwrap();
+        contract
+    };
+    let mut references = serde_json::Map::new();
+    let mut named = BTreeMap::new();
+    for number in 0..COUNT {
+        let large = insert(100 + number, one_definition_in_many_places());
+        let reference = json!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "position": number,
+            "refersTo": { "type": "contract" },
+        });
+        references.insert(format!("contract{number}"), reference);
+        named.insert(
+            format!("contract{number}"),
+            Value::Identifier(large.id().to_buffer()),
+        );
+    }
+    let note = json!({
+        "type": "object",
+        "properties": references,
+        "additionalProperties": false,
+    });
+    let notes = insert(1, json!({ "documentSchemas": { "note": note } }));
+    let document_type = notes.document_type_for_name("note").unwrap();
+    let create = async |who: &Sender| {
+        let entropy = [7; 32];
+        let mut document: Document = DocumentV0 {
+            owner_id: who.identity.id(),
+            properties: named.clone(),
+            ..Default::default()
+        }
+        .into();
+        document
+            .set_id_for_creation(document_type, &entropy, 1, VERSION)
+            .unwrap();
+        let create = BatchTransition::new_document_creation_transition_from_document(
+            document,
+            document_type,
+            entropy,
+            &who.critical_key,
+            1,
+            0,
+            None,
+            &who.signer,
+            VERSION,
+            None,
+        );
+        create.await.unwrap().serialize_to_bytes().unwrap()
+    };
+    let one = create(&author).await;
+    let (asked, cost) = (asked(&p, &one), cost(&p, &one));
+    for (seed, balance, priority, unpaid) in [(60, asked, i64::MIN, 1), (75, cost, 0, 0)] {
+        let who = sender(&mut p, seed, balance);
+        let one = create(&who).await;
+        assert_eq!(check_transaction(&p, &one, false), (0, priority));
+        assert_eq!(order_and_run(&p, &[one], 0), (1, unpaid), "{priority}");
     }
 }

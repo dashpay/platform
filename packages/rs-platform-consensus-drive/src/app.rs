@@ -11,8 +11,7 @@ use drive_abci::abci::app::{
 use drive_abci::error::execution::ExecutionError;
 use drive_abci::error::Error;
 use drive_abci::execution::engine::order_rules::{
-    BlockOrder, EarlierOrders, OpenTransaction, OrderChoice, OrderDraft, OrderSpace,
-    WaitingTransaction,
+    BlockOrder, EarlierOrders, OrderChoice, OrderDraft, OrderSpace, WaitingTransaction,
 };
 use drive_abci::execution::engine::rules_change::{OrderingParams, RulesChange};
 use drive_abci::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
@@ -158,6 +157,10 @@ impl OrderSpace for Room<'_> {
     fn is_over(&self) -> bool {
         self.space.is_over()
     }
+
+    fn is_late(&self) -> bool {
+        self.space.is_late()
+    }
 }
 
 /// What Drive says of orders. The calls come from the thread that orders blocks, while another one
@@ -182,20 +185,16 @@ impl<C: CoreRPCLike + Send + Sync> OrderRules for DriveOrderRules<C> {
         earlier: &Earlier,
         space: &mut Space,
     ) -> Result<Picked, String> {
-        // Drive counts credits as gas.
         let offered = waiting.iter().map(|one| WaitingTransaction {
             transaction: &one.offered.transaction,
             witness: &one.offered.witness,
-            estimate: one.gas.max(0) as u64,
         });
         let offered: Vec<_> = offered.collect();
-        let open = earlier.open.iter().map(|one| OpenTransaction {
-            transaction: one.transaction.clone(),
-            estimate: one.gas.max(0) as u64,
-        });
+        let open = earlier.open.iter().map(Vec::as_slice);
         let open: Vec<_> = open.collect();
         let draft = OrderDraft {
             protocol_version: protocol_version(draft.version.as_ref())?,
+            height: draft.height.try_into().map_err(|_| "a negative height")?,
             time_ms: milliseconds(draft.time.as_ref())?,
             core_height: draft.core_chain_locked_height,
             waiting: &offered,
@@ -255,9 +254,6 @@ fn protocol_version(version: Option<&Consensus>) -> Result<u32, String> {
     u32::try_from(version.app).map_err(|error| error.to_string())
 }
 
-/// The priority of transactions that nobody might pay for. Drive gives the others none below zero.
-const AFTER_ALL_OTHERS: i64 = -1;
-
 /// Drive's check of transactions, as Tenderdash calls it for its mempool. The calls come from
 /// threads that may block, within a Tokio runtime.
 pub struct DriveChecker<C: CoreRPCLike + Send + Sync + 'static> {
@@ -290,18 +286,7 @@ impl<C: CoreRPCLike + Send + Sync + 'static> Checker for DriveChecker<C> {
         let response = Handle::current()
             .block_on(self.app.check_tx(request))
             .map_err(|status| status.message().to_string())?;
-        let mut response: ResponseCheckTx = convert(&response.into_inner())?;
-        if response.code == 0 {
-            let Witnessed {
-                transaction,
-                witness,
-            } = offered;
-            let is_unfunded = self.platform.is_unfunded(transaction, witness);
-            if is_unfunded.map_err(|error| error.to_string())? {
-                response.priority = AFTER_ALL_OTHERS;
-            }
-        }
-        Ok(response)
+        convert(&response.into_inner())
     }
 }
 

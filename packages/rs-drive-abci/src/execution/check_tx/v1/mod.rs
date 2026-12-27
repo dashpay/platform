@@ -71,6 +71,7 @@ impl<C: CoreRPCLike> Platform<C> {
             priority: 0,
             state_transition_name: None,
             state_transition_hash: Some(id),
+            bill: None,
         };
         let refuse = |error| {
             Ok(ConsensusValidationResult::new_with_data_and_errors(
@@ -361,6 +362,7 @@ impl<C: CoreRPCLike> Platform<C> {
             ) {
                 result.gas_wanted = result.gas_wanted.saturating_sub(*registration);
             }
+            result.bill = self.bill(st, &event, &estimate, platform_version)?;
             result.fee_result = Some(estimate);
         }
         if matches!(level, CheckTxLevel::FirstTimeCheck) {

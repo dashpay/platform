@@ -11,7 +11,8 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::fee::fee_result::FeeResult;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
-use crate::execution::validation::state_transition::check_tx_verification::sponsored_refusal::{signer_for_recheck, unreserved_reads};
+use crate::execution::validation::state_transition::check_tx_verification::contract_reads::contract_reads;
+use crate::execution::validation::state_transition::check_tx_verification::sponsored_refusal::{document_reads, is_sponsored, signer_for_recheck};
 use crate::execution::validation::state_transition::check_tx_verification::CheckTxExecutionEvent;
 use crate::execution::validation::state_transition::transformer::StateTransitionSignerAwareActionTransformer;
 use crate::execution::validation::state_transition::shield_from_asset_lock::StateTransitionShieldFromAssetLockTransitionActionTransformer;
@@ -919,7 +920,8 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 reserve_unvalidated_state_work(&action, platform, platform_version)?
             };
             let reserved_bounds = reservation.bounds.clone();
-            let unreserved_reads = reservation.unreserved_reads;
+            let (unreserved_reads, state_reads) =
+                (reservation.unreserved_reads, reservation.state_reads);
             state_transition_execution_context.add_operations(reservation.into_operations());
 
             let event = ExecutionEvent::create_from_state_transition_action(
@@ -935,6 +937,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     event,
                     reserved_bounds,
                     unreserved_reads,
+                    state_reads,
                 },
             )))
         }
@@ -1218,6 +1221,23 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     }
                 }
 
+                // Nobody pays for a transfer to an identity that does not exist
+                if matches!(state_transition, StateTransition::IdentityCreditTransfer(_))
+                    && state_transition.validates_full_state_on_check_tx(platform_version)
+                {
+                    let result = state_transition.validate_state(
+                        None,
+                        platform,
+                        ValidationMode::RecheckTx,
+                        platform.state.last_block_info(),
+                        &mut state_transition_execution_context,
+                        None,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
+                }
+
                 let action = if relies_on_gas_sponsor_to_pay {
                     // A block judges the totals `propertyConstraints` read in its advanced
                     // structure validation, and other writes move them while a batch waits.
@@ -1273,7 +1293,8 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     reserve_unvalidated_state_work(&action, platform, platform_version)?
                 };
                 let reserved_bounds = reservation.bounds.clone();
-                let unreserved_reads = reservation.unreserved_reads;
+                let (unreserved_reads, state_reads) =
+                    (reservation.unreserved_reads, reservation.state_reads);
                 state_transition_execution_context.add_operations(reservation.into_operations());
 
                 let event = ExecutionEvent::create_from_state_transition_action(
@@ -1289,6 +1310,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                         event,
                         reserved_bounds,
                         unreserved_reads,
+                        state_reads,
                     },
                 )))
             }
@@ -1324,7 +1346,14 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     platform_version: &PlatformVersion,
 ) -> Result<CheckTxReservation, Error> {
     let mut reserved = choose_first_reservation(action, platform_version)?;
-    reserved.unreserved_reads = unreserved_reads(action, platform_version)?;
+    let reads = document_reads(action, platform_version)?;
+    reserved.state_reads = reads;
+    if platform_version.consensus.ordering.is_some() {
+        let epoch = &platform.state.last_block_info().epoch;
+        let contracts = contract_reads(action, platform.drive, epoch, platform_version)?;
+        reserved.state_reads = reads.saturating_add(contracts);
+    }
+    reserved.unreserved_reads = is_sponsored(action).then_some(reads);
     if let StateTransitionAction::BatchAction(batch) = action {
         let reserve_repeated_indexes = platform_version
             .drive

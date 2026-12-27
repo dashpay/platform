@@ -1,11 +1,13 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::engine::order_rules::Bill;
 use crate::execution::platform_events::state_transition_processing::process_batch::{
     enabled, within_batch_range,
 };
 use crate::platform_types::platform::{Platform, PlatformRef};
 
 use crate::abci::AbciError;
+use crate::execution::validation::state_transition::check_tx_verification::CheckTxExecutionEvent;
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::{basic::UnsupportedFeatureError, ConsensusError};
 use dpp::fee::fee_result::FeeResult;
@@ -121,12 +123,44 @@ pub struct CheckTxResult {
     pub state_transition_name: Option<String>,
     /// State transition ID. Using for logging
     pub state_transition_hash: Option<[u8; 32]>,
+    /// What it can cost, and whom, where blocks are ordered before they run. There is none when the
+    /// check worked out no fee, as for a recheck of an asset lock.
+    pub bill: Option<Bill>,
 }
 
 impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
+    /// What a transition that `check_tx` found valid can cost, where whoever orders blocks has to
+    /// know it.
+    fn bill(
+        &self,
+        transition: &StateTransition,
+        checked: &CheckTxExecutionEvent,
+        estimate: &FeeResult,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<Bill>, Error> {
+        if platform_version
+            .drive_abci
+            .methods
+            .engine
+            .order_rules
+            .is_none()
+        {
+            return Ok(None);
+        }
+        Bill::new(
+            &self.drive,
+            transition,
+            &checked.event,
+            estimate,
+            checked.state_reads,
+            platform_version,
+        )
+        .map(Some)
+    }
+
     /// Checks a state transition to determine if it should be added to the mempool.
     ///
     /// This function performs a few checks, including validating the state transition and ensuring that the

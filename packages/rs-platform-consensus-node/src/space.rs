@@ -28,6 +28,8 @@ pub struct Space {
     /// How many transactions there is room for.
     count: usize,
     until: Option<Instant>,
+    /// The time there was in all.
+    time: Duration,
     is_full: bool,
 }
 
@@ -44,6 +46,7 @@ impl Space {
             has_witnesses: false,
             count: usize::MAX,
             until: None,
+            time: Duration::ZERO,
             is_full: false,
         }
     }
@@ -61,6 +64,7 @@ impl Space {
     pub(crate) fn within(self, time: Duration) -> Self {
         Self {
             until: Some(Instant::now() + time),
+            time,
             ..self
         }
     }
@@ -95,5 +99,11 @@ impl Space {
     /// Whether to look at no more transactions: something did not fit, or the time is over.
     pub fn is_over(&self) -> bool {
         self.is_full || self.until.is_some_and(|until| Instant::now() >= until)
+    }
+
+    /// Whether four fifths of the time are over.
+    pub fn is_late(&self) -> bool {
+        let left = |until: Instant| until.saturating_duration_since(Instant::now());
+        self.until.is_some_and(|until| left(until) <= self.time / 5)
     }
 }

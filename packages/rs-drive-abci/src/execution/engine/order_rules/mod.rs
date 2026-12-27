@@ -1,14 +1,17 @@
+mod bill;
 mod v0;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
-use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::ChainLock;
-use dpp::fee::Credits;
 use dpp::prelude::TimestampMillis;
+use dpp::util::hash::hash_single;
 use dpp::version::{PlatformVersion, ProtocolVersion};
+
+pub use bill::Bill;
+pub(crate) use bill::Bills;
 
 /// The order of a block that nobody ran yet.
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +31,8 @@ pub struct BlockOrder<'a> {
 pub struct OrderDraft<'a> {
     /// The protocol version that is settled for the block.
     pub protocol_version: ProtocolVersion,
+    /// The height of the block.
+    pub height: u64,
     /// The time of the new order, at which its block runs.
     pub time_ms: TimestampMillis,
     /// The height of Dash Core that the order before this one named.
@@ -45,17 +50,6 @@ pub struct WaitingTransaction<'a> {
     pub transaction: &'a [u8],
     /// Its witness, or nothing.
     pub witness: &'a [u8],
-    /// What `check_tx` found that it costs, or zero if this node did not check it.
-    pub estimate: Credits,
-}
-
-/// A transaction that is ordered and may not have run yet.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct OpenTransaction {
-    /// The transaction.
-    pub transaction: Vec<u8>,
-    /// What `check_tx` found that it costs, or zero if this node did not check it.
-    pub estimate: Credits,
 }
 
 /// The room in a new order.
@@ -65,15 +59,29 @@ pub trait OrderSpace {
 
     /// Whether to look at no more transactions.
     fn is_over(&self) -> bool;
+
+    /// Whether most of the time to look at them is over.
+    fn is_late(&self) -> bool;
 }
 
 /// What a proposer knows of the orders before its own.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EarlierOrders<'a> {
     /// The transactions that are ordered and may not have run yet.
-    pub open: &'a [OpenTransaction],
+    pub open: &'a [&'a [u8]],
     /// Those that the last blocks left out, as nobody paid for them.
     pub left_out: &'a [Vec<u8>],
+}
+
+/// Whether somebody pays for a transaction when a block runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Somebody does.
+    Funded,
+    /// Nobody might: whoever is to pay has little more than the fee, or a sponsor pays as long as
+    /// nothing goes wrong, and its signer could not pay for a refusal. Such transactions make way for
+    /// all others.
+    Doubtful,
 }
 
 /// What becomes of a transaction that waits when a new order is made.
@@ -141,17 +149,38 @@ impl<C: CoreRPCLike> Platform<C> {
         }
     }
 
-    /// Whether nobody might pay for a transaction that passed `check_tx`: a sponsor does as long as
-    /// nothing goes wrong, and its signer could not pay for a refusal. Such transactions make way
-    /// for all others. There are none of them before blocks are ordered ahead.
-    pub fn is_unfunded(&self, transaction: &[u8], witness: &[u8]) -> Result<bool, Error> {
-        let state = self.state.load();
-        let platform_version = state.current_platform_version()?;
-        match platform_version.drive_abci.methods.engine.order_rules {
-            None => Ok(false),
-            Some(0) => self.is_unfunded_v0(transaction, witness, platform_version),
-            version => Err(unknown_version("is_unfunded", version)),
+    /// Whether somebody pays for a transaction that is valid now. Keeps what it can cost for whoever
+    /// orders it later. Before blocks are ordered ahead, nobody has to know.
+    ///
+    /// # Arguments
+    ///
+    /// * `transaction`: The transaction, without its witness.
+    /// * `bill`: What it can cost, or nothing when that was not worked out again.
+    pub fn standing(
+        &self,
+        transaction: &[u8],
+        bill: Option<Bill>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Standing, Error> {
+        let version = platform_version.drive_abci.methods.engine.order_rules;
+        if version.is_none() {
+            return Ok(Standing::Funded);
         }
+        let hash = hash_single(transaction);
+        let bill = match bill {
+            Some(bill) => Some(self.bills.insert(hash, bill)),
+            None => self.bills.get(&hash),
+        };
+        match (version, bill) {
+            (Some(0), Some(bill)) => self.standing_v0(&bill, platform_version),
+            (Some(0), None) => Ok(Standing::Doubtful),
+            (version, _) => Err(unknown_version("standing", version)),
+        }
+    }
+
+    /// Who is to pay for a transaction that `check_tx` found valid: a sponsor, or else its signer.
+    pub fn payer(&self, transaction: &[u8]) -> Option<[u8; 32]> {
+        self.bills.get(&hash_single(transaction))?.payer()
     }
 }
 
@@ -173,10 +202,14 @@ fn unknown_version(method: &str, version: Option<u16>) -> Error {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::execution::check_tx::CheckTxLevel;
-    use crate::platform_types::platform::PlatformRef;
+    use crate::abci::check_tx;
+    use crate::platform_types::platform_state::PlatformStateV0Methods;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use dpp::block::block_info::BlockInfo;
+    use dpp::fee::Credits;
+    use dpp::state_transition::split_form::{DecodedStateTransition, RawStateTransition};
+    use dpp::state_transition::StateTransition;
+    use tenderdash_abci::proto::abci::{RequestCheckTx, ResponseCheckTx};
 
     /// An order of any size.
     struct Endless;
@@ -189,6 +222,170 @@ pub(crate) mod tests {
         fn is_over(&self) -> bool {
             false
         }
+
+        fn is_late(&self) -> bool {
+            false
+        }
+    }
+
+    /// Room for so many transactions, when it is late or not.
+    pub(crate) struct Few {
+        pub(crate) count: usize,
+        pub(crate) is_late: bool,
+    }
+
+    impl OrderSpace for Few {
+        fn take(&mut self, _: usize) -> bool {
+            let has_room = self.count > 0;
+            self.count -= usize::from(has_room);
+            has_room
+        }
+
+        fn is_over(&self) -> bool {
+            false
+        }
+
+        fn is_late(&self) -> bool {
+            self.is_late
+        }
+    }
+
+    /// The height of an order after these. Those that are open wait for the block before it.
+    fn next_height<C>(platform: &Platform<C>, earlier: EarlierOrders<'_>) -> u64 {
+        let last = platform.state.load().last_committed_block_height();
+        last + 1 + u64::from(!earlier.open.is_empty())
+    }
+
+    /// Which of these go into an order with so much room. This checks none of them.
+    pub(crate) fn choose<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        room: Few,
+        waiting: &[&[u8]],
+        earlier: EarlierOrders<'_>,
+    ) -> Vec<usize> {
+        choose_for(
+            platform,
+            next_height(platform, earlier),
+            room,
+            waiting,
+            earlier,
+        )
+    }
+
+    /// The same for an order of this height.
+    pub(crate) fn choose_for<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        height: u64,
+        mut room: Few,
+        waiting: &[&[u8]],
+        earlier: EarlierOrders<'_>,
+    ) -> Vec<usize> {
+        let waiting = waiting.iter().map(|transaction| WaitingTransaction {
+            transaction,
+            witness: &[],
+        });
+        let draft = OrderDraft {
+            protocol_version: PlatformVersion::latest().protocol_version,
+            height,
+            time_ms: 0,
+            core_height: 1,
+            waiting: &waiting.collect::<Vec<_>>(),
+            earlier,
+        };
+        let picked = platform.pick_for_order(&platform.core_rpc, draft, &mut room);
+        let choices = picked.unwrap().choices.into_iter().enumerate();
+        let taken = choices.filter(|(_, choice)| *choice == OrderChoice::Taken);
+        taken.map(|(index, _)| index).collect()
+    }
+
+    /// Which one of these goes into an order that has room for one.
+    pub(crate) fn first_of<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        waiting: &[&[u8]],
+        open: &[&[u8]],
+        left_out: &[Vec<u8>],
+    ) -> usize {
+        let room = Few {
+            count: 1,
+            is_late: false,
+        };
+        choose(platform, room, waiting, EarlierOrders { open, left_out })[0]
+    }
+
+    /// Asks the handler of `check_tx` as the engine does. Gives the code and the priority.
+    pub(crate) fn check<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        transaction: &[u8],
+        is_again: bool,
+    ) -> (u32, i64) {
+        let response = respond(platform, transaction, is_again);
+        (response.code, response.priority)
+    }
+
+    fn respond<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        transaction: &[u8],
+        is_again: bool,
+    ) -> ResponseCheckTx {
+        let request = RequestCheckTx {
+            tx: transaction.to_vec(),
+            r#type: is_again.into(),
+            witness: Vec::new(),
+        };
+        check_tx(platform, &platform.core_rpc, request).unwrap()
+    }
+
+    /// What a transaction costs by the estimate of `check_tx`.
+    pub(crate) fn estimate<C: CoreRPCLike>(platform: &Platform<C>, transaction: &[u8]) -> Credits {
+        respond(platform, transaction, false).gas_wanted as Credits
+    }
+
+    /// The state transition in the bytes of a transaction that needs no witness.
+    pub(crate) fn decoded(transaction: &[u8]) -> StateTransition {
+        let raw = RawStateTransition {
+            transaction: transaction.to_vec(),
+            witness: None,
+        };
+        match raw.decode(None, PlatformVersion::latest()).unwrap() {
+            DecodedStateTransition::Legacy(transition) => transition,
+            DecodedStateTransition::Split(_) => panic!("it needs a witness"),
+        }
+    }
+
+    /// Whether somebody pays for a valid transaction.
+    pub(crate) fn standing<C: CoreRPCLike>(platform: &Platform<C>, transaction: &[u8]) -> Standing {
+        check(platform, transaction, false);
+        let standing = platform.standing(transaction, None, PlatformVersion::latest());
+        standing.unwrap()
+    }
+
+    /// The most that a valid transaction can cost the first who has to pay for it.
+    pub(crate) fn cost<C: CoreRPCLike>(platform: &Platform<C>, transaction: &[u8]) -> Credits {
+        assert_eq!(check(platform, transaction, false).0, 0);
+        let bill = platform.bills.get(&hash_single(transaction)).unwrap();
+        bill.owed[0].needs
+    }
+
+    /// What `check_tx` asks for of it.
+    pub(crate) fn asked<C: CoreRPCLike>(platform: &Platform<C>, transaction: &[u8]) -> Credits {
+        assert_eq!(check(platform, transaction, false).0, 0);
+        let bill = platform.bills.get(&hash_single(transaction)).unwrap();
+        bill.owed[0].asked
+    }
+
+    /// Checks transactions. Those that are not valid count as such that somebody pays for: this is
+    /// for tests that look at something else.
+    fn learn<'a, C: CoreRPCLike>(
+        platform: &Platform<C>,
+        transactions: impl IntoIterator<Item = &'a Vec<u8>>,
+    ) {
+        for transaction in transactions {
+            if check(platform, transaction, false).0 != 0 {
+                let bill = Some(Bill::default());
+                let standing = platform.standing(transaction, bill, PlatformVersion::latest());
+                assert_eq!(standing.unwrap(), Standing::Funded);
+            }
+        }
     }
 
     /// What goes into an order of the latest version that comes after one with this height of Dash
@@ -199,17 +396,6 @@ pub(crate) mod tests {
         offered: &[Vec<u8>],
         earlier: EarlierOrders<'_>,
     ) -> OrderPick {
-        let offered = offered.iter().map(|one| (one.clone(), 0));
-        pick_priced(platform, core_height, &offered.collect::<Vec<_>>(), earlier)
-    }
-
-    /// The same for transactions with the estimates of their costs.
-    pub(crate) fn pick_priced<C: CoreRPCLike>(
-        platform: &Platform<C>,
-        core_height: u32,
-        offered: &[(Vec<u8>, Credits)],
-        earlier: EarlierOrders<'_>,
-    ) -> OrderPick {
         pick_at(platform, 0, core_height, offered, earlier)
     }
 
@@ -218,18 +404,16 @@ pub(crate) mod tests {
         platform: &Platform<C>,
         time_ms: TimestampMillis,
         core_height: u32,
-        offered: &[(Vec<u8>, Credits)],
+        offered: &[Vec<u8>],
         earlier: EarlierOrders<'_>,
     ) -> OrderPick {
-        let waiting = offered
-            .iter()
-            .map(|(transaction, estimate)| WaitingTransaction {
-                transaction,
-                witness: &[],
-                estimate: *estimate,
-            });
+        let waiting = offered.iter().map(|transaction| WaitingTransaction {
+            transaction,
+            witness: &[],
+        });
         let draft = OrderDraft {
             protocol_version: PlatformVersion::latest().protocol_version,
+            height: next_height(platform, earlier),
             time_ms,
             core_height,
             waiting: &waiting.collect::<Vec<_>>(),
@@ -246,44 +430,22 @@ pub(crate) mod tests {
         offered: &[Vec<u8>],
         time_ms: TimestampMillis,
     ) -> (usize, usize) {
-        let priced = checked(platform, offered);
-        assert_eq!(priced.len(), offered.len(), "all pass");
-        run_priced(platform, &priced, time_ms)
+        for one in offered {
+            assert_eq!(check(platform, one, false).0, 0, "all pass");
+        }
+        run_checked(platform, offered, time_ms)
     }
 
-    /// What `check_tx` lets pass, with its estimates.
-    pub(crate) fn checked<C: CoreRPCLike>(
+    /// Orders what `check_tx` let pass before and runs the order, as [`order_and_run`] does.
+    pub(crate) fn run_checked<C: CoreRPCLike>(
         platform: &Platform<C>,
         offered: &[Vec<u8>],
-    ) -> Vec<(Vec<u8>, Credits)> {
-        let state = platform.state.load();
-        let platform_ref = PlatformRef {
-            drive: &platform.drive,
-            state: &state,
-            config: &platform.config,
-            core_rpc: &platform.core_rpc,
-        };
-        let version = PlatformVersion::latest();
-        let check = |one: &Vec<u8>| {
-            let level = CheckTxLevel::FirstTimeCheck;
-            let checked = platform.check_tx(one, level, &platform_ref, version);
-            let checked = checked.unwrap();
-            let is_valid = checked.is_valid();
-            is_valid.then(|| (one.clone(), checked.data.unwrap().gas_wanted))
-        };
-        offered.iter().filter_map(check).collect()
-    }
-
-    /// Orders these and runs the order, as [`order_and_run`] does.
-    pub(crate) fn run_priced<C: CoreRPCLike>(
-        platform: &Platform<C>,
-        priced: &[(Vec<u8>, Credits)],
         time_ms: TimestampMillis,
     ) -> (usize, usize) {
-        let pick = pick_at(platform, time_ms, 1, priced, EarlierOrders::default());
-        let taken = priced.iter().zip(&pick.choices);
+        let pick = pick_at(platform, time_ms, 1, offered, EarlierOrders::default());
+        let taken = offered.iter().zip(&pick.choices);
         let taken = taken.filter(|(_, choice)| **choice == OrderChoice::Taken);
-        let taken: Vec<_> = taken.map(|((one, _), _)| one.clone()).collect();
+        let taken: Vec<_> = taken.map(|(one, _)| one.clone()).collect();
         let transaction = platform.drive.grove.start_transaction();
         let state = platform.state.load();
         let block = BlockInfo {
@@ -319,13 +481,8 @@ pub(crate) mod tests {
         open: &[Vec<u8>],
         left_out: &[Vec<u8>],
     ) -> Vec<bool> {
-        let open: Vec<_> = open
-            .iter()
-            .map(|one| OpenTransaction {
-                transaction: one.clone(),
-                estimate: 0,
-            })
-            .collect();
+        learn(platform, offered.iter().chain(open).chain(left_out));
+        let open: Vec<_> = open.iter().map(Vec::as_slice).collect();
         let earlier = EarlierOrders {
             open: &open,
             left_out,

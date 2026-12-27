@@ -758,7 +758,7 @@ async fn should_process_contracts_documents_updates_and_withdrawals_alike_under_
 }
 
 /// A withdrawal of 0.1 Dash to a Core address, signed with `key`
-async fn withdrawal(
+pub(in crate::execution::validation::state_transition) async fn withdrawal(
     identity_id: Identifier,
     nonce: IdentityNonce,
     signer: &SimpleSigner,

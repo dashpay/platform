@@ -3,8 +3,9 @@ mod ledger;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::engine::order_rules::bill::Bill;
 use crate::execution::engine::order_rules::{
-    BlockOrder, OrderChoice, OrderDraft, OrderPick, OrderSpace, WaitingTransaction,
+    BlockOrder, OrderChoice, OrderDraft, OrderPick, OrderSpace, Standing,
 };
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::platform_types::platform::Platform;
@@ -16,9 +17,11 @@ use dpp::state_transition::split_form::{
     DecodedStateTransition, RawStateTransition, SplitStateTransition, StateTransitionForm,
 };
 use dpp::state_transition::StateTransition;
+use dpp::util::hash::hash_single;
 use dpp::version::{OrderCosts, PlatformVersion};
-use ledger::{Ledger, Verdict, Weight};
+use ledger::{signer, Ledger, Verdict};
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 /// The part of what an order may cost, one of so many, that goes to transitions which nobody might
 /// pay for. A proposer who takes no more keeps an eighth of a block's time at stake.
@@ -28,9 +31,7 @@ const DOUBTFUL_SHARE: u64 = 8;
 /// sure that somebody pays for a transition, so nobody may fill an order alone.
 const SIGNER_SHARE: u64 = 8;
 
-/// A transition that was left out so often lately waits before it is ordered again. Before that it
-/// is doubtful, and no more: a dishonest proposer can order anybody's transition with a wrong
-/// witness.
+/// A transition that was left out so often lately waits before it is ordered again.
 const MOST_TRIES: usize = 2;
 
 /// How many of the transitions that were left out a proposer looks at, the last ones first. Somebody
@@ -98,36 +99,55 @@ impl<C: CoreRPCLike> Platform<C> {
         let limit = u64::from(costs.limit);
         let height = self.state.load().last_committed_block_height();
         let mut ledger = Ledger::new(&self.drive, height, draft.time_ms, platform_version);
-        for transaction in draft.earlier.left_out.iter().rev().take(MOST_BLAMED) {
-            let weight = Weight {
-                bytes: transaction.len(),
-                estimate: 0,
-            };
-            if let Some(transition) = decode(transaction, None, platform_version) {
-                tolerate(ledger.blame(&transition, weight))?;
-            }
-        }
-        for open in draft.earlier.open {
-            let weight = Weight {
-                bytes: open.transaction.len(),
-                estimate: open.estimate,
-            };
-            if let Some(transition) = decode(&open.transaction, None, platform_version) {
-                tolerate(ledger.book(&transition, weight))?;
-            }
-        }
-
+        let left_out = draft.earlier.left_out.iter().rev().take(MOST_BLAMED);
         let mut tries: BTreeMap<&[u8], usize> = BTreeMap::new();
-        for transaction in draft.earlier.left_out {
+        for transaction in left_out {
             *tries.entry(transaction).or_default() += 1;
+        }
+        for transaction in tries.keys() {
+            let is_known = self.bills.get(&hash_single(transaction)).is_some();
+            let transition = decode(transaction, None, platform_version).filter(|_| is_known);
+            if let Some(transition) = transition {
+                tolerate(ledger.blame(&transition))?;
+            }
+        }
+        for transaction in draft.earlier.open {
+            let bill = self.bills.get(&hash_single(transaction));
+            // The bills go when a block has run, and the state tells from then on what is left.
+            let last_run = self.committed_block_height_guard.load(Ordering::Relaxed);
+            let has_run = last_run.saturating_add(1) >= draft.height;
+            if let Some(transition) = decode(transaction, None, platform_version) {
+                tolerate(match has_run {
+                    true => ledger.book_run(&transition),
+                    false => ledger.book(&transition, bill.as_deref()),
+                })?;
+            }
         }
 
         let mut choices = vec![OrderChoice::Later; draft.waiting.len()];
         let mut cost = 0_u64;
         let mut shares: BTreeMap<_, u64> = BTreeMap::new();
         let (mut crowded, mut doubtful) = (Vec::new(), Vec::new());
+        // It costs nothing to send more of these, so everybody takes turns: signers, and among those
+        // the sponsors that they name. What nobody signed has one turn together.
+        let mut doubted: BTreeMap<_, usize> = BTreeMap::new();
+        let mut rank = |transition: &StateTransition, bill: Option<&Bill>| {
+            let mut count = |payer| {
+                let count = doubted.entry(payer).or_default();
+                *count += 1;
+                *count
+            };
+            let signer = signer(transition);
+            let sponsor = bill.and_then(Bill::sponsor);
+            (
+                count((signer, None)),
+                sponsor.map_or(1, |sponsor| count((None, Some(sponsor)))),
+            )
+        };
         for (index, waiting) in draft.waiting.iter().enumerate() {
-            if cost >= limit || space.is_over() {
+            // Whatever nobody might pay for needs its time too.
+            let is_late = !doubtful.is_empty() && space.is_late();
+            if cost >= limit || is_late || space.is_over() {
                 break;
             }
             let tries = tries.get(waiting.transaction).copied().unwrap_or_default();
@@ -140,22 +160,19 @@ impl<C: CoreRPCLike> Platform<C> {
             };
             let size = waiting.transaction.len() + waiting.witness.len();
             let own = static_cost(&transition, size, &costs);
-            if tries > 0 {
-                doubtful.push((index, transition, own));
-                continue;
-            }
-            // Anybody can top up an identity, which counts for nobody.
-            let signer = transition.signature_public_key_id();
-            let signer = signer.and_then(|_| transition.owner_id());
+            let bill = self.bills.get(&hash_single(waiting.transaction));
+            let signer = signer(&transition);
             let share = signer.and_then(|signer| shares.get(&signer).copied());
             if share.is_some_and(|share| share + own > limit / SIGNER_SHARE) {
-                crowded.push((index, transition, own));
+                crowded.push((index, transition, own, bill));
                 continue;
             }
-            let verdict = tolerate(ledger.judge(&transition, waiting.weight()))?;
-            match verdict.unwrap_or(Verdict::Refused) {
+            match judge(&mut ledger, &transition, bill.as_deref())? {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
-                Verdict::Doubtful(_) => doubtful.push((index, transition, own)),
+                Verdict::Doubtful(_) => {
+                    let rank = rank(&transition, bill.as_deref());
+                    doubtful.push((rank, (index, transition, own, bill)));
+                }
                 Verdict::Funded(booking) => {
                     if (cost == 0 || cost + own <= limit) && space.take(index) {
                         ledger.enter(booking);
@@ -168,12 +185,12 @@ impl<C: CoreRPCLike> Platform<C> {
                 }
             }
         }
-        // Whoever sent more than its share gets what the others leave. What nobody might pay for
-        // comes last, and never gets much.
+        // What nobody might pay for never gets much. Whoever sent more than its share gets the rest.
         let mut doubtful_cost = 0;
+        doubtful.sort_by_key(|(rank, _)| *rank);
+        let doubtful = doubtful.into_iter().map(|(_, rest)| (rest, true));
         let crowded = crowded.into_iter().map(|rest| (rest, false));
-        let doubtful = doubtful.into_iter().map(|rest| (rest, true));
-        for ((index, transition, own), is_doubtful) in crowded.chain(doubtful) {
+        for ((index, transition, own, bill), is_doubtful) in doubtful.chain(crowded) {
             if space.is_over() {
                 break;
             }
@@ -181,9 +198,7 @@ impl<C: CoreRPCLike> Platform<C> {
             if is_doubtful && !is_in_share || cost > 0 && cost + own > limit {
                 continue;
             }
-            let weight = draft.waiting[index].weight();
-            let verdict = tolerate(ledger.judge(&transition, weight))?;
-            match verdict.unwrap_or(Verdict::Refused) {
+            match judge(&mut ledger, &transition, bill.as_deref())? {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
                 Verdict::Doubtful(_) if !is_doubtful => {}
                 Verdict::Funded(booking) | Verdict::Doubtful(booking) => {
@@ -203,23 +218,20 @@ impl<C: CoreRPCLike> Platform<C> {
         })
     }
 
-    pub(super) fn is_unfunded_v0(
+    pub(super) fn standing_v0(
         &self,
-        transaction: &[u8],
-        witness: &[u8],
+        bill: &Bill,
         platform_version: &PlatformVersion,
-    ) -> Result<bool, Error> {
-        let Some(transition) = decode(transaction, Some(witness), platform_version) else {
-            return Ok(false);
-        };
-        let height = self.state.load().last_committed_block_height();
-        let mut ledger = Ledger::new(&self.drive, height, 0, platform_version);
-        let weight = Weight {
-            bytes: transaction.len(),
-            estimate: 0,
-        };
-        let verdict = ledger.judge(&transition, weight)?;
-        Ok(matches!(verdict, Verdict::Doubtful(_)))
+    ) -> Result<Standing, Error> {
+        if bill.is_tight {
+            return Ok(Standing::Doubtful);
+        }
+        for owed in bill.owed.iter().chain(&bill.refusal) {
+            if owed.payer.balance(&self.drive, platform_version)? < owed.needs {
+                return Ok(Standing::Doubtful);
+            }
+        }
+        Ok(Standing::Funded)
     }
 
     /// Whether the rules that need no state let a transition pass.
@@ -232,13 +244,14 @@ impl<C: CoreRPCLike> Platform<C> {
     }
 }
 
-impl WaitingTransaction<'_> {
-    fn weight(&self) -> Weight {
-        Weight {
-            bytes: self.transaction.len(),
-            estimate: self.estimate,
-        }
-    }
+/// What a proposer finds about a transition. What is itself at fault is refused.
+fn judge(
+    ledger: &mut Ledger<'_>,
+    transition: &StateTransition,
+    bill: Option<&Bill>,
+) -> Result<Verdict, Error> {
+    let verdict = tolerate(ledger.judge(transition, bill))?;
+    Ok(verdict.unwrap_or(Verdict::Refused))
 }
 
 /// Gives nothing for what a transition is at fault for, or one of them would end each proposer in

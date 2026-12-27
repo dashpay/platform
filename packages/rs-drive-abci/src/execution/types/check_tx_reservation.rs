@@ -20,6 +20,8 @@ pub(in crate::execution) struct CheckTxReservation {
     /// neither part covers. It is not reserved: only whether the signer could pay for a refusal
     /// is judged by it (`validate_state_unless_signer_covers_a_refusal`).
     pub(in crate::execution) unreserved_reads: Option<Credits>,
+    /// The same bound for any batch, whoever pays for it. Only whoever orders blocks looks at it.
+    pub(in crate::execution) state_reads: Credits,
 }
 
 impl CheckTxReservation {
@@ -31,6 +33,7 @@ impl CheckTxReservation {
             (Some(ours), Some(theirs)) => Some(ours.saturating_add(theirs)),
             (ours, theirs) => ours.or(theirs),
         };
+        self.state_reads = self.state_reads.saturating_add(other.state_reads);
     }
 
     /// Every operation reserved, billed ones first.

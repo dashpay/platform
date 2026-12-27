@@ -8008,10 +8008,19 @@ mod token_pool_outputs_only_copy_tests {
 
     #[tokio::test]
     async fn should_order_no_more_purchases_from_a_pool_than_there_may_be_tokens() {
-        use crate::execution::engine::order_rules::tests::picks;
+        use crate::execution::engine::order_rules::tests::{decoded, first_of, picks, standing};
+        use dpp::state_transition::token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0;
+        use drive::drive::Drive;
+        use drive::fees::op::LowLevelDriveOperation;
+        use crate::execution::engine::order_rules::Standing;
         use dpp::dashcore::hashes::Hash;
         use dpp::dashcore::{BlockHash, ChainLock};
         use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::DistributionFunction;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_recipient::TokenDistributionRecipient;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_type::RewardDistributionType;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::v0::TokenPerpetualDistributionV0;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::TokenPerpetualDistribution;
         let platform_version = PlatformVersion::latest();
         let mut platform = setup_platform_at_protocol_version(platform_version.protocol_version);
         platform
@@ -8042,9 +8051,17 @@ mod token_pool_outputs_only_copy_tests {
                 configuration.set_has_shielded_pool(true);
                 configuration.set_max_supply(Some(OWNER_INITIAL_BALANCE + room));
                 configuration.set_manual_minting_rules(owner_may());
-                configuration
-                    .distribution_rules_mut()
-                    .set_minting_allow_choosing_destination(true);
+                let rules = configuration.distribution_rules_mut();
+                rules.set_minting_allow_choosing_destination(true);
+                rules.set_perpetual_distribution(Some(TokenPerpetualDistribution::V0(
+                    TokenPerpetualDistributionV0 {
+                        distribution_type: RewardDistributionType::BlockBasedDistribution {
+                            interval: 10,
+                            function: DistributionFunction::FixedAmount { amount: 1 },
+                        },
+                        distribution_recipient: TokenDistributionRecipient::ContractOwner,
+                    },
+                )));
             }),
             None,
             None,
@@ -8085,6 +8102,48 @@ mod token_pool_outputs_only_copy_tests {
         let only_mint = [true, false, false, false, false, false];
         assert_eq!(picks(&platform, &offered, &[], &[]), only_mint);
         assert_eq!(picks(&platform, &purchases, &[mint], &[]), [false; 5]);
+
+        // Nobody knows before how many tokens a claim makes.
+        let claim = BatchTransition::new_token_claim_transition(
+            token_id,
+            seller.id(),
+            contract.id(),
+            0,
+            TokenDistributionType::Perpetual,
+            None,
+            &key,
+            4,
+            0,
+            &signer,
+            platform_version,
+            None,
+        );
+        let claim = claim.await.unwrap().serialize_to_bytes().unwrap();
+        let other = BatchTransition::new_token_transfer_transition(
+            token_id,
+            seller.id(),
+            contract.id(),
+            0,
+            1,
+            contract.id(),
+            None,
+            None,
+            None,
+            &key,
+            5,
+            0,
+            &signer,
+            platform_version,
+            None,
+        );
+        let other = other.await.unwrap().serialize_to_bytes().unwrap();
+        assert_eq!(
+            picks(&platform, &[claim.clone(), other.clone()], &[], &[]),
+            [true; 2]
+        );
+        let waiting: [&[u8]; 2] = [&purchases[0], &other];
+        assert_eq!(first_of(&platform, &waiting, &[], &[]), 0);
+        assert_eq!(first_of(&platform, &waiting, &[&claim], &[]), 1);
 
         // Whoever may not mint, or offers too little, makes none, though `check_tx` takes it.
         let (stranger, signer, key) = setup_identity(&mut platform, 9999, dash_to_credits!(0.5));
@@ -8149,10 +8208,42 @@ mod token_pool_outputs_only_copy_tests {
 
         // Nobody pays for what is left out, so the contract gets few chances after that.
         let refused = &purchases[1..];
-        assert!(!platform.is_unfunded(&purchases[0], &[]).unwrap());
+        assert_eq!(standing(&platform, &purchases[0]), Standing::Funded);
         assert_eq!(
             picks(&platform, &purchases, &[], refused),
             [true, false, false, false, false]
+        );
+        // They are nobody's fault any more once the credits that they spend are gone.
+        // The same goes for notes of the token.
+        for (number, purchase) in refused.iter().enumerate() {
+            let StateTransition::TokenPurchaseFromShieldedPool(purchase) = decoded(purchase) else {
+                panic!("a purchase");
+            };
+            let drive = &platform.drive;
+            let operations = match number % 2 {
+                0 => {
+                    let spent: Vec<[u8; 32]> = purchase.fee_nullifiers();
+                    drive.insert_nullifiers(&spent, platform_version)
+                }
+                _ => {
+                    let spent: Vec<[u8; 32]> = purchase.token_nullifiers();
+                    let token = purchase.token_id().to_buffer();
+                    Drive::insert_token_pool_nullifiers(token, &spent, platform_version)
+                }
+            };
+            platform
+                .drive
+                .grove_apply_batch(
+                    LowLevelDriveOperation::grovedb_operations_batch_consume(operations.unwrap()),
+                    false,
+                    None,
+                    &platform_version.drive,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            picks(&platform, &purchases, &[], refused),
+            [true, true, false, false, false]
         );
     }
 

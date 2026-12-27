@@ -3,6 +3,7 @@ use crate::abci::handler::error::HandlerError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::check_tx::CheckTxInput;
+use crate::execution::engine::order_rules::Standing;
 use crate::metrics::{
     check_tx_proof_admission_refused, LABEL_ABCI_RESPONSE_CODE, LABEL_CHECK_TX_MODE,
     LABEL_STATE_TRANSITION_NAME,
@@ -16,6 +17,9 @@ use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
 use metrics::Label;
 use tenderdash_abci::proto::abci as proto;
+
+/// The priority of transactions that nobody might pay for. The others have none so low.
+const AFTER_ALL_OTHERS: i64 = i64::MIN;
 
 pub fn check_tx<C>(
     platform: &Platform<C>,
@@ -57,12 +61,21 @@ where
 
     validation_result
         .and_then(|validation_result| {
-            let (check_tx_result, errors) =
+            let (mut check_tx_result, errors) =
                 validation_result.into_data_and_errors().map_err(|_| {
                     Error::Execution(ExecutionError::CorruptedCodeExecution(
                         "validation result should contain check tx result",
                     ))
                 })?;
+
+            let mut priority = check_tx_result.priority as i64;
+            if errors.is_empty() {
+                let bill = check_tx_result.bill.take();
+                let standing = platform.standing(&raw.transaction, bill, platform_version)?;
+                if standing == Standing::Doubtful {
+                    priority = AFTER_ALL_OTHERS;
+                }
+            }
 
             let first_consensus_error = errors.first();
 
@@ -92,8 +105,6 @@ where
                 .state_transition_name
                 .clone()
                 .unwrap_or_else(|| "Unknown".to_string());
-
-            let priority = check_tx_result.priority as i64;
 
             if tracing::enabled!(tracing::Level::TRACE) {
                 let message = match (r#type, code) {

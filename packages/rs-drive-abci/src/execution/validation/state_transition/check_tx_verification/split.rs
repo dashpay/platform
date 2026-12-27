@@ -364,6 +364,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
     }
     let mut reserved_bounds = Vec::new();
     let mut unreserved_reads = None;
+    let mut state_reads = 0;
     if let (StateTransition::Batch(batch), true, Some(identity)) = (st, sponsored, identity) {
         let result = st.validate_identity_minimum_balance_once_gas_payer_is_known(
             identity,
@@ -408,6 +409,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         let reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
         reserved_bounds = reservation.bounds.clone();
         unreserved_reads = reservation.unreserved_reads;
+        state_reads = reservation.state_reads;
         context.add_operations(reservation.into_operations());
     }
 
@@ -423,6 +425,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
             event,
             reserved_bounds,
             unreserved_reads,
+            state_reads,
         },
     )))
 }

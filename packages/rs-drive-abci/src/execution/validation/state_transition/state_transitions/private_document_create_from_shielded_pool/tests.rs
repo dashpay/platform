@@ -1747,7 +1747,8 @@ fn should_verify_split_archive_settlement_for_a_private_document() {
 /// that nobody might pay for.
 #[test]
 fn should_order_private_documents_like_all_others() {
-    use crate::execution::engine::order_rules::tests::picks;
+    use crate::execution::engine::order_rules::tests::{picks, standing};
+    use crate::execution::engine::order_rules::Standing;
     use dpp::dashcore::hashes::Hash;
     let platform_version = PlatformVersion::latest();
     let mut platform = setup_platform_at_protocol_version(platform_version.protocol_version);
@@ -1780,7 +1781,7 @@ fn should_order_private_documents_like_all_others() {
         }
         requests.push(request.serialize_to_bytes().unwrap());
     }
-    assert!(!platform.is_unfunded(&requests[0], &[]).unwrap());
+    assert_eq!(standing(&platform, &requests[0]), Standing::Funded);
     assert_eq!(
         picks(&platform, &requests, &[], &[]),
         [true, true, true, false]

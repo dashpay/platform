@@ -164,6 +164,7 @@ where
             priority: 0,
             state_transition_name: None,
             state_transition_hash,
+            bill: None,
         };
 
         let raw_state_transitions = vec![raw_tx];
@@ -307,6 +308,14 @@ where
                     platform_version,
                 )?;
                 errors.extend(result.errors);
+            }
+            if errors.is_empty() {
+                check_tx_result.bill = self.bill(
+                    &state_transition,
+                    &checked,
+                    &estimated_fee_result,
+                    platform_version,
+                )?;
             }
             check_tx_result.fee_result = Some(estimated_fee_result);
 

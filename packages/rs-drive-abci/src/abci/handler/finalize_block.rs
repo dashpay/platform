@@ -12,6 +12,7 @@ use crate::platform_types::cleaned_abci_messages::finalized_block_cleaned_reques
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::Network;
+use dpp::util::hash::hash_single;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tenderdash_abci::proto::abci as proto;
@@ -195,6 +196,9 @@ where
         "prove_registered_state_transitions_before_block",
     );
 
+    let transactions = &request_finalize_block.block.data.txs;
+    let ran: Vec<_> = transactions.iter().map(|one| hash_single(one)).collect();
+
     let block_finalization_outcome = app.platform().finalize_block_proposal(
         request_finalize_block,
         block_execution_context,
@@ -283,6 +287,11 @@ where
     app.platform()
         .committed_block_height_guard
         .store(block_height, Ordering::Relaxed);
+
+    // After the height, by which whoever makes an order knows that they have run.
+    for transaction in &ran {
+        app.platform().bills.forget(transaction);
+    }
 
     // The proofs of the state after this block, for the same state transitions. Outside
     // consensus: it reads committed state, and a transition that cannot be proved is skipped.
