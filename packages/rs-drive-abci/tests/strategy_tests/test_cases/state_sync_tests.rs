@@ -1316,7 +1316,7 @@ pub(crate) mod tests {
 
         // Offered honestly — with its real, pre-v17 protocol version — such a snapshot is
         // refused before anything is wiped.
-        let honest_pre_v15_offer = proto::RequestOfferSnapshot {
+        let honest_offer_of_version_16 = proto::RequestOfferSnapshot {
             snapshot: Some(proto::Snapshot {
                 height: 1,
                 version: 1,
@@ -1363,7 +1363,7 @@ pub(crate) mod tests {
         let target_app = FullAbciApplication::new(&target_platform);
 
         let honest_offer_response = target_app
-            .offer_snapshot(honest_pre_v15_offer)
+            .offer_snapshot(honest_offer_of_version_16)
             .expect("an honestly-labelled pre-v17 offer is answered, not errored");
         assert_eq!(
             honest_offer_response.result,

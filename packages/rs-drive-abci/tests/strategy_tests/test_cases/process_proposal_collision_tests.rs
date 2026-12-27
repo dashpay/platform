@@ -580,9 +580,9 @@ mod tests {
     /// Tenderdash re-proposes a block that reached a prevote majority but did not commit
     /// with the SAME header at a later round, and re-runs ProcessProposal for every round,
     /// requiring the returned app hash to equal the header's. If anything round-specific
-    /// reached the replicated state (as the reduced platform state written by
-    /// `run_block_proposal` v1 once did), every validator would reject the re-proposal
-    /// and the chain would halt at that height.
+    /// reached the replicated state (as an early form of the reduced platform state that
+    /// `run_block_proposal` 2 writes once did), every validator would reject the
+    /// re-proposal and the chain would halt at that height.
     #[tokio::test]
     async fn process_proposal_of_the_same_block_at_a_later_round_must_return_the_same_app_hash() {
         let config = config();
