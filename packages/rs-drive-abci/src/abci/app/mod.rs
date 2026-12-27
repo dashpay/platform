@@ -1,3 +1,4 @@
+use crate::abci::AbciError;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
 use drive::grovedb::Transaction;
@@ -10,6 +11,7 @@ pub mod execution_result;
 mod full;
 
 use crate::execution::types::block_execution_context::BlockExecutionContext;
+use crate::platform_types::snapshot::SnapshotFetchingSession;
 use crate::platform_types::withdrawal::unsigned_withdrawal_txs_by_round::UnsignedWithdrawalTxsByRound;
 use crate::rpc::core::DefaultCoreRPC;
 #[cfg(test)]
@@ -23,6 +25,45 @@ pub use full::FullAbciApplication;
 pub trait PlatformApplication<C = DefaultCoreRPC> {
     /// Returns Platform
     fn platform(&self) -> &Platform<C>;
+}
+
+/// ABCI application that can bootstrap its state via state sync
+pub trait StateSyncApplication<'p, C = DefaultCoreRPC> {
+    /// Returns the state sync transfer currently in progress, if any
+    fn snapshot_fetching_session(&self) -> &RwLock<Option<SnapshotFetchingSession<'p>>>;
+
+    /// Returns Platform with the full `'p` lifetime, so a grovedb state sync session
+    /// borrowing the grove can be stored in the snapshot fetching session
+    fn platform(&self) -> &'p Platform<C>;
+
+    /// Gives up the state sync restore in progress, if there is one, because the chain is
+    /// started from genesis instead: Tenderdash fell back to block sync.
+    ///
+    /// The session is dropped, which releases its transaction and with it every restored
+    /// key and value it held; nothing of it was committed. The restore fence is lifted,
+    /// since the empty database and the initial platform state agree again.
+    fn abandon_state_sync_restore(&self) -> Result<(), Error>
+    where
+        C: 'p,
+    {
+        let abandoned = self
+            .snapshot_fetching_session()
+            .write()
+            .map_err(|_| {
+                AbciError::StateSyncInternalError(
+                    "unable to lock the state sync session (poisoned)".to_string(),
+                )
+            })?
+            .take();
+        if let Some(session) = abandoned {
+            tracing::warn!(
+                height = session.snapshot.height,
+                "[state_sync] the restore in progress is abandoned for a genesis initialization",
+            );
+        }
+        self.platform().restore_fence.lift();
+        Ok(())
+    }
 }
 
 /// Transactional ABCI application

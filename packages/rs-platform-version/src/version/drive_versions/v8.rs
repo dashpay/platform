@@ -106,6 +106,8 @@ pub const DRIVE_VERSION_V8: DriveVersion = DriveVersion {
             delete_platform_state_entry: 0,
             store_consensus_params_bytes: 0,
             fetch_consensus_params_bytes: 0,
+            fetch_reduced_platform_state_bytes: None,
+            store_reduced_platform_state_bytes: None,
         },
         fetch: DriveFetchMethodVersions { fetch_elements: 0 },
         prefunded_specialized_balances: DrivePrefundedSpecializedMethodVersions {

@@ -18,6 +18,7 @@ use drive::grovedb::Transaction;
 
 mod v0;
 mod v1;
+mod v2;
 
 impl<C> Platform<C>
 where
@@ -200,9 +201,20 @@ Your software version: {}, latest supported protocol version: {}."#,
                 block_platform_version,
                 timer,
             ),
+            2 => self.run_block_proposal_v2(
+                block_proposal,
+                known_from_us,
+                epoch_info,
+                transaction,
+                platform_state,
+                block_platform_state,
+                last_committed_platform_version,
+                block_platform_version,
+                timer,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "run_block_proposal".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -470,6 +482,114 @@ mod tests {
                 .get(SystemDataContract::DPNS.id().to_buffer(), true)
                 .is_none(),
             "an ordinary proposal must still clear the block cache it inherited"
+        );
+    }
+    /// Generation 2 is a copy of generation 0 behind the witness checks of generation 1. A
+    /// step later added to generation 0 alone would be skipped by every block of protocol
+    /// version 17, so this takes the state sync changes out of generation 2 and requires
+    /// what is left to be generation 0.
+    #[test]
+    fn should_run_the_steps_of_generation_0_plus_the_state_sync_changes() {
+        let v0 = include_str!("v0/mod.rs");
+        let v2 = include_str!("v2/mod.rs");
+
+        fn without(text: &str, start: &str, end: &str) -> String {
+            let from = text
+                .find(start)
+                .unwrap_or_else(|| panic!("missing {start:?}"));
+            let to = from
+                + text[from..]
+                    .find(end)
+                    .unwrap_or_else(|| panic!("missing {end:?} after {start:?}"));
+            format!("{}{}", &text[..from], &text[to..])
+        }
+        fn replace_once(text: &str, from: &str, to: &str) -> String {
+            assert_eq!(text.matches(from).count(), 1, "expected one {from:?}");
+            text.replacen(from, to, 1)
+        }
+
+        // Its copy of the witness checks is generation 1's.
+        let v1 = include_str!("v1/mod.rs");
+        let helper_start = "    fn prepare_and_validate_proposal_witnesses";
+        let v1_helper = &v1[v1.find(helper_start).expect("generation 1 has the checks")..];
+        let v2_helper_start = "\n    /// The witness checks of generation 1, copied";
+        let at = v2
+            .find(v2_helper_start)
+            .expect("generation 2 has the checks");
+        let v2_helper = v2[at..]
+            .split_once("generation stays as it is.\n")
+            .expect("the helper follows its comment")
+            .1
+            .replace(
+                "prepare_and_validate_proposal_witnesses_v2",
+                "prepare_and_validate_proposal_witnesses",
+            );
+        assert!(
+            v2_helper == v1_helper,
+            "the witness checks of run_block_proposal 2 differ from generation 1's"
+        );
+        let v2 = format!("{}}}\n", &v2[..at]);
+
+        // Generation 2 without its state sync changes.
+        let v2 = replace_once(
+            &v2,
+            "use dpp::reduced_platform_state::v0::ReducedBlockInfoV0;\nuse prost::Message;\n",
+            "",
+        );
+        let v2 = without(
+            &v2,
+            "    /// Generation 2 (protocol version 17, state sync)",
+            "    /// # Arguments",
+        );
+        let v2 = without(
+            &v2,
+            "        // The witness checks of generation 1, unchanged.",
+            "        #[cfg(debug_assertions)]\n        let mut phases",
+        );
+        let v2 = without(
+            &v2,
+            "        // State sync, part 1:",
+            "        let root_hash = self\n",
+        );
+        let v2 = replace_once(
+            &v2,
+            "        mut block_proposal: block_proposal::v0::BlockProposal,",
+            "        block_proposal: block_proposal::v0::BlockProposal,",
+        );
+        let v2 = replace_once(
+            &v2,
+            "        last_committed_platform_version: &PlatformVersion,\n",
+            "",
+        );
+        let v2 = replace_once(
+            &v2,
+            "                // Staged by the consensus parameter update below.\n",
+            "                // Legacy proposals produce no parameter record.\n",
+        );
+        let v2 = replace_once(
+            &v2,
+            "                consensus_params_update: Some(consensus_params_update),\n",
+            "",
+        );
+        let v2 = v2.replace("run_block_proposal_v2", "run_block_proposal_v0");
+
+        // Generation 0 without the validator set update generation 2 moved, and without the
+        // outcome field it leaves to the handler.
+        let v0 = without(
+            v0,
+            "        let validator_set_update = self.validator_set_update(",
+            "        if tracing::enabled!(tracing::Level::TRACE) {",
+        );
+        let v0 = without(
+            &v0,
+            "                // Added in place to this shipped generation: it names a field",
+            "            },\n        ))",
+        );
+
+        assert!(
+            v2 == v0,
+            "run_block_proposal 2 differs from 0 by more than the state sync changes; mirror \
+             the change to generation 0 into generation 2"
         );
     }
 }

@@ -595,6 +595,10 @@ where
                 validator_set_update,
                 platform_version,
                 block_execution_context,
+                // Added in place to this shipped generation: it names a field of the outcome
+                // and computes nothing, and with `None` the handler computes the update as it
+                // did before the field existed.
+                consensus_params_update: None,
             },
         ))
     }

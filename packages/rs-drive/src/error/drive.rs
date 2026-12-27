@@ -222,4 +222,8 @@ pub enum DriveError {
     /// Concurrent commits invalidated every bounded proof attempt; retrying may succeed.
     #[error("non-unique identity proof generation raced a block commit on every attempt; retry the request")]
     ProofGenerationRetriesExhausted,
+
+    /// Snapshot error
+    #[error("snapshot error: {0}")]
+    Snapshot(String),
 }

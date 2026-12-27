@@ -1,3 +1,4 @@
+use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::query::QueryError;
 use crate::error::Error;
@@ -114,6 +115,10 @@ const MAX_PATH_QUERY_BYTES: usize = 64 * 1024;
 /// A message can echo a request field of any length, such as a document type name.
 const MAX_STATUS_MESSAGE_BYTES: usize = 1024;
 
+/// What a query is answered with while a state sync restore replaces the database.
+pub(crate) const RESTORE_IN_PROGRESS_MESSAGE: &str =
+    "a state sync restore is in progress; the node has no state to serve yet";
+
 /// Service to handle platform queries
 pub struct QueryService {
     platform: Arc<Platform<DefaultCoreRPC>>,
@@ -147,6 +152,12 @@ impl QueryService {
         let platform = Arc::clone(&self.platform);
 
         let result = spawn_blocking_task_with_name_if_supported("query", move || {
+            // Held until the query is done, so a state sync restore waits for it before it
+            // wipes the database, and no query runs while the database is being replaced.
+            let Some(_inside_restore_fence) = platform.restore_fence.enter() else {
+                return Err(Status::unavailable(RESTORE_IN_PROGRESS_MESSAGE));
+            };
+
             let mut result;
 
             let query_request = request.into_inner();
@@ -168,11 +179,16 @@ impl QueryService {
                 // that query is executed only after/before both states are updated.
                 let mut needs_restart = false;
 
+                // The wait budget must survive iterations of the loop below: declared
+                // inside it, the counter was reset on every pass and the 1 second
+                // timeout could never fire, so a query arriving while the two states
+                // disagreed would spin here forever instead of restarting.
+                let mut counter = 0;
+
                 loop {
                     let committed_block_height_guard = platform
                         .committed_block_height_guard
                         .load(Ordering::Relaxed);
-                    let mut counter = 0;
                     if platform_state.last_committed_block_height() == committed_block_height_guard
                     {
                         break;
@@ -1461,6 +1477,12 @@ fn error_into_status(error: Error) -> Status {
         | Error::Execution(ExecutionError::VersionNotActive { .. })) => {
             Status::invalid_argument(bounded_message(format!("query: {}", error)))
         }
+        // Not a server fault: the state was restored via state sync and the block proof
+        // metadata arrives with the first block finalized after the restore. UNAVAILABLE
+        // tells clients to retry (or drop the proof request) rather than report a bug.
+        Error::Abci(AbciError::StateSyncProofMetadataUnavailable(message)) => {
+            Status::unavailable(bounded_message(message))
+        }
         error => Status::internal(bounded_message(format!("query: {}", error))),
     }
 }
@@ -1518,7 +1540,41 @@ fn validate_path_elements_request(request: &GetPathElementsRequest) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::PlatformConfig;
+    use crate::test::helpers::setup::TestPlatformBuilder;
     use dapi_grpc::platform::v0::get_path_elements_request::GetPathElementsRequestV0;
+    use dpp::dashcore::Network;
+
+    /// A query must not read the database while a state sync restore replaces it, and one
+    /// refused for that says so with a status that tells the client to try another node.
+    #[tokio::test]
+    async fn should_answer_unavailable_while_a_state_sync_restore_is_in_progress() {
+        // The test never calls Core.
+        let mut config = PlatformConfig::default_for_network(Network::Testnet);
+        config.core.consensus_rpc.host = "http://127.0.0.1".to_owned();
+        config.core.consensus_rpc.port = 1;
+        let temporary = TestPlatformBuilder::new()
+            .with_config(config)
+            .build_with_default_rpc();
+        let platform = Arc::new(temporary.platform);
+        let service = QueryService::new(Arc::clone(&platform));
+        let query = || {
+            PlatformService::get_data_contract(
+                &service,
+                Request::new(GetDataContractRequest::default()),
+            )
+        };
+
+        platform.restore_fence.raise();
+        let refused = query().await.expect_err("no query runs during a restore");
+        assert_eq!(refused.code(), Code::Unavailable);
+        assert_eq!(refused.message(), RESTORE_IN_PROGRESS_MESSAGE);
+
+        // Once the fence is lifted the query itself answers: an empty request is invalid.
+        platform.restore_fence.lift();
+        let answered = query().await.expect_err("an empty request is refused");
+        assert_ne!(answered.message(), RESTORE_IN_PROGRESS_MESSAGE);
+    }
 
     mod state_transition_execution_proofs {
         use super::*;

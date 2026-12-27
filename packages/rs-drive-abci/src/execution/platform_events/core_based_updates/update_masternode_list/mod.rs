@@ -99,6 +99,47 @@ where
     }
 }
 
+impl<C> Platform<C>
+where
+    C: CoreRPCLike,
+{
+    /// Rebuilds the Core-derived part of a platform state (the masternode lists and every
+    /// quorum set) from scratch at `core_block_height`, in memory.
+    ///
+    /// State sync reconstruction uses this: the restored GroveDB already holds every
+    /// masternode identity and the Core fork record as the source chain wrote them, so the
+    /// writes of `update_core_info` and `update_masternode_list` are left out and only the
+    /// state they build is rebuilt, with the generations the snapshot's protocol version
+    /// selects. The transaction is only read through.
+    ///
+    /// # Parameters
+    ///
+    /// * `state` - The platform state being reconstructed.
+    /// * `core_block_height` - The chain locked Core height of the snapshot block.
+    /// * `transaction` - A transaction on the restored database.
+    /// * `platform_version` - The protocol version of the snapshot block.
+    ///
+    /// # Returns
+    ///
+    /// Nothing, or the error of Dash Core or of a generation.
+    pub(crate) fn rebuild_core_info_in_memory(
+        &self,
+        state: &mut PlatformState,
+        core_block_height: u32,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        self.update_state_masternode_list(
+            state,
+            core_block_height,
+            true,
+            transaction,
+            platform_version,
+        )?;
+        self.update_quorum_info(None, state, core_block_height, true, platform_version)
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;

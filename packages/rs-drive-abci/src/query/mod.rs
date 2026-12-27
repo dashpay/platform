@@ -26,6 +26,7 @@ use crate::error::query::QueryError;
 use dpp::validation::ValidationResult;
 
 pub use service::QueryService;
+pub(crate) use service::RESTORE_IN_PROGRESS_MESSAGE;
 
 /// A query validation result
 pub type QueryValidationResult<TData> = ValidationResult<TData, QueryError>;

@@ -259,6 +259,7 @@ where
         validator_set_update,
         platform_version,
         mut block_execution_context,
+        consensus_params_update,
     } = run_result.into_data().map_err(Error::Protocol)?;
 
     // We need to let Tenderdash know about the transactions we should remove from execution
@@ -366,12 +367,16 @@ where
             signature: chain_lock.signature.to_bytes().to_vec(),
         }),
         validator_set_update,
-        consensus_param_updates: app.platform().consensus_params_update(
-            starting_platform_version,
-            &mut block_execution_context,
-            transaction,
-            platform_version,
-        )?,
+        // A generation that computed the update before the root hash hands it over here.
+        consensus_param_updates: match consensus_params_update {
+            Some(update) => update,
+            None => app.platform().consensus_params_update(
+                starting_platform_version,
+                &mut block_execution_context,
+                transaction,
+                platform_version,
+            )?,
+        },
         app_version: platform_version.protocol_version as u64,
     };
 

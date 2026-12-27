@@ -1,7 +1,8 @@
 //! Configuration of ABCI Application server
 
-use crate::utils::from_opt_str_or_number;
+use crate::utils::{from_opt_str_or_number, from_str_or_native};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 // We allow changes in the ABCI configuration, but there should be a social process
 // involved in making this change.
@@ -53,6 +54,10 @@ pub struct AbciConfig {
         deserialize_with = "deserialize_message_size"
     )]
     pub consensus_max_message_size: usize,
+
+    /// State sync snapshot serving configuration
+    #[serde(flatten)]
+    pub state_sync: StateSyncAbciConfig,
 }
 
 fn deserialize_message_size<'de, D: serde::Deserializer<'de>>(
@@ -74,6 +79,74 @@ fn deserialize_message_size<'de, D: serde::Deserializer<'de>>(
         ));
     }
     Ok(bytes)
+}
+
+/// Configuration of ABCI state sync snapshot serving.
+///
+/// NOTE: the field names (and thus the environment variable names `SNAPSHOTS_ENABLED`,
+/// `SNAPSHOTS_FREQUENCY_SECONDS`, `MAX_NUM_SNAPSHOTS`, `CHECKPOINTS_PATH`) are a contract
+/// with dashmate's env generation — do not rename them.
+// @append_only
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StateSyncAbciConfig {
+    /// Whether snapshots are offered to state-syncing peers. When enabled, the
+    /// snapshot frequency and retention below override the platform-version-driven
+    /// checkpoint parameters.
+    #[serde(
+        default = "StateSyncAbciConfig::default_snapshots_enabled",
+        deserialize_with = "from_str_or_native"
+    )]
+    pub snapshots_enabled: bool,
+
+    /// How often (in seconds) a snapshot (grovedb checkpoint) is created
+    #[serde(
+        default = "StateSyncAbciConfig::default_snapshots_frequency_seconds",
+        deserialize_with = "from_str_or_native"
+    )]
+    pub snapshots_frequency_seconds: u32,
+
+    /// Maximum number of snapshots kept on disk
+    #[serde(
+        default = "StateSyncAbciConfig::default_max_num_snapshots",
+        deserialize_with = "from_str_or_native"
+    )]
+    pub max_num_snapshots: usize,
+
+    /// Directory where checkpoints are stored; defaults to `<db_path>/checkpoints`
+    #[serde(default)]
+    pub checkpoints_path: Option<PathBuf>,
+}
+
+impl StateSyncAbciConfig {
+    pub(crate) fn default_snapshots_enabled() -> bool {
+        false
+    }
+
+    pub(crate) fn default_snapshots_frequency_seconds() -> u32 {
+        600
+    }
+
+    pub(crate) fn default_max_num_snapshots() -> usize {
+        3
+    }
+
+    /// Resolves the checkpoints directory, defaulting to `<db_path>/checkpoints`
+    pub fn resolved_checkpoints_path(&self, db_path: &Path) -> PathBuf {
+        self.checkpoints_path
+            .clone()
+            .unwrap_or_else(|| db_path.join("checkpoints"))
+    }
+}
+
+impl Default for StateSyncAbciConfig {
+    fn default() -> Self {
+        Self {
+            snapshots_enabled: Self::default_snapshots_enabled(),
+            snapshots_frequency_seconds: Self::default_snapshots_frequency_seconds(),
+            max_num_snapshots: Self::default_max_num_snapshots(),
+            checkpoints_path: None,
+        }
+    }
 }
 
 impl AbciConfig {
@@ -105,6 +178,7 @@ impl Default for AbciConfig {
             proposer_batch_rewind_limit: AbciConfig::default_proposer_batch_rewind_limit(),
             proposer_tx_processing_time_limit: Default::default(),
             consensus_max_message_size: Self::default_consensus_max_message_size(),
+            state_sync: Default::default(),
         }
     }
 }
@@ -169,6 +243,42 @@ mod tests {
         assert_eq!(config.proposer_batch_rewind_limit, 8);
         assert!(config.log.is_empty());
         assert!(config.proposer_tx_processing_time_limit.is_none());
+        assert!(!config.state_sync.snapshots_enabled);
+        assert_eq!(config.state_sync.snapshots_frequency_seconds, 600);
+        assert_eq!(config.state_sync.max_num_snapshots, 3);
+        assert!(config.state_sync.checkpoints_path.is_none());
+    }
+
+    #[test]
+    fn state_sync_config_resolves_default_checkpoints_path_from_db_path() {
+        let config = StateSyncAbciConfig::default();
+        assert_eq!(
+            config.resolved_checkpoints_path(Path::new("/var/lib/drive/db")),
+            PathBuf::from("/var/lib/drive/db/checkpoints")
+        );
+
+        let config = StateSyncAbciConfig {
+            checkpoints_path: Some(PathBuf::from("/mnt/checkpoints")),
+            ..Default::default()
+        };
+        assert_eq!(
+            config.resolved_checkpoints_path(Path::new("/var/lib/drive/db")),
+            PathBuf::from("/mnt/checkpoints")
+        );
+    }
+
+    #[test]
+    fn state_sync_config_deserializes_from_env_style_strings() {
+        // envy provides every value as a string; the custom deserializers must coerce
+        let json = r#"{"abci_consensus_bind_address": "tcp://x:1", "snapshots_enabled": "true", "snapshots_frequency_seconds": "120", "max_num_snapshots": "5", "checkpoints_path": "/tmp/checkpoints"}"#;
+        let config: AbciConfig = serde_json::from_str(json).expect("should deserialize");
+        assert!(config.state_sync.snapshots_enabled);
+        assert_eq!(config.state_sync.snapshots_frequency_seconds, 120);
+        assert_eq!(config.state_sync.max_num_snapshots, 5);
+        assert_eq!(
+            config.state_sync.checkpoints_path,
+            Some(PathBuf::from("/tmp/checkpoints"))
+        );
     }
 
     #[test]
@@ -184,6 +294,7 @@ mod tests {
             proposer_batch_rewind_limit: 3,
             proposer_tx_processing_time_limit: None,
             consensus_max_message_size: 123456,
+            state_sync: Default::default(),
         };
 
         let serialized = serde_json::to_string(&config).expect("should serialize");
@@ -234,6 +345,7 @@ mod tests {
             proposer_batch_rewind_limit: AbciConfig::default_proposer_batch_rewind_limit(),
             proposer_tx_processing_time_limit: Some(1000),
             consensus_max_message_size: 123456,
+            state_sync: Default::default(),
         };
 
         let cloned = config.clone();

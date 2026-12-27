@@ -371,14 +371,19 @@ where
         validator_set_update,
         platform_version,
         mut block_execution_context,
+        consensus_params_update,
     } = run_result.into_data().map_err(Error::Protocol)?;
 
-    let consensus_param_updates = app.platform().consensus_params_update(
-        starting_platform_version,
-        &mut block_execution_context,
-        transaction,
-        platform_version,
-    )?;
+    // A generation that computed the update before the root hash hands it over here.
+    let consensus_param_updates = match consensus_params_update {
+        Some(update) => update,
+        None => app.platform().consensus_params_update(
+            starting_platform_version,
+            &mut block_execution_context,
+            transaction,
+            platform_version,
+        )?,
+    };
 
     let invalid_tx_count = state_transition_results.invalid_paid_count();
     let valid_tx_count = state_transition_results.valid_count();

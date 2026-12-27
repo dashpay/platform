@@ -24,6 +24,8 @@ pub(crate) mod quorum_key_share_cache;
 pub mod required_identity_public_key_set;
 /// Signature verification quorums for Core
 pub mod signature_verification_quorum_set;
+/// ABCI state sync snapshot types
+pub mod snapshot;
 /// Proofs of the state before and after the block that executed a state transition
 pub(crate) mod state_transition_execution_proofs;
 /// The state transition execution result as part of the block execution outcome

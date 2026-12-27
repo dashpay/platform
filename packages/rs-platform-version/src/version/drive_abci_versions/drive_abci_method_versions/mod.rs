@@ -4,6 +4,7 @@ pub mod v1;
 pub mod v10;
 pub mod v11;
 pub mod v12;
+pub mod v13;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -38,6 +39,12 @@ pub struct DriveAbciMethodVersions {
 pub struct DriveAbciPlatformStateStorageMethodVersions {
     pub fetch_platform_state: FeatureVersion,
     pub store_platform_state: FeatureVersion,
+    /// Reads the reduced platform state a restored node rebuilds its state from. `None`
+    /// before protocol version 17, where no block writes one.
+    pub fetch_reduced_platform_state: OptionalFeatureVersion,
+    /// Written by `run_block_proposal` 2 before the root hash. `None` before protocol
+    /// version 17.
+    pub store_reduced_platform_state: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

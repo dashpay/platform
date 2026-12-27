@@ -33,6 +33,7 @@ pub mod drive_vote_method_versions;
 pub mod v1;
 pub mod v10;
 pub mod v11;
+pub mod v12;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -91,6 +92,11 @@ pub struct DrivePlatformStateMethodVersions {
     pub delete_platform_state_entry: FeatureVersion,
     pub store_consensus_params_bytes: FeatureVersion,
     pub fetch_consensus_params_bytes: FeatureVersion,
+    /// Reads the reduced platform state that state sync replicates. `None` before protocol
+    /// version 17, where no block writes one.
+    pub fetch_reduced_platform_state_bytes: OptionalFeatureVersion,
+    /// Writes the reduced platform state. `None` before protocol version 17.
+    pub store_reduced_platform_state_bytes: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

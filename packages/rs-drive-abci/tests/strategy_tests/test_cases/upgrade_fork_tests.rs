@@ -20,6 +20,8 @@ mod tests {
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use dpp::data_contracts::SystemDataContract;
+    use dpp::reduced_platform_state::ReducedPlatformState;
+    use dpp::serialization::PlatformDeserializableTrusted;
     use dpp::version::PlatformVersion;
     use dpp::version::ProtocolVersion;
     use drive::config::DriveConfig;
@@ -38,6 +40,7 @@ mod tests {
     use platform_version::version::mocks::v2_test::TEST_PROTOCOL_VERSION_2;
     use platform_version::version::mocks::v3_test::TEST_PROTOCOL_VERSION_3;
     use platform_version::version::INITIAL_PROTOCOL_VERSION;
+    use prost::Message;
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
@@ -3664,5 +3667,180 @@ mod tests {
             after.consensus_param_updates.is_empty(),
             "committed activation must not repeat after restart"
         );
+    }
+
+    /// What a node holds of state sync's reduced platform state: nothing, or the height of
+    /// the block that wrote it and the consensus parameter record it carries.
+    fn committed_reduced_state(
+        platform: &Platform<MockCoreRPCLike>,
+    ) -> Option<(u64, Option<Vec<u8>>)> {
+        // Read with the latest version's method: earlier versions have none to read it with.
+        let bytes = platform
+            .drive
+            .fetch_reduced_platform_state_bytes(None, PlatformVersion::latest())
+            .expect("read the reduced platform state")?;
+        let ReducedPlatformState::V0(reduced) =
+            ReducedPlatformState::deserialize_from_bytes_trusted(&bytes)
+                .expect("decode the reduced platform state");
+        Some((
+            reduced
+                .last_committed_block_info
+                .expect("a block wrote it")
+                .basic_info
+                .height,
+            reduced.consensus_params_record,
+        ))
+    }
+
+    /// State sync activates with protocol version 17. No block of an earlier version writes
+    /// the reduced platform state; the first block of version 17 does, and every block after
+    /// it. The reduced state carries the consensus parameter record in force after its
+    /// block: the committed one when the block leaves the parameters alone (the upgrade from
+    /// 16), and the block's own when it sets them (the upgrade straight from 15, whose first
+    /// block installs the full parameters). Prepare and process proposal run separately here
+    /// and must agree on the app hash of every block.
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
+    async fn should_write_the_reduced_platform_state_from_the_first_block_of_protocol_version_17() {
+        const BLOCKS_PER_EPOCH: u64 = 60;
+        let latest = PlatformVersion::latest();
+        assert_eq!(
+            latest.protocol_version, 17,
+            "written for the version that introduces the reduced platform state"
+        );
+        for previous_protocol_version in [16, 15] {
+            let previous = PlatformVersion::get(previous_protocol_version).unwrap();
+            let strategy = NetworkStrategy {
+                total_hpmns: 50,
+                upgrading_info: Some(UpgradingInfo {
+                    current_protocol_version: previous.protocol_version,
+                    proposed_protocol_versions_with_weight: vec![(latest.protocol_version, 1)],
+                    upgrade_three_quarters_life: 0.0,
+                }),
+                independent_process_proposal_verification: true,
+                sign_chain_locks: true,
+                ..Default::default()
+            };
+            let config = PlatformConfig {
+                validator_set: ValidatorSetConfig {
+                    quorum_size: 30,
+                    ..Default::default()
+                },
+                execution: ExecutionConfig {
+                    epoch_time_length_s: BLOCKS_PER_EPOCH,
+                    ..Default::default()
+                },
+                block_spacing_ms: 1_000,
+                testing_configs: PlatformTestConfig {
+                    store_platform_state: true,
+                    ..PlatformTestConfig::default_minimal_verifications()
+                },
+                ..Default::default()
+            };
+            let mut platform = TestPlatformBuilder::new()
+                .with_config(config.clone())
+                .with_initial_protocol_version(previous.protocol_version)
+                .build_with_mock_rpc();
+            let before = run_chain_for_strategy(
+                &mut platform,
+                2 * BLOCKS_PER_EPOCH,
+                strategy.clone(),
+                config.clone(),
+                13,
+                &mut None,
+                &mut None,
+            )
+            .await;
+            {
+                let state = before.abci_app.platform.state.load();
+                assert_eq!(
+                    state.current_protocol_version_in_consensus(),
+                    previous.protocol_version
+                );
+                assert_eq!(state.next_epoch_protocol_version(), latest.protocol_version);
+            }
+            assert_eq!(
+                committed_reduced_state(before.abci_app.platform),
+                None,
+                "protocol version {previous_protocol_version} must not write the reduced state"
+            );
+            let record_before = before
+                .abci_app
+                .platform
+                .fetch_consensus_params(None, latest)
+                .expect("read the record");
+            assert_eq!(
+                record_before.is_some(),
+                previous.consensus.segregated_witness_active,
+                "a chain has a record from the version that activates witnesses"
+            );
+
+            // The first block of protocol version 17.
+            let activation_height = 2 * BLOCKS_PER_EPOCH + 1;
+            let activation_parameters = continuation_parameters(&before, 1);
+            let ChainExecutionOutcome { abci_app, .. } = before;
+            let activated = continue_chain_for_strategy(
+                abci_app,
+                activation_parameters,
+                strategy.clone(),
+                config.clone(),
+                StrategyRandomness::SeedEntropy(18),
+            )
+            .await;
+            assert_eq!(
+                activated
+                    .abci_app
+                    .platform
+                    .state
+                    .load()
+                    .current_protocol_version_in_consensus(),
+                latest.protocol_version
+            );
+            let record_after = activated
+                .abci_app
+                .platform
+                .fetch_consensus_params(None, latest)
+                .expect("read the record")
+                .expect("protocol version 17 has a record");
+            assert_eq!(
+                committed_reduced_state(activated.abci_app.platform),
+                Some((activation_height, Some(record_after.encode_to_vec()))),
+                "the first block of protocol version 17 writes the record in force after it"
+            );
+            match record_before {
+                // From 16 the parameters stay as they are: Tenderdash is sent nothing, and
+                // the reduced state carries the committed record.
+                Some(record_before) => {
+                    assert!(activated.consensus_param_updates.is_empty());
+                    assert_eq!(record_after, record_before);
+                }
+                // From 15 the block installs the full parameters. Tenderdash is sent them,
+                // and they are the record the reduced state carries.
+                None => {
+                    assert_eq!(
+                        activated.consensus_param_updates.get(&activation_height),
+                        Some(&record_after)
+                    );
+                    assert_eq!(activated.consensus_param_updates.len(), 1);
+                }
+            }
+
+            // Every later block rewrites it, with the record unchanged.
+            let after_parameters = continuation_parameters(&activated, 3);
+            let ChainExecutionOutcome { abci_app, .. } = activated;
+            let after = continue_chain_for_strategy(
+                abci_app,
+                after_parameters,
+                strategy,
+                config,
+                StrategyRandomness::SeedEntropy(19),
+            )
+            .await;
+            assert!(after.consensus_param_updates.is_empty());
+            assert_eq!(
+                committed_reduced_state(after.abci_app.platform),
+                Some((activation_height + 3, Some(record_after.encode_to_vec())))
+            );
+        }
     }
 }

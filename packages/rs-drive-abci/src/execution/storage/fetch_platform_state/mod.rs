@@ -44,7 +44,7 @@ impl<C> Platform<C> {
     /// Reads where each emergency switch stands from Drive into a state that was just
     /// loaded: the statuses are not part of the saved record, whatever its structure. Nothing
     /// is read at a protocol version of the state at which no switch exists.
-    fn load_emergency_switch_statuses(
+    pub(crate) fn load_emergency_switch_statuses(
         drive: &Drive,
         state: &mut PlatformState,
         transaction: TransactionArg,
