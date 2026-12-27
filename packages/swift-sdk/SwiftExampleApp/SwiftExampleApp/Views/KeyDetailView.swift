@@ -534,8 +534,10 @@ struct KeyDetailView: View {
             disableError = reason
             return
         }
-        // The gate refuses no key that is disabled already.
-        guard currentKey.disabledAt == nil else { return }
+        // The gate refuses no key that is gone or disabled already.
+        guard let row = identity.identityPublicKeys.first(where: { $0.id == publicKey.id }),
+            row.disabledAt == nil
+        else { return }
 
         guard let walletId = identity.wallet?.walletId else {
             disableError = "Identity has no wallet linkage; cannot sign the disable transition."
