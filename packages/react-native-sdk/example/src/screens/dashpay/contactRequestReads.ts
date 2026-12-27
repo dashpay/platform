@@ -17,6 +17,7 @@ import { errorText } from './contactRequestOutcomes';
 import { contactRequests } from './contactRequests';
 import {
   BLOCKED_MESSAGE,
+  dashPayPassEnd,
   hasFailed,
   NOT_COMPLETE_MESSAGE,
   outcomeOfRead,
@@ -198,6 +199,9 @@ export function readStateOf(
     : { kind: 'notRead' };
 }
 
+/** Counts the deletions of each wallet: a read that began before one says nothing of the wallet restored since. */
+const deletions = new Map<string, number>();
+
 function setRunning(wallet: string, by: 1 | -1): void {
   update(current => ({
     ...current,
@@ -255,6 +259,7 @@ export const contactRequestReads = {
     identityId: string,
   ): Promise<Record<string, unknown>> {
     const wallet = walletKey(managerId, walletId);
+    const deleted = deletions.get(wallet);
     setRunning(wallet, 1);
     const calls: Record<string, unknown> = {};
     const unread: (UnreadContactRequests | null)[] = [];
@@ -300,7 +305,9 @@ export const contactRequestReads = {
       isAsked =
         left.all === null &&
         missingOf[identityId.toLowerCase()]?.hasFailed !== true &&
-        ![dashPay, older.outcome, throughKeyExchanges.outcome].some(hasFailed);
+        'report' in dashPay &&
+        dashPayPassEnd(dashPay.report) === 'ran' &&
+        ![older.outcome, throughKeyExchanges.outcome].some(hasFailed);
 
       for (const owner of new Set([...readFor, identityId.toLowerCase()])) {
         const stored = await outcomeOfRead(() =>
@@ -318,10 +325,12 @@ export const contactRequestReads = {
       }
     } finally {
       const read = { readFor, missing: incompleteOf(unread), missingOf };
-      update(current => ({
-        ...current,
-        last: { ...current.last, [wallet]: read },
-      }));
+      if (deletions.get(wallet) === deleted) {
+        update(current => ({
+          ...current,
+          last: { ...current.last, [wallet]: read },
+        }));
+      }
       setRunning(wallet, -1);
     }
     await contactRequests.refreshed(
@@ -336,6 +345,7 @@ export const contactRequestReads = {
   /** Forgets a wallet that was deleted: nothing was read for one restored in its place. */
   forgetWallet(managerId: string, walletId: string): void {
     const wallet = walletKey(managerId, walletId);
+    deletions.set(wallet, (deletions.get(wallet) ?? 0) + 1);
     update(current => ({
       running: current.running,
       last: Object.fromEntries(
@@ -351,6 +361,7 @@ export const contactRequestReads = {
 
   /** Back to the state of an app just started, for tests. */
   reset(): void {
+    deletions.clear();
     update(() => initial);
   },
 };

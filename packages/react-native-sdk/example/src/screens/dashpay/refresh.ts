@@ -16,6 +16,7 @@ import {
 } from '@dashevo/react-native-sdk';
 import type {
   ContactRequestSyncReport,
+  DashPaySyncSummary,
   KeyExchangeContactSyncReport,
   PrivateContactSyncReport,
 } from '@dashevo/react-native-sdk';
@@ -235,8 +236,10 @@ const PASS_WAIT_MS = 60_000;
 /** How a pass ended, as far as the package tells: `notRun` where the call started none, or it was cut short. */
 type PassEnd = 'ran' | 'failed' | 'notRun';
 
-async function dashPayPass(managerId: string): Promise<PassEnd> {
-  const summary = await dashPaySyncNow(managerId);
+/** How the DashPay sync went that answered with `summary`. */
+export function dashPayPassEnd(
+  summary: DashPaySyncSummary | undefined,
+): PassEnd {
   if (
     summary?.syncUnixSeconds === undefined ||
     summary.syncUnixSeconds === '0'
@@ -246,13 +249,29 @@ async function dashPayPass(managerId: string): Promise<PassEnd> {
   return summary.errors === 0 ? 'ran' : 'failed';
 }
 
-/** The call says nothing of the pass, but only one that went to its end sets the time of the last one. */
+const wait = (ms: number) =>
+  new Promise<void>(resolve => {
+    setTimeout(resolve, ms);
+  });
+
+/**
+ * The call says nothing of the pass, but only one that went to its end sets the time
+ * of the last one. That is in whole seconds, so the call waits for the next one where
+ * the last pass ended in this one.
+ */
 async function shieldedPass(managerId: string): Promise<PassEnd> {
-  const start = Math.floor(Date.now() / 1000);
+  const lastEnd = () =>
+    lastShieldedSyncUnixSeconds(managerId).catch(() => null);
+  const before = await lastEnd();
+  while (before === String(Math.floor(Date.now() / 1000))) {
+    await wait(PASS_POLL_MS);
+  }
   await syncShieldedNow(managerId);
-  return Number(await lastShieldedSyncUnixSeconds(managerId)) >= start
-    ? 'ran'
-    : 'notRun';
+  const after = await lastEnd();
+  if (before === null || after === null) {
+    return 'failed';
+  }
+  return after === before ? 'notRun' : 'ran';
 }
 
 /**
@@ -273,9 +292,7 @@ async function runPass(
       if (Date.now() >= until) {
         return false;
       }
-      await new Promise<void>(resolve => {
-        setTimeout(resolve, PASS_POLL_MS);
-      });
+      await wait(PASS_POLL_MS);
     }
     return true;
   };
@@ -308,7 +325,7 @@ export async function settleRequests(
 ): Promise<{ notice: string | null; isAsked: boolean }> {
   const dashPayRan = await runPass(
     () => isDashPaySyncing(managerId),
-    () => dashPayPass(managerId),
+    async () => dashPayPassEnd(await dashPaySyncNow(managerId)),
   );
   const older = await readOlderPrivateRequests(managerId, walletId);
   const shieldedRan = await runPass(
