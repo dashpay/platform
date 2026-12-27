@@ -167,17 +167,18 @@ pub trait ContactCryptoProvider {
     /// private key at `path`, an auto-accept path as [`Self::export_auto_accept_private_key`] takes.
     /// One-way from that private key.
     ///
-    /// The default derives it here, from the exported private key. A provider backed by a signer
-    /// derives it there, so that the private key stays in it.
+    /// Defaulted to an "unsupported" error, as [`Self::export_invitation_private_key`] is: adding it
+    /// breaks no provider, and none has its private key exported in its place. A provider backed by a
+    /// signer derives the key there, so that the private key stays in it.
     async fn auto_accept_key(
         &self,
-        path: &key_wallet::bip32::DerivationPath,
-        owner_id: &Identifier,
+        _path: &key_wallet::bip32::DerivationPath,
+        _owner_id: &Identifier,
     ) -> WalletResult<AutoAcceptKey> {
-        let private_key = self.export_auto_accept_private_key(path).await?;
-        Ok(AutoAcceptKey::derive(
-            &private_key.to_bytes(),
-            owner_id.as_bytes(),
+        Err(PlatformWalletError::InvalidIdentityData(
+            "the key of a contact code for requests through a key exchange is not supported by this \
+             crypto provider"
+                .to_string(),
         ))
     }
 

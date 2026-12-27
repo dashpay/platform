@@ -14,7 +14,10 @@ import org.dashfoundation.dashsdk.tokens.ShownContactCode
 import org.dashfoundation.example.util.toHex
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -67,6 +70,8 @@ class ContactCodeTest {
     fun `should say of a code without a record that its requests arrive as ordinary ones here`() {
         show(ContactCodeKind.KEY_EXCHANGE_REQUEST, recorded = false)
         compose.onNodeWithTag("dashpay.profile.qrURI").assertIsDisplayed()
+        compose.onNodeWithTag("dashpay.profile.qrKind")
+            .assertTextEquals("Scan to send me a private contact request. Nothing is paid without a tap.")
         compose.onNodeWithTag("dashpay.profile.qrNotRecorded")
             .assertTextContains("requests from it will arrive as ordinary ones", substring = true)
     }
@@ -78,6 +83,30 @@ class ContactCodeTest {
         compose.onNodeWithTag("dashpay.profile.qrKind")
             .assertTextEquals("Scan to send me a contact request — auto-accepted for 1 hour.")
         assertNoRecordLine()
+    }
+
+    /** A username can move, and the code is scanned again then: the same name, and somebody else to pay for. */
+    @Test
+    fun `should tell two owners of the same username apart in the question before a request is paid for`() {
+        fun question(id: Int) =
+            questionAbout(ScannedOwner("carol", ByteArray(32) { id.toByte() }.toHex(), "dash:?du=carol&dapk=x"))
+        assertEquals(
+            "This request is private and paid from this wallet's shielded balance. Nothing on chain names either of " +
+                "you. carol (identity 4vJ9JU1bJJE9…) has to accept it.",
+            question(1),
+        )
+        assertNotEquals(question(1), question(2))
+    }
+
+    /** It has a key in it, and a text of these can end up in a log. */
+    @Test
+    fun `should leave the code out of what holds it`() {
+        val code = "dash:?du=carol&dapk=x"
+        val request = ContactRequestCoordinator.Request(ContactRequestCoordinator.Kind.FIRST, "carol", code = code)
+        for (holder in listOf(ScannedOwner("carol", "0a", code), request)) {
+            assertFalse("$holder", holder.toString().contains("dapk"))
+            assertTrue("$holder", holder.toString().contains("carol"))
+        }
     }
 
     private fun row(id: Int, name: String) =
