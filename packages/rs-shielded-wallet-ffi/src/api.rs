@@ -6,29 +6,44 @@ use std::sync::LazyLock;
 
 use tokio::runtime::Runtime;
 
-use crate::session::{self, Addresses, Poll, ProposalQuote, SessionResult, Spend};
+use crate::session::{self, Addresses, Poll, ProposalQuote, SessionError, SessionResult, Spend};
 
 /// `None` when the operating system refused the runtime's threads; every call then fails with
 /// that as its error instead of the library ending the host's process.
 static RUNTIME: LazyLock<Result<Runtime, String>> =
     LazyLock::new(|| Runtime::new().map_err(|e| format!("start runtime: {e}")));
 
+/// A failed call, as UniFFI hands it to Kotlin and Swift. The variant is the wallet's class of
+/// the failure; see [`SessionError`].
 #[derive(Debug, thiserror::Error)]
 pub enum DashError {
     #[error("{message}")]
     Internal { message: String },
+    #[error("{message}")]
+    NotSent { message: String },
+    #[error("{message}")]
+    MaybeSent { message: String },
+}
+
+impl From<SessionError> for DashError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Failed(message) => Self::Internal { message },
+            SessionError::NotSent(message) => Self::NotSent { message },
+            SessionError::MaybeSent(message) => Self::MaybeSent { message },
+        }
+    }
 }
 
 fn block_on<T>(future: impl Future<Output = SessionResult<T>>) -> Result<T, DashError> {
-    RUNTIME
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|runtime| runtime.block_on(future))
-        .map_err(|message| DashError::Internal { message })
+    let runtime = RUNTIME.as_ref().map_err(|message| DashError::Internal {
+        message: message.clone(),
+    })?;
+    Ok(runtime.block_on(future)?)
 }
 
 fn ready<T>(result: SessionResult<T>) -> Result<T, DashError> {
-    result.map_err(|message| DashError::Internal { message })
+    Ok(result?)
 }
 
 pub fn set_document_directory(path: String) -> Result<(), DashError> {

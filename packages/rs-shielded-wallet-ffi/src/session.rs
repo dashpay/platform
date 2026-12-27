@@ -6,36 +6,72 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use dash_sdk::sdk::{Address as SdkAddress, AddressList};
 use dash_sdk::{Sdk, SdkBuilder};
-use dashcore::Network;
+use dashcore::{Address as CoreAddress, Network, ScriptBuf};
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use dpp::shielded::memo::ShieldedMemo;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Mnemonic;
+use platform_wallet::error::{PaymentDelivery, PlatformWalletError};
 use platform_wallet::events::{EventHandler, PlatformEventHandler};
 use platform_wallet::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutcome};
 use platform_wallet::wallet::platform_wallet::PlatformWallet;
 use platform_wallet::wallet::shielded::note_selection::{ShieldedSpendAmount, ShieldedSpendKind};
 use platform_wallet::wallet::shielded::prover::CachedOrchardProver;
 use platform_wallet::wallet::shielded::{
-    shielded_memo_text, NetworkShieldedCoordinator, OrchardKeySet, ShieldedDirection,
-    ShieldedStore, SubwalletId,
+    shielded_memo_text, NetworkShieldedCoordinator, OrchardKeySet, ShieldedActivityKind,
+    ShieldedDirection, ShieldedStore, SubwalletId,
 };
 use platform_wallet::PlatformWalletManager;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
 use zeroize::Zeroizing;
 
-/// Every call's result: the error is the text the host shows or logs.
-pub type SessionResult<T> = Result<T, String>;
+/// Why a call failed. A spend also says whether the payment can still happen, which is the
+/// wallet's own classification of its error and the one thing a host must not guess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionError {
+    /// The call failed. For a call that moves no value there is nothing more to say.
+    Failed(String),
+    /// The spend failed and nothing was sent: the same spend may be tried again.
+    NotSent(String),
+    /// The spend may have been sent and may still execute: wait for it to appear in the
+    /// history, and do not send it a second time.
+    MaybeSent(String),
+}
+
+impl From<String> for SessionError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for SessionError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_string())
+    }
+}
+
+pub type SessionResult<T> = Result<T, SessionError>;
+
+/// A failed spend, in the class the wallet gives its error.
+fn spend_error(what: &str, error: PlatformWalletError) -> SessionError {
+    let message = format!("{what} failed: {error}");
+    match error.payment_delivery() {
+        PaymentDelivery::NotSent => SessionError::NotSent(message),
+        PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => {
+            SessionError::MaybeSent(message)
+        }
+    }
+}
 
 type Manager = PlatformWalletManager<SqlitePersister>;
 
@@ -189,7 +225,7 @@ pub struct Spend {
 }
 
 /// A network name as the host spells it: `mainnet`, `testnet`, `regtest`, or `devnet:<name>`.
-fn parse_network(name: &str) -> SessionResult<(Network, Option<String>)> {
+fn parse_network(name: &str) -> Result<(Network, Option<String>), String> {
     match name {
         "mainnet" => Ok((Network::Mainnet, None)),
         "testnet" => Ok((Network::Testnet, None)),
@@ -202,10 +238,10 @@ fn parse_network(name: &str) -> SessionResult<(Network, Option<String>)> {
 }
 
 /// The 64-byte seed of a mnemonic phrase, or of a seed already given as 128 hex digits.
-fn seed_of(mnemonic_seed: &str) -> SessionResult<Zeroizing<[u8; 64]>> {
+fn seed_of(mnemonic_seed: &str) -> Result<Zeroizing<[u8; 64]>, String> {
     let trimmed = mnemonic_seed.trim();
     if trimmed.len() == 128 {
-        if let Ok(bytes) = hex::decode(trimmed) {
+        if let Ok(bytes) = hex::decode(trimmed).map(Zeroizing::new) {
             let mut seed = Zeroizing::new([0u8; 64]);
             seed.copy_from_slice(&bytes);
             return Ok(seed);
@@ -215,7 +251,7 @@ fn seed_of(mnemonic_seed: &str) -> SessionResult<Zeroizing<[u8; 64]>> {
     Ok(mnemonic.to_seed(""))
 }
 
-fn parse_credits(amount_credits: &str) -> SessionResult<u64> {
+fn parse_credits(amount_credits: &str) -> Result<u64, String> {
     let amount: u64 = amount_credits
         .parse()
         .map_err(|_| "amount must be a whole number of credits".to_string())?;
@@ -226,7 +262,7 @@ fn parse_credits(amount_credits: &str) -> SessionResult<u64> {
 }
 
 /// A shielded address for `network`, as its 43 raw bytes.
-fn shielded_recipient(address: &str, network: Network) -> SessionResult<[u8; 43]> {
+fn shielded_recipient(address: &str, network: Network) -> Result<[u8; 43], String> {
     let is_mainnet = PlatformAddress::is_mainnet_bech32m(address).map_err(|e| e.to_string())?;
     if is_mainnet != (network == Network::Mainnet) {
         return Err("address is for a different network".into());
@@ -236,10 +272,30 @@ fn shielded_recipient(address: &str, network: Network) -> SessionResult<[u8; 43]
         .map_err(|e| e.to_string())
 }
 
-fn encode_shielded(raw: &[u8; 43], network: Network) -> SessionResult<String> {
+fn encode_shielded(raw: &[u8; 43], network: Network) -> Result<String, String> {
     OrchardAddress::from_raw_bytes(raw)
         .map(|address| address.to_bech32m_string(network))
         .map_err(|e| e.to_string())
+}
+
+/// The destination of an outgoing history entry as an address of its kind, or as hex when the
+/// bytes are not one (and for the kinds this library never sends, whose bytes name no address).
+fn destination_text(kind: ShieldedActivityKind, counterparty: &[u8], network: Network) -> String {
+    let address = match kind {
+        ShieldedActivityKind::Sent => <&[u8; 43]>::try_from(counterparty)
+            .ok()
+            .and_then(|raw| encode_shielded(raw, network).ok()),
+        ShieldedActivityKind::Unshield => PlatformAddress::from_bytes_exact(counterparty)
+            .ok()
+            .map(|address| address.to_bech32m_string(network)),
+        ShieldedActivityKind::Withdrawal => {
+            CoreAddress::from_script(&ScriptBuf::from_bytes(counterparty.to_vec()), network)
+                .ok()
+                .map(|address| address.to_string())
+        }
+        _ => None,
+    };
+    address.unwrap_or_else(|| hex::encode(counterparty))
 }
 
 async fn handles(alias: &str) -> SessionResult<Handles> {
@@ -261,7 +317,7 @@ fn build_sdk(
     devnet: Option<String>,
     host: &str,
     port: u32,
-) -> SessionResult<(Sdk, Arc<TrustedHttpContextProvider>)> {
+) -> Result<(Sdk, Arc<TrustedHttpContextProvider>), String> {
     let builder = match network {
         Network::Mainnet => SdkBuilder::new_mainnet(),
         Network::Testnet => SdkBuilder::new_testnet(),
@@ -305,7 +361,7 @@ pub async fn initialize(
     let (network, devnet) = parse_network(&network_name)?;
     let seed = seed_of(&mnemonic_seed)?;
     if SESSIONS.lock().await.contains_key(&alias) {
-        return Err(format!("alias {alias:?} is already open"));
+        return Err(format!("alias {alias:?} is already open").into());
     }
 
     let base = DOCUMENT_DIR
@@ -332,6 +388,56 @@ pub async fn initialize(
         persister,
         Arc::clone(&events) as Arc<dyn PlatformEventHandler>,
     ));
+    // From here a failure must close the manager, or its tasks keep the store's files claimed
+    // and the alias could not be opened again in this process.
+    let opened = open_wallet(&manager, &dir, network, &seed, account).await;
+    let (wallet, coordinator, address) = match opened {
+        Ok(opened) => opened,
+        Err(error) => return Err(close_after(&manager, error).await.into()),
+    };
+
+    let mut sessions = SESSIONS.lock().await;
+    if sessions.contains_key(&alias) {
+        drop(sessions);
+        let error = format!("alias {alias:?} is already open");
+        return Err(close_after(&manager, error).await.into());
+    }
+    sessions.insert(
+        alias,
+        Session {
+            network,
+            account,
+            manager,
+            wallet,
+            coordinator,
+            address,
+            proposals: HashMap::new(),
+            next_proposal: 1,
+            events,
+            last_read: Arc::new(Mutex::new(StoreRead::default())),
+        },
+    );
+    Ok(())
+}
+
+/// Close a manager whose wallet did not open, and say so when it did not close cleanly.
+async fn close_after(manager: &Manager, error: String) -> String {
+    let report = manager.shutdown().await;
+    if report.all_clean() {
+        error
+    } else {
+        format!("{error}; and the wallet did not close cleanly: {report:?}")
+    }
+}
+
+/// Restore or create the wallet of `seed` in `manager` and bind its shielded keys.
+async fn open_wallet(
+    manager: &Manager,
+    dir: &Path,
+    network: Network,
+    seed: &[u8; 64],
+    account: u32,
+) -> Result<(Arc<PlatformWallet>, Arc<NetworkShieldedCoordinator>, String), String> {
     manager
         .configure_shielded(dir.join("shielded.db"))
         .await
@@ -354,7 +460,7 @@ pub async fn initialize(
         None => manager
             .create_wallet_from_seed_bytes(
                 network,
-                &seed,
+                seed,
                 WalletAccountCreationOptions::Default,
                 None,
             )
@@ -371,27 +477,7 @@ pub async fn initialize(
         .await
         .ok_or("the wallet has no shielded address for this account")?;
     let address = encode_shielded(&raw, network)?;
-
-    let mut sessions = SESSIONS.lock().await;
-    if sessions.contains_key(&alias) {
-        return Err(format!("alias {alias:?} is already open"));
-    }
-    sessions.insert(
-        alias,
-        Session {
-            network,
-            account,
-            manager,
-            wallet,
-            coordinator,
-            address,
-            proposals: HashMap::new(),
-            next_proposal: 1,
-            events,
-            last_read: Arc::new(Mutex::new(StoreRead::default())),
-        },
-    );
-    Ok(())
+    Ok((wallet, coordinator, address))
 }
 
 /// Close the wallet of `alias` and release its files, so the alias can be opened again.
@@ -400,11 +486,11 @@ pub async fn stop(alias: String) -> SessionResult<String> {
         return Ok("STOPPED".to_string());
     };
     if !session.manager.shielded_sync().quiesce().await {
-        return Err(format!("stop {alias}: a sync pass did not finish"));
+        return Err(format!("stop {alias}: a sync pass did not finish").into());
     }
     let report = session.manager.shutdown().await;
     if !report.all_clean() {
-        return Err(format!("stop {alias}: shutdown not clean: {report:?}"));
+        return Err(format!("stop {alias}: shutdown not clean: {report:?}").into());
     }
     Ok("STOPPED".to_string())
 }
@@ -548,11 +634,7 @@ async fn read_store(h: &Handles) -> SessionResult<StoreRead> {
             to_address: (entry.direction == ShieldedDirection::Out)
                 .then_some(entry.counterparty.as_deref())
                 .flatten()
-                .map(|counterparty| match <&[u8; 43]>::try_from(counterparty) {
-                    Ok(raw) => encode_shielded(raw, h.network)
-                        .unwrap_or_else(|_| hex::encode(counterparty)),
-                    Err(_) => hex::encode(counterparty),
-                }),
+                .map(|counterparty| destination_text(entry.kind, counterparty, h.network)),
             memos: entry
                 .memo
                 .as_deref()
@@ -616,6 +698,9 @@ pub async fn propose_transfer(
 
 /// Send a proposed transfer. It runs with the notes and fee the proposal quoted, or is refused
 /// before anything is sent when the wallet's notes changed since.
+///
+/// `txid` is the id of the transfer's history entry, and empty when the wallet had not recorded
+/// the entry within a few seconds of sending: the transfer is sent either way.
 pub async fn create_transfer(
     alias: String,
     proposal_id: String,
@@ -646,17 +731,22 @@ pub async fn create_transfer(
             Some(&proposal.plan_digest),
         )
         .await
-        .map_err(|e| format!("shielded transfer failed: {e}"))?;
+        .map_err(|e| spend_error("shielded transfer", e))?;
 
-    // The transfer returns no id; the wallet records it as a new outgoing history entry.
+    // The transfer is sent. It returns no id; the wallet records it as a new outgoing history
+    // entry, whose id is the one `poll` lists it under. From here nothing may fail: an error
+    // would read as a transfer that did not happen.
     let deadline = tokio::time::Instant::now() + HISTORY_ENTRY_WAIT;
     let txid = loop {
-        let now = outgoing_ids(&h.coordinator, subwallet).await?;
-        if let Some(id) = now.difference(&before).next() {
-            break hex::encode(id);
+        let recorded = outgoing_ids(&h.coordinator, subwallet)
+            .await
+            .ok()
+            .and_then(|now| now.difference(&before).next().map(hex::encode));
+        if let Some(id) = recorded {
+            break id;
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err("transfer sent, but the wallet has not recorded it yet".into());
+            break String::new();
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
@@ -704,7 +794,7 @@ pub async fn unshield(
             &PROVER,
         )
         .await
-        .map_err(|e| format!("unshield failed: {e}"))?;
+        .map_err(|e| spend_error("unshield", e))?;
     Ok(to_address)
 }
 
@@ -730,7 +820,7 @@ pub async fn shielded_withdraw(
             &PROVER,
         )
         .await
-        .map_err(|e| format!("shielded withdraw failed: {e}"))?;
+        .map_err(|e| spend_error("shielded withdraw", e))?;
     Ok(to_core_address)
 }
 

@@ -69,5 +69,5 @@ path = "uniffi-bindgen.rs"
 required-features = ["bindgen"]
 
 [[example]]
-name = "live_sync"
+name = "live_wallet"
 required-features = ["live-example"]

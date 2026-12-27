@@ -37,6 +37,15 @@ the Kotlin and Swift for it.
 The mnemonic is a parameter of each call that spends. The library keeps no
 copy between calls.
 
+A failed call throws `DashError`. For a call that spends, the variant says
+what the wallet knows about the payment:
+
+| Variant | Meaning |
+|---|---|
+| `NotSent` | Nothing was sent. The same spend may be tried again. |
+| `MaybeSent` | The spend may have been sent and may still execute. Wait for it to appear in the history, and do not send it a second time. |
+| `Internal` | Any other failure, and every failure of a call that moves no value. |
+
 ## What it does not do
 
 - **Fund the pool.** Moving DASH from the Core chain into the pool needs a Core
@@ -58,6 +67,10 @@ copy between calls.
   and port name the one node of a devnet (`devnet:<name>`) or `regtest`.
 - `initialize` fails when the stored wallet cannot be loaded, and refuses a
   mnemonic that is not the stored wallet's.
+- A failed spend says whether it was sent (`NotSent`, `MaybeSent`), where
+  Edge's gave one error for both.
+- A history entry's `to_address` is an address of its kind: shielded for a
+  transfer, Platform for an unshield, Core chain for a withdrawal.
 - `poll` reports `scan_progress` as the share of the pass's commitments already
   in the wallet's tree, where Edge's reported 50 while syncing.
 
@@ -85,8 +98,11 @@ The unit tests make no network request. To run the library against a live
 network:
 
 ```bash
-cargo run -p shielded-wallet-ffi --features live-example --example live_sync -- testnet /tmp/shielded-state
+cargo run --release -p shielded-wallet-ffi --features live-example --example live_wallet -- \
+    testnet /tmp/shielded-state
 ```
 
 `SHIELDED_MNEMONIC` names the wallet to open; without it the example opens a
-new, empty one.
+new, empty one. A third argument spends: `transfer <credits>` to the wallet's
+own address, `unshield <credits>` to its own Platform address, or
+`withdraw <credits> <core address>`.

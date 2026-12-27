@@ -1,8 +1,11 @@
 use dashcore::Network;
 
+use dpp::address_funds::{OrchardAddress, PlatformAddress};
+use platform_wallet::wallet::shielded::ShieldedActivityKind;
+
 use super::{
-    derive_shielded_address_from_seed, derive_viewing_key, is_valid_address, parse_credits,
-    parse_network, seed_of, shielded_recipient,
+    derive_shielded_address_from_seed, derive_viewing_key, destination_text, is_valid_address,
+    parse_credits, parse_network, seed_of, shielded_recipient,
 };
 
 const PHRASE: &str =
@@ -101,4 +104,72 @@ fn should_read_an_amount_only_as_whole_credits_above_zero() {
     assert!(parse_credits("-1").is_err());
     assert!(parse_credits("18446744073709551616").is_err());
     assert!(parse_credits("").is_err());
+}
+
+/// A transparent Platform address of [`PHRASE`] on testnet.
+const TESTNET_PLATFORM_ADDRESS: &str = "tdash1kzfj6fvrpza60u6m9u2nhzkthey68v7cqg2u9ymk";
+
+#[test]
+fn should_show_a_transfer_destination_as_a_shielded_address() {
+    let raw = OrchardAddress::from_bech32m_string(TESTNET_ADDRESS)
+        .expect("a shielded address")
+        .to_raw_bytes();
+    assert_eq!(
+        destination_text(ShieldedActivityKind::Sent, &raw, Network::Testnet),
+        TESTNET_ADDRESS
+    );
+}
+
+#[test]
+fn should_show_an_unshield_destination_as_a_platform_address() {
+    let bytes = PlatformAddress::from_bech32m_string(TESTNET_PLATFORM_ADDRESS)
+        .expect("a platform address")
+        .to_bytes();
+    assert_eq!(
+        destination_text(ShieldedActivityKind::Unshield, &bytes, Network::Testnet),
+        TESTNET_PLATFORM_ADDRESS
+    );
+}
+
+#[test]
+fn should_show_a_withdrawal_destination_as_a_core_address() {
+    // Pay to public key hash, for the hash of twenty 0x11 bytes.
+    let mut script = vec![0x76, 0xa9, 0x14];
+    script.extend([0x11; 20]);
+    script.extend([0x88, 0xac]);
+    let text = destination_text(ShieldedActivityKind::Withdrawal, &script, Network::Testnet);
+    assert!(
+        text.starts_with('y'),
+        "a testnet pay to public key hash address, got {text}"
+    );
+    let mainnet = destination_text(ShieldedActivityKind::Withdrawal, &script, Network::Mainnet);
+    assert!(
+        mainnet.starts_with('X'),
+        "a mainnet pay to public key hash address, got {mainnet}"
+    );
+}
+
+#[test]
+fn should_show_bytes_that_are_no_address_as_hex() {
+    assert_eq!(
+        destination_text(ShieldedActivityKind::Sent, &[1, 2, 3], Network::Testnet),
+        "010203"
+    );
+    assert_eq!(
+        destination_text(ShieldedActivityKind::Unshield, &[0xff; 4], Network::Testnet),
+        "ffffffff"
+    );
+    assert_eq!(
+        destination_text(ShieldedActivityKind::Withdrawal, &[0x6a], Network::Testnet),
+        "6a"
+    );
+    // A kind this library never sends: its bytes are an id, not an address.
+    assert_eq!(
+        destination_text(
+            ShieldedActivityKind::TokenPurchase,
+            &[0xab; 2],
+            Network::Testnet
+        ),
+        "abab"
+    );
 }

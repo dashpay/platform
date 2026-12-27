@@ -3,9 +3,13 @@
 // Names and shapes follow EdgeApp/dash-shielded-native (MIT), so a host written against that
 // module keeps its calls. What differs is listed in the package README.
 
+// `NotSent` and `MaybeSent` come only from a call that spends: nothing was sent and the spend may
+// be tried again, or the spend may still execute and must not be sent a second time.
 [Error]
 interface DashError {
   Internal(string message);
+  NotSent(string message);
+  MaybeSent(string message);
 };
 
 dictionary Addresses {
