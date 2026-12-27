@@ -2,6 +2,9 @@ use super::super::key_selection::tests::{refused_purposes, signature_refusal_of}
 use super::*;
 use crate::test_support::fixtures::core_address;
 use crate::test_support::prelude::*;
+use dash_sdk::platform::transition::put_contract::{
+    CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS,
+};
 // These helpers used to live in this file and now live in `crate::test_support::signing`. They
 // are re-exported here so that a test file written against the old path, in a pull request
 // opened before the move, still compiles once it lands. New code imports them from
@@ -550,11 +553,65 @@ fn should_sign_a_contract_transition_only_with_a_key_free_of_contract_bounds() {
         &identity,
         &KeyFilter(|_| true),
         &CONTRACT_UPDATE_SIGNING_LEVELS,
-        SigningScope::NonBatch,
+        SigningScope::ContractWrite,
         &StoppedKeyTypes::none(),
     )
     .unwrap();
     assert_eq!(chosen.map(|key| key.id()), Some(3));
+}
+
+/// Platform refuses a contract create or update signed by a key with a budget or an expiry, so
+/// one is not taken even when it is the only key left, or the only one the signer can reach.
+#[test]
+fn should_never_sign_a_contract_with_a_key_with_limits() {
+    use super::super::key_selection::tests::{identity as identity_of, key};
+
+    let budget = || key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None);
+    let expiry = || key(2, SecurityLevel::CRITICAL).with_limits(None, Some(u64::MAX));
+    let unlimited = || key(3, SecurityLevel::CRITICAL);
+    for levels in [
+        &CONTRACT_CREATE_SIGNING_LEVELS[..],
+        &CONTRACT_UPDATE_SIGNING_LEVELS[..],
+    ] {
+        let only_limited = identity_of(vec![budget(), expiry()]);
+        assert!(contract_signing_key(
+            &only_limited,
+            &KeyFilter(|_| true),
+            levels,
+            SigningScope::ContractWrite,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .is_none());
+
+        let with_unlimited = identity_of(vec![budget(), expiry(), unlimited()]);
+        let unreachable = contract_signing_key(
+            &with_unlimited,
+            &KeyFilter(|key: &IdentityPublicKey| key.id() != 3),
+            levels,
+            SigningScope::ContractWrite,
+            &StoppedKeyTypes::none(),
+        )
+        .expect_err("the only key that may sign is out of the signer's reach");
+        assert!(
+            unreachable
+                .to_string()
+                .contains("Signing key 3 is unavailable"),
+            "{unreachable}"
+        );
+        let refusal = check_signing_key(
+            &budget(),
+            &KeyFilter(|_| true),
+            &[Purpose::AUTHENTICATION],
+            levels,
+            &WALLET_SIGNING_KEY_TYPES,
+            SigningScope::ContractWrite,
+        );
+        assert_matches!(
+            refusal.as_ref().err().and_then(signature_refusal_of),
+            Some(SignatureError::PublicKeyWithLimitsCannotSignDataContractTransitionError(_))
+        );
+    }
 }
 
 #[test]
@@ -566,7 +623,7 @@ fn should_create_a_contract_with_the_high_key_and_update_it_only_with_a_critical
             &identity_of(keys),
             &KeyFilter(|_| true),
             levels,
-            SigningScope::NonBatch,
+            SigningScope::ContractWrite,
             &StoppedKeyTypes::none(),
         )
         .unwrap()

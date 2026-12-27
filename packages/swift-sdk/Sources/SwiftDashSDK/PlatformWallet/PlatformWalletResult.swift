@@ -534,8 +534,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// this refusal and does not consume the voucher. The message is JSON
     /// (`amountDuffs`, `requiredDuffs`); the typed case decodes it.
     case errorInvitationVoucherTooSmall = 109
-    /// The wallet has no durable pending-batch store attached, so it can
-    /// neither sign a batch nor read the batches it signed before.
+    /// The wallet has no durable pending-batch store, so it can neither sign
+    /// a batch nor read the batches it signed before: `configureShielded`
+    /// has not run on its manager in this process.
     case errorPendingBatchStoreUnavailable = 110
     /// No stored batch matches this wallet, identity and intent. Absence does
     /// not establish that the batch did not execute.
@@ -1291,9 +1292,11 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// derived or sent. A manager configured with
     /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)` stores them.
     case p2pqkhAddressStorageUnsupported(String, payment: PlatformPaymentClass? = nil)
-    /// The wallet has no durable pending-batch store attached (code 110): it
-    /// signs no batch, and cannot read the batches it signed before. A
-    /// wallet bound to its shielded store keeps them there.
+    /// The wallet has no durable pending-batch store (code 110): it signs
+    /// no batch, and cannot read the batches it signed before. Every wallet
+    /// of a manager keeps them in the shielded store once
+    /// `PlatformWalletManager.configureShielded(dbPath:)` has run on that
+    /// manager, with no `bindShielded`.
     case pendingBatchStoreUnavailable(String, payment: PlatformPaymentClass? = nil)
     /// No stored batch matches this wallet, identity and intent (code 111).
     /// A missing record does not establish that the batch did not execute.

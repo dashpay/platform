@@ -273,11 +273,6 @@ pub(super) fn first_available<'a>(
     unavailable.map_or(Ok(None), |key| Err(signing_key_unavailable(key)))
 }
 
-pub(super) const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
-    [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
-
-pub(super) const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
-
 pub(super) const MASTER_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::MASTER];
 
 pub(super) fn contract_signing_key<'a>(

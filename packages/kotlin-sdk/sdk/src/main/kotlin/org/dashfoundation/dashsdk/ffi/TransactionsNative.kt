@@ -61,6 +61,17 @@ internal object TransactionsNative {
     )
 
     /**
+     * Why the wallet does not let key [keyId] of [identityId] be disabled on its own, or null
+     * when it may be. Bridges `platform_wallet_identity_key_disable_refusal`. Throws
+     * [DashSDKException] when the wallet or the identity is unknown.
+     */
+    external fun identityKeyDisableRefusal(
+        walletHandle: Long,
+        identityId: ByteArray,
+        keyId: Int,
+    ): String?
+
+    /**
      * Raise the limits of key [keyId] of [identityId] (protocol version 14):
      * add [addBudget] credits to its total budget when [hasAddBudget], and
      * move its expiry to [expiresAt] (block time in milliseconds) when

@@ -63,9 +63,22 @@ authenticates the result code, and the index is detail supplied by the node.
 | Swift SDK | Submit document and token items through the identity wallet. The result or error carries the tracked batch intent. |
 
 A wallet with a durable pending-batch store records the signed attempt and
-its nonce reservations before sending. After a restart, open the same wallet
-and store, restore the nonce reservations and look up each saved attempt
-by transaction hash. The Rust wallet can also resolve a record by proving
+its nonce reservations before sending. In the Platform wallet that store is the
+shielded store of the wallet's manager: `configure_shielded` (`configureShielded`
+in the Swift, Kotlin and React Native SDKs) opens it and gives it to every wallet
+of the manager, the ones created or loaded later included. A wallet needs no
+shielded binding (`bindShielded`) and no seed for it. Only this automatic store
+needs the `shielded` feature: the batch calls themselves are in every build, and
+a Rust host can attach a durable store of its own with
+`PlatformWallet::set_pending_batch_store` (the Swift, Kotlin and React Native
+SDKs have no call for that, so there `configureShielded` is the way). While a
+wallet has no store available, the batch calls fail with
+`PendingBatchStoreUnavailable` (wallet code 110) without signing anything. A
+wallet handle does not keep the manager's store or its file open by itself: the
+manager owns it, as does a caller that keeps the store handle a wallet returned,
+and the wallet has no store once the last owner has released it. After a restart, open the
+same wallet and store, restore the nonce reservations and look up each saved
+attempt by transaction hash. The Rust wallet can also resolve a record by proving
 that its first nonce was consumed. Keep the record and its reservations
 while neither proof is available. Rebuilding a batch can reserve a different
 nonce range and produce a different transaction.
