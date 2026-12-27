@@ -11267,13 +11267,15 @@ fn stored_contact_info(accepted_accounts: Vec<u32>) -> Vec<u8> {
 
 /// Alice, with Bob and Carol established (DIP-15 publishes contactInfo only from two
 /// contacts on), saves a note for Bob. With `stored_plaintext` she already holds a
-/// contactInfo document for Bob whose privateData seals it. Returns the save's result and
-/// every privateData plaintext the save sealed for publishing.
+/// contactInfo document for Bob whose privateData seals it. Locally she holds the alias
+/// "Bobby" for him. Returns the save's result, every privateData plaintext the save sealed
+/// for publishing, and the alias and note she holds locally for Bob afterwards.
 async fn save_contact_info_for_bob(
     stored_plaintext: Option<Vec<u8>>,
 ) -> (
     Result<ContactInfoPublishOutcome, PlatformWalletError>,
     Vec<Vec<u8>>,
+    (Option<String>, Option<String>),
 ) {
     use dash_sdk::query_types::Documents;
 
@@ -11305,11 +11307,15 @@ async fn save_contact_info_for_bob(
             )
         };
         for contact in [&bob, &carol] {
-            managed.add_established_contact(EstablishedContact::new(
+            let mut established = EstablishedContact::new(
                 contact.id(),
                 request(&alice, contact),
                 request(contact, &alice),
-            ));
+            );
+            if contact.id() == bob.id() {
+                established.alias = Some("Bobby".to_string());
+            }
+            managed.add_established_contact(established);
         }
     }
     let mut stored = Documents::new();
@@ -11375,13 +11381,26 @@ async fn save_contact_info_for_bob(
         .await;
 
     let sealed = alice_crypto.sealed.lock().expect("sealed").clone();
-    (result, sealed)
+    let local = managed(&alice_wallet, ALICE, |managed| {
+        let bob = &managed.dashpay().established_contacts()[&bob.id()];
+        (bob.alias.clone(), bob.note.clone())
+    })
+    .await;
+    (result, sealed, local)
 }
 
 /// [`save_contact_info_for_bob`], returning the one privateData it sealed, decoded.
 async fn contact_info_saved_for_bob(stored_plaintext: Option<Vec<u8>>) -> ContactInfoPrivateData {
-    let (_, sealed) = save_contact_info_for_bob(stored_plaintext).await;
+    let (_, sealed, local) = save_contact_info_for_bob(stored_plaintext).await;
     assert_eq!(sealed.len(), 1, "one contactInfo payload sealed");
+    assert_eq!(
+        local,
+        (
+            Some("Bob".to_string()),
+            Some("met at the conference".to_string())
+        ),
+        "a save that reaches the broadcast keeps the edit locally"
+    );
     decode_private_data(&sealed[0]).expect("the sealed payload decodes")
 }
 
@@ -11429,10 +11448,12 @@ async fn should_replace_a_contact_info_whose_private_data_does_not_decode() {
 }
 
 /// When the kept accounts would take the replacement past the contract's privateData cap,
-/// the save refuses with the size error and seals nothing, rather than dropping them.
+/// the save refuses with the size error and seals nothing, rather than dropping them, and
+/// the alias and note held locally are the ones from before the save.
 #[tokio::test]
 async fn should_refuse_a_contact_info_save_when_kept_accounts_exceed_the_private_data_cap() {
-    let (result, sealed) = save_contact_info_for_bob(Some(stored_contact_info(vec![1; 500]))).await;
+    let (result, sealed, local) =
+        save_contact_info_for_bob(Some(stored_contact_info(vec![1; 500]))).await;
 
     assert!(
         matches!(
@@ -11443,6 +11464,7 @@ async fn should_refuse_a_contact_info_save_when_kept_accounts_exceed_the_private
         "{result:?}"
     );
     assert!(sealed.is_empty(), "nothing sealed");
+    assert_eq!(local, (Some("Bobby".to_string()), None));
 }
 
 #[tokio::test]

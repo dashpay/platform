@@ -17,6 +17,7 @@ use crate::wallet::identity::crypto::contact_info::{
     decode_private_data, derive_contact_info_keys, encode_private_data_bounded,
     ContactInfoPrivateData,
 };
+use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
 
 const CONTACT_INFO_PAGE: u32 = 100;
 
@@ -85,6 +86,17 @@ pub enum ContactInfoPublishOutcome {
     /// Local state updated, but publish is not possible for a watch-only / seedless identity (no HD
     /// slot to derive the self-encryption keys; the host-side signing hook lands this later).
     SkippedWatchOnly,
+}
+
+/// The alias, note and hidden flag the wallet holds for `contact`, the part of its `contactInfo`
+/// that `set_contact_metadata` writes.
+fn local_contact_metadata(contact: &EstablishedContact) -> ContactInfoPrivateData {
+    ContactInfoPrivateData {
+        alias_name: contact.alias.clone(),
+        note: contact.note.clone(),
+        display_hidden: contact.is_hidden,
+        accepted_accounts: Vec::new(),
+    }
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
@@ -394,9 +406,55 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(applied)
     }
 
+    /// Put back the alias, note and hidden flag `contact_id` had before a save wrote `written`,
+    /// for a save refused before anything was sent. Details changed since by another save or a
+    /// sync are left as they are. A restore the store refuses is logged: the caller is already
+    /// returning the refusal.
+    async fn restore_contact_metadata(
+        &self,
+        identity_id: &Identifier,
+        contact_id: &Identifier,
+        written: &ContactInfoPrivateData,
+        previous: ContactInfoPrivateData,
+    ) {
+        let restored = async {
+            let mut info = self.core.ledger().write().await?;
+            let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
+                return Ok(());
+            };
+            let still_as_written = managed
+                .dashpay()
+                .established_contacts()
+                .get(contact_id)
+                .is_some_and(|contact| {
+                    contact.alias == written.alias_name
+                        && contact.note == written.note
+                        && contact.is_hidden == written.display_hidden
+                });
+            if still_as_written {
+                managed
+                    .set_contact_metadata(contact_id, previous, &self.persister)
+                    .map_err(PlatformWalletError::persistence_failure(
+                        "contactInfo metadata not restored",
+                    ))?;
+            }
+            WalletResult::Ok(())
+        };
+        if let Err(error) = restored.await {
+            tracing::warn!(
+                identity = %identity_id,
+                contact = %contact_id,
+                %error,
+                "refused contactInfo save: the local alias / note / hidden were not put back"
+            );
+        }
+    }
+
     /// Set alias / note / hidden for an established contact, persist locally, and publish (create
     /// or update) the corresponding `contactInfo` document on Platform. An update keeps the
-    /// `acceptedAccounts` the existing document lists; a new document lists none.
+    /// `acceptedAccounts` the existing document lists; a new document lists none. When the kept
+    /// accounts take the payload past the contract's cap, the save is refused and the local alias,
+    /// note and hidden flag are put back as they were.
     ///
     /// DIP-15 privacy rule: with fewer than two established contacts the document write is skipped
     /// (a single contactInfo would be trivially linkable to the pair's contactRequest); the local
@@ -436,26 +494,35 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let dashpay_contract = super::dashpay_contract()?;
 
-        let (established_count, identity_index, root_key_id) = {
+        let (established_count, identity_index, root_key_id, previous) = {
             let mut info = self.core.ledger().write().await?;
             let managed = info
                 .identity_manager
                 .managed_identity_mut(identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+            let not_established = || {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "Contact {contact_id} is not established for identity {identity_id}"
+                ))
+            };
+            let previous = managed
+                .dashpay()
+                .established_contacts()
+                .get(contact_id)
+                .map(local_contact_metadata)
+                .ok_or_else(not_established)?;
             if !managed
                 .set_contact_metadata(contact_id, metadata.clone(), &self.persister)
                 .map_err(PlatformWalletError::persistence_failure(
                     "contactInfo metadata not persisted",
                 ))?
             {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
-                    "Contact {contact_id} is not established for identity {identity_id}"
-                )));
+                return Err(not_established());
             }
             let established_count = managed.dashpay().established_contacts().len();
             let identity_index = managed.identity_index;
             let root_key_id = select_contact_info_root_key(&managed.identity).map(|key| key.id());
-            (established_count, identity_index, root_key_id)
+            (established_count, identity_index, root_key_id, previous)
         };
 
         // 2. DIP-15 privacy gate.
@@ -531,10 +598,24 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     // edits only alias / note / hidden.
                     match decode_private_data(&opened.private_data) {
                         Ok(stored) if !stored.accepted_accounts.is_empty() => {
-                            plaintext = encode_private_data_bounded(&ContactInfoPrivateData {
+                            match encode_private_data_bounded(&ContactInfoPrivateData {
                                 accepted_accounts: stored.accepted_accounts,
-                                ..metadata
-                            })?;
+                                ..metadata.clone()
+                            }) {
+                                Ok(with_accounts) => plaintext = with_accounts,
+                                // Nothing was sent and this edit can never be: the local
+                                // copy goes back to what Platform still holds.
+                                Err(over_cap) => {
+                                    self.restore_contact_metadata(
+                                        identity_id,
+                                        contact_id,
+                                        &metadata,
+                                        previous,
+                                    )
+                                    .await;
+                                    return Err(over_cap);
+                                }
+                            }
                         }
                         Ok(_) => {}
                         Err(e) => tracing::warn!(
