@@ -6,10 +6,8 @@
  * voters, so the vote screens offer them; tapping a row fills the voter
  * fields here.
  *
- * This app writes no rows, so the list holds only rows a native host wrote.
- * On iOS a vote does not need one (the stored key signs by identity id); on
- * Android it does, so an app using only React Native cannot make a
- * stored-key vote there (see `voting.ts`, "Stored-key votes on Android").
+ * The list holds the rows `loadAndStoreMasternodeIdentity` stored (on the
+ * load screen), and any a native host wrote.
  */
 import React, { useState } from 'react';
 import {
@@ -38,7 +36,6 @@ export function MasternodeVotersScreen() {
       list.map(row => ({
         identityId: row.identityId,
         proTxHash: row.masternodeProTxHash ?? '',
-        votingKeyIdentifier: row.votingKeyIdentifier,
         label: `${row.alias ?? row.identityId.slice(0, 8)} (${
           row.identityType
         })`,
@@ -50,7 +47,7 @@ export function MasternodeVotersScreen() {
     <>
       <Action
         call="storedMasternodeVoters"
-        note="Uses managerId. The stored masternode and evonode rows of the network that hold a voting key, read only. Rows are written by a native host that loads a masternode; this app writes none, so on Android its stored-key votes cannot sign."
+        note="Uses managerId. The stored masternode and evonode rows of the network that hold a voting key, read only. loadAndStoreMasternodeIdentity writes them."
         run={() => storedMasternodeVoters(managerId)}
         onSuccess={listed}
       >
@@ -70,7 +67,6 @@ export function MasternodeVotersScreen() {
             setVoter({
               identityId: voters[index].identityId,
               proTxHash: voters[index].masternodeProTxHash ?? '',
-              votingKeyIdentifier: voters[index].votingKeyIdentifier,
             })
           }
         />
@@ -84,7 +80,7 @@ export function MasternodeVotersScreen() {
 
       <Action
         call="storedMasternodeVotingAddress"
-        note="Uses managerId and the voter above. iOS reads the stored key; Android reads the address from votingKeyIdentifier."
+        note="Uses managerId and the voter above. iOS reads the stored key; Android reads the address from the key identifier the identity's row names."
         run={() => storedMasternodeVotingAddress(managerId, voterArg(voter))}
         onSuccess={value => setAddress(value ?? '')}
       />

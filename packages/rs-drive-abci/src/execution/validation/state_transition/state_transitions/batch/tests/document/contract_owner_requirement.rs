@@ -501,6 +501,7 @@ mod contract_owner_requirement_tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
         let platform_state = platform.state.load();
         let platform_ref = PlatformStateRef {

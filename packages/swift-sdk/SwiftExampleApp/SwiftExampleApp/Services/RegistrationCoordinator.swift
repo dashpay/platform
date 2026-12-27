@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftDashSDK
 
@@ -18,8 +19,8 @@ import SwiftDashSDK
 ///
 /// Keyed by `(walletId, identityIndex)`. The slot model enforces
 /// "one registration in flight per identity slot" naturally because
-/// the wallet's `unusedIdentityIndices` invariant only ever
-/// surfaces a slot to the UI once.
+/// the wallet's provisioning (`provisionNewIdentity`) hands a slot to
+/// one new identity at a time.
 @MainActor
 final class RegistrationCoordinator: ObservableObject {
     /// Composite key — needs `Hashable` so the map can index by it.
@@ -35,6 +36,13 @@ final class RegistrationCoordinator: ObservableObject {
     /// observe map mutations via `objectWillChange`.
     @Published private(set) var controllers: [SlotKey: IdentityRegistrationController] = [:]
 
+    /// Per-slot subscriptions that forward each controller's phase changes
+    /// to this coordinator's own `objectWillChange`, as
+    /// `AddressFundFromAssetLockCoordinator` does. `controllers` only
+    /// publishes an insert or a removal, so without them the network picker
+    /// (`hasInFlightRegistrations`) would stay off after a registration ended.
+    private var phaseObservers: [SlotKey: AnyCancellable] = [:]
+
     /// True when at least one slot is still holding itself against a
     /// fresh registration — exactly `controller.phase.isActive`
     /// (`.preparingKeys`, `.inFlight`, or `.unconfirmed`). Used by the
@@ -45,16 +53,16 @@ final class RegistrationCoordinator: ObservableObject {
     ///   mid-flight tears down the FFI manager and would abort the
     ///   in-flight call mid-stream.
     /// - `.unconfirmed`: the identity is probably live on chain. The
-    ///   picker's `usedIdentityIndices` unions the persisted `isUsed`
-    ///   reservation with the `PersistentIdentity` rows, but that
-    ///   reservation write is best-effort (silent no-op when the slot row
-    ///   is beyond the derived lookahead) — so the live controller remains
+    ///   wallet holds the slot it provisioned in memory, and after a
+    ///   restart skips it only once Platform has an identity there (a
+    ///   create still pending is not seen), so the live controller remains
     ///   a load-bearing guard until the identity row lands via sync.
     ///   Switching networks tears down the `PlatformWalletManager` and
     ///   with it this coordinator, dropping the controller (and the
-    ///   Rust-side note reservation); the same HD slot could become
-    ///   selectable and a re-submission would be rejected by the
-    ///   registered-key-hash stateful check and burn the funded spend.
+    ///   Rust-side note reservation); the wallet could provision the same
+    ///   HD slot again while the create is still pending, and a
+    ///   re-submission would be rejected by the registered-key-hash
+    ///   stateful check and burn the funded spend.
     ///
     /// Reading `isActive` directly (rather than re-listing the cases)
     /// keeps this gate from drifting from the phase model, mirroring
@@ -74,6 +82,21 @@ final class RegistrationCoordinator: ObservableObject {
     /// or reuse the existing one.
     func controller(walletId: Data, identityIndex: UInt32) -> IdentityRegistrationController? {
         controllers[SlotKey(walletId: walletId, identityIndex: identityIndex)]
+    }
+
+    /// What keeps a registration resuming `resuming` (`nil` for a fresh one)
+    /// from starting on the slot: an earlier failure whose class refuses it,
+    /// `nil` when it may start. A form that knows its slot asks before it
+    /// submits and shows `RegistrationHold.message`; `startRegistration`
+    /// would only hand back the earlier attempt.
+    func holdAgainst(
+        walletId: Data,
+        identityIndex: UInt32,
+        resuming: AssetLockBuiltOutPoint?
+    ) -> RegistrationHold? {
+        controller(walletId: walletId, identityIndex: identityIndex)?
+            .phase.holdAgainst(resuming: resuming)
+            .map { RegistrationHold(identityIndex: identityIndex, failure: $0) }
     }
 
     /// Snapshot of every active controller, sorted by recency of
@@ -108,7 +131,9 @@ final class RegistrationCoordinator: ObservableObject {
     /// registration. A failed slot restarts only as its payment class
     /// allows (`PaymentFailure.permitsRestart`): any registration after a
     /// failure that releases the slot (any `.notSent`), a resume only of the
-    /// lock a held failure names, nothing after one that may have left.
+    /// lock a held failure names, nothing after one that may have left. A
+    /// refused one hands back the failed controller and never runs `body`
+    /// (`holdAgainst`).
     func startRegistration(
         walletId: Data,
         identityIndex: UInt32,
@@ -136,7 +161,11 @@ final class RegistrationCoordinator: ObservableObject {
                 // Legitimate restart paths: a brand-new idle
                 // controller (shouldn't happen via the standard
                 // entry but safe to allow), a retry the failure's class
-                // allows, or the resume of the lock it holds.
+                // allows, or the resume of the lock it holds. After a
+                // failure that sent nothing the wallet may give the slot out
+                // again, for another funding source: that one gets its own
+                // controller below, whose steps are its source's.
+                guard existing.fundingKind == fundingKind else { break }
                 existing.enterPreparingKeys()
                 existing.submit(resuming: resuming, body: body)
                 scheduleRetentionSweep(key: key, controller: existing)
@@ -149,6 +178,9 @@ final class RegistrationCoordinator: ObservableObject {
             fundingKind: fundingKind
         )
         controllers[key] = controller
+        phaseObservers[key] = controller.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         controller.enterPreparingKeys()
         controller.submit(resuming: resuming, body: body)
         scheduleRetentionSweep(key: key, controller: controller)
@@ -174,7 +206,7 @@ final class RegistrationCoordinator: ObservableObject {
            failure.holdsSlot {
             return false
         }
-        controllers.removeValue(forKey: key)
+        remove(key)
         return true
     }
 
@@ -190,8 +222,13 @@ final class RegistrationCoordinator: ObservableObject {
               failure.releasableAfterReconciliation else {
             return false
         }
-        controllers.removeValue(forKey: key)
+        remove(key)
         return true
+    }
+
+    private func remove(_ key: SlotKey) {
+        controllers.removeValue(forKey: key)
+        phaseObservers.removeValue(forKey: key)
     }
 
     // MARK: - Retention sweep
@@ -223,7 +260,7 @@ final class RegistrationCoordinator: ObservableObject {
                     } else if let at = completedAt,
                               Date().timeIntervalSince(at) >= 30 {
                         await MainActor.run {
-                            _ = self?.controllers.removeValue(forKey: key)
+                            self?.remove(key)
                         }
                         return
                     }

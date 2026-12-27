@@ -264,10 +264,11 @@ func fileCoreTxoReconcileAddress(
         account = try XCTUnwrap(accounts.first)
     }
     let existing = try context.fetch(FetchDescriptor<PersistentCoreAddress>(
-        predicate: #Predicate { $0.address == address }
+        predicate: #Predicate { $0.walletId == walletId && $0.address == address }
     )).first
     let row = existing ?? PersistentCoreAddress(
-        address: address, poolTypeTag: 0, addressIndex: 0, derivationPath: "m/44'/1'/0'/0/0"
+        address: address, poolTypeTag: 0, addressIndex: 0, derivationPath: "m/44'/1'/0'/0/0",
+        walletId: walletId
     )
     if existing == nil { context.insert(row) }
     row.account = account

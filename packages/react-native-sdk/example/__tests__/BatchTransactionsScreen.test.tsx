@@ -126,6 +126,7 @@ test('should say at the top that no batch executes today, and still pass a list 
       consensusKind: null,
       delivery: null,
       retryable: false,
+      platformRefusal: false,
       batchMayStillExecute: false,
       message: 'a batch takes at least one item',
     },
@@ -171,6 +172,7 @@ test('should show the protocol limit refusal of two items as it came, and leave 
       consensusKind: 'basic',
       delivery: 'notSent',
       retryable: true,
+      platformRefusal: false,
       batchMayStillExecute: false,
       message:
         'batch refused: Amount of document transitions must be less or equal to 1',

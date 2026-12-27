@@ -475,6 +475,9 @@ impl DataContractCreateStateTransitionStateValidationV0 for DataContractCreateTr
             action
                 .data_contract_ref()
                 .validate_no_transient_summed_property(platform_version)?;
+            action
+                .data_contract_ref()
+                .validate_distinct_index_properties(platform_version)?;
             Ok(action)
         });
 

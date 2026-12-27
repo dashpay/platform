@@ -119,12 +119,11 @@ pub unsafe extern "C" fn dash_sdk_signer_from_private_key_supports_key_type(key_
 /// signer) answer "can I sign for this key?" on its preflight path, before it reads any
 /// secret, instead of keeping a list of key types of its own. Returns `true` exactly for the
 /// key types `KeyType::signs_with_private_key` accepts: `ECDSA_SECP256K1`, `ECDSA_HASH160`,
-/// `ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_44` and
-/// `ML_DSA_65_ECDSA_P384` (11, from its 80 byte private key: the ML-DSA-65 seed, then the
-/// P-384 scalar). Every other key type, and a byte that is no key type, is `false`; that
-/// includes `ECDSA_P384` (10), which dpp does not sign from a stored private key yet, and the
-/// key types that sign nothing (`ML_KEM_768_ECDH_P384`, 13, among them), so a signer refuses
-/// them.
+/// `ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_44`, `ECDSA_P384` (10, from
+/// its 48 byte scalar) and `ML_DSA_65_ECDSA_P384` (11, from its 80 byte private key: the
+/// ML-DSA-65 seed, then the P-384 scalar). Every other key type, and a byte that is no key
+/// type, is `false`; that includes the key types that sign nothing (`ML_KEM_768_ECDH_P384`,
+/// 13, among them), so a signer refuses them.
 ///
 /// # Safety
 /// Takes only a plain `u8` by value and touches no pointers, so it is always safe to call.

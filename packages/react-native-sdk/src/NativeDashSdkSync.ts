@@ -108,6 +108,37 @@ export type NativeMasternodeWithdrawalKeys = {
   preferredSigningKey: string | null;
 };
 
+/** Plain shape of `MasternodeLocateMatch`. */
+export type NativeMasternodeLocateMatch = {
+  proTxHash: string;
+  serviceAddress: string | null;
+  platformHTTPPort: number | null;
+  operatorPublicKey: string;
+  votingKeyId: string;
+  platformNodeId: string | null;
+  isValid: boolean;
+  isEvonode: boolean;
+  matchedBy: string;
+  matchedKeys: Array<string>;
+  inWalletId: string | null;
+  alreadyTracked: boolean;
+};
+
+/** Plain shape of `MasternodeLocateResult`. */
+export type NativeMasternodeLocateResult = {
+  matches: Array<NativeMasternodeLocateMatch>;
+  platformLookup: string;
+  platformError: string | null;
+};
+
+/** Plain shape of `MasternodeCapabilities`. */
+export type NativeMasternodeCapabilities = {
+  canWithdraw: boolean;
+  canVote: boolean;
+  canUpdateService: boolean;
+  identifiesPlatformNode: boolean;
+};
+
 /**
  * Plain shape of `SyncEvent`: `type` names the variant and only that
  * variant's fields are set.
@@ -148,6 +179,7 @@ export interface Spec extends TurboModule {
   spvTipUnixSeconds(managerId: string): Promise<string | null>;
   clearSpvStorage(managerId: string): Promise<void>;
   rescanSpvFilters(managerId: string, walletId: string, fromHeight: number | null): Promise<void>;
+  resyncWallet(managerId: string, walletId: string): Promise<void>;
   addressBanInfo(managerId: string): Promise<Array<NativeAddressBanInfo>>;
 
   // Platform address sync
@@ -160,6 +192,14 @@ export interface Spec extends TurboModule {
   lastPlatformAddressSyncUnixSeconds(managerId: string): Promise<string>;
   lastPlatformAddressSyncEvent(managerId: string): Promise<NativePlatformAddressSyncEvent | null>;
 
+  // State transition watch
+  isStateTransitionWatchRunning(managerId: string): Promise<boolean>;
+  isStateTransitionWatchStreaming(managerId: string): Promise<boolean>;
+  // `enabled` is nullable only so native can refuse what is not a boolean,
+  // as it does for required numbers.
+  setStreamPlatformAddresses(managerId: string, enabled: boolean | null): Promise<void>;
+  streamsPlatformAddresses(managerId: string): Promise<boolean>;
+
   // DashPay sync status
   isDashPaySyncRunning(managerId: string): Promise<boolean>;
   isDashPaySyncing(managerId: string): Promise<boolean>;
@@ -169,7 +209,6 @@ export interface Spec extends TurboModule {
   isShieldedSyncRunning(managerId: string): Promise<boolean>;
   isShieldedSyncing(managerId: string): Promise<boolean>;
   lastShieldedSyncUnixSeconds(managerId: string): Promise<string>;
-  clearShielded(managerId: string): Promise<void>;
 
   // Masternodes
   masternodes(managerId: string, walletId: string): Promise<Array<NativeMasternode>>;
@@ -186,6 +225,25 @@ export interface Spec extends TurboModule {
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
   masternodeProTxHashes(managerId: string, votingKeyId: string): Promise<Array<string>>;
+
+  // Tracked masternodes. `query` and `key` can be a private key: native
+  // never logs, stores or repeats them (see `sync.ts`).
+  trackedMasternodesAreDurable(managerId: string): Promise<boolean>;
+  // `searchPlatform` is nullable only so native can refuse what is not a
+  // boolean, as it does for required numbers.
+  locateMasternode(
+    managerId: string,
+    query: string,
+    searchPlatform: boolean | null,
+  ): Promise<NativeMasternodeLocateResult>;
+  trackMasternode(managerId: string, proTxHash: string, label: string | null): Promise<NativeMasternode>;
+  untrackMasternode(managerId: string, proTxHash: string): Promise<boolean>;
+  setTrackedMasternodeLabel(managerId: string, proTxHash: string, label: string | null): Promise<void>;
+  trackedMasternodes(managerId: string): Promise<Array<NativeMasternode>>;
+  refreshTrackedMasternode(managerId: string, proTxHash: string): Promise<NativeMasternode>;
+  verifyMasternodeKey(managerId: string, proTxHash: string, role: string, key: string): Promise<string>;
+  trackedMasternodeWithdraw(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  masternodeCapabilities(roles: Array<string>): Promise<NativeMasternodeCapabilities>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkSync');

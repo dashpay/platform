@@ -2,6 +2,7 @@ use crate::error::Error;
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
+use dpp::fee::fee_result::FeeResult;
 
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
@@ -43,6 +44,10 @@ impl IdentityCreditWithdrawalStateTransitionStateValidationV0
                 tx,
                 self,
                 block_info,
+                // The fee of the transfer key read is not charged here. Inert for every protocol
+                // version selecting this generation: they read the key through a Drive generation
+                // that returns no fee.
+                &mut FeeResult::default(),
                 platform_version,
             )
             .map(|consensus_validation_result| {

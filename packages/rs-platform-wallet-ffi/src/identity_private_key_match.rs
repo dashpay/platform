@@ -50,16 +50,16 @@ impl From<IdentityPrivateKeyMatch> for IdentityPrivateKeyMatchFFI {
 /// ([`identity_private_key_match`]) decides:
 ///
 /// - A key type a stored private key signs for
-///   (`KeyType::signs_with_private_key`: the ECDSA forms and the post-quantum
-///   signature types) is checked as the signer checks it
+///   (`KeyType::signs_with_private_key`: the secp256k1 ECDSA forms,
+///   `ECDSA_P384` and the post-quantum signature types) is checked as the
+///   signer checks it
 ///   (`IdentityPublicKey::check_private_key`), so a key that matches here
 ///   signs: an `ECDSA_SECP256K1` key matches by its point, held compressed
 ///   (33 bytes) or uncompressed (65 bytes).
-/// - Every other key type (`EDDSA_25519_HASH160`, `BLS12_381`, `ECDSA_P384`,
-///   whose private key is a 48 byte scalar, the ML-KEM types, whose private
-///   key is a 64 byte seed, and `ML_DSA_65_ECDSA_P384`, whose private key is
-///   the 32 byte ML-DSA-65 seed then the 48 byte P-384 scalar) is checked by
-///   computing its key from the private key
+/// - Every other key type (`EDDSA_25519_HASH160`, `BLS12_381` and the ML-KEM
+///   types, whose private key is a 64 byte seed or, for
+///   `ML_KEM_768_ECDH_P384`, that seed then the 48 byte P-384 scalar) is
+///   checked by computing its key from the private key
 ///   (`IdentityPublicKey::validate_private_key_slice`).
 ///
 /// A private key of another key, or of the wrong size for the type, is

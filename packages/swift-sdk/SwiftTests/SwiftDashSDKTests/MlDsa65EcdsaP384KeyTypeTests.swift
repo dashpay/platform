@@ -213,13 +213,12 @@ final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
     /// Rust signs an ML-DSA-65 ECDSA P-384 key from its stored 80-byte
     /// private key (the ML-DSA-65 seed, then the P-384 scalar), so the key is
     /// reported signable and signed in its own scheme: a 3,405-byte
-    /// signature. The P-384 key alone (ECDSA P-384) still is not signed.
+    /// signature.
     func testSignerSignsAnMlDsa65EcdsaP384KeyWithItsStoredPrivateKey() throws {
         XCTAssertTrue(
             IdentityPrivateKeySigner.signsKeyType(KeyType.mlDsa65EcdsaP384.rawValue),
             "Rust's predicate decides, and it signs ML-DSA-65 ECDSA P-384"
         )
-        XCTAssertFalse(IdentityPrivateKeySigner.signsKeyType(KeyType.ecdsaP384.rawValue))
         let publicKey = try realCompositePublicKey()
         let signer = try signerWithStoredCompositeKey(publicKeyData: publicKey)
 

@@ -54,7 +54,7 @@ use dpp::state_transition::public_key_in_creation::accessors::{
 };
 use dpp::state_transition::shielded_transfer_transition::{v0::ShieldedTransferTransitionV0, ShieldedTransferTransition};
 use dpp::state_transition::split_form::{
-    split_signed_part, DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
+    slot_message, split_signed_part, DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
 };
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::TokenShieldedTransferWithShieldedFeeTransition;
@@ -516,9 +516,17 @@ static CREATIONS: LazyLock<Creations> = LazyLock::new(|| {
         let signed = sign(split_bundle_sighash(&message, 0));
         create.actions = signed.actions;
         create.binding_signature = signed.binding_signature;
-        create.public_keys[0].set_signature(ml_dsa_65::sign(&message, &seed).unwrap().into());
-        create.public_keys[1]
-            .set_signature(signer::sign(&message, &secret).unwrap().to_vec().into());
+        create.public_keys[0].set_signature(
+            ml_dsa_65::sign(&slot_message(&message, 0).unwrap(), &seed)
+                .unwrap()
+                .into(),
+        );
+        create.public_keys[1].set_signature(
+            signer::sign(&slot_message(&message, 1).unwrap(), &secret)
+                .unwrap()
+                .to_vec()
+                .into(),
+        );
         pair(&IdentityCreateFromShieldedPoolTransition::V0(create.clone()).into())
     });
     Creations { split, legacy }
@@ -1045,7 +1053,7 @@ fn should_refuse_a_legacy_signature_under_the_split_sighash() {
 fn should_refuse_split_spends_at_inactive_versions() {
     let split = decode(&TRANSFER);
     assert_matches!(
-        ExecutionInput::from_split_form(&split, PlatformVersion::latest()),
+        ExecutionInput::from_split_form(&split, PlatformVersion::get(15).unwrap()),
         Err(ProtocolError::ConsensusError(error)) if matches!(*error, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_)))
     );
 }

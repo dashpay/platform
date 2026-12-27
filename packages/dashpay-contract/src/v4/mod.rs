@@ -30,8 +30,16 @@ use serde_json::Value;
 // `privateContactRequest`'s extended public key. 784 bytes is the largest valid
 // request exactly, every optional field at its longest, plus the envelope's 51.
 //
+// `contactRequest` and `privateContactRequest` are as v3 has them, to the byte, and
+// both still take new requests. They are the only contact requests that carry a key
+// Core can pay while Core has no post-quantum addresses: a `privateContactRequestV2`
+// carries only the 16 roots, which Core does not pay yet. Both exchange keys over
+// secp256k1 alone, and a public `contactRequest` names both identities on chain, so
+// a later version of this contract is expected to close them to new requests
+// (`creationRestrictionMode` 2) once Core pays the roots.
+//
 // `corePaymentAddress` and `shieldedAddress` are as v3 has them, and so is every
-// other document type, `privateContactRequest` included.
+// other document type.
 
 pub fn load_documents_schemas() -> Result<Value, Error> {
     serde_json::from_str(include_str!("../../schema/v4/dashpay.schema.json"))

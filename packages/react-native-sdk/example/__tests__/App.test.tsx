@@ -7,12 +7,16 @@
  * @format
  */
 
-import { TextInput } from 'react-native';
+import { Platform } from 'react-native';
+import ReactTestRenderer from 'react-test-renderer';
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
+import { maskedText } from '../src/masking';
 import { TABS } from '../src/navigation/tabs';
 import {
   allByTestId,
+  edit,
   FILES,
+  input,
   inputValue,
   open,
   output,
@@ -43,6 +47,11 @@ beforeEach(async () => {
 
 afterEach(unmountApp);
 
+/** Whether the field is a password field of the platform (`secureTextEntry`). */
+function secureEntry(testID: string): boolean {
+  return input(testID).props.secureTextEntry === true;
+}
+
 test('every tab renders, the Sync home shows the event log, and each screen its calls', async () => {
   for (const { key } of TABS) {
     expect(allByTestId(`tab-${key}`).length).toBeGreaterThan(0);
@@ -59,6 +68,7 @@ test('every tab renders, the Sync home shows the event log, and each screen its 
     'events-clear-button',
     'events-status',
     'events-count',
+    'events-types',
     'events-output',
   ]) {
     expect(shownTestIds().has(id)).toBe(true);
@@ -157,6 +167,57 @@ test('openManager passes every chosen option unchanged', async () => {
   });
 });
 
+test('openManager opens a devnet by its name, with a quorum URL only when one is typed', async () => {
+  nativeModule.openManager.mockResolvedValue('manager-4');
+  await open('wallet');
+  expect(shownTestIds().has('openManager-devnetName-input')).toBe(false);
+
+  await press('openManager-network-devnet');
+  await press('openManager-button');
+  await type('openManager-devnetName-input', 'mezcal');
+  await press('openManager-button');
+  await type(
+    'openManager-devnetQuorumUrl-input',
+    'https://quorums.example.org',
+  );
+  await press('openManager-button');
+  // What was typed for the devnet is not sent for another network.
+  await press('openManager-network-testnet');
+  await press('openManager-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    openManager: [
+      [{ network: 'devnet', devnet: { name: '' } }],
+      [{ network: 'devnet', devnet: { name: 'mezcal' } }],
+      [
+        {
+          network: 'devnet',
+          devnet: { name: 'mezcal', quorumUrl: 'https://quorums.example.org' },
+        },
+      ],
+      [{ network: 'testnet' }],
+    ],
+  });
+});
+
+test('the files suggested for a devnet carry its name', async () => {
+  nativeModule.openManager.mockResolvedValue('manager-5');
+  await open('wallet');
+  await press('openManager-network-devnet');
+  await type('openManager-devnetName-input', 'mezcal');
+  await press('openManager-button');
+  // The open manager's devnet counts, not what the form holds next.
+  await type('openManager-devnetName-input', 'other');
+
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-devnet-mezcal.db`,
+  );
+  await open('syncCore');
+  expect(inputValue('startSpv-dataDir-input')).toBe(
+    `${FILES}/SPV/devnet-mezcal`,
+  );
+});
+
 test('openManager passes storesPostQuantumAddresses false, and leaves it out when omitted', async () => {
   nativeModule.openManager.mockResolvedValue('manager-3');
   await open('wallet');
@@ -227,6 +288,7 @@ test('a DashSdkError rejection shows every field the package set', async () => {
       consensusKind: null,
       delivery: null,
       retryable: false,
+      platformRefusal: false,
       message: 'unknown manager id',
     },
   });
@@ -319,10 +381,7 @@ test('createWallet passes mnemonicStorage only when one is chosen', async () => 
 
 test('unlockWalletWithMnemonic passes the mnemonic as typed, masks it, and clears it once it succeeds', async () => {
   await open('wallet');
-  const field = allByTestId('unlockWalletWithMnemonic-mnemonic-input').find(
-    candidate => candidate.type === TextInput,
-  );
-  expect(field?.props.secureTextEntry).toBe(true);
+  expect(secureEntry('unlockWalletWithMnemonic-mnemonic-input')).toBe(false);
 
   await type('session-managerId-input', 'm');
   await type('session-walletId-input', WALLET_ID);
@@ -334,7 +393,7 @@ test('unlockWalletWithMnemonic passes the mnemonic as typed, masks it, and clear
 
   expect(text('unlockWalletWithMnemonic-status')).toBe('error');
   expect(inputValue('unlockWalletWithMnemonic-mnemonic-input')).toBe(
-    ' some words ',
+    maskedText(' some words '),
   );
 
   await press('unlockWalletWithMnemonic-button');
@@ -369,7 +428,80 @@ test('generateMnemonic passes the word count, masks the phrase until revealed, a
   });
   await press('generateMnemonic-reveal-button');
   expect(text('generateMnemonic-output')).not.toContain('abandon');
-  expect(inputValue('createWallet-mnemonic-input')).toBe(phrase);
+  // The phrase reaches the native field only as bullets, and createWallet
+  // gets it whole.
+  expect(inputValue('createWallet-mnemonic-input')).toBe(maskedText(phrase));
+  nativeModule.createWallet.mockResolvedValue(WALLET_ID);
+  await type('session-managerId-input', 'm');
+  await press('createWallet-button');
+  expect(nativeCalls().createWallet).toStrictEqual([
+    ['m', { mnemonic: phrase }],
+  ]);
+});
+
+test('a generated phrase edited in the masked field reaches createWallet with the edit', async () => {
+  const phrase = 'abandon '.repeat(11).concat('about');
+  nativeModule.generateMnemonic.mockResolvedValue(phrase);
+  nativeModule.createWallet.mockResolvedValue(WALLET_ID);
+  await open('wallet');
+  await type('session-managerId-input', 'm');
+  await type('generateMnemonic-wordCount-input', '12');
+  await press('generateMnemonic-button');
+
+  // Backspace over the last word's final letter, then type a word at the
+  // start: iOS reports each edit's text with the caret after it.
+  const shown = maskedText(phrase);
+  await edit(
+    'createWallet-mnemonic-input',
+    shown.slice(0, -1),
+    shown.length - 1,
+  );
+  await edit(
+    'createWallet-mnemonic-input',
+    `zoo ${shown.slice(0, -1)}`,
+    'zoo '.length,
+  );
+  expect(inputValue('createWallet-mnemonic-input')).toBe(
+    maskedText(`zoo ${phrase.slice(0, -1)}`),
+  );
+
+  await press('createWallet-button');
+  expect(nativeCalls().createWallet).toStrictEqual([
+    ['m', { mnemonic: `zoo ${phrase.slice(0, -1)}` }],
+  ]);
+});
+
+test('two edits of a masked field reported before it renders again both count', async () => {
+  nativeModule.validateMnemonic.mockResolvedValue(false);
+  await open('wallet');
+  const field = input('validateMnemonic-phrase-input');
+
+  await ReactTestRenderer.act(async () => {
+    field.props.onChangeText('a');
+    field.props.onChangeText(`${maskedText('a')}b`);
+  });
+  await press('validateMnemonic-button');
+
+  expect(nativeCalls()).toStrictEqual({ validateMnemonic: [['ab']] });
+});
+
+test('on Android a secret field is a password field that holds the text', async () => {
+  const os = jest.replaceProperty(Platform, 'OS', 'android');
+  try {
+    nativeModule.validateMnemonic.mockResolvedValue(true);
+    await open('wallet');
+    expect(secureEntry('validateMnemonic-phrase-input')).toBe(true);
+
+    await type('validateMnemonic-phrase-input', ' some words ');
+    expect(inputValue('validateMnemonic-phrase-input')).toBe(' some words ');
+    await press('validateMnemonic-button');
+
+    expect(nativeCalls()).toStrictEqual({
+      validateMnemonic: [[' some words ']],
+    });
+  } finally {
+    os.restore();
+  }
 });
 
 test('a generated phrase is dropped from generateMnemonic once createWallet succeeds, and kept when it fails', async () => {
@@ -479,10 +611,7 @@ test('a generateMnemonic still running when createWallet succeeds is dropped whe
 test('validateMnemonic passes the phrase as typed, from a masked field', async () => {
   nativeModule.validateMnemonic.mockResolvedValue(false);
   await open('wallet');
-  const field = allByTestId('validateMnemonic-phrase-input').find(
-    candidate => candidate.type === TextInput,
-  );
-  expect(field?.props.secureTextEntry).toBe(true);
+  expect(secureEntry('validateMnemonic-phrase-input')).toBe(false);
 
   await type('validateMnemonic-phrase-input', ' some words ');
   await press('validateMnemonic-button');
@@ -499,19 +628,51 @@ test('validateMnemonic passes the phrase as typed, from a masked field', async (
 
 test('the mnemonic field is masked, single line, and kept after a failed call', async () => {
   await open('wallet');
-  const field = allByTestId('createWallet-mnemonic-input').find(
-    candidate => candidate.type === TextInput,
-  );
-  expect(field?.props.secureTextEntry).toBe(true);
-  expect(field?.props.multiline).toBeFalsy();
+  expect(secureEntry('createWallet-mnemonic-input')).toBe(false);
+  expect(input('createWallet-mnemonic-input').props.multiline).toBeFalsy();
 
   nativeModule.createWallet.mockRejectedValue(new Error('refused'));
   await type('createWallet-mnemonic-input', 'some words');
   await press('createWallet-button');
 
   expect(text('createWallet-status')).toBe('error');
-  expect(inputValue('createWallet-mnemonic-input')).toBe('some words');
+  expect(inputValue('createWallet-mnemonic-input')).toBe(
+    maskedText('some words'),
+  );
   expect(inputValue('session-walletId-input')).toBe('');
+  await press('createWallet-button');
+  expect(nativeCalls().createWallet).toStrictEqual([
+    ['', { mnemonic: 'some words' }],
+    ['', { mnemonic: 'some words' }],
+  ]);
+});
+
+test('every secret field is masked by the app on iOS, so iOS treats none as a password field', async () => {
+  for (const [screenKey, testIDs] of [
+    [
+      'wallet',
+      [
+        'validateMnemonic-phrase-input',
+        'createWallet-mnemonic-input',
+        'unlockWalletWithMnemonic-mnemonic-input',
+      ],
+    ],
+    [
+      'masternodeLoad',
+      [
+        'masternodeLoad-votingKey-input',
+        'masternodeLoad-ownerKey-input',
+        'masternodeLoad-payoutKey-input',
+      ],
+    ],
+  ] as const) {
+    await open(screenKey);
+    for (const testID of testIDs) {
+      expect(secureEntry(testID)).toBe(false);
+      await type(testID, 'secret text');
+      expect(inputValue(testID)).toBe(maskedText('secret text'));
+    }
+  }
 });
 
 test('number fields reach native unchanged, invalid and missing ones included', async () => {
@@ -651,6 +812,7 @@ test('the event log on the Sync home subscribes, shows events as they came, and 
 
   await settle(() => emitNativeEvent(event));
   expect(text('events-count')).toBe('received: 1');
+  expect(text('events-types')).toBe('types: dashPaySyncing 1');
   expect(JSON.parse(text('events-output'))).toEqual([
     { received: 1, subscription: 1, event },
   ]);
@@ -663,5 +825,6 @@ test('the event log on the Sync home subscribes, shows events as they came, and 
 
   await press('events-clear-button');
   expect(text('events-count')).toBe('received: 0');
+  expect(text('events-types')).toBe('types: ');
   expect(text('events-output')).toBe('');
 });

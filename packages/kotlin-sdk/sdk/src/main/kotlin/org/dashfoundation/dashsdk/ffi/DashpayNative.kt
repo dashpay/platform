@@ -256,6 +256,14 @@ internal object DashpayNative {
     ): String?
 
     /**
+     * The username the scanned contact [code] names
+     * (`platform_wallet_contact_code_username`). Signs, sends and looks up
+     * nothing. Throws for a text that is no contact code; the message holds
+     * nothing of its key.
+     */
+    external fun contactCodeUsername(code: String): String
+
+    /**
      * Scan-to-send: parse a DIP-15 auto-accept QR [uri] and send the
      * contact request it describes from [senderIdentityId] (the embedded
      * proof key lets the owner auto-accept). Blocking (network). Returns
@@ -313,6 +321,30 @@ internal object DashpayNative {
      * ← Swift `ManagedPlatformWallet.parseInvitation`.
      */
     external fun parseInvitation(uri: String): String?
+
+    /**
+     * What an invitation holds and whether it was claimed, without claiming
+     * it. JNI descriptor `(JLjava/lang/String;)Ljava/lang/String;`; thin
+     * marshaler over `platform_wallet_invitation_claim_status_for_identity`.
+     * Returns a JSON object: `prospectiveIdentityId` (lower-hex 32 bytes),
+     * `amountDuffs`, `isInstant`, `isChainLocked`, `alreadyClaimed`,
+     * `claimedByThisWallet` (true, false, or null when unknown). Blocks on
+     * the network (up to ~12 s of retries). The [uri] is a bearer credential:
+     * never log it. Throws [DashSDKException] with the platform-wallet code
+     * offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationClaimStatusForThisWallet(uri:)`.
+     */
+    external fun invitationClaimStatusForThisWallet(walletHandle: Long, uri: String): String?
+
+    /**
+     * Whether an invitation holding [amountDuffs] looks large enough to claim
+     * now. JNI descriptor `(JJ)Ljava/lang/String;`; thin marshaler over
+     * `platform_wallet_invitation_amount_check`. Returns a JSON object:
+     * `estimatedDuffs`, `mayBeTooSmall`. Blocks on the network. Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationAmountCheck(amountDuffs:)`.
+     */
+    external fun invitationAmountCheck(walletHandle: Long, amountDuffs: Long): String?
 
     /**
      * Create a DashPay invitation voucher and return the shareable

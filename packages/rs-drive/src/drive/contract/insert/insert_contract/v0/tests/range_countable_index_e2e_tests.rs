@@ -689,6 +689,7 @@ fn range_count_executor_sums_and_splits_correctly() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("range_countable index should be picked");
 
@@ -770,6 +771,7 @@ fn range_count_executor_sums_and_splits_correctly() {
         document_type.indexes(),
         &after_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("range_countable index should be picked");
     let after_query = DriveDocumentCountQuery {
@@ -870,6 +872,7 @@ fn range_count_executor_between_is_inclusive_on_both_bounds() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("range_countable index should be picked");
 
@@ -967,6 +970,7 @@ fn aggregate_count_proof_verifies_and_returns_correct_count() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("range_countable index should be picked");
 
@@ -1076,6 +1080,7 @@ fn range_count_with_in_on_prefix_returns_per_brand_color_entries() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("range_countable index should be picked");
 
@@ -1230,6 +1235,7 @@ fn should_count_a_brand_without_widgets_as_zero_in_a_range_total() {
                 document_type.indexes(),
                 &where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
             .expect("byBrandColor answers the range");
             let total = DriveDocumentCountQuery {
@@ -1266,6 +1272,7 @@ fn should_count_a_brand_without_widgets_as_zero_in_a_range_total() {
             document_type.indexes(),
             &nobrand,
             &[],
+            PlatformVersion::latest(),
         )
         .expect("byBrandColor answers the range");
         let query = DriveDocumentCountQuery {
@@ -1366,6 +1373,7 @@ fn should_prove_a_range_total_through_an_empty_count_tree() {
                 document_type.indexes(),
                 &where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
             .expect("byBrandColor answers the range");
             DriveDocumentCountQuery {
@@ -1509,6 +1517,7 @@ fn should_prove_a_sum_range_total_through_an_empty_sum_tree() {
                 &where_clauses,
                 "amount",
                 &[],
+                PlatformVersion::latest(),
             )
             .expect("byBrandColor answers the range");
             DriveDocumentSumQuery {
@@ -1702,6 +1711,7 @@ fn should_verify_a_carrier_count_under_an_empty_sum_tree_as_no_branch() {
             document_type.indexes(),
             &per_brand,
             &[],
+            PlatformVersion::latest(),
         )
         .expect("byBrandColor answers the range");
         let query = DriveDocumentCountQuery {
@@ -1833,6 +1843,7 @@ fn should_count_through_a_wrapped_tree_unchanged_at_protocol_version_13() {
         document_type.indexes(),
         &acme,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byBrandColor answers the count");
     assert_eq!(index.name, "byBrandColor");
@@ -1926,6 +1937,7 @@ fn range_count_executor_accepts_starts_with_in_all_four_modes() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("picker accepts StartsWith");
     let query = DriveDocumentCountQuery {
@@ -2072,6 +2084,7 @@ fn range_count_executor_accepts_empty_starts_with_prefix_via_sentinel() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("picker accepts StartsWith with any value");
     let query = DriveDocumentCountQuery {
@@ -2194,6 +2207,7 @@ fn assert_aggregate_count_proof_returns(
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("range_countable index should be picked");
 
@@ -2445,6 +2459,7 @@ fn aggregate_count_proof_verifies_on_compound_index_with_equal_prefix() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("compound range_countable index should be picked");
 
@@ -2609,6 +2624,7 @@ fn aggregate_count_proof_counts_cars_in_parking_lots_greater_than_b() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byLot range_countable index should be picked");
     let query = DriveDocumentCountQuery {
@@ -2863,6 +2879,7 @@ fn range_count_executor_returns_per_lot_counts_for_lots_greater_than_b() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byLot range_countable index should be picked");
 
@@ -3037,6 +3054,7 @@ fn distinct_count_proof_returns_per_lot_counts_for_lots_greater_than_b() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byLot range_countable index should be picked");
 
@@ -3378,6 +3396,7 @@ fn distinct_count_proof_honors_request_limit() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byLot picked");
     let query = DriveDocumentCountQuery {
@@ -3534,6 +3553,7 @@ fn distinct_count_proof_descending_returns_last_limit_keys() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byLot picked");
     let query = DriveDocumentCountQuery {
@@ -3759,6 +3779,7 @@ fn distinct_count_proof_with_in_on_prefix_returns_per_brand_color_entries() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byBrandColor picked");
     let query = DriveDocumentCountQuery {
@@ -3955,12 +3976,14 @@ fn should_answer_count_proofs_and_price_the_contract_unchanged_at_protocol_versi
                 document_type.indexes(),
                 where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
         } else {
             DriveDocumentCountQuery::find_countable_index_for_where_clauses(
                 document_type.indexes(),
                 where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
         }
         .expect("byBrandColor answers the count");
@@ -4067,6 +4090,7 @@ fn sum_query<'a>(
         where_clauses,
         "amount",
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byBrand answers the range");
     DriveDocumentSumQuery {

@@ -5,7 +5,7 @@
 //! balances and a contested name masternodes are voting on.
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::addresses_with_balance::AddressesWithBalance;
     use crate::dpns_ops::dpns_preorder_and_domain_ops;
     use crate::execution::{continue_chain_for_strategy, run_chain_for_strategy};
@@ -20,7 +20,7 @@ mod tests {
     use dpp::dash_to_credits;
     use dpp::dash_to_duffs;
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
-    use dpp::data_contract::accessors::v1::DataContractV1Getters;
+    use dpp::data_contract::accessors::v1::{DataContractV1Getters, DataContractV1Setters};
     use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
     use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters;
     use dpp::data_contract::config::v0::DataContractConfigSettersV0;
@@ -58,6 +58,7 @@ mod tests {
         ChainLockConfig, ExecutionConfig, InstantLockConfig, PlatformConfig, PlatformTestConfig,
         ValidatorSetConfig,
     };
+    use drive_abci::platform_types::masternode::payout_address::payout_hash;
     use drive_abci::platform_types::platform::Platform;
     use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
     use drive_abci::rpc::core::MockCoreRPCLike;
@@ -73,7 +74,7 @@ mod tests {
     use strategy_tests::transitions::create_state_transitions_for_identities;
     use strategy_tests::{IdentityInsertInfo, StartAddresses, StartIdentities, Strategy};
 
-    const BLOCKS_PER_EPOCH: u64 = 60;
+    pub(in crate::test_cases) const BLOCKS_PER_EPOCH: u64 = 60;
     const CONTESTED_LABEL: &str = "quantum";
 
     /// What a node has committed about the upgrade.
@@ -150,6 +151,7 @@ mod tests {
         prefunded_balances: BTreeMap<Vec<u8>, [u8; 32]>,
         votes: BTreeMap<Vec<u8>, [u8; 32]>,
         address_balances: BTreeMap<Vec<u8>, [u8; 32]>,
+        non_unique_key_hashes: BTreeMap<Vec<u8>, [u8; 32]>,
         /// For each contract, the hash of the contract itself (key 0) and of its documents
         /// (key 1).
         contracts: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, [u8; 32]>>,
@@ -188,6 +190,7 @@ mod tests {
             prefunded_balances: under(RootTree::PreFundedSpecializedBalances),
             votes: under(RootTree::Votes),
             address_balances: under(RootTree::AddressBalances),
+            non_unique_key_hashes: under(RootTree::NonUniquePublicKeyKeyHashesToIdentities),
             contracts,
             dashpay_document_types,
         }
@@ -234,7 +237,7 @@ mod tests {
 
     /// The parameters that continue the chain of `outcome` for `block_count` blocks, and the
     /// strategy it ended with, signing with the keys it ended with and running `operations`.
-    fn continuation(
+    pub(in crate::test_cases) fn continuation(
         outcome: &ChainExecutionOutcome,
         block_count: u64,
         operations: Vec<Operation>,
@@ -324,7 +327,7 @@ mod tests {
             .count()
     }
 
-    fn config() -> PlatformConfig {
+    pub(in crate::test_cases) fn config() -> PlatformConfig {
         PlatformConfig {
             validator_set: ValidatorSetConfig {
                 quorum_size: 30,
@@ -357,8 +360,8 @@ mod tests {
     }
 
     /// Two identities with classical keys, a contract keeping its history with a document
-    /// type keeping its history, a contract declaring a token, platform addresses, and a
-    /// name both identities ask for.
+    /// type keeping its history, a contract declaring a token and listed in the keyword search
+    /// contract, platform addresses, and a name both identities ask for.
     async fn fixture(platform: &Platform<MockCoreRPCLike>) -> Fixture {
         let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
         let mut rng = StdRng::seed_from_u64(1516);
@@ -443,6 +446,8 @@ mod tests {
             .set_minting_allow_choosing_destination(true);
         token_contract.set_owner_id(owner_id);
         token_contract.set_id(DataContract::generate_data_contract_id_v0(owner_id, 2));
+        token_contract.set_keywords(vec!["points".to_string()]);
+        token_contract.set_description(Some("the points of the notes".to_string()));
         let token_mint = once_per_block(OperationType::Token(TokenOp {
             contract: token_contract.clone(),
             token_id: token_contract.token_id(0).expect("expected the token id"),
@@ -696,8 +701,9 @@ mod tests {
     /// * the block that locks 16 in, and every block of that epoch, still runs 15, and none
     ///   of what 16 adds is in state;
     /// * the first block of the next epoch runs 16. It adds the emergency switches and the tree
-    ///   of the public keys stored for platform addresses, and rewrites every stored contract
-    ///   to its typed definitions. The token marketplace's escrow trees and its contract come
+    ///   of the public keys stored for platform addresses, replaces the DashPay and the keyword
+    ///   search contract with their next versions, and rewrites every stored contract to its
+    ///   typed definitions. The token marketplace's escrow trees and its contract come
     ///   with protocol version 17, so 16 adds neither. Beside that it writes only what the first block of any epoch writes:
     ///   every identity, key, document, address balance, token balance and vote is held as
     ///   it was;
@@ -853,6 +859,22 @@ mod tests {
                 }
             }
             assert!(notes >= 100, "{notes} notes");
+            let keyword_search_id = SystemDataContract::KeywordSearch.id().to_vec();
+            for document_type in ["contractKeywords", "shortDescription", "fullDescription"] {
+                let entries = hashes_under(
+                    drive,
+                    vec![
+                        vec![RootTree::DataContractDocuments as u8],
+                        keyword_search_id.clone(),
+                        vec![1],
+                        document_type.as_bytes().to_vec(),
+                        vec![0],
+                    ],
+                    version_15,
+                )
+                .len();
+                assert_eq!(entries, 1, "{document_type} entries");
+            }
             assert!(minted >= 100_000, "{minted} tokens minted");
             let addresses = hashes_under(
                 drive,
@@ -963,6 +985,33 @@ mod tests {
                 ),
                 BTreeSet::from([vec![ADDRESS_PUBLIC_KEYS_U8]])
             );
+            // The masternode identities, by the hashes of their owner and payout keys (v16 note
+            // 53). Those created before 16 were not listed under them
+            let masternode_key_hashes: BTreeSet<Vec<u8>> = outcome
+                .abci_app
+                .platform
+                .state
+                .load()
+                .full_masternode_list()
+                .values()
+                .flat_map(|masternode| {
+                    [
+                        masternode.state.owner_address,
+                        payout_hash(masternode.state.payout_address.as_ref()),
+                    ]
+                })
+                .flatten()
+                .map(|hash| hash.to_vec())
+                .collect();
+            assert!(!masternode_key_hashes.is_empty());
+            assert_eq!(
+                keys_added(
+                    "hashes of keys that are not unique",
+                    &before.non_unique_key_hashes,
+                    &after.non_unique_key_hashes
+                ),
+                masternode_key_hashes
+            );
             assert!(drive
                 .fetch_emergency_switch_statuses(None, version_16)
                 .expect("expected to read the emergency switch statuses")
@@ -971,14 +1020,25 @@ mod tests {
             // Every contract is rewritten to its definitions, the contract it was, and the
             // documents under it are untouched. One contract is added: the key exchange
             // contract (v16 note 25), stored as its definitions like the others; the token
-            // market contract comes with protocol version 17. One contract is replaced:
-            // DashPay is its v4 from this version (v16 note 22), so the version it is stored
-            // with (key 2) changes with it, and its documents do not
+            // market contract comes with protocol version 17. Two contracts are replaced:
+            // DashPay is its v4 from this version (v16 note 22) and the keyword search contract
+            // its v2 (v16 note 51), so the version each is stored with (key 2) changes with it,
+            // and its documents do not
             let dashpay_id = SystemDataContract::Dashpay.id().to_vec();
-            let dashpay_v4 = load_system_data_contract(SystemDataContract::Dashpay, version_16)
-                .expect("expected to load DashPay v4");
-            assert_eq!(contracts_before[&dashpay_id].version(), 3);
-            assert_eq!(dashpay_v4.version(), 4);
+            let replacements: BTreeMap<Vec<u8>, DataContract> = [
+                (SystemDataContract::Dashpay, 3, 4),
+                (SystemDataContract::KeywordSearch, 1, 2),
+            ]
+            .into_iter()
+            .map(|(contract, version_before, version_after)| {
+                let id = contract.id().to_vec();
+                let replacement = load_system_data_contract(contract, version_16)
+                    .expect("expected to load the contract that replaces the stored one");
+                assert_eq!(contracts_before[&id].version(), version_before);
+                assert_eq!(replacement.version(), version_after);
+                (id, replacement)
+            })
+            .collect();
             assert_eq!(
                 after.contracts.keys().collect::<BTreeSet<_>>(),
                 before
@@ -1029,16 +1089,19 @@ mod tests {
                 );
                 // Everything else under the contract: its documents (key 1) and its version
                 // (key 2). DashPay v4 adds the private `privateContactRequestV2` type, whose
-                // stores the upgrade creates, so DashPay's documents are compared by type below
-                let replaced = *id == dashpay_id;
+                // stores the upgrade creates, so DashPay's documents are compared by type above.
+                // The other replaced contract, the keyword search contract, adds no type: its
+                // documents are compared like those of a contract that is not replaced
+                let replacement = replacements.get(id);
                 for (key, hash) in parts_before {
-                    if replaced && key.as_slice() == [2] {
+                    if replacement.is_some() && key.as_slice() == [2] {
                         assert_ne!(
                             parts_after.get(key),
                             Some(hash),
-                            "the version DashPay is stored with must change"
+                            "the version contract {} is stored with must change",
+                            hex::encode(id)
                         );
-                    } else if replaced && key.as_slice() == [1] {
+                    } else if *id == dashpay_id && key.as_slice() == [1] {
                         continue;
                     } else if key.as_slice() != [0] {
                         assert_eq!(
@@ -1062,11 +1125,7 @@ mod tests {
                     .expect("expected to fetch the contract")
                     .expect("expected the contract");
                 assert!(rewritten.contract.is_held_as_definitions());
-                let expected = if replaced {
-                    &dashpay_v4
-                } else {
-                    &contracts_before[id]
-                };
+                let expected = replacement.unwrap_or(&contracts_before[id]);
                 assert!(
                     rewritten
                         .contract
@@ -1091,7 +1150,7 @@ mod tests {
                 );
             }
 
-            // The root trees the block wrote to: the three the upgrade to 16 writes to, and
+            // The root trees the block wrote to: the four the upgrade to 16 writes to, and
             // the three the first block of any epoch writes to (the epoch's pools, the
             // balances its fees are paid out to, and the signals for the next version). No
             // identity, key, document of another contract, withdrawal or shielded note
@@ -1112,6 +1171,7 @@ mod tests {
                     RootTree::DataContractDocuments as u8,
                     RootTree::Votes as u8,
                     RootTree::AddressBalances as u8,
+                    RootTree::NonUniquePublicKeyKeyHashesToIdentities as u8,
                     RootTree::Pools as u8,
                     RootTree::Balances as u8,
                     RootTree::Versions as u8,

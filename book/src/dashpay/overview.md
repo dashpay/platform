@@ -68,8 +68,8 @@ exists. They do not all expose the same calls yet.
 | Read a profile | Yes, as a document query | Yes | Yes | Yes | Yes |
 | Render the published addresses | Yes | Yes | Yes | Yes | Yes |
 | Send a shielded payment | No: it has no Orchard prover. It can read the pool | Yes | Yes | Yes | Yes, through the Swift and Kotlin SDKs |
-| Contact requests (protocol version 15) | Building blocks: key derivation, field encryption, document writes | Yes | Yes | Yes | Yes. The wallet pays a contact's Core address with its own Core code |
-| Create an identity, register a name, publish a profile | Yes | Yes | Yes | Yes | No |
+| Contact requests (protocol version 15) | Building blocks: key derivation, field encryption, document writes | Yes | Yes | Yes | Yes |
+| Create an identity, register a name, publish a profile | Yes | Yes | Yes | Yes | [Yes](react-native.md#giving-the-user-a-username) |
 
 A wallet in another language can bind the C interface the Swift SDK is built on
 (`rs-sdk-ffi` and `platform-wallet-ffi`, whose headers `cbindgen` writes at build time). The
@@ -82,7 +82,7 @@ Where to start with each:
 - JavaScript: [Evo SDK Getting Started](../evo-sdk/getting-started.md).
 - React Native: [React Native](react-native.md).
 - Swift: the
-  [platform wallet guide](https://github.com/dashpay/platform/blob/v5.2-dev/packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/README.md).
+  [Swift SDK README](https://github.com/dashpay/platform/blob/v5.2-dev/packages/swift-sdk/README.md).
 - Kotlin: the
   [Kotlin SDK README](https://github.com/dashpay/platform/blob/v5.2-dev/packages/kotlin-sdk/README.md)
   and its
@@ -103,7 +103,7 @@ cryptography. For a DashPay integration it changes this:
 | `shieldedAddress` in a profile | 43 bytes | Unchanged |
 | Platform address in a profile | `platformPaymentAddress`, 21 bytes | `postQuantumPlatformPaymentAddress`, 33 bytes. An older `platformPaymentAddress` can stay in a profile and can no longer be paid |
 | Keys of a new identity | Classical (secp256k1) | Post-quantum, with two keys for key exchanges |
-| Contact requests | `contactRequest`, encrypted with a secp256k1 key exchange | A key exchange between the two identities, then `privateContactRequestV2`. The earlier types still exist |
+| Contact requests | `contactRequest`, encrypted with a secp256k1 key exchange | A key exchange between the two identities, then `privateContactRequestV2`. The earlier types still take new requests, between identities that hold the secp256k1 pair |
 | SDK that reads the network | 5.1 or later | 5.2 or later |
 
 Three consequences for planning:

@@ -218,6 +218,21 @@ extension DocumentTypedArray.Element {
     }
 }
 
+extension PersistentProperty {
+    /// A byte array property as the element of the same declared size, whose
+    /// `value(fromInput:)` checks the text entered for it: hex, or base58 for
+    /// an identifier. `nil` for any other property. `minItems` and `maxItems`
+    /// are bounds, not a length: only a property that sets both to the same
+    /// number has an exact size.
+    public var byteArrayElement: DocumentTypedArray.Element? {
+        guard byteArray else { return nil }
+        if contentMediaType == DocumentTypedArray.Element.identifierMediaType {
+            return .identifier
+        }
+        return .byteArray(minSize: minItems, maxSize: maxItems)
+    }
+}
+
 // MARK: - JSON readers
 
 extension DocumentTypedArray {

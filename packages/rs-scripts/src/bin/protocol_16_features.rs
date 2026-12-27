@@ -687,7 +687,8 @@ fn shows(result: &StateTransitionProofResult, shown: &Shown) -> Result<(), Strin
     let infos = match result {
         StateTransitionProofResult::VerifiedAddressInfos(infos)
         | StateTransitionProofResult::VerifiedIdentityWithAddressInfos(_, infos)
-        | StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(_, infos) => infos,
+        | StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(_, infos)
+        | StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(_, infos) => infos,
         other => return Err(format!("the result holds no addresses: {other}")),
     };
     for (address, credits) in &shown.credited {

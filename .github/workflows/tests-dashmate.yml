@@ -14,6 +14,12 @@ on:
         description: Load local network data from cache
         default: false
 
+# A fetch that stalls for a minute fails, and actions/checkout tries again. Git
+# otherwise waits until the time limit of the job.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   dashmate-test:
     name: Run ${{ inputs.name }} tests
@@ -27,8 +33,6 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Login to GHCR
         id: registry
@@ -43,41 +47,49 @@ jobs:
           name: js-build-${{ github.sha }}
           path: packages
 
+      - name: Resolve the Core image for the local network cache
+        id: core
+        if: inputs.restore_local_network_data
+        env:
+          NODE_COUNT: '3'
+        run: yarn node packages/dashmate/scripts/resolve-local-core.js
+
       - name: Replace with pre-built images
+        env:
+          REGISTRY: ${{ steps.registry.outputs.image_org }}
         run: |
-          set -e
-
-          # Images built for this commit by the build-images job
-          IMAGE_ORG="${{ steps.registry.outputs.image_org }}"
-
-          SHA_TAG=sha-${{ github.sha }}
-
-          # Drive
-          DRIVE_IMAGE_AND_VERSION=$(yarn dashmate config get --config=local platform.drive.abci.docker.image)
-          docker pull $IMAGE_ORG/drive:$SHA_TAG
-          docker tag $IMAGE_ORG/drive:$SHA_TAG $DRIVE_IMAGE_AND_VERSION
-
-          # RS-DAPI
-          RS_DAPI_IMAGE_AND_VERSION=$(yarn dashmate config get --config=local platform.dapi.rsDapi.docker.image)
-          docker pull $IMAGE_ORG/rs-dapi:$SHA_TAG
-          docker tag $IMAGE_ORG/rs-dapi:$SHA_TAG $RS_DAPI_IMAGE_AND_VERSION
-
-          # Dashmate helper image is hardcoded so we replace it with the built one
-          VERSION=$(cat package.json | jq -r '.version')
-          docker pull $IMAGE_ORG/dashmate-helper:$SHA_TAG
-          docker tag $IMAGE_ORG/dashmate-helper:$SHA_TAG dashpay/dashmate-helper:${VERSION}
+          set -euo pipefail
+          # Pin the GHCR digests built for this commit in the runner-local lock.
+          lock=packages/dashmate/image-lock.json
+          version="$(jq -er '.version' packages/dashmate/package.json)"
+          for pair in drive_abci:drive rs_dapi:rs-dapi dashmate_helper:dashmate-helper; do
+            service="${pair%:*}"
+            name="${pair#*:}"
+            repo="$REGISTRY/$name"
+            ref="$repo:sha-$GITHUB_SHA"
+            docker pull "$ref"
+            digest="$(docker image inspect --format '{{json .RepoDigests}}' "$ref" | jq -er --arg repo "$repo@" \
+              '[.[] | select(startswith($repo)) | ltrimstr($repo)] | unique | select(length==1) | .[0] | select(test("^sha256:[0-9a-f]{64}$"))')"
+            jq --arg service "$service" --arg ref "$ref" --arg digest "$digest" --arg stock "dashpay/$name:$version" \
+              '.images[$service] = {ref: $ref, digest: $digest, stock: [$stock]}' "$lock" > "$lock.tmp"
+            mv "$lock.tmp" "$lock"
+          done
+          jq '.images.core.override = {version:"24.0.6",digest:"sha256:89d7f16dc4f8b17ddf6b25b695d28adc15d51a8c95f30c670f1e0ffefd412e65"}' \
+            "$lock" > "$lock.tmp"
+          mv "$lock.tmp" "$lock"
         shell: bash
 
       - name: Get dashmate fingerprint
         id: dashmate-fingerprint
-        run: echo "sha=$(git log -1 --format="%h" -- packages/dashmate)" >> $GITHUB_OUTPUT
+        run: |
+          echo "sha=$(git rev-parse HEAD:packages/dashmate)" >> "$GITHUB_OUTPUT"
         if: inputs.restore_local_network_data == true
 
       - name: Set HOME variable to github context
         shell: bash
-        run: echo "HOME=$HOME" >> $GITHUB_ENV
+        run: echo "HOME=$HOME" >> "$GITHUB_ENV"
 
-      - name: Restore test suite local network data to speed up dashmate local network tests
+      - name: Restore cached local network data for dashmate tests
         id: local-network-data
         uses: actions/cache/restore@v5
         with:
@@ -85,7 +97,7 @@ jobs:
             ${{ env.HOME }}/.dashmate
             **/.env
             dashmate_volumes_dump
-          key: local-network-volumes/${{ steps.dashmate-fingerprint.outputs.sha }}/${{ hashFiles('.github/actions/local-network/action.yaml', 'packages/dapi/.env.example', 'packages/rs-drive-abci/.env.local', 'scripts/setup_local_network.sh', 'scripts/configure_test_suite.sh', 'scripts/configure_dotenv.sh', 'scripts/dashmate/volumes/**') }}
+          key: local-network-volumes/${{ steps.dashmate-fingerprint.outputs.sha }}/3/60/${{ steps.core.outputs.digest }}/${{ steps.core.outputs.profile }}/${{ hashFiles('.github/actions/local-network/action.yaml', 'packages/dapi/.env.example', 'packages/rs-drive-abci/.env.local', 'scripts/setup_local_network.sh', 'scripts/get_local_seed.sh', 'packages/dashmate/scripts/resolve-local-core.js', 'scripts/configure_legacy_js_faucet.sh', 'scripts/configure_e2e.sh', 'scripts/configure_dotenv.sh', 'scripts/dashmate/volumes/**') }}
         if: inputs.restore_local_network_data == true
 
       - name: Restore dashmate volumes

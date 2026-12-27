@@ -189,6 +189,8 @@ impl ErrorWithCode for BasicError {
             Self::MultipleBatchShieldedBundlesError(_) => 10430,
             Self::BatchDocumentEraseError(_) => 10431,
             Self::BatchMintMissingRecipientError(_) => 10432,
+            Self::InvalidPrivateDocumentTargetCountError(_) => 10433,
+            Self::DuplicatePrivateDocumentTargetError(_) => 10434,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,

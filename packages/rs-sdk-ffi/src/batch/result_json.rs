@@ -9,16 +9,23 @@
 //!
 //! The outcome has two parts that are never folded into one: the final state the merged
 //! proof shows at `metadata.height` (`items`, `batch_entries`, `guarantee`, `owner_balance`),
-//! and the execution, proved by `receipt` when the node sent one.
+//! and the execution, proved by `receipt` when the node sent one. Beside them,
+//! `state_before_block` says what the batch's keys held at the block before, when the node
+//! proved it.
+//!
+//! The pieces that are not batch-specific (keys, values, metadata, receipt, guarantee and the
+//! state before the block) are also the evidence every typed write returns
+//! ([`crate::wait_result`]).
 
 use super::intent_json::{signed_batch_to_json, SignedBatch};
+use crate::document::document_to_json;
 use crate::FFIError;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::document::Document;
 use dash_sdk::dpp::group::group_action_status::GroupActionStatus;
+use dash_sdk::dpp::identity::PartialIdentity;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::Identifier;
-use dash_sdk::dpp::serialization::ValueConvertible;
 use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
 use dash_sdk::dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
@@ -26,7 +33,9 @@ use dash_sdk::platform::transition::batch::{
     BatchItemKind, BatchItemResult, EntryState, ProofGuarantee, StateEntry, StateKey, StateValue,
     VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlockVerification, StateTransitionWaitResult,
+};
 use dash_sdk::Error;
 use serde_json::{json, Map, Value};
 
@@ -98,6 +107,7 @@ pub const OTHER_ITEM_KIND_TAG: u16 = 255;
 pub const OTHER_STATE_KEY_TAG: u16 = 255;
 pub const OTHER_ENTRY_STATE_TAG: u16 = 255;
 pub const OTHER_STATE_VALUE_TAG: u16 = 255;
+pub const OTHER_STATE_BEFORE_BLOCK_TAG: u16 = 255;
 
 /// A value of a type this build has no mapping for: `other`, with its debug form.
 fn unknown(tag: u16, value: &impl std::fmt::Debug) -> Value {
@@ -224,6 +234,23 @@ pub fn state_key_to_json(key: &StateKey) -> Value {
             10,
             json!({ "identity_id": id(identity_id) }),
         ),
+        StateKey::IdentityRevision { identity_id } => tagged(
+            "identity_revision",
+            11,
+            json!({ "identity_id": id(identity_id) }),
+        ),
+        // The address in its storage form, as `PlatformAddress::to_bytes` writes it: the type
+        // byte, then the hash. Every address input of this FFI takes the same form.
+        StateKey::AddressBalance { address } => tagged(
+            "address_balance",
+            12,
+            json!({ "address": hex::encode(address.to_bytes()) }),
+        ),
+        StateKey::CreditPoolNullifier { nullifier } => tagged(
+            "credit_pool_nullifier",
+            13,
+            json!({ "nullifier": hex::encode(nullifier) }),
+        ),
         StateKey::Other {
             path: raw_path,
             key,
@@ -236,11 +263,12 @@ pub fn state_key_to_json(key: &StateKey) -> Value {
     }
 }
 
-/// A document in the canonical query-side JSON every other document read returns.
+/// A document in the canonical query-side JSON every other document read returns
+/// ([`document_to_json`]: identifiers, properties typed as identifiers included, base58).
 fn document(document: &Document) -> Value {
-    match document.to_object().map(serde_json::to_value) {
-        Ok(Ok(value)) => value,
-        _ => unknown(OTHER_STATE_VALUE_TAG, document),
+    match document_to_json(document) {
+        Ok(value) => value,
+        Err(_) => unknown(OTHER_STATE_VALUE_TAG, document),
     }
 }
 
@@ -292,6 +320,12 @@ pub fn state_value_to_json(value: &StateValue) -> Value {
         StateValue::RawBytes(bytes) => {
             tagged("raw_bytes", 7, json!({ "bytes": hex::encode(bytes) }))
         }
+        StateValue::Revision(revision) => tagged("revision", 8, json!({ "revision": revision })),
+        StateValue::AddressFunds { nonce, balance } => tagged(
+            "address_funds",
+            9,
+            json!({ "nonce": nonce, "balance": balance }),
+        ),
         StateValue::Other { tag, bytes } => tagged(
             OTHER,
             OTHER_STATE_VALUE_TAG,
@@ -353,7 +387,9 @@ pub fn receipt_to_json(receipt: &Option<VerifiedTransactionReceipt>) -> Value {
     }
 }
 
-/// The response metadata the quorum signature binds.
+/// The response metadata of a proof. The quorum signature binds its height, time, protocol
+/// version, Core chain locked height and chain id; `epoch` is what the node reports, not
+/// signed.
 pub fn metadata_to_json(metadata: &ResponseMetadata) -> Value {
     json!({
         "height": metadata.height,
@@ -365,7 +401,8 @@ pub fn metadata_to_json(metadata: &ResponseMetadata) -> Value {
     })
 }
 
-fn guarantee(guarantee: ProofGuarantee) -> Value {
+/// What a state proof establishes: `execution_proved` (tag 0) or `affected_state` (tag 1).
+pub fn proof_guarantee_to_json(guarantee: ProofGuarantee) -> Value {
     match guarantee {
         ProofGuarantee::ExecutionProved => tagged("execution_proved", 0, json!({})),
         ProofGuarantee::AffectedState => tagged("affected_state", 1, json!({})),
@@ -383,16 +420,113 @@ pub(super) fn merged_batch_state(
     Ok(state)
 }
 
-/// The whole outcome of a batch, in its two parts.
+fn items_to_json(state: &VerifiedBatchFinalState) -> Value {
+    state.items.iter().map(item_to_json).collect()
+}
+
+fn batch_entries_to_json(state: &VerifiedBatchFinalState) -> Value {
+    state
+        .batch_entries
+        .iter()
+        .map(state_entry_to_json)
+        .collect()
+}
+
+/// An identity's balance and revision at the block before, as the state before a credit
+/// transfer, a top-up or a credit withdrawal holds them. `None` when the identity had no
+/// balance yet, or the kind does not read its revision. The reader of these kinds loads no
+/// keys, so an identity carrying keys is a shape this build has no mapping for.
+fn partial_identity_to_json(identity: &PartialIdentity) -> Option<Value> {
+    if !identity.loaded_public_keys.is_empty() || !identity.not_found_public_keys.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "identity_id": id(&identity.id),
+        "balance": identity.balance,
+        "revision": identity.revision,
+    }))
+}
+
+/// What the answer says of the state the transition's keys held at the block before the one
+/// `metadata` names. Every verified shape carries the `owner_balance` and the `metadata` of
+/// that block, the one right before the outcome's:
+/// - `not_in_response` (tag 0): the node did not prove it (the wait reached it after the
+///   block was finalized, it was at its limits, the caller did not ask, or the protocol
+///   version is before 16). An ordinary result.
+/// - `not_readable` (tag 1): the answer carried a proof this build has no reader for. An
+///   ordinary result; nothing of that proof was verified.
+/// - `verified` (tag 2): a batch of document and token items, in the shape of the batch
+///   outcome's final state: `items` (one result per item in wire order) and `batch_entries`.
+/// - `verified_balance_transfer` (tag 3): a credit transfer between identities: `sender` and
+///   `recipient`, each `{identity_id, balance, revision}`.
+/// - `verified_identity` (tag 4): a top-up or a credit withdrawal of an identity: `identity`,
+///   `{identity_id, balance, revision}`.
+/// - `verified_entries` (tag 5): every other kind read, one entry per key the proof names:
+///   `entries`, each `{key, state}` as in a batch.
+///
+/// Each verified shape is verified against its own block's quorum signature. A verified
+/// state of a shape this build has no mapping for arrives as `other`
+/// ([`OTHER_STATE_BEFORE_BLOCK_TAG`]) with its debug form.
+pub fn state_before_block_to_json(before: &StateBeforeBlockVerification) -> Value {
+    let before = match before {
+        StateBeforeBlockVerification::NotInResponse => {
+            return tagged("not_in_response", 0, json!({}))
+        }
+        StateBeforeBlockVerification::NotReadable => return tagged("not_readable", 1, json!({})),
+        StateBeforeBlockVerification::Verified(before) => before,
+    };
+    let shape = match &before.state {
+        StateTransitionProofResult::VerifiedBatchFinalState(state) => Some((
+            "verified",
+            2,
+            json!({
+                "items": items_to_json(state),
+                "batch_entries": batch_entries_to_json(state),
+            }),
+        )),
+        StateTransitionProofResult::VerifiedBalanceTransfer(sender, recipient) => {
+            partial_identity_to_json(sender)
+                .zip(partial_identity_to_json(recipient))
+                .map(|(sender, recipient)| {
+                    (
+                        "verified_balance_transfer",
+                        3,
+                        json!({ "sender": sender, "recipient": recipient }),
+                    )
+                })
+        }
+        StateTransitionProofResult::VerifiedPartialIdentity(identity) => {
+            partial_identity_to_json(identity)
+                .map(|identity| ("verified_identity", 4, json!({ "identity": identity })))
+        }
+        StateTransitionProofResult::VerifiedStateEntries(entries) => Some((
+            "verified_entries",
+            5,
+            json!({
+                "entries": entries.iter().map(state_entry_to_json).collect::<Vec<_>>(),
+            }),
+        )),
+        _ => None,
+    };
+    let Some((name, tag, Value::Object(mut fields))) = shape else {
+        return unknown(OTHER_STATE_BEFORE_BLOCK_TAG, &before.state);
+    };
+    fields.insert("owner_balance".into(), json!(before.owner_balance));
+    fields.insert("metadata".into(), metadata_to_json(&before.metadata));
+    tagged(name, tag, Value::Object(fields))
+}
+
+/// The whole outcome of a batch, in its two parts, with the state before its block.
 pub fn batch_result_to_json(wait: &StateTransitionWaitResult) -> Result<Value, FFIError> {
     let state = merged_batch_state(wait)?;
     Ok(json!({
-        "items": state.items.iter().map(item_to_json).collect::<Vec<_>>(),
-        "batch_entries": state.batch_entries.iter().map(state_entry_to_json).collect::<Vec<_>>(),
-        "guarantee": guarantee(wait.outcome.guarantee()),
+        "items": items_to_json(state),
+        "batch_entries": batch_entries_to_json(state),
+        "guarantee": proof_guarantee_to_json(wait.outcome.guarantee()),
         "owner_balance": wait.outcome.owner_balance(),
         "metadata": metadata_to_json(&wait.metadata),
         "receipt": receipt_to_json(&wait.receipt),
+        "state_before_block": state_before_block_to_json(&wait.state_before_block),
     }))
 }
 

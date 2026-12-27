@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 
-set -e
+set -eo pipefail
 
-MINING_INTERVAL_IN_SECONDS=60
-MASTERNODES_COUNT=3
+MINING_INTERVAL_IN_SECONDS=${MINING_INTERVAL_IN_SECONDS:-60}
+MASTERNODES_COUNT=${MASTERNODES_COUNT:-3}
 
 FULL_PATH=$(realpath $0)
 DIR_PATH=$(dirname $FULL_PATH)
@@ -12,10 +12,11 @@ ROOT_PATH=$(dirname $DIR_PATH)
 yarn run dashmate setup local --verbose \
                           --debug-logs \
                           --miner-interval="${MINING_INTERVAL_IN_SECONDS}s" \
-                          --node-count=${MASTERNODES_COUNT} | tee "${ROOT_PATH}"/logs/setup.log || exit 1
+                          --node-count="${MASTERNODES_COUNT}" | tee "${ROOT_PATH}"/logs/setup.log || exit 1
 
 # enable insight
-yarn dashmate config set core.insight.enabled true --config local_seed
+SEED_CONFIG=$("${DIR_PATH}/get_local_seed.sh")
+yarn dashmate config set core.insight.enabled true --config "${SEED_CONFIG}"
 
 # Compile SDK_TEST_DATA=true into the drive-abci build for each masternode so
 # the genesis shielded-pool seeder + identity/contract fixtures run on every

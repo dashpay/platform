@@ -139,6 +139,17 @@ pub trait Query<T: Mockable>: Send + Debug + Clone {
         }
         Ok(ProtocolRequirement::of_request(&request))
     }
+
+    /// Whether this query asks a node to answer without a proof, although its proved fetch
+    /// ([`Fetch`](crate::platform::Fetch), [`FetchMany`](crate::platform::FetchMany)) reads
+    /// the answer from one.
+    ///
+    /// The proved fetch paths refuse such a query without sending it: every node would answer
+    /// as asked, and each answer would fail as one without a proof and be asked of the next
+    /// node. A wire request says so through [`WireQuery::declines_proof`].
+    fn asks_for_no_proof(&self) -> bool {
+        false
+    }
 }
 
 /// A protocol version a request needs: not every node of a network below it serves the
@@ -188,9 +199,10 @@ impl ProtocolRequirement {
 /// sets disjoint.
 ///
 /// When adding a new endpoint whose request proto is used directly as its
-/// own query (`Fetch::Query = Fetch::Request`), add the proto to the
-/// `impl_wire_query!` list below; a missing entry fails to compile at the
-/// fetch call site with a `WireQuery is not satisfied` error.
+/// own query (`Fetch::Query = Fetch::Request`), add the proto to one of the
+/// lists below: `impl_wire_query_with_proof!` when it has a `prove` flag,
+/// `impl_wire_query!` otherwise; a missing entry fails to compile at the fetch
+/// call site with a `WireQuery is not satisfied` error.
 ///
 /// `GetDocumentsRequest` is deliberately not in the list. Which networks
 /// serve a document request depends on the features of the query it was
@@ -217,7 +229,13 @@ impl ProtocolRequirement {
 /// ```rust,ignore
 /// impl dash_sdk::platform::WireQuery for MyCustomRequest {}
 /// ```
-pub trait WireQuery {}
+pub trait WireQuery {
+    /// Whether the request asks for an answer without a proof: it has a `prove` flag, and
+    /// the flag is off. Read by the proved fetch paths, through [`Query::asks_for_no_proof`].
+    fn declines_proof(&self) -> bool {
+        false
+    }
+}
 
 macro_rules! impl_wire_query {
     ($($request:ty),+ $(,)?) => {
@@ -225,85 +243,103 @@ macro_rules! impl_wire_query {
     };
 }
 
+/// [`WireQuery`] for requests with a `prove` flag in each of the versions listed.
+macro_rules! impl_wire_query_with_proof {
+    ($($module:ident :: $request:ident [$($version:ident),+]),+ $(,)?) => {
+        $(impl WireQuery for proto::$request {
+            fn declines_proof(&self) -> bool {
+                match &self.version {
+                    $(Some(proto::$module::Version::$version(request)) => !request.prove,)+
+                    None => false,
+                }
+            }
+        })+
+    };
+}
+
 impl_wire_query!(
     proto::BroadcastStateTransitionRequest,
-    proto::GetAddressInfoRequest,
     proto::GetAddressesBranchStateRequest,
-    proto::GetAddressesInfosRequest,
-    proto::GetAddressesPublicKeysRequest,
     proto::GetAddressesTrunkStateRequest,
-    proto::GetConsensusParamsRequest,
-    proto::GetContestedResourceIdentityVotesRequest,
-    proto::GetContestedResourceVoteStateRequest,
-    proto::GetContestedResourceVotersForIdentityRequest,
-    proto::GetContestedResourcesRequest,
-    proto::GetContractDocumentRemovalsRequest,
-    proto::GetContractFeePotsRequest,
-    proto::GetContractGroupInfoRequest,
-    proto::GetContractGroupMembersRequest,
-    proto::GetContractGroupsForContractRequest,
-    proto::GetContractModerationActionCountsRequest,
-    proto::GetContractModerationEntriesRequest,
-    proto::GetContractModerationStatusRequest,
-    proto::GetContractTeamActionSignersRequest,
-    proto::GetContractTeamActionsRequest,
     proto::GetCurrentQuorumsInfoRequest,
-    proto::GetDataContractHistoryRequest,
-    proto::GetDataContractsLatestVersionsRequest,
-    proto::GetDataContractRequest,
-    proto::GetDataContractsByRangeRequest,
-    proto::GetDataContractsRequest,
-    proto::GetDocumentHistoryRequest,
-    proto::GetEpochsInfoRequest,
-    proto::GetEvonodesProposedEpochBlocksByIdsRequest,
-    proto::GetEvonodesProposedEpochBlocksByRangeRequest,
-    proto::GetFinalizedEpochInfosRequest,
-    proto::GetGroupActionSignersRequest,
-    proto::GetGroupActionsRequest,
-    proto::GetGroupInfoRequest,
-    proto::GetGroupInfosRequest,
-    proto::GetIdentitiesBalancesRequest,
-    proto::GetIdentitiesContractKeysRequest,
-    proto::GetIdentitiesTokenBalancesRequest,
-    proto::GetIdentitiesTokenInfosRequest,
-    proto::GetIdentityBalanceAndRevisionRequest,
-    proto::GetIdentityBalanceRequest,
-    proto::GetIdentityByNonUniquePublicKeyHashRequest,
-    proto::GetIdentityByPublicKeyHashRequest,
-    proto::GetIdentityContractNonceRequest,
-    proto::GetIdentityKeysRemainingBudgetsRequest,
-    proto::GetIdentityKeysRequest,
-    proto::GetIdentityNonceRequest,
-    proto::GetIdentityRequest,
-    proto::GetIdentityTokenBalancesRequest,
-    proto::GetIdentityTokenInfosRequest,
-    proto::GetMostRecentShieldedAnchorRequest,
-    proto::GetPathElementsRequest,
-    proto::GetPrefundedSpecializedBalanceRequest,
-    proto::GetProtocolVersionUpgradeStateRequest,
-    proto::GetProtocolVersionUpgradeVoteStatusRequest,
-    proto::GetRecentAddressBalanceChangesRequest,
-    proto::GetRecentCompactedAddressBalanceChangesRequest,
-    proto::GetShieldedAnchorsRequest,
-    proto::GetShieldedEncryptedNotesRequest,
-    proto::GetShieldedNotesCountRequest,
-    proto::GetShieldedNullifiersRequest,
-    proto::GetShieldedPoolStateRequest,
     proto::GetStatusRequest,
-    proto::GetTokenContractInfoRequest,
-    proto::GetTokenDirectPurchasePricesRequest,
-    proto::GetTokenPerpetualDistributionLastClaimRequest,
-    proto::GetTokenPreProgrammedDistributionsRequest,
-    proto::GetTokenStatusesRequest,
-    proto::GetTokenTotalSupplyRequest,
-    proto::GetTotalCreditsInPlatformRequest,
-    proto::GetVotePollsByEndDateRequest,
-    proto::GetYesNoVotePollStateRequest,
-    proto::GetMasternodeYesNoVoteRequest,
-    proto::GetEmergencySwitchesRequest,
-    proto::GetEmergencySwitchFlipsRequest,
-    proto::GetPrivateDocumentEntriesRequest,
-    proto::WaitForStateTransitionResultRequest,
+);
+
+impl_wire_query_with_proof!(
+    get_address_info_request::GetAddressInfoRequest [V0],
+    get_addresses_infos_request::GetAddressesInfosRequest [V0],
+    get_addresses_public_keys_request::GetAddressesPublicKeysRequest [V0],
+    get_asset_lock_outpoint_info_request::GetAssetLockOutpointInfoRequest [V0],
+    get_consensus_params_request::GetConsensusParamsRequest [V0],
+    get_contested_resource_identity_votes_request::GetContestedResourceIdentityVotesRequest [V0],
+    get_contested_resource_vote_state_request::GetContestedResourceVoteStateRequest [V0],
+    get_contested_resource_voters_for_identity_request::GetContestedResourceVotersForIdentityRequest [V0],
+    get_contested_resources_request::GetContestedResourcesRequest [V0],
+    get_contract_document_removals_request::GetContractDocumentRemovalsRequest [V0],
+    get_contract_fee_pots_request::GetContractFeePotsRequest [V0],
+    get_contract_group_info_request::GetContractGroupInfoRequest [V0],
+    get_contract_group_members_request::GetContractGroupMembersRequest [V0],
+    get_contract_groups_for_contract_request::GetContractGroupsForContractRequest [V0],
+    get_contract_moderation_action_counts_request::GetContractModerationActionCountsRequest [V0],
+    get_contract_moderation_entries_request::GetContractModerationEntriesRequest [V0],
+    get_contract_moderation_status_request::GetContractModerationStatusRequest [V0],
+    get_contract_team_action_signers_request::GetContractTeamActionSignersRequest [V0],
+    get_contract_team_actions_request::GetContractTeamActionsRequest [V0],
+    get_data_contract_history_request::GetDataContractHistoryRequest [V0],
+    get_data_contract_request::GetDataContractRequest [V0],
+    get_data_contracts_by_range_request::GetDataContractsByRangeRequest [V0],
+    get_data_contracts_latest_versions_request::GetDataContractsLatestVersionsRequest [V0],
+    get_data_contracts_request::GetDataContractsRequest [V0],
+    get_document_history_request::GetDocumentHistoryRequest [V0, V1],
+    get_emergency_switch_flips_request::GetEmergencySwitchFlipsRequest [V0],
+    get_emergency_switches_request::GetEmergencySwitchesRequest [V0],
+    get_epochs_info_request::GetEpochsInfoRequest [V0],
+    get_evonodes_proposed_epoch_blocks_by_ids_request::GetEvonodesProposedEpochBlocksByIdsRequest [V0],
+    get_evonodes_proposed_epoch_blocks_by_range_request::GetEvonodesProposedEpochBlocksByRangeRequest [V0],
+    get_finalized_epoch_infos_request::GetFinalizedEpochInfosRequest [V0],
+    get_group_action_signers_request::GetGroupActionSignersRequest [V0],
+    get_group_actions_request::GetGroupActionsRequest [V0],
+    get_group_info_request::GetGroupInfoRequest [V0],
+    get_group_infos_request::GetGroupInfosRequest [V0],
+    get_identities_balances_request::GetIdentitiesBalancesRequest [V0],
+    get_identities_contract_keys_request::GetIdentitiesContractKeysRequest [V0],
+    get_identities_token_balances_request::GetIdentitiesTokenBalancesRequest [V0],
+    get_identities_token_infos_request::GetIdentitiesTokenInfosRequest [V0],
+    get_identity_balance_and_revision_request::GetIdentityBalanceAndRevisionRequest [V0],
+    get_identity_balance_request::GetIdentityBalanceRequest [V0],
+    get_identity_by_non_unique_public_key_hash_request::GetIdentityByNonUniquePublicKeyHashRequest [V0, V1, V2],
+    get_identity_by_public_key_hash_request::GetIdentityByPublicKeyHashRequest [V0, V1],
+    get_identity_contract_nonce_request::GetIdentityContractNonceRequest [V0],
+    get_identity_keys_remaining_budgets_request::GetIdentityKeysRemainingBudgetsRequest [V0],
+    get_identity_keys_request::GetIdentityKeysRequest [V0, V1],
+    get_identity_nonce_request::GetIdentityNonceRequest [V0],
+    get_identity_request::GetIdentityRequest [V0, V1],
+    get_identity_token_balances_request::GetIdentityTokenBalancesRequest [V0],
+    get_identity_token_infos_request::GetIdentityTokenInfosRequest [V0],
+    get_masternode_yes_no_vote_request::GetMasternodeYesNoVoteRequest [V0],
+    get_most_recent_shielded_anchor_request::GetMostRecentShieldedAnchorRequest [V0],
+    get_path_elements_request::GetPathElementsRequest [V0],
+    get_prefunded_specialized_balance_request::GetPrefundedSpecializedBalanceRequest [V0],
+    get_private_document_entries_request::GetPrivateDocumentEntriesRequest [V0, V1],
+    get_protocol_version_upgrade_state_request::GetProtocolVersionUpgradeStateRequest [V0],
+    get_protocol_version_upgrade_vote_status_request::GetProtocolVersionUpgradeVoteStatusRequest [V0],
+    get_recent_address_balance_changes_request::GetRecentAddressBalanceChangesRequest [V0],
+    get_recent_compacted_address_balance_changes_request::GetRecentCompactedAddressBalanceChangesRequest [V0],
+    get_shielded_anchors_request::GetShieldedAnchorsRequest [V0],
+    get_shielded_encrypted_notes_request::GetShieldedEncryptedNotesRequest [V0],
+    get_shielded_notes_count_request::GetShieldedNotesCountRequest [V0],
+    get_shielded_nullifiers_request::GetShieldedNullifiersRequest [V0],
+    get_shielded_pool_state_request::GetShieldedPoolStateRequest [V0],
+    get_token_contract_info_request::GetTokenContractInfoRequest [V0],
+    get_token_direct_purchase_prices_request::GetTokenDirectPurchasePricesRequest [V0],
+    get_token_perpetual_distribution_last_claim_request::GetTokenPerpetualDistributionLastClaimRequest [V0],
+    get_token_pre_programmed_distributions_request::GetTokenPreProgrammedDistributionsRequest [V0],
+    get_token_statuses_request::GetTokenStatusesRequest [V0],
+    get_token_total_supply_request::GetTokenTotalSupplyRequest [V0],
+    get_total_credits_in_platform_request::GetTotalCreditsInPlatformRequest [V0],
+    get_vote_polls_by_end_date_request::GetVotePollsByEndDateRequest [V0],
+    get_yes_no_vote_poll_state_request::GetYesNoVotePollStateRequest [V0],
+    wait_for_state_transition_result_request::WaitForStateTransitionResultRequest [V0, V1],
 );
 
 impl<T> Query<T> for T
@@ -324,6 +360,10 @@ where
         _settings: &crate::platform::QuerySettings<'_>,
     ) -> Result<Option<ProtocolRequirement>, Error> {
         Ok(ProtocolRequirement::of_request(self))
+    }
+
+    fn asks_for_no_proof(&self) -> bool {
+        self.declines_proof()
     }
 }
 
@@ -489,7 +529,7 @@ pub struct IdentityKeysQuery {
     pub key_ids: Vec<KeyID>,
     /// Optional limit for the number of keys to return
     pub limit: Option<u32>,
-    /// Optional offset for pagination
+    /// Sent to the node, which ignores it for keys asked for by id
     pub offset: Option<u32>,
 }
 
@@ -525,7 +565,9 @@ impl IdentityKeysQuery {
         self
     }
 
-    /// Set an offset for pagination
+    /// Set the offset that is sent to the node. A node ignores it for keys asked for by id: to
+    /// page through them, use
+    /// [`fetch_filtered_identity_keys`](crate::platform::filtered_identity_keys::fetch_filtered_identity_keys).
     pub fn with_offset(mut self, offset: u32) -> Self {
         self.offset = Some(offset);
         self

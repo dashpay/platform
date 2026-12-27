@@ -6,18 +6,45 @@
  * here only parses, lists and remembers.
  */
 import { useSyncExternalStore } from 'react';
+import type { IdentityKey, ShieldedIdentityKey } from '@dashevo/react-native-sdk';
 
-/** Hex of `bytes` read in reverse order. */
-function reverseHex(hex: string): string {
-  const pairs = hex.match(/../g) ?? [];
-  return pairs.reverse().join('');
+/**
+ * A key row as the identities calls give it, in the form a creation from the
+ * pool takes: the same key, with its unset fields left out and the bounds'
+ * fields under that call's names.
+ */
+export function shieldedIdentityKey(key: IdentityKey): ShieldedIdentityKey {
+  const { contractBounds: bounds, totalBudget, expiresAt, ...own } = key;
+  const row: ShieldedIdentityKey = { ...own };
+  if (bounds !== null) {
+    if (bounds.kind === 'singleContract') {
+      row.contractBounds = { kind: bounds.kind, contractId: bounds.id };
+    } else if (bounds.kind === 'singleContractDocumentType') {
+      row.contractBounds = {
+        kind: bounds.kind,
+        contractId: bounds.id,
+        documentType: bounds.documentTypeName,
+      };
+    } else {
+      row.contractBounds = { kind: bounds.kind, contractGroupId: bounds.id };
+    }
+  }
+  if (totalBudget !== null) {
+    row.totalBudget = totalBudget;
+  }
+  if (expiresAt !== null) {
+    row.expiresAt = expiresAt;
+  }
+  return row;
 }
 
 /**
  * A stored asset lock's key, `<txid in display order>:<vout>`, as the resume
- * call takes it: the txid in wire order (bytes reversed) and the output
- * index. `null` when the text is not of that form. The reference apps parse
- * it the same way (`parseOutPoint` in `ShieldedFundFromAssetLockView.swift`).
+ * call takes it: the txid (display order, as the package takes every txid)
+ * and the output index. `null` when the text is not of that form. The
+ * reference apps parse it the same way (`parseOutPoint` in
+ * `ShieldedFundFromAssetLockView.swift`), and reverse the txid there because
+ * the Swift SDK takes wire order; the package does that itself.
  */
 export function parseOutPoint(
   outPoint: string,
@@ -26,7 +53,7 @@ export function parseOutPoint(
   if (match === null) {
     return null;
   }
-  return { txid: reverseHex(match[1]).toLowerCase(), vout: Number(match[2]) };
+  return { txid: match[1].toLowerCase(), vout: Number(match[2]) };
 }
 
 /**
@@ -108,7 +135,7 @@ export interface DrainRecord {
   recipient: string;
   /** The last status read: its state, or `failed`; `null` before any. */
   lastRead: 'notSent' | 'pending' | 'completed' | 'failed' | null;
-  /** The asset lock that read named (wire txid and output index). */
+  /** The asset lock that read named (display-order txid and output index). */
   outpoint: { txid: string; vout: number } | null;
   /** What the drain rules offer for it after that read. */
   action: 'inProgress' | 'resume' | 'checkAgain' | null;

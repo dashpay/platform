@@ -24,9 +24,8 @@ pub mod v1;
 /// read from state for it, but the work grows with the type's properties, the slots and
 /// their `when` conditions, so it is billed by the comparisons it may take.
 ///
-/// Every earlier schedule carries the same group; it is unread there because neither
-/// `chooseFirst` nor a `where` entry parses before protocol version 14, and no reference
-/// names its target through the referring document before protocol version 15.
+/// Every schedule carries the same group. Check tx uses the query allowance for document
+/// creates from protocol version 12. Reference checks start at protocol version 14.
 #[derive(Clone, Debug, Encode, Decode, Default, PartialEq, Eq)]
 pub struct FeeDocumentReferenceVersion {
     /// The credits per competitor a `chooseFirst` may read that bound what its scan bills (at
@@ -45,10 +44,10 @@ pub struct FeeDocumentReferenceVersion {
     /// of the slot's `when` for it. Billed before the type is judged, so a write refused
     /// for a type that does not meet them pays for it too (protocol version 15).
     pub requirement_credits_per_comparison: u64,
-    /// The credits check tx reserves, on top of a create's estimated fee, for each `refersTo`
-    /// lookup query its references may make, when it does not validate the create's state
-    /// (`reference_lookup_reservation` 0). A block bills the query from state, at its cost,
-    /// which no estimate made without the state bounds, so this is an allowance set well above
-    /// what such a query costs (see `FEE_DOCUMENT_REFERENCE_VERSION1`). Read by check tx alone.
+    /// When check tx skips state validation, it reserves this amount per document or token
+    /// query for a reference on a create or replace. From protocol version 12 it also reserves
+    /// one allowance per create for its by-id read or index-only probes.
+    /// A block bills the actual cost, which depends on state. This allowance is set above
+    /// typical read costs (see `FEE_DOCUMENT_REFERENCE_VERSION1`). Read by check tx alone.
     pub lookup_query_credits_reserved: u64,
 }

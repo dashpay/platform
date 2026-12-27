@@ -66,6 +66,10 @@ pub use property_constraints::{
     dash_sdk_data_contract_get_property_constraints,
 };
 pub use property_type_shorthands::dash_sdk_data_contract_json_expand_property_type_shorthands;
+pub use put::{
+    dash_sdk_data_contract_put_to_platform, dash_sdk_data_contract_put_to_platform_and_wait,
+    dash_sdk_data_contract_put_to_platform_and_wait_with_wait_result,
+};
 
 // Re-export query functions
 pub use queries::{

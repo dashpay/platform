@@ -26,6 +26,12 @@ struct ContactDetailView: View {
     /// rows and Send Dash re-enables without a manual refresh.
     @Query private var pairRows: [PersistentDashpayContactRequest]
 
+    @ObservedObject private var activity = ContactRequestActivity.shared
+    @State private var rotationHolds = PrivateRepliesPendingSnapshot()
+    /// What the wallet says of the latest requests between the two.
+    @State private var latest = LatestRequestsRead()
+    @State private var latestReads = 0
+
     @State private var showPaymentSheet = false
     @State private var showTipSheet = false
     @State private var showAliasEditor = false
@@ -91,6 +97,14 @@ struct ContactDetailView: View {
         }
     }
 
+    private var pair: ContactRequestPair {
+        ContactRequestPair(identityId: identity.identityId, contactId: contactId)
+    }
+
+    /// Whether this identity's latest request to the contact went through a key
+    /// exchange: only such a one can be followed by another.
+    private var sentThroughKeyExchange: Bool { latest.last(of: pair)?.isSentThroughKeyExchange == true }
+
     private var dpnsHint: String? {
         contactMeta.dpnsHint(
             network: identity.network,
@@ -112,8 +126,11 @@ struct ContactDetailView: View {
     }
 
     private var displayName: String {
-        dashPayContactDisplayName(
-            contactId: contactId,
+        dashPayContactDisplayName(contactId: contactId, knownName: knownName)
+    }
+
+    private var knownName: String? {
+        dashPayKnownContactName(
             alias: localAlias,
             profileDisplayName: profile?.displayName,
             dpnsLabel: dpnsHint
@@ -143,9 +160,24 @@ struct ContactDetailView: View {
                 isLastKnown: true
             )
             sendSection
+            if latest.showsRotationSection(of: pair, hasSentRequest: pairRows.contains(where: \.isOutgoing)) {
+                KeyExchangeRotationSection(
+                    identity: identity, contactId: contactId,
+                    contactName: knownName ?? shortIdentityId(contactId),
+                    lastSent: lastPrivateAddressSentText(
+                        rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
+                    latest: latest, latestReads: $latestReads,
+                    holds: $rotationHolds)
+            }
             paymentsSection
             localSettingsSection
         }
+        .bringsRotationAnswerIntoView(
+            KeyExchangeRotationState(of: pair, activity: activity, holds: rotationHolds, latest: latest)
+        )
+        .readsLatestRequests(of: pair, walletId: identity.wallet?.walletId, reads: latestReads, into: $latest)
+        // An attempt that began or ended, here or on another screen
+        .onChange(of: activity.running) { _, _ in latestReads += 1 }
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPaymentSheet) {
@@ -168,7 +200,7 @@ struct ContactDetailView: View {
             }
         }
         .sheet(isPresented: $showAliasEditor) {
-            ContactLocalFieldEditor(
+            LocalFieldEditor(
                 title: "Alias",
                 prompt: "e.g. Mom",
                 footer: "An alias overrides this contact's display name. Encrypted and synced to your other devices once this identity has two or more contacts.",
@@ -180,7 +212,7 @@ struct ContactDetailView: View {
             )
         }
         .sheet(isPresented: $showNoteEditor) {
-            ContactLocalFieldEditor(
+            LocalFieldEditor(
                 title: "Note",
                 prompt: "Anything to remember about this contact",
                 footer: "Notes are private (encrypted) and synced to your other devices once this identity has two or more contacts.",
@@ -194,6 +226,10 @@ struct ContactDetailView: View {
         .task {
             refreshPayments()
         }
+        .onDisappear {
+            ContactRequestActivity.shared.forgetEndings(
+                of: identity.identityId, contactId: contactId, at: .contactPage)
+        }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             // A Sent payment is flipped Pending → Confirmed in the
             // in-memory model by a Core block event, and that change
@@ -203,6 +239,7 @@ struct ContactDetailView: View {
             // updates live here without a manual Refresh.
             if !syncing {
                 refreshPayments()
+                latestReads += 1
             }
         }
     }
@@ -567,54 +604,6 @@ struct PaymentHistoryRow: View {
         case .pending: return .orange
         case .confirmed: return .green
         case .failed: return .red
-        }
-    }
-}
-
-// MARK: - Local field editor
-
-/// Tiny Form-based editor sheet for the device-local alias / note
-/// fields — same shape as `EditAliasView` but writing to the
-/// `DashPayContactMetaStore` instead of a SwiftData row. Saving an
-/// empty value clears the field.
-struct ContactLocalFieldEditor: View {
-    let title: String
-    let prompt: String
-    let footer: String
-    let initialValue: String
-    let identifierPrefix: String
-    let onSave: (String?) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var value: String = ""
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField(prompt, text: $value)
-                        .accessibilityIdentifier("\(identifierPrefix).field")
-                } footer: {
-                    Text(footer)
-                }
-            }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") { dismiss() }
-                        .accessibilityIdentifier("\(identifierPrefix).cancel")
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Save") {
-                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                        onSave(trimmed.isEmpty ? nil : trimmed)
-                        dismiss()
-                    }
-                    .accessibilityIdentifier("\(identifierPrefix).save")
-                }
-            }
-            .onAppear { value = initialValue }
         }
     }
 }

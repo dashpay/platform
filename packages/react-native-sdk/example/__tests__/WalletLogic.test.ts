@@ -14,7 +14,6 @@ import type {
 import { qrRows } from '../src/screens/wallet/QrCode';
 import {
   dashToDuffs,
-  displayTxid,
   duffsToDash,
   nextReceiveAddress,
   orphanWalletIds,
@@ -61,7 +60,7 @@ function address(
 
 function txo(at: string, change: Partial<StoredTxo> = {}): StoredTxo {
   return {
-    outpoint: '00',
+    outPointHex: `${'00'.repeat(32)}:0`,
     txid: null,
     vout: 0,
     amount: '1',
@@ -196,7 +195,6 @@ test('should list each txid of the outputs once and sort mempool first, then new
     transaction('pending', 0, '50'),
   ]);
   expect(sorted.map(row => row.txid)).toStrictEqual(['pending', 'new', 'old']);
-  expect(displayTxid('0102ff')).toBe('ff0201');
 });
 
 test('should draw a QR code of the address as square rows of runs', () => {

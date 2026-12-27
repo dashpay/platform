@@ -104,7 +104,7 @@ pub async fn build_shield_transition<S: Signer<PlatformAddress>, P: OrchardProve
 /// precede the bundle's slot in the signed part, so they are needed before anything is signed.
 /// The bundle is proved first, since the signed part also declares the hash of its proof; it
 /// then signs the split sighash of its slot, which binds the inputs and the fee strategy, and
-/// `signer` makes the witness of every input over the signed part. Each witness is normalized
+/// `signer` makes the witness of each input over its slot message. Each witness is normalized
 /// and verified before it is attached; a P2SH check bound below the script's key count is
 /// declared in the transaction. The split form must be available at `platform_version`; that is
 /// checked before proving.

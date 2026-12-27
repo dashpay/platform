@@ -1,11 +1,13 @@
 use crate::state_transition::shield_from_identity_transition::methods::ShieldFromIdentityTransitionMethodsV0;
 use crate::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
 #[cfg(feature = "state-transition-signing")]
+use crate::state_transition::state_transitions::identity::credit_signing_key::transfer_signing_key;
+#[cfg(feature = "state-transition-signing")]
 use crate::{
     identity::{
         accessors::IdentityGettersV0,
         identity_public_key::accessors::v0::IdentityPublicKeyGettersV0, signer::Signer, Identity,
-        IdentityPublicKey, KeyType, Purpose, SecurityLevel,
+        IdentityPublicKey, SecurityLevel,
     },
     prelude::{IdentityNonce, UserFeeIncrease},
     shielded::SerializedAction,
@@ -28,7 +30,7 @@ impl ShieldFromIdentityTransitionMethodsV0 for ShieldFromIdentityTransitionV0 {
         signer: &S,
         signing_transfer_key_to_use: Option<&IdentityPublicKey>,
         nonce: IdentityNonce,
-        _platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
     ) -> Result<StateTransition, ProtocolError> {
         let mut transition: StateTransition = ShieldFromIdentityTransitionV0 {
             identity_id: identity.id(),
@@ -44,8 +46,12 @@ impl ShieldFromIdentityTransitionMethodsV0 for ShieldFromIdentityTransitionV0 {
         }
         .into();
 
-        let identity_public_key =
-            shield_from_identity_signing_key(identity, signer, signing_transfer_key_to_use)?;
+        let identity_public_key = shield_from_identity_signing_key(
+            identity,
+            signer,
+            signing_transfer_key_to_use,
+            platform_version,
+        )?;
 
         tracing::debug!(
             key_id = identity_public_key.id(),
@@ -64,37 +70,21 @@ impl ShieldFromIdentityTransitionMethodsV0 for ShieldFromIdentityTransitionV0 {
     }
 }
 
-/// The transfer key a shield from `identity` signs with: `signing_transfer_key_to_use` when
-/// `signer` can sign with it, or else the identity's first enabled critical transfer key.
+/// The transfer key a shield from `identity` signs with ([`transfer_signing_key`]). Only a
+/// CRITICAL transfer key can sign this transition (see `identity_signed.rs`), so the automatic
+/// choice offers no other.
 #[cfg(feature = "state-transition-signing")]
 pub(crate) fn shield_from_identity_signing_key<'a, S: Signer<IdentityPublicKey>>(
     identity: &'a Identity,
     signer: &S,
     signing_transfer_key_to_use: Option<&'a IdentityPublicKey>,
+    platform_version: &PlatformVersion,
 ) -> Result<&'a IdentityPublicKey, ProtocolError> {
-    match signing_transfer_key_to_use {
-        Some(key) if signer.can_sign_with(key) => Ok(key),
-        Some(_) => Err(
-            ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
-                "specified transfer public key cannot be used for signing".to_string(),
-            ),
-        ),
-        // Only a CRITICAL transfer key can sign this transition (see
-        // `identity_signed.rs`), so restrict the automatic lookup to keys
-        // `sign_external` will accept instead of failing on the first match. For the same
-        // reason a disabled key is never offered: Platform refuses one at every protocol
-        // version (`PublicKeyIsDisabledError`).
-        None => identity
-            .get_first_public_key_matching(
-                Purpose::TRANSFER,
-                [SecurityLevel::CRITICAL].into(),
-                KeyType::all_key_types().into(),
-                false,
-            )
-            .ok_or_else(|| {
-                ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
-                    "no transfer public key".to_string(),
-                )
-            }),
-    }
+    transfer_signing_key(
+        identity,
+        signer,
+        signing_transfer_key_to_use,
+        &[SecurityLevel::CRITICAL],
+        platform_version,
+    )
 }

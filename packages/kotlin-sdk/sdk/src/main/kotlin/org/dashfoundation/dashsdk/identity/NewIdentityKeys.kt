@@ -24,7 +24,7 @@ import org.dashfoundation.dashsdk.ffi.BlobReader
  *   type's tree).
  * @property contractBounds the contract bounds Rust gave the key, or null for
  *   an unbound key. From protocol version 16 the two keys for key exchanges
- *   (an `ML_KEM_768_ECDH_P384` DECRYPTION key and an `ML_DSA_65_ECDSA_P384`
+ *   (an `ML_KEM_768_ECDH_P384` DECRYPTION key and an `ECDSA_P384`
  *   AUTHENTICATION key) are bound to the key exchange contract's
  *   `keyExchange` document type.
  */
@@ -46,8 +46,9 @@ class NewIdentityKey @JvmOverloads constructor(
 
     /**
      * The private key in the form dpp takes it for [keyType] (a secp256k1
-     * scalar, the seed of an ML-DSA key pair, or for `ML_DSA_65_ECDSA_P384`
-     * 80 bytes: the ML-DSA-65 seed, then the P-384 scalar). Not a copy: the
+     * scalar, the seed of an ML-DSA key pair, the 48-byte scalar of an
+     * `ECDSA_P384` key, or for `ML_DSA_65_ECDSA_P384` 80 bytes: the
+     * ML-DSA-65 seed, then the P-384 scalar). Not a copy: the
      * [NewIdentityKeySet] this key belongs to owns it and zeroes it when it
      * closes. Read it to store it and keep no reference to it.
      */
@@ -82,6 +83,7 @@ class NewIdentityKey @JvmOverloads constructor(
 
 /**
  * The keys a new identity at [identityIndex] registers, in key id order, as
+ * [IdentityRegistration.provisionNewIdentity] or
  * [IdentityRegistration.newIdentityKeys] returns them: the set Rust decides
  * from the protocol version the network proves (how many keys there are and
  * each key's type, purpose, security level and path).
@@ -89,11 +91,18 @@ class NewIdentityKey @JvmOverloads constructor(
  * Owns every key's private key: [close] zeroes them. Use it in a `use` block
  * and store the private keys inside it.
  *
+ * @property identityIndex the identity index (slot) the keys were derived
+ *   at: from [IdentityRegistration.provisionNewIdentity], the slot the wallet
+ *   picked and holds for the new identity, which the registration, claim or
+ *   creation from the shielded pool registers at.
  * @property fundingMinimumCredits the credits an asset lock funding an
  *   identity create that registers exactly these keys must hold, by Rust's
- *   estimate at the network's protocol version. It does not cover keys the
- *   host adds after them (the classical DashPay pair, which a new identity
- *   takes only below protocol version 16):
+ *   estimate at the network's protocol version. From
+ *   [IdentityRegistration.provisionNewIdentity] it covers every key, the
+ *   classical DashPay pair included when [includesClassicalDashPayKeys]. From
+ *   [IdentityRegistration.newIdentityKeys] it does not cover keys the host
+ *   adds after them (the classical DashPay pair, which a new identity takes
+ *   only below protocol version 16):
  *   [IdentityRegistration.newIdentityFundingMinimumCredits] gives the figure
  *   with that pair.
  * @property takesClassicalDashPayKeys Rust's answer, at the protocol version
@@ -103,12 +112,19 @@ class NewIdentityKey @JvmOverloads constructor(
  *   (protocol version 16 on), where these keys already include the two keys
  *   for key exchanges and Rust refuses a registration that carries the pair.
  *   Read it; never infer it from the keys.
+ * @property includesClassicalDashPayKeys whether the classical DashPay pair
+ *   is among [keys] (the last two, an ENCRYPTION and a DECRYPTION secp256k1
+ *   key of MEDIUM level bound to DashPay's `contactRequest` documents):
+ *   Rust's answer from [IdentityRegistration.provisionNewIdentity], true when
+ *   the pair was asked for and the network takes it. Always false from
+ *   [IdentityRegistration.newIdentityKeys], which never adds the pair.
  */
-class NewIdentityKeySet(
+class NewIdentityKeySet @JvmOverloads constructor(
     val identityIndex: Int,
     keys: List<NewIdentityKey>,
     val fundingMinimumCredits: Long,
     val takesClassicalDashPayKeys: Boolean,
+    val includesClassicalDashPayKeys: Boolean = false,
 ) : AutoCloseable {
 
     /** The keys in the order Rust returned them, key id order. */
@@ -136,10 +152,52 @@ class NewIdentityKeySet(
     override fun toString(): String =
         "NewIdentityKeySet(identityIndex=$identityIndex, keys=$keys, " +
             "fundingMinimumCredits=$fundingMinimumCredits, " +
-            "takesClassicalDashPayKeys=$takesClassicalDashPayKeys)"
+            "takesClassicalDashPayKeys=$takesClassicalDashPayKeys, " +
+            "includesClassicalDashPayKeys=$includesClassicalDashPayKeys)"
 
     companion object {
         private const val WHAT = "new identity keys"
+        private const val PROVISIONED = "provisioned identity"
+
+        /**
+         * Decodes the blob `IdentityNative.provisionNewIdentity` returns (all
+         * integers big-endian): `u32 identityIndex`, the slot Rust picked,
+         * `u8 includesClassicalDashPayKeys` (0 or 1), then the layout [decode]
+         * reads, for all the rows.
+         *
+         * Strict as [decode] is, and a slot past [Int.MAX_VALUE] or a pair
+         * byte other than 0 or 1 throw [DashSdkError.SerializationError] too.
+         * Wipes [blob] whatever happens, and on a failure every private key
+         * already copied out.
+         */
+        internal fun decodeProvisioned(blob: ByteArray): NewIdentityKeySet {
+            var identityIndex = 0
+            var includesClassicalDashPayKeys = false
+            val decoded = decodeBlob(blob, PROVISIONED) { reader ->
+                val slot = reader.u32()
+                if (slot > Int.MAX_VALUE) {
+                    throw DashSdkError.SerializationError("$PROVISIONED: identity index $slot does not fit an Int")
+                }
+                identityIndex = slot.toInt()
+                includesClassicalDashPayKeys = flag(reader.u8(), "the classical DashPay pair included byte", PROVISIONED)
+            }
+            return decoded.handOver {
+                NewIdentityKeySet(
+                    identityIndex = identityIndex,
+                    keys = decoded.keys,
+                    fundingMinimumCredits = decoded.fundingMinimumCredits,
+                    takesClassicalDashPayKeys = decoded.takesClassicalDashPayKeys,
+                    includesClassicalDashPayKeys = includesClassicalDashPayKeys,
+                )
+            }
+        }
+
+        /** [value] as a flag, refusing anything but 0 and 1, naming it [field] in [what]'s error. */
+        private fun flag(value: Int, field: String, what: String): Boolean = when (value) {
+            0 -> false
+            1 -> true
+            else -> throw DashSdkError.SerializationError("$what: $field is $value, not 0 or 1")
+        }
 
         /**
          * Decodes the blob `IdentityNative.newIdentityKeys` returns for the
@@ -196,22 +254,23 @@ class NewIdentityKeySet(
 
         /**
          * Decodes a blob in the layout [decode] documents, the one
-         * `IdentityNative.newIdentityKeys` and `IdentityNative.keyExchangeKeys`
-         * share, naming it [what] in its errors. Strict, and wipes [blob] and
+         * `IdentityNative.newIdentityKeys`, `IdentityNative.keyExchangeKeys`,
+         * `IdentityNative.classicalDashPayKeys` and, after its own [header],
+         * `IdentityNative.provisionNewIdentity` share, naming it [what] in its errors. [header] reads the fields
+         * before that layout, none by default. Strict, and wipes [blob] and
          * the private keys already copied out, as [decode] says.
          */
-        internal fun decodeBlob(blob: ByteArray, what: String): DecodedKeys {
+        internal fun decodeBlob(
+            blob: ByteArray,
+            what: String,
+            header: (BlobReader) -> Unit = {},
+        ): DecodedKeys {
             val decoded = ArrayList<NewIdentityKey>()
             try {
                 val reader = BlobReader(blob, what)
+                header(reader)
                 val fundingMinimumCredits = reader.u64()
-                val takesClassicalDashPayKeys = when (val takes = reader.u8()) {
-                    0 -> false
-                    1 -> true
-                    else -> throw DashSdkError.SerializationError(
-                        "$what: the classical DashPay pair byte is $takes, not 0 or 1",
-                    )
-                }
+                val takesClassicalDashPayKeys = flag(reader.u8(), "the classical DashPay pair byte", what)
                 repeat(reader.count()) {
                     val keyId = reader.u32()
                     if (keyId > Int.MAX_VALUE) {

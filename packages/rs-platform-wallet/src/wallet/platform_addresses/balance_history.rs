@@ -126,7 +126,8 @@ impl PlatformAddressWallet {
     }
 
     /// [`Self::balance_history`] of the wallet's `P2pkh` addresses alone: the history a caller
-    /// takes that can only hold an address as a 20 byte hash, as the C ABI's history entries do.
+    /// takes that can only hold an address as a 20 byte hash, as the C ABI's untyped history
+    /// entries do.
     pub async fn p2pkh_balance_history(
         &self,
         include_compacted: bool,
@@ -197,8 +198,7 @@ impl PlatformAddressWallet {
     }
 
     async fn all_accounts_address_set(&self) -> WalletResult<BTreeSet<PlatformAddress>> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+        let info = self.ledger.read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(format!(
                 "Wallet {:?} not found in wallet manager",
                 hex::encode(self.wallet_id())

@@ -11,7 +11,7 @@ import org.junit.Test
 class ShieldedAssetLockBuiltEventTest {
 
     @Test
-    fun `should write the outpoint with the txid in wire order and an unsigned vout`() {
+    fun `should write the outpoint with the txid in display order and an unsigned vout`() {
         // txid 0x01..0x20 in wire order, then vout 0xFFFFFFFF little-endian.
         val raw = ByteArray(32) { (it + 1).toByte() } + byteArrayOf(-1, -1, -1, -1)
         val outPoint = AssetLockBuiltOutPoint.fromRawBytes(raw)
@@ -22,7 +22,9 @@ class ShieldedAssetLockBuiltEventTest {
         assertEquals("m", event["managerId"])
         assertEquals("09".repeat(32), event["walletId"])
         assertEquals("op", event["operationId"])
-        assertEquals((1..32).joinToString("") { "%02x".format(it) }, event["txid"])
+        // The txid of the stored row's key: `outPoint` is `<txid>:<vout>`.
+        assertEquals((32 downTo 1).joinToString("") { "%02x".format(it) }, event["txid"])
+        assertEquals(event["txid"], (event["outPoint"] as String).substringBefore(':'))
         assertEquals(4_294_967_295.0, event["vout"])
         assertEquals(outPoint.outPointHex, event["outPoint"])
     }

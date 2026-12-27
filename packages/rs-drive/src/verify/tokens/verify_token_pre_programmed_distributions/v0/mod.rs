@@ -110,6 +110,7 @@ impl Drive {
     }
 }
 
+/// These tests call generation 0 directly: the latest protocol version selects generation 1.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,7 +241,7 @@ mod tests {
         let (_, verified_distributions): (
             _,
             BTreeMap<TimestampMillis, BTreeMap<Identifier, TokenAmount>>,
-        ) = Drive::verify_token_pre_programmed_distributions(
+        ) = Drive::verify_token_pre_programmed_distributions_v0(
             proof.as_slice(),
             token_id.to_buffer(),
             None,
@@ -315,7 +316,7 @@ mod tests {
         let (_, verified_distributions): (
             _,
             BTreeMap<TimestampMillis, BTreeMap<Identifier, TokenAmount>>,
-        ) = Drive::verify_token_pre_programmed_distributions(
+        ) = Drive::verify_token_pre_programmed_distributions_v0(
             proof.as_slice(),
             token_id.to_buffer(),
             None,

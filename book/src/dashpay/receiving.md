@@ -23,8 +23,24 @@ which credits it to the new identity at 1,000 credits per duff.
 | SDK | Keys | Create |
 |---|---|---|
 | JavaScript | `wallet.newIdentityKeys({ seed, network, identityIndex })`, then `sdk.identities.checkCreateKeys(publicKeys)` | `sdk.identities.create({ identity, assetLockProof, assetLockPrivateKey, signer })`. The wallet builds the asset lock transaction itself |
-| Swift | `prePersistIdentityKeysForRegistration(identityIndex:)` | `registerIdentityWithFunding(amountDuffs:accountIndex:identityIndex:identityPubkeys:signer:)`, which builds the asset lock too |
-| Kotlin | `identityRegistration.newIdentityKeys(...)` | `identityRegistration.registerWithWalletFunding(...)`, which builds the asset lock too |
+| Swift | `provisionNewIdentity(withClassicalDashPayKeys:)`, which also picks the identity index | `registerIdentityWithFunding(amountDuffs:accountIndex:identityIndex:identityPubkeys:signer:)` at the provisioned `identityIndex`, which builds the asset lock too |
+| Kotlin | `identityRegistration.provisionNewIdentity(...)`, which also picks the identity index | `identityRegistration.registerWithWalletFunding(...)` at the provisioned `identityIndex`, which builds the asset lock too |
+
+**Which identity index.** In the Swift, Kotlin and React Native SDKs the wallet picks it:
+`provisionNewIdentity` takes the lowest index that the wallet's identities, its unfinished
+funded registrations and the indices other flows of the app are using leave free and that
+Platform has no identity at, and holds it so two flows never get the same one. Register the
+keys it returns, unchanged, at the index it returns; an invitation claim and an identity
+created from the shielded pool do the same. If the app then registers nothing, it gives the
+index back with `releaseProvisionedIdentitySlot`, and the next new identity takes it. An index
+the app never gives back stays taken until the app restarts. Reuse closes a gap only when the
+next identity is created: if six or more attempts run at the same time and only the last
+registers, a restore from the seed made before the next new identity stops at the five or more
+empty indices below it (the search gives up after five in a row), and finds it only with a
+larger gap limit.
+The lower-level calls (`prePersistIdentityKeysForRegistration(identityIndex:)` in Swift,
+`identityRegistration.newIdentityKeys(...)` in Kotlin) stay for a custom key set and for
+resuming at a tracked lock's index.
 
 The JavaScript flow is shown in
 [State Transitions](../evo-sdk/state-transitions.md#create-an-identity), and the keys in
@@ -32,7 +48,7 @@ The JavaScript flow is shown in
 
 **How much to lock.** Creating an identity costs more than its minimum balance, because
 every key is stored and post-quantum keys are large. For the six keys of a protocol version
-16 identity the least an asset lock can hold is 514,611 duffs (about 0.0051 DASH). The
+16 identity the least an asset lock can hold is 601,351 duffs (about 0.0060 DASH). The
 Swift and Kotlin SDKs give the figure for the network they are connected to
 (`newIdentityFundingMinimumCredits` in Swift, `fundingMinimumCredits` on the Kotlin key
 set); ask for it instead of building in a number. It is in credits, and the registration
@@ -44,8 +60,9 @@ identity can pay for its name and its profile: the remainder is its balance.
 - At protocol version 15, classical secp256k1 keys: four for the identity itself, and the
   reference wallets add the DashPay pair (`ENCRYPTION` and `DECRYPTION`) that
   [contact requests](contacts.md) use.
-- At protocol version 16, six post-quantum keys: four for the identity itself and two for
-  key exchanges. A new identity can no longer register a classical master key, and the
+- At protocol version 16, six keys: four post-quantum keys for the identity itself and two
+  for key exchanges, a post-quantum key exchanges are written to and a small classical key
+  (`ECDSA_P384`) that signs them. A new identity can no longer register a classical master key, and the
   wallets leave the DashPay pair out.
 
 The Swift and Kotlin SDKs read the network's version and return the set it takes. The

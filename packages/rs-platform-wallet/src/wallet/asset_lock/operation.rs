@@ -147,7 +147,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// Durable drain-completion receipt, then live publication. Called once Platform has executed
     /// this drain's Type18, or rejected a resumed Type18 because this exact outpoint was already
-    /// consumed by an earlier attempt. Durable BEFORE visible: a failed store or flush leaves the
+    /// consumed by an earlier attempt. Durable BEFORE visible: a failed store leaves the
     /// live row and the context Pending, and the next resume re-derives completion from Platform's
     /// verdict. Idempotent on an already completed row.
     #[cfg(feature = "shielded")]
@@ -158,10 +158,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> WalletResult<()> {
         self.require_wallet_drain_persistence()?;
         {
-            let mut manager = self.core.wallet_manager.write().await;
-            let lock = manager
-                .get_wallet_info_mut(&self.core.wallet_id)
-                .and_then(|info| info.tracked_asset_locks.get_mut(&out_point))
+            let mut info = self
+                .core
+                .write_info()
+                .await
+                .map_err(|_| PlatformWalletError::AssetLockNotTracked(out_point))?;
+            let lock = info
+                .tracked_asset_locks
+                .get_mut(&out_point)
                 .filter(|lock| lock.operation_id == Some(operation_id))
                 .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
             if lock.status != AssetLockStatus::DrainCompleted {
@@ -176,12 +180,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         ..Default::default()
                     })
                     .map_err(|e| PlatformWalletError::Persistence(e.to_string()))?;
-                // `require_wallet_drain_persistence` admits inline-committing
-                // backends only, so the row is already durable: a failed flush
-                // notification must not suppress its live publication.
-                if let Err(error) = self.persister.flush() {
-                    tracing::warn!(%out_point, %error, "drain completion committed inline; flush notification failed");
-                }
                 lock.status = AssetLockStatus::DrainCompleted;
                 lock.proof = None;
             }
@@ -204,9 +202,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 asset_locks: Some(changes),
                 ..Default::default()
             })
-            .map_err(|e| PlatformWalletError::Persistence(e.to_string()))?;
-        self.persister
-            .flush()
             .map_err(|e| PlatformWalletError::Persistence(e.to_string()))
     }
 
@@ -219,18 +214,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 capabilities.missing(required).names()
             )));
         }
-        if !self.persister.store_commits_inline() {
-            return Err(PlatformWalletError::Persistence(
-                "wallet drain requires a persistence backend that commits each store inline; \
-                 buffered backends are not supported"
-                    .into(),
-            ));
-        }
         Ok(())
     }
 
     /// Only a successful complete durable read can establish NotSent. A live
-    /// context wins over an absent row, including during build and failed flush.
+    /// context wins over an absent row, including during build and a failed store.
     pub async fn wallet_drain_operation_status(
         &self,
         operation_id: [u8; 16],
@@ -335,9 +323,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .get(&operation_id)
             .cloned();
         {
-            let manager = self.core.wallet_manager.read().await;
-            if manager
-                .get_wallet_info(&self.core.wallet_id)
+            let info = self.core.read_info().await.ok();
+            if info
+                .as_ref()
                 .and_then(|info| info.tracked_asset_locks.get(&out_point))
                 .is_some_and(|lock| lock.operation_id == Some(operation_id))
             {
@@ -504,7 +492,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return Err(PlatformWalletError::AssetLockTransaction(
                 "another wallet drain is pending; resume that transfer before starting a new one"
                     .into(),
-            ));
+            )
+            .before_dispatch());
         }
         operation.set(AssetLockOperationState::Pending, None);
         Ok(None)

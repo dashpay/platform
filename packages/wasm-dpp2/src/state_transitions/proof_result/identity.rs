@@ -1,6 +1,6 @@
 //! Identity-related `StateTransitionProofResult` wrappers.
 //!
-//! Contains `VerifiedIdentity`, `VerifiedPartialIdentity`, and
+//! Contains `VerifiedIdentity`, `VerifiedPartialIdentity`, `VerifiedCreatedIdentity` and
 //! `VerifiedBalanceTransfer`.
 
 use crate::IdentityWasm;
@@ -35,6 +35,22 @@ pub struct VerifiedPartialIdentityWasm {
 
 impl_wasm_type_info!(VerifiedPartialIdentityWasm, VerifiedPartialIdentity);
 impl_wasm_conversions_serde!(VerifiedPartialIdentityWasm, VerifiedPartialIdentity);
+
+// --- VerifiedCreatedIdentity ---
+
+/// Returned by an identity create from a node whose proof names the keys the create makes
+/// (protocol version 16): the identity's balance and revision, and those keys. It is not the
+/// identity's whole key set: merge the keys into a held identity rather than replacing it.
+#[wasm_bindgen(js_name = "VerifiedCreatedIdentity")]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedCreatedIdentityWasm {
+    #[wasm_bindgen(getter_with_clone, js_name = "partialIdentity")]
+    pub partial_identity: PartialIdentityWasm,
+}
+
+impl_wasm_type_info!(VerifiedCreatedIdentityWasm, VerifiedCreatedIdentity);
+impl_wasm_conversions_serde!(VerifiedCreatedIdentityWasm, VerifiedCreatedIdentity);
 
 // --- VerifiedBalanceTransfer ---
 

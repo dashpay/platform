@@ -122,7 +122,7 @@ fn map_fk_violation(
 /// an identity has exactly one owning wallet — with an FK to `wallets` and a
 /// compound FK to `identities(wallet_id, identity_id)` — so a key can only be
 /// filed under the wallet that owns the identity. The typed `wallet_id` column
-/// comes from the flush scope; the entry's own `wallet_id` (when set) is
+/// comes from the store scope; the entry's own `wallet_id` (when set) is
 /// cross-checked against it so the typed columns and the blob stay aligned.
 /// A cross-wallet write is refused with
 /// [`WalletStorageError::IdentityKeyWalletMismatch`].

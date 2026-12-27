@@ -16,6 +16,9 @@ import { EventLog } from './components/EventLog';
 import { SessionBar } from './components/SessionBar';
 import { InFlightProvider } from './inflight';
 import { Navigator } from './navigation/Navigator';
+import { StreamPlatformAddressesApplier } from './screens/sync/PlatformAddressStreaming';
+import { RequestLines } from './screens/dashpay/ContactRequestParts';
+import { DashPayStatus } from './screens/dashpay/DashPayStatus';
 import { SyncIndicator } from './screens/sync/SyncIndicator';
 import { SessionProvider } from './session';
 import { usePalette } from './theme';
@@ -34,7 +37,11 @@ function Shell() {
     >
       <SessionBar />
       <SyncIndicator />
-      <Navigator homeFooters={{ sync: <EventLog /> }} />
+      <StreamPlatformAddressesApplier />
+      <Navigator
+        homeHeaders={{ dashpay: <RequestLines /> }}
+        homeFooters={{ sync: <EventLog />, dashpay: <DashPayStatus /> }}
+      />
     </SafeAreaView>
   );
 }

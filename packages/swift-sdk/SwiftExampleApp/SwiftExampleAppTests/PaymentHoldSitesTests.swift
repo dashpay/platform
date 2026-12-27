@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import SwiftDashSDK
 @testable import SwiftExampleApp
@@ -89,5 +90,113 @@ final class PaymentHoldSitesTests: XCTestCase {
         // Only the user's confirmed release clears it.
         vm.releasePaymentHold()
         XCTAssertTrue(vm.permitsTopUp)
+    }
+
+    /// A registration paid from Platform addresses is hosted like the
+    /// others: it holds the network picker while it runs, and its failure
+    /// stays listed. One that may have been sent goes only by the confirmed
+    /// release, one that sent nothing by Dismiss.
+    @MainActor
+    func testPlatformFundedRegistrationStaysListedAfterAFailure() async throws {
+        let coordinator = RegistrationCoordinator()
+        let walletId = Data(repeating: 0xD1, count: 32)
+        for (offset, (payment, permits)) in Self.table.enumerated() {
+            let index = UInt32(offset)
+            let failing = Self.error(payment)
+            let controller = coordinator.startRegistration(
+                walletId: walletId, identityIndex: index, fundingKind: .platformAddresses
+            ) { throw failing }
+            XCTAssertTrue(coordinator.hasInFlightRegistrations)
+            let failure = try await Self.failure(of: controller)
+            XCTAssertFalse(coordinator.hasInFlightRegistrations)
+
+            XCTAssertTrue(coordinator.activeControllers().contains { $0 === controller })
+            XCTAssertEqual(failure.holdsSlot, !permits, "\(String(describing: payment))")
+            XCTAssertEqual(
+                coordinator.holdAgainst(walletId: walletId, identityIndex: index, resuming: nil) == nil, permits
+            )
+            XCTAssertEqual(coordinator.dismiss(walletId: walletId, identityIndex: index), permits)
+            if failure.releasableAfterReconciliation {
+                XCTAssertTrue(coordinator.release(walletId: walletId, identityIndex: index))
+                XCTAssertNil(coordinator.controller(walletId: walletId, identityIndex: index))
+            }
+        }
+    }
+
+    /// The network picker observes the coordinator alone, so the end of a
+    /// registration must reach it although no row was added or removed.
+    @MainActor
+    func testCoordinatorPublishesTheEndOfARegistration() async throws {
+        let coordinator = RegistrationCoordinator()
+        let failing = Self.error(.maybeSent)
+        let controller = coordinator.startRegistration(
+            walletId: Data(repeating: 0xD3, count: 32), identityIndex: 1, fundingKind: .platformAddresses
+        ) { throw failing }
+        var published = 0
+        let observer = coordinator.objectWillChange.sink { _ in published += 1 }
+        defer { observer.cancel() }
+
+        _ = try await Self.failure(of: controller)
+
+        XCTAssertGreaterThan(published, 0)
+        XCTAssertFalse(coordinator.hasInFlightRegistrations)
+    }
+
+    /// After a failure that sent nothing the wallet may give the same slot to
+    /// a registration from another source, which must show its own steps. A
+    /// failure that may have been sent keeps its controller.
+    @MainActor
+    func testRegistrationFromAnotherSourceReplacesOnlyAReleasedFailure() async throws {
+        let coordinator = RegistrationCoordinator()
+        let walletId = Data(repeating: 0xD2, count: 32)
+        let identityId = Data(repeating: 0x5B, count: 32)
+        for (index, payment, replaced) in [
+            (UInt32(1), PlatformPaymentClass(delivery: .notSent, isRetryable: true), true),
+            (UInt32(2), PlatformPaymentClass.maybeSent, false),
+        ] {
+            let failing = Self.error(payment)
+            let first = coordinator.startRegistration(walletId: walletId, identityIndex: index) { throw failing }
+            _ = try await Self.failure(of: first)
+
+            let second = coordinator.startRegistration(
+                walletId: walletId, identityIndex: index, fundingKind: .platformAddresses
+            ) { identityId }
+
+            XCTAssertEqual(second !== first, replaced)
+            XCTAssertEqual(second.fundingKind, replaced ? .platformAddresses : .assetLock)
+            XCTAssertTrue(coordinator.controller(walletId: walletId, identityIndex: index) === second)
+        }
+    }
+
+    /// An unconfirmed registration Platform refused is held like any other, and
+    /// its guidance does not say that the identity may still appear.
+    @MainActor
+    func testRefusedUnconfirmedRegistrationKeepsItsHoldWithoutPromisingTheIdentity() {
+        typealias Phase = IdentityRegistrationController.Phase
+        for refused in [true, false] {
+            let phase = Phase.unconfirmed(identityId: Data([1]), message: "x", refused: refused)
+            XCTAssertTrue(phase.isActive)
+            XCTAssertFalse(phase.permitsSubmit(resuming: nil))
+            let guidance = Phase.unconfirmedGuidance(refused: refused)
+            XCTAssertTrue(guidance.contains("Do NOT re-submit"), guidance)
+            XCTAssertEqual(guidance.contains("will appear in the Identities tab"), !refused, guidance)
+        }
+    }
+
+    /// There is no asset lock to follow, so the progress has the one step.
+    @MainActor
+    func testPlatformFundedRegistrationShowsOneStep() {
+        XCTAssertEqual(RegistrationProgressSection.stepCount(for: .platformAddresses), 1)
+        XCTAssertEqual(RegistrationProgressSection.stepCount(for: .assetLock), 5)
+        XCTAssertEqual(RegistrationProgressSection.stepCount(for: .shieldedPool), 5)
+    }
+
+    @MainActor
+    private static func failure(of controller: IdentityRegistrationController) async throws -> PaymentFailure {
+        for _ in 0..<200 {
+            if case .failed(let failure) = controller.phase { return failure }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        throw CocoaError(.userCancelled)
     }
 }

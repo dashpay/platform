@@ -17,7 +17,9 @@ use dpp::prelude::DataContract;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 use dpp::state_transition::batch_transition::document_create_transition::DocumentCreateTransitionV0;
 use dpp::state_transition::batch_transition::{BatchTransitionV0, DocumentCreateTransition};
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::util::strings::convert_to_homograph_safe_chars;
 use drive::drive::Drive;
@@ -98,6 +100,23 @@ fn prove_and_verify(
     contract: &Arc<DataContract>,
     platform_version: &PlatformVersion,
 ) -> (BTreeMap<Identifier, Option<Document>>, Credits) {
+    prove_and_verify_as(
+        StateTransitionProofGuarantee::ExecutionProved,
+        platform,
+        transition,
+        contract,
+        platform_version,
+    )
+}
+
+/// [`prove_and_verify`] of a write whose proof gives `guarantee`.
+fn prove_and_verify_as(
+    guarantee: StateTransitionProofGuarantee,
+    platform: &TempPlatform<MockCoreRPCLike>,
+    transition: &StateTransition,
+    contract: &Arc<DataContract>,
+    platform_version: &PlatformVersion,
+) -> (BTreeMap<Identifier, Option<Document>>, Credits) {
     let proof = platform
         .drive
         .prove_state_transition(transition, None, platform_version)
@@ -114,10 +133,7 @@ fn prove_and_verify(
     )
     .expect("expected the batch proof to verify");
     assert_ne!(root_hash, [0u8; 32]);
-    assert!(
-        outcome.is_execution_proved(),
-        "expected an execution-proved result, got {outcome:?}"
-    );
+    assert_eq!(outcome.guarantee(), guarantee, "{outcome:?}");
     let owner_balance = outcome.owner_balance();
     let StateTransitionProofResult::VerifiedDocuments(documents) = outcome.into_result() else {
         panic!("expected a documents result");
@@ -257,8 +273,14 @@ async fn should_prove_the_owner_balance_next_to_a_created_replaced_and_deleted_d
     .expect("expected the delete transition");
     process_and_commit(&platform, &platform_state, &delete, platform_version);
 
-    let (documents, owner_balance) =
-        prove_and_verify(&platform, &delete, &dashpay, platform_version);
+    // The profile's absence does not say what removed it
+    let (documents, owner_balance) = prove_and_verify_as(
+        StateTransitionProofGuarantee::AffectedState,
+        &platform,
+        &delete,
+        &dashpay,
+        platform_version,
+    );
     let (proved_id, proved_document) = documents.into_iter().next().expect("one entry");
     assert_eq!(proved_id, document.id());
     assert!(

@@ -111,6 +111,10 @@ internal object Results {
                 "kind" to "changed",
                 "previous" to tipRecipient(change.previous),
             )
+            is ShieldedTipRecipientChange.MaybePaid -> mapOf(
+                "kind" to "maybePaid",
+                "recipient" to tipRecipient(change.recipient),
+            )
         },
         "unresolved" to review.unresolved,
     )
@@ -129,8 +133,10 @@ internal object Results {
     /**
      * `NativeShieldedActivityEntry` from a stored row. The numbers are the
      * stored ones; an empty byte field is `null`, as the row stores "none".
+     * [memoText] is the memo's text as the wallet read it
+     * (`PlatformWalletManager.shieldedMemoText`), copied as given.
      */
-    fun shieldedActivity(entry: ShieldedActivityEntity): Map<String, Any?> = mapOf(
+    fun shieldedActivity(entry: ShieldedActivityEntity, memoText: String?): Map<String, Any?> = mapOf(
         "account" to entry.accountIndex,
         "entryId" to Marshal.hex(entry.entryId),
         "kind" to entry.kindTag,
@@ -143,6 +149,7 @@ internal object Results {
         "identityId" to hexOrNull(entry.identityId),
         "counterparty" to hexOrNull(entry.counterparty),
         "memo" to hexOrNull(entry.memo),
+        "memoText" to memoText,
     )
 
     /** `NativeContactLists`. */

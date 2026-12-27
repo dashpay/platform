@@ -22,6 +22,8 @@ pub mod identity_top_up_from_shielded_pool;
 pub mod masternode_vote_keys;
 pub mod node_status;
 pub mod outcome;
+/// What this client knows of the state transitions it sent itself.
+pub mod own_submissions;
 /// Shielded pool to entries of a private document type's store.
 pub mod private_document_create_from_shielded_pool;
 pub mod purchase_document;

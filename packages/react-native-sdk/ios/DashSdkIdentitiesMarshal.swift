@@ -49,6 +49,11 @@ enum DashSdkIdentitiesArguments {
             try DashSdkArguments.numbers(fields[key], path(key))
         }
 
+        /// None for an absent or `null` field.
+        func optionalNumbers(_ key: String) throws -> [UInt32] {
+            DashSdkArguments.given(fields[key]) == nil ? [] : try numbers(key)
+        }
+
         func strings(_ key: String) throws -> [String] {
             try DashSdkIdentitiesArguments.strings(fields[key], path(key))
         }
@@ -197,10 +202,12 @@ enum DashSdkIdentitiesArguments {
         return (identityIndex: try keySet.read.number("identityIndex"), keys: try keySet.identityKeys("keys"))
     }
 
-    /// An `OutPoint` object: the 32-byte txid in wire order and the output index.
+    /// An `OutPoint` object: the txid given in display order, as the
+    /// wire-order bytes the Swift SDK takes (`DashSdkArguments.txid`), and
+    /// the output index.
     static func outPoint(_ value: Any?, _ name: String) throws -> (txid: Data, vout: UInt32) {
         let outPoint = try Object(value, name)
-        return (txid: try outPoint.read.id("txid"), vout: try outPoint.read.number("vout"))
+        return (txid: try outPoint.read.txid("txid"), vout: try outPoint.read.number("vout"))
     }
 
     /// A `KeyLimitsUpdatePreview` object, as `previewIdentityKeyLimitsUpdate`
@@ -278,9 +285,11 @@ enum DashSdkIdentitiesMarshal {
         ]
     }
 
+    /// `TrackedAssetLock`; the SDK's wire-order txid is written in display
+    /// order (`DashSdkMarshal.displayHex`).
     static func trackedAssetLock(_ lock: PlatformWalletManager.TrackedAssetLockSnapshot) -> [String: Any] {
         [
-            "outPointTxid": DashSdkMarshal.hex(lock.outpointTxid),
+            "outPointTxid": DashSdkMarshal.displayHex(lock.outpointTxid),
             "outPointVout": lock.outpointVout,
             "fundingType": lock.lockType,
             "status": lock.status,
@@ -302,7 +311,8 @@ enum DashSdkIdentitiesMarshal {
             "isLocal": row.isLocal,
             "alias": DashSdkMarshal.orNull(row.alias),
             "dpnsName": DashSdkMarshal.orNull(row.dpnsName),
-            "mainDpnsName": DashSdkMarshal.orNull(row.mainDpnsName),
+            // The stored pick outlives a sale of the name; report it only while owned.
+            "mainDpnsName": DashSdkMarshal.orNull(row.ownedMainDpnsName),
             "identityType": row.identityType,
             "createdAt": millis(row.createdAt),
             "lastUpdated": millis(row.lastUpdated),

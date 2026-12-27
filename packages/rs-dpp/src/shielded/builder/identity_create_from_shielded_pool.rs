@@ -255,7 +255,7 @@ where
 /// The new identity's id is derived from the bundle's action nullifiers, which are fixed once
 /// the bundle is built, so the transition is complete before anything is signed. The bundle
 /// signs the split sighash of its slot, which binds the id, the denomination, the failure
-/// address and every key; `identity_signer` then signs the signed part as the proof of
+/// address and every key; `identity_signer` then signs its slot message as the proof of
 /// possession of each key whose type is unique to its identity, asked with
 /// `IdentityPublicKey::from(key)`. Any other key carries no signature. Returns the pair together
 /// with the predicted fee; the id is the one the transaction's content derives. The split form

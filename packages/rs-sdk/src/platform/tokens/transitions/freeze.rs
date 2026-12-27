@@ -4,7 +4,7 @@
 //! their transfer or use until they are unfrozen.
 
 use crate::platform::tokens::builders::freeze::TokenFreezeTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::{Error, Sdk};
 use dpp::data_contract::group::GroupSumPower;
 use dpp::document::Document;
@@ -61,6 +61,20 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<FreezeResult, Error> {
+        self.token_freeze_with_wait_result(freeze_tokens_transition_builder, signing_key, signer)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::token_freeze`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn token_freeze_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        freeze_tokens_transition_builder: TokenFreezeTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<FreezeResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = freeze_tokens_transition_builder.settings;
@@ -69,46 +83,48 @@ impl Sdk {
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let proof_result = state_transition
+        state_transition
             // Whether this operation's proof binds execution depends on the token's
             // keeps-history configuration (and group usage), which the SDK cannot
             // know statically: accept the affected-state tag and treat no-history
             // results as height-pinned snapshots, not execution evidence.
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedTokenIdentityInfo(owner_id_result, info) => {
-                Ok(FreezeResult::IdentityInfo(owner_id_result, info))
-            }
-            StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
-                // This means the token keeps freezing history
-                Ok(FreezeResult::HistoricalDocument(doc))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
-                // This means it's a group action with history
-                Ok(FreezeResult::GroupActionWithDocument(power, doc))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithTokenIdentityInfo(power, _, Some(info)) => {
-                // Group action without history
-                Ok(FreezeResult::GroupActionWithIdentityInfo(power, info))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithTokenIdentityInfo(_, _, None) => {
-                Err(Error::DriveProofError(
-                    drive::error::proof::ProofError::IncorrectProof(
-                        "Expected token identity info in group action result".to_string(),
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedTokenIdentityInfo(owner_id_result, info) => {
+                    Ok(FreezeResult::IdentityInfo(owner_id_result, info))
+                }
+                StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
+                    // This means the token keeps freezing history
+                    Ok(FreezeResult::HistoricalDocument(doc))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
+                    // This means it's a group action with history
+                    Ok(FreezeResult::GroupActionWithDocument(power, doc))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithTokenIdentityInfo(power, _, Some(info)) => {
+                    // Group action without history
+                    Ok(FreezeResult::GroupActionWithIdentityInfo(power, info))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithTokenIdentityInfo(_, _, None) => {
+                    Err(Error::DriveProofError(
+                        drive::error::proof::ProofError::IncorrectProof(
+                            "Expected token identity info in group action result".to_string(),
+                        ),
+                        vec![],
+                        Default::default(),
+                    ))
+                }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedTokenIdentityInfo, VerifiedTokenActionWithDocument, or VerifiedTokenGroupActionWithTokenIdentityInfo for freeze transition".to_string(),
                     ),
                     vec![],
                     Default::default(),
-                ))
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedTokenIdentityInfo, VerifiedTokenActionWithDocument, or VerifiedTokenGroupActionWithTokenIdentityInfo for freeze transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+                )),
+            })
     }
 }

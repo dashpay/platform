@@ -6,14 +6,15 @@
  * from the `shieldedSeedProgress` events.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
 import { addListener, seedShieldedPoolNotes } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
+import { StartSpv } from '../sync/StartSpv';
 import { newOperationId } from './shieldedLogic';
+import { IdText } from '../../components/identified';
 
 export function ShieldedSeedScreen() {
   const palette = usePalette();
@@ -44,6 +45,8 @@ export function ShieldedSeedScreen() {
 
   return (
     <>
+      <StartSpv name="shieldedSeed" managerId={managerId} />
+
       <Section
         title="Seed the pool"
         note="Each batch adds one real note to the wallet and zero-value fillers, behind one proof, and waits for its execution: 250 notes from an empty pool is about 16 batches. Reads the stored mnemonic."
@@ -71,9 +74,9 @@ export function ShieldedSeedScreen() {
           value={fundingAccount}
           onChangeText={setFundingAccount}
         />
-        <Text testID="seedShieldedPoolNotes-progress" style={{ color: palette.muted }}>
+        <IdText testID="seedShieldedPoolNotes-progress" style={{ color: palette.muted }}>
           {`progress: ${progress}`}
-        </Text>
+        </IdText>
       </Action>
     </>
   );

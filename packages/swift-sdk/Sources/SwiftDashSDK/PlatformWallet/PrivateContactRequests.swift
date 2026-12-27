@@ -203,10 +203,13 @@ extension ManagedPlatformWallet {
     /// and added again. While it is, Rust refuses another private send or
     /// reply to the recipient (`PlatformWalletError.privateContactRequestPending`)
     /// and holds a public one, so show the pair as pending and offer
-    /// neither. A `syncPrivateContactRequests` that reads the entry back
-    /// frees it, as does the payment proven never to execute (its anchor
-    /// pruned, which the shielded sync judges); an endpoint's refusal of the
-    /// payment does not. Not a pure read: a journal record discharged since
+    /// neither. A request through a key exchange counts as a private one here:
+    /// `ManagedIdentity.isKeyExchangeRequestPending(contactId:)` tells it
+    /// apart, and a `syncKeyExchangeContactRequests` that reads it frees the
+    /// pair. For the older type a `syncPrivateContactRequests` that reads the
+    /// entry back frees it, as does the payment proven never to execute (its
+    /// anchor pruned, which the shielded sync judges); an endpoint's refusal
+    /// of the payment does not. Not a pure read: a journal record discharged since
     /// is applied first, so a discharge reads as freed with no send or sync
     /// in between. Throws `PlatformWalletError.identityNotFound` (code 7)
     /// for a sender the wallet does not hold.
@@ -258,15 +261,8 @@ extension ManagedPlatformWallet {
             }
             defer { platform_wallet_contact_request_handle_array_free(&array) }
             try result.check()
-            var requests: [ContactRequest] = []
-            if let handles = array.handles, array.count > 0 {
-                requests.reserveCapacity(Int(array.count))
-                for i in 0..<Int(array.count) {
-                    requests.append(ContactRequest(handle: handles[i]))
-                }
-            }
             return PrivateContactSyncResult(
-                requests: requests,
+                requests: ContactRequest.owned(from: array),
                 pagesRead: report.pages_read,
                 rejectedCount: report.rejected_count,
                 nextPosition: report.next_position,

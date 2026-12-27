@@ -225,7 +225,13 @@ fn transaction_detected(record: TransactionRecord) -> WalletEvent {
 #[tokio::test]
 async fn multi_account_spend_folds_to_one_wallet_level_record() {
     let dest = DashAddress::dummy(Network::Testnet, 7);
-    let tx = tx_with(&[(&dest, 261_493_912), (&our_change_address(), 500_000)]);
+    // Each account funds one of the two inputs.
+    let mut tx = tx_with(&[(&dest, 261_493_912), (&our_change_address(), 500_000)]);
+    let second_input = TxIn {
+        previous_output: OutPoint::new(funding_outpoint().txid, funding_outpoint().vout + 1),
+        ..tx.input[0].clone()
+    };
+    tx.input.push(second_input);
     let bip44_slice = record(
         &tx,
         fixtures::BIP44,

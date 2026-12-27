@@ -1,3 +1,4 @@
+pub(crate) mod account_balance;
 pub mod balance;
 pub mod balance_handler;
 mod broadcast;

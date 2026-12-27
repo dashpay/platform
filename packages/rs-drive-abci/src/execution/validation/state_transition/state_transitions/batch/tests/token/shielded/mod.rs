@@ -50,7 +50,9 @@ mod token_shielded_pool_tests {
     use dpp::tests::fixtures::get_data_contract_fixture;
     use dpp::tests::json_document::json_document_to_contract_with_ids;
     use dpp::version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
-    use drive::drive::shielded::paths::token_shielded_pool_anchors_path_vec;
+    use drive::drive::shielded::paths::{
+        token_shielded_pool_anchors_by_height_path_vec, token_shielded_pool_anchors_path_vec,
+    };
     use drive::drive::Drive;
     use drive::grovedb::Element;
     use grovedb_commitment_tree::{
@@ -626,7 +628,11 @@ mod token_shielded_pool_tests {
         let client_anchor = client_tree.anchor().unwrap();
         let recorded = platform
             .drive
-            .read_latest_recorded_token_shielded_pool_anchor(token, None, platform_version)
+            .read_latest_recorded_shielded_pool_anchor(
+                token_shielded_pool_anchors_by_height_path_vec(token),
+                None,
+                platform_version,
+            )
             .expect("read recorded anchor");
         assert_eq!(recorded, Some(client_anchor.to_bytes()));
 

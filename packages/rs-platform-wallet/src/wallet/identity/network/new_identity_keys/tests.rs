@@ -14,8 +14,7 @@ use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_ke
 /// derive a key there, and otherwise the lowest ids below 2^31 the identity does not hold.
 #[test]
 fn should_take_a_key_exchange_key_id_the_wallet_can_derive() {
-    let key_exchange_key_id =
-        |identity: &Identity| key_exchange_key_ids(identity, 1).map(|ids| ids[0]);
+    let key_exchange_key_id = |identity: &Identity| added_key_ids(identity, 1).map(|ids| ids[0]);
     use dpp::identity::v0::IdentityV0;
     let with_ids = |ids: &[KeyID]| {
         Identity::V0(IdentityV0 {
@@ -53,12 +52,9 @@ fn should_take_a_key_exchange_key_id_the_wallet_can_derive() {
     );
     assert_eq!(key_exchange_key_id(&with_ids(&[0, KeyID::MAX])), Some(1));
     // Two keys: the next two ids, or the lowest two free ones.
+    assert_eq!(added_key_ids(&with_ids(&[0, 1, 2, 3]), 2), Some(vec![4, 5]));
     assert_eq!(
-        key_exchange_key_ids(&with_ids(&[0, 1, 2, 3]), 2),
-        Some(vec![4, 5])
-    );
-    assert_eq!(
-        key_exchange_key_ids(&with_ids(&[0, 2, DERIVABLE_KEY_IDS - 1]), 2),
+        added_key_ids(&with_ids(&[0, 2, DERIVABLE_KEY_IDS - 1]), 2),
         Some(vec![1, 3])
     );
     assert!(
@@ -288,7 +284,7 @@ async fn should_return_the_keys_of_the_version_the_network_proves() {
             .iter()
             .map(|key| key.key.key_type())
             .collect::<Vec<_>>(),
-        vec![KeyType::ML_KEM_768_ECDH_P384, KeyType::ML_DSA_65_ECDSA_P384]
+        vec![KeyType::ML_KEM_768_ECDH_P384, KeyType::ECDSA_P384]
     );
 
     let sdk = sdk_at(latest(), before_post_quantum_keys());
@@ -362,7 +358,7 @@ async fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    use crate::wallet::identity::network::signing_key::tests::wallet_with_signing_keys_on;
+    use crate::test_support::signing::wallet_with_signing_keys_on;
     use crate::wallet::persister::NoPlatformPersistence;
 
     const WALLET_SEED: [u8; 64] = [7; 64];
@@ -620,14 +616,14 @@ fn should_not_price_the_classical_dashpay_pair_where_the_network_has_key_exchang
 
 /// The funding minimum hosts quote for a new identity at the latest protocol version, pinned:
 /// the six keys a new identity registers there (the composite MASTER, the ML-DSA-44 HIGH, the
-/// two type 5 CRITICAL keys, and the two keys for key exchanges), whatever the seed and with
+/// two type 5 CRITICAL keys, and the two keys for key exchanges, the second a 49 byte P-384 key), whatever the seed and with
 /// or without `include_dashpay_keys`, in credits and in the whole duffs a host asks a lock to
 /// hold (rounded up). A fee or key set change that moves it fails here, so the figure the
 /// hosts show moves with it.
 #[test]
 fn should_pin_the_funding_minimum_of_the_six_keys_at_the_latest_protocol_version() {
-    const SIX_KEYS_FUNDING_MINIMUM_CREDITS: Credits = 696_738_640;
-    const SIX_KEYS_FUNDING_MINIMUM_DUFFS: u64 = 696_739;
+    const SIX_KEYS_FUNDING_MINIMUM_CREDITS: Credits = 601_350_070;
+    const SIX_KEYS_FUNDING_MINIMUM_DUFFS: u64 = 601_351;
 
     let version = latest();
     let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).expect("keys");
@@ -674,9 +670,9 @@ fn should_pin_the_funding_minimum_of_the_six_keys_at_the_latest_protocol_version
             ),
             (
                 5,
-                KeyType::ML_DSA_65_ECDSA_P384,
+                KeyType::ECDSA_P384,
                 Purpose::AUTHENTICATION,
-                SecurityLevel::HIGH
+                SecurityLevel::MEDIUM
             ),
         ],
         "the six keys at protocol version {version}"

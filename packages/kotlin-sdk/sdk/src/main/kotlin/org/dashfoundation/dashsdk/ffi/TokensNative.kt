@@ -333,7 +333,10 @@ internal object TokensNative {
         coreSignerHandle: Long,
     ): ByteArray?
 
-    /** Sync DashPay profiles for every managed identity. Returns the synced count. */
+    /**
+     * Sync DashPay profiles for every managed identity. Returns how many of the
+     * wallet's identities have a profile on Platform; a failed fetch throws.
+     */
     external fun syncDashPayProfiles(walletHandle: Long): Int
 
     /**
@@ -350,6 +353,15 @@ internal object TokensNative {
      * on the wallet (applies them to in-memory state). Blocking.
      */
     external fun syncContactRequests(walletHandle: Long)
+
+    /**
+     * [syncContactRequests], and which identities the read did not cover
+     * (`platform_wallet_sync_contact_requests_reporting`). It returns also when
+     * Platform answered for none. Every number is big-endian: `u32` identities
+     * tried, `u8` is complete, `u8` reached none, then the failed, the degraded and
+     * the unpersisted ones, each a `u32` count and count x 32 id bytes. Blocking.
+     */
+    external fun syncContactRequestsReporting(walletHandle: Long): ByteArray
 
     /** Fetch the contact requests sent by [identityId] from Platform. Blocking. */
     external fun fetchSentContactRequests(walletHandle: Long, identityId: ByteArray)

@@ -1,0 +1,2 @@
+DPkg::Pre-Install-Pkgs { "/usr/lib/dashmate/apt-hook"; };
+DPkg::Tools::Options::/usr/lib/dashmate/apt-hook::Version "3";

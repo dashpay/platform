@@ -104,6 +104,14 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     identityJson: '{}',
     votingKeyCheck: { kind: 'undetermined', message: 'fetch failed' },
   },
+  loadAndStoreMasternodeIdentity: {
+    kind: 'saved',
+    role: 'owner',
+    identityId: I,
+    votingKeyCheck: { kind: 'undetermined', message: 'fetch failed' },
+    key: { kind: 'conflicting', storedKeyDigest: 'ab'.repeat(32) },
+    checkRecorded: false,
+  },
   storedMasternodeVoters: [
     {
       identityId: I,

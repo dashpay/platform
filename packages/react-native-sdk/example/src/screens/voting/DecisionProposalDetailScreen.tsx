@@ -7,6 +7,7 @@
 import React, { useState } from 'react';
 import {
   castDecisionProposalVote,
+  castDecisionProposalVoteWithWaitResult,
   decisionProposalMasternodeVote,
   decisionProposalVotePollId,
   decisionProposalVotePollState,
@@ -172,6 +173,19 @@ export function DecisionProposalDetailScreen({ params }: ScreenProps) {
           onChange={setChoice}
         />
       </Action>
+
+      <Action
+        call="castDecisionProposalVoteWithWaitResult"
+        note="The same vote with the choice and the voter above, returning what the SDK verified of its wait: the receipt, the proof's guarantee and the state before the block. It is a vote of its own: press one of the two."
+        run={() =>
+          castDecisionProposalVoteWithWaitResult(
+            managerId,
+            proposalId,
+            choice,
+            voterArg(voter),
+          )
+        }
+      />
 
       <Action
         call="editDecisionProposal"

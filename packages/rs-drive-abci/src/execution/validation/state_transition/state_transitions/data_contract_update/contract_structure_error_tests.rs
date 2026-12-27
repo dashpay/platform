@@ -3,7 +3,7 @@
 
 use dpp::tests::json_document::written_for_protocol_version;
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
-    add_ref_dag_document_type, add_token_with_trade_mode,
+    add_ref_dag_document_type, add_token_with_trade_mode, indexed_pair_schema,
     assert_kept_out_of_the_mempool_and_executed_in_block, assert_paid_contract_structure_error,
     assert_paid_contract_structure_error_in_block, assert_paid_ref_cycle_error,
     assert_refused_unpaid_as_not_active, assert_unpaid_internal_error, check_and_process,
@@ -25,6 +25,7 @@ use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Set
 use dpp::data_contract::associated_token::token_marketplace_rules::v0::TokenTradeMode;
 use dpp::data_contract::config::v1::DataContractConfigSettersV1;
 use dpp::data_contract::config::DataContractConfig;
+use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::{DataContract, DataContractFactory};
 use dpp::identity::{Identity, IdentityPublicKey};
@@ -489,4 +490,118 @@ async fn should_refuse_an_update_adding_a_private_entry_size_over_the_cap_in_che
             UPDATE_NONCE,
         );
     }
+}
+
+#[tokio::test]
+async fn should_check_index_shape_on_a_type_added_by_update() {
+    let schema = indexed_pair_schema(platform_value!([{"a":"asc"}, {"b":"asc"}, {"a":"asc"}]));
+    let outcome =
+        update_contract_adding_schema(schema, PlatformVersion::latest().protocol_version).await;
+    assert_paid_contract_structure_error(&outcome, "repeats property", UPDATE_NONCE);
+}
+
+/// Store the counted type directly, then add a rule to its contract or to a different one.
+async fn update_with_total(total: Option<Value>, same_contract: bool) -> Outcome {
+    let version = PlatformVersion::latest();
+    let mut platform = TestPlatformBuilder::new()
+        .with_initial_protocol_version(version.protocol_version)
+        .build_with_mock_rpc()
+        .set_genesis_state();
+    let (owner, signer, key) = setup_identity(&mut platform, 5081, dash_to_credits!(1.0));
+    let fixture = |nonce| {
+        get_data_contract_fixture(Some(owner.id()), nonce, version.protocol_version)
+            .data_contract_owned()
+    };
+    let mut contract = fixture(1);
+    contract
+        .set_document_schema(
+            "sale",
+            platform_value!({
+                "type":"object",
+                "properties":{
+                    "a":{"type":"string","maxLength":20,"position":0},
+                    "b":{"type":"string","maxLength":20,"position":1},
+                    "price":{"type":"integer","minimum":0,"maximum":1000,"position":2}
+                },
+                "required":["a","b","price"],
+                "indices":[{"name":"byPair","properties":[{"a":"asc"},{"a":"asc"}],
+                            "countable":"countable","summable":"price"}],
+                "additionalProperties":false
+            }),
+            false,
+            &mut Vec::new(),
+            version,
+        )
+        .expect("stored type");
+    if !same_contract {
+        platform
+            .drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                version,
+            )
+            .expect("stored contract");
+        contract = fixture(2);
+    }
+    update_stored_contract(
+        &platform,
+        &owner,
+        &signer,
+        &key,
+        &contract,
+        |carried| {
+            edit_carried_schemas(
+                carried,
+                |schemas, _| {
+                    let Some(total) = total else {
+                        schemas.insert(
+                            "summary".to_string(),
+                            indexed_pair_schema(platform_value!([{"a":"asc"},{"b":"asc"}])),
+                        );
+                        return;
+                    };
+                    schemas.insert(
+                        "summary".to_string(),
+                        platform_value!({
+                            "type":"object",
+                            "properties":{"key":{"type":"string","maxLength":20,"position":0}},
+                            "required":["key"],
+                            "propertyConstraints":{"limit":{"lessThan":[total,100]}},
+                            "additionalProperties":false
+                        }),
+                    );
+                },
+                version,
+            )
+        },
+        version,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn should_require_the_full_index_shape_for_totals_of_a_stored_type() {
+    for total in [
+        platform_value!({"countOf":["sale",{"a":"key","b":"key"}]}),
+        platform_value!({"sumOf":["sale","price",{"a":"key","b":"key"}]}),
+    ] {
+        let outcome = update_with_total(Some(total.clone()), true).await;
+        assert_paid_contract_structure_error(&outcome, "repeats property", UPDATE_NONCE);
+        let outside = update_with_total(Some(total), false).await;
+        assert_paid_contract_structure_error_in_block(
+            &outside,
+            "no document type of this contract",
+            UPDATE_NONCE,
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_check_an_unchanged_index_shape_on_update() {
+    let outcome = update_with_total(None, true).await;
+    assert_paid_contract_structure_error(&outcome, "repeats property", UPDATE_NONCE);
 }

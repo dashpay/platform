@@ -135,14 +135,19 @@ impl<O> MapProvedSumError<O> for Result<O, DriveError> {
 }
 
 /// [`MapGroveDbError::map_drive_error`] for Drive document, history, chained, and composite
-/// verifiers that refuse an oversized decoded response with the root their proof reconstructs
-/// (`ProofError::DecodedValueBudgetExceeded`). That root's Tenderdash signature is verified
-/// first: a valid response that exceeds the client's local decode budget becomes
-/// [`Error::UnusableVerifiedResult`] (so healthy responders are not retried or banned), while
-/// a root the signature does not authenticate stays the node's failure.
-pub(crate) trait MapProvedBudgetError<O> {
-    /// Maps a Drive verifier's result, authenticating a decode-budget refusal as above.
-    fn map_proved_budget_error(
+/// verifiers that refuse a response this client cannot decode with the root their proof
+/// reconstructs. That root's Tenderdash signature is verified first. Then, so that healthy
+/// responders are not retried or banned:
+///
+/// * a response that exceeds the client's local decode budget
+///   (`ProofError::DecodedValueBudgetExceeded`) becomes [`Error::UnusableVerifiedResult`];
+/// * a document with properties the client's contract does not know
+///   (`ProofError::DocumentHoldsUnknownProperties`) becomes [`Error::StaleDataContract`].
+///
+/// A root the signature does not authenticate stays the node's failure.
+pub(crate) trait MapClientRefusalError<O> {
+    /// Maps a Drive verifier's result, authenticating a refusal of the client's own as above.
+    fn map_client_refusal_error(
         self,
         proof: &Proof,
         mtd: &ResponseMetadata,
@@ -150,8 +155,8 @@ pub(crate) trait MapProvedBudgetError<O> {
     ) -> Result<O, Error>;
 }
 
-impl<O> MapProvedBudgetError<O> for Result<O, DriveError> {
-    fn map_proved_budget_error(
+impl<O> MapClientRefusalError<O> for Result<O, DriveError> {
+    fn map_client_refusal_error(
         self,
         proof: &Proof,
         mtd: &ResponseMetadata,
@@ -166,6 +171,13 @@ impl<O> MapProvedBudgetError<O> for Result<O, DriveError> {
                 Err(Error::UnusableVerifiedResult {
                     reason: format!("decoded value budget exceeded: {reason}"),
                 })
+            }
+            Err(DriveError::Proof(ProofError::DocumentHoldsUnknownProperties {
+                root_hash,
+                contract_id,
+            })) => {
+                verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+                Err(Error::StaleDataContract { contract_id })
             }
             result => result.map_drive_error(proof, mtd),
         }
@@ -327,6 +339,19 @@ pub(crate) fn verify_quorum_signature(
             error: "invalid signature size: ".to_string() + &e.to_string(),
         })?;
 
+    let cache_key = verified_signatures::key(sign_digest, &signature, public_key);
+    if cache_key
+        .as_ref()
+        .is_some_and(verified_signatures::contains)
+    {
+        tracing::trace!(
+            sign_digest = hex::encode(sign_digest),
+            "signature already verified"
+        );
+        provider.core_height_verified(quorum_type, quorum_hash, core_chain_locked_height);
+        return Ok(());
+    }
+
     let pubkey =
         bls::PublicKey::try_from(public_key.as_slice()).map_err(|e| Error::InvalidPublicKey {
             error: e.to_string(),
@@ -341,6 +366,9 @@ pub(crate) fn verify_quorum_signature(
 
     match verify_signature_digest(sign_digest, &signature, &pubkey)? {
         true => {
+            if let Some(key) = cache_key {
+                verified_signatures::insert(key);
+            }
             // Only now is the Core height one the quorum signed.
             provider.core_height_verified(quorum_type, quorum_hash, core_chain_locked_height);
             Ok(())
@@ -353,6 +381,59 @@ pub(crate) fn verify_quorum_signature(
                 hex::encode(sign_digest)
             ),
         }),
+    }
+}
+
+/// Quorum signatures that already verified, keyed by sign digest, signature and quorum public key.
+///
+/// Every response proved at the same height carries the same block signature, so checking it
+/// again repeats a BLS pairing (about a millisecond natively, ~20 ms in a Cloudflare Worker)
+/// whose answer cannot change. Only successes are stored and the key covers every input of the
+/// check, so a hit means exactly what a fresh verification would. The sign digest commits to the
+/// quorum type, quorum hash and Core height, so a hit reports the same verified height too.
+mod verified_signatures {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    /// Responses come from the last few heights, so a handful of entries is enough.
+    const CAPACITY: usize = 16;
+
+    /// Sign digest, signature and quorum public key side by side, in a fixed array so a lookup
+    /// allocates nothing.
+    pub(super) type Key = [u8; 32 + 96 + 48];
+
+    static CACHE: Mutex<VecDeque<Key>> = Mutex::new(VecDeque::new());
+
+    /// The cache key for a check, or `None` for a digest that is not 32 bytes, which is never
+    /// cached.
+    pub(super) fn key(
+        sign_digest: &[u8],
+        signature: &[u8; 96],
+        public_key: &[u8; 48],
+    ) -> Option<Key> {
+        let sign_digest: &[u8; 32] = sign_digest.try_into().ok()?;
+        let mut key = [0; 32 + 96 + 48];
+        key[..32].copy_from_slice(sign_digest);
+        key[32..128].copy_from_slice(signature);
+        key[128..].copy_from_slice(public_key);
+        Some(key)
+    }
+
+    pub(super) fn contains(key: &Key) -> bool {
+        CACHE.lock().is_ok_and(|cache| cache.contains(key))
+    }
+
+    pub(super) fn insert(key: Key) {
+        if let Ok(mut cache) = CACHE.lock() {
+            // Two callers can verify the same signature concurrently; keep one entry.
+            if cache.contains(&key) {
+                return;
+            }
+            if cache.len() == CAPACITY {
+                cache.pop_front();
+            }
+            cache.push_back(key);
+        }
     }
 }
 
@@ -378,6 +459,7 @@ pub fn verify_signature_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block_proof::fixtures::sign_state_proof;
     use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
     use dash_context_provider::ContextProviderError;
     use dpp::data_contract::TokenConfiguration;
@@ -895,37 +977,7 @@ mod tests {
             block_id_hash: vec![3; 32],
             quorum_type: 1,
         };
-        let state_id = StateId {
-            app_version: metadata.protocol_version as u64,
-            core_chain_locked_height: metadata.core_chain_locked_height,
-            time: metadata.time_ms,
-            app_hash: root.to_vec(),
-            height: metadata.height,
-        };
-        let vote = CanonicalVote {
-            r#type: SignedMsgType::Precommit.into(),
-            block_id: proof.block_id_hash.clone(),
-            chain_id: metadata.chain_id.clone(),
-            height: metadata.height as i64,
-            round: proof.round as i64,
-            state_id: state_id
-                .calculate_msg_hash(
-                    &metadata.chain_id,
-                    metadata.height as i64,
-                    proof.round as i32,
-                )
-                .expect("hash signed state"),
-        };
-        let digest = vote
-            .calculate_sign_hash(
-                &metadata.chain_id,
-                proof.quorum_type as u8,
-                &[2; 32],
-                metadata.height as i64,
-                proof.round as i32,
-            )
-            .expect("hash vote");
-        proof.signature = key.sign(&digest).expect("sign vote").to_bytes().to_vec();
+        sign_state_proof(key, metadata, root, &mut proof);
         proof
     }
 
@@ -981,22 +1033,54 @@ mod tests {
             }))
         };
         assert!(matches!(
-            refused(root).map_proved_budget_error(&proof, &metadata, &provider),
+            refused(root).map_client_refusal_error(&proof, &metadata, &provider),
             Err(Error::UnusableVerifiedResult { ref reason })
                 if reason.contains("decoded value budget exceeded")
         ));
         let mut other_root = root;
         other_root[0] ^= 1;
         assert!(matches!(
-            refused(other_root).map_proved_budget_error(&proof, &metadata, &provider),
+            refused(other_root).map_client_refusal_error(&proof, &metadata, &provider),
             Err(Error::InvalidSignature { .. })
         ));
         assert_eq!(
             Ok::<u64, DriveError>(42)
-                .map_proved_budget_error(&proof, &metadata, &provider)
+                .map_client_refusal_error(&proof, &metadata, &provider)
                 .expect("expected ok value"),
             42
         );
+    }
+
+    /// A Drive verifier refuses a document its client's contract does not know in full with
+    /// the root its proof reconstructs. Under a signature that authenticates that root, the
+    /// document is in state and the client's contract is out of date; under one that does
+    /// not, the node may have made the document up, and stays at fault.
+    #[test]
+    fn should_authenticate_a_document_with_unknown_properties_before_blaming_the_contract() {
+        let metadata = test_metadata();
+        let provider = ValidKeyContextProvider::new();
+        let (key, _) = test_keypair();
+        let root = [9; 32];
+        let contract = Identifier::new([5; 32]);
+        let proof = signed_proof(&key, &metadata, root);
+        let refused = |root_hash| -> Result<u64, DriveError> {
+            Err(DriveError::Proof(
+                ProofError::DocumentHoldsUnknownProperties {
+                    root_hash,
+                    contract_id: contract,
+                },
+            ))
+        };
+        assert!(matches!(
+            refused(root).map_client_refusal_error(&proof, &metadata, &provider),
+            Err(Error::StaleDataContract { contract_id }) if contract_id == contract
+        ));
+        let mut other_root = root;
+        other_root[0] ^= 1;
+        assert!(matches!(
+            refused(other_root).map_client_refusal_error(&proof, &metadata, &provider),
+            Err(Error::InvalidSignature { .. })
+        ));
     }
 
     #[test]
@@ -1055,6 +1139,117 @@ mod tests {
             Err(Error::InvalidSignature { .. })
         ));
         assert!(provider.verified().is_empty());
+    }
+
+    /// The verified-signature cache must only answer for the exact key that verified: the same
+    /// signature presented under another quorum's key is checked, and refused.
+    #[test]
+    fn should_not_accept_a_cached_signature_for_a_different_quorum_key() {
+        let (key, _) = test_keypair();
+        let metadata = ResponseMetadata {
+            height: 201,
+            ..test_metadata()
+        };
+        let root = [9; 32];
+        let proof = signed_proof(&key, &metadata, root);
+        let provider = ValidKeyContextProvider::serving(&key);
+        verify_tenderdash_proof(&proof, &metadata, &root, &provider).expect("first check");
+        verify_tenderdash_proof(&proof, &metadata, &root, &provider).expect("cached check");
+
+        let other = bls::SecretKey::from_be_bytes(&[1; 32]).expect("a secret key");
+        let other_provider = ValidKeyContextProvider::serving(&other);
+        for _ in 0..2 {
+            assert!(matches!(
+                verify_tenderdash_proof(&proof, &metadata, &root, &other_provider),
+                Err(Error::InvalidSignature { .. })
+            ));
+        }
+        assert!(other_provider.verified().is_empty());
+    }
+
+    /// Nor may it answer for a different signature over a digest that already verified.
+    #[test]
+    fn should_not_accept_a_different_signature_for_a_cached_digest() {
+        let (key, _) = test_keypair();
+        let metadata = ResponseMetadata {
+            height: 202,
+            ..test_metadata()
+        };
+        let root = [11; 32];
+        let proof = signed_proof(&key, &metadata, root);
+        let provider = ValidKeyContextProvider::serving(&key);
+        verify_tenderdash_proof(&proof, &metadata, &root, &provider).expect("first check");
+
+        // A genuine signature by the same quorum, but over another height's digest.
+        let other_height = ResponseMetadata {
+            height: 203,
+            ..metadata.clone()
+        };
+        let signature = signed_proof(&key, &other_height, root).signature;
+        assert_ne!(signature, proof.signature);
+        let forged = Proof { signature, ..proof };
+        let provider = ValidKeyContextProvider::serving(&key);
+        // Twice: a refusal must not be remembered as a success.
+        for _ in 0..2 {
+            assert!(matches!(
+                verify_tenderdash_proof(&forged, &metadata, &root, &provider),
+                Err(Error::InvalidSignature { .. })
+            ));
+        }
+        assert!(provider.verified().is_empty());
+    }
+
+    /// Only a check that succeeded is remembered, and it is remembered: otherwise every response
+    /// of a block pays for its own pairing again.
+    #[test]
+    fn should_remember_a_signature_only_once_it_verified() {
+        let (key, public_key) = test_keypair();
+        let public_key: [u8; 48] = public_key.to_bytes();
+        let digest = [0x5a; 32];
+        let genuine = key.sign(&digest).expect("sign the digest").to_bytes();
+        let forged = key
+            .sign(&[0x5b; 32])
+            .expect("sign another digest")
+            .to_bytes();
+        let provider = ValidKeyContextProvider::serving(&key);
+        let check = |signature: &[u8; 96]| {
+            verify_quorum_signature(&provider, 1, [2; 32], 1, &public_key, &digest, signature)
+        };
+        let remembered = |signature: &[u8; 96]| {
+            verified_signatures::contains(
+                &verified_signatures::key(&digest, signature, &public_key).expect("32-byte digest"),
+            )
+        };
+
+        assert!(matches!(
+            check(&forged),
+            Err(Error::InvalidSignature { .. })
+        ));
+        assert!(!remembered(&forged));
+
+        assert!(!remembered(&genuine));
+        check(&genuine).expect("a genuine signature");
+        assert!(remembered(&genuine));
+    }
+
+    /// A cached check reports the Core height verified exactly as the first check did.
+    #[test]
+    fn should_report_the_core_height_verified_on_a_cached_check() {
+        let (key, _) = test_keypair();
+        let metadata = ResponseMetadata {
+            height: 204,
+            core_chain_locked_height: 5555,
+            ..test_metadata()
+        };
+        let root = [13; 32];
+        let proof = signed_proof(&key, &metadata, root);
+
+        let first = ValidKeyContextProvider::serving(&key);
+        verify_tenderdash_proof(&proof, &metadata, &root, &first).expect("first check");
+        let cached = ValidKeyContextProvider::serving(&key);
+        verify_tenderdash_proof(&proof, &metadata, &root, &cached).expect("cached check");
+        assert_eq!(first.verified(), [(1, [2; 32], 5555)]);
+        assert_eq!(cached.verified(), first.verified());
     }
 
     mod verify_page_drive_proves {

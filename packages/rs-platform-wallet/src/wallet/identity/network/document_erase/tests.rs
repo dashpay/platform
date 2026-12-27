@@ -140,7 +140,7 @@ fn contract_with_requirement(requirement: SecurityLevel) -> DataContract {
 
 #[test]
 fn should_select_only_usable_erase_keys_for_the_real_type() {
-    use super::super::signing_key::tests::available;
+    use crate::test_support::signing::available;
     use dpp::identity::accessors::IdentitySettersV0;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::{Identity, SecurityLevel};
@@ -214,7 +214,7 @@ fn should_select_only_usable_erase_keys_for_the_real_type() {
 
 #[test]
 fn should_select_an_ecdsa_hash160_erase_key() {
-    use super::super::signing_key::tests::available;
+    use crate::test_support::signing::available;
     use dpp::identity::{Identity, SecurityLevel};
     let contract = contract();
     let document_type = contract.document_type_cloned_for_name("note").unwrap();
@@ -348,7 +348,7 @@ fn history(state: DocumentHistoryState, owner: Identifier, newest: bool) -> Docu
 
 #[tokio::test]
 async fn should_register_the_contract_before_skipping_an_active_document() {
-    use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
+    use crate::test_support::signing::{available, wallet_with_signing_keys_on};
     let contract = contract();
     let provider = Arc::new(Contracts::default());
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
@@ -412,7 +412,7 @@ async fn should_register_the_contract_before_skipping_an_active_document() {
 
 #[tokio::test]
 async fn should_observe_once_after_submission_and_keep_closing_failure_separate() {
-    use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
+    use crate::test_support::signing::{available, wallet_with_signing_keys_on};
     for closing_state in [
         Some(DocumentHistoryState::Active),
         Some(DocumentHistoryState::Absent),
@@ -481,7 +481,7 @@ async fn should_observe_once_after_submission_and_keep_closing_failure_separate(
 
 #[tokio::test]
 async fn should_check_the_newest_deleted_owner_and_fail_closed_on_unread_preflight() {
-    use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
+    use crate::test_support::signing::{available, wallet_with_signing_keys_on};
     let other = identifier(9);
     for (state, metadata, newest, owner, owner_read, expected) in [
         (
@@ -573,7 +573,7 @@ async fn should_check_the_newest_deleted_owner_and_fail_closed_on_unread_preflig
 
 #[tokio::test]
 async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
-    use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
+    use crate::test_support::signing::{available, wallet_with_signing_keys_on};
     let contract = contract();
     let mut sdk = fixtures::latest_sdk();
     sdk.mock()
@@ -624,7 +624,7 @@ async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
 
 #[test]
 fn should_skip_each_ineligible_key_even_when_the_signer_has_it() {
-    use super::super::signing_key::tests::{available, identity};
+    use crate::test_support::signing::{available, identity};
     use dpp::identity::{Purpose, SecurityLevel};
     let contract = contract();
     let document_type = contract.document_type_cloned_for_name("note").unwrap();
@@ -713,7 +713,7 @@ fn should_refuse_a_stored_contested_type_even_when_it_allows_erasure() {
 
 #[tokio::test]
 async fn should_refuse_contract_types_before_reading_or_signing() {
-    use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
+    use crate::test_support::signing::{available, wallet_with_signing_keys_on};
     for keeps_history in [false, true] {
         let contract = DataContractFactory::new(
             PlatformVersion::latest().protocol_version,
@@ -764,7 +764,7 @@ async fn should_refuse_contract_types_before_reading_or_signing() {
 
 #[tokio::test]
 async fn should_submit_deleted_only_for_the_newest_owner_and_release_lock_before_signer() {
-    use super::super::signing_key::tests::{
+    use crate::test_support::signing::{
         available, lock_checking_signer, wallet_with_signing_keys_on,
     };
     let contract = contract();
@@ -828,7 +828,7 @@ async fn should_submit_deleted_only_for_the_newest_owner_and_release_lock_before
 
 #[tokio::test]
 async fn should_not_submit_when_the_preflight_read_fails() {
-    use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
+    use crate::test_support::signing::{available, wallet_with_signing_keys_on};
     let contract = contract();
     let mut sdk = fixtures::latest_sdk();
     sdk.mock()
@@ -858,7 +858,7 @@ async fn should_not_submit_when_the_preflight_read_fails() {
 }
 #[test]
 fn should_skip_an_expired_erase_key_even_when_it_is_available() {
-    use super::super::signing_key::tests::{available, identity};
+    use crate::test_support::signing::{available, identity};
     use dpp::identity::{Purpose, SecurityLevel};
     let contract = contract();
     let document_type = contract.document_type_cloned_for_name("note").unwrap();
@@ -884,7 +884,7 @@ fn should_skip_an_expired_erase_key_even_when_it_is_available() {
 
 #[test]
 fn should_prefer_an_unlimited_erase_key_over_an_earlier_budgeted_key() {
-    use super::super::signing_key::tests::{available, identity};
+    use crate::test_support::signing::{available, identity};
     use dpp::identity::{Purpose, SecurityLevel};
     let contract = contract();
     let document_type = contract.document_type_cloned_for_name("note").unwrap();
@@ -910,7 +910,7 @@ fn should_prefer_an_unlimited_erase_key_over_an_earlier_budgeted_key() {
 
 #[test]
 fn should_use_the_real_document_requirement_and_exclude_master() {
-    use super::super::signing_key::tests::{available, identity};
+    use crate::test_support::signing::{available, identity};
     use dpp::identity::{Purpose, SecurityLevel};
     for (requirement, expected) in [
         (SecurityLevel::CRITICAL, 3),
@@ -947,7 +947,7 @@ fn should_use_the_real_document_requirement_and_exclude_master() {
 }
 
 async fn erasing_wallet() -> (Arc<PlatformWallet>, DataContract) {
-    use super::super::signing_key::tests::wallet_with_signing_keys_on;
+    use crate::test_support::signing::wallet_with_signing_keys_on;
     let contract = contract();
     let mut sdk = fixtures::latest_sdk();
     sdk.mock()
@@ -969,7 +969,7 @@ async fn erasing_wallet() -> (Arc<PlatformWallet>, DataContract) {
 
 #[tokio::test]
 async fn should_reject_a_concurrent_erase_while_the_first_submission_is_pending() {
-    use super::super::signing_key::tests::available;
+    use crate::test_support::signing::available;
     let (wallet, contract) = erasing_wallet().await;
     let submitter = Identifier::default();
     let contract_id = contract.id();
@@ -1009,7 +1009,7 @@ async fn should_reject_a_concurrent_erase_while_the_first_submission_is_pending(
 
 #[tokio::test]
 async fn should_release_the_in_flight_guard_when_cancelled_during_submission() {
-    use super::super::signing_key::tests::available;
+    use crate::test_support::signing::available;
     let (wallet, contract) = erasing_wallet().await;
     let submitter = Identifier::default();
     let contract_id = contract.id();
@@ -1055,7 +1055,7 @@ async fn should_release_the_in_flight_guard_when_cancelled_during_submission() {
 
 #[tokio::test]
 async fn should_not_submit_when_the_newest_owner_page_has_a_different_lifecycle() {
-    use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
+    use crate::test_support::signing::{available, wallet_with_signing_keys_on};
     let contract = contract();
     let mut sdk = fixtures::latest_sdk();
     sdk.mock()
@@ -1123,9 +1123,7 @@ async fn should_not_submit_when_the_newest_owner_page_has_a_different_lifecycle(
 
 #[tokio::test]
 async fn should_erase_with_the_next_key_the_signer_holds() {
-    use super::super::signing_key::tests::{
-        assert_sent_once_with_the_next_key, MismatchedStoredKeys,
-    };
+    use crate::test_support::signing::{assert_sent_once_with_the_next_key, MismatchedStoredKeys};
 
     let (wallet, contract) = erasing_wallet().await;
     let mut sdk = (*wallet.identity().core.sdk).clone();
@@ -1155,7 +1153,7 @@ async fn should_erase_with_the_next_key_the_signer_holds() {
 
 #[tokio::test]
 async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
-    use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+    use crate::test_support::signing::wallet_and_signer_disabling_key_2;
 
     let contract = contract();
     let mut sdk = fixtures::latest_sdk();

@@ -215,7 +215,6 @@ final class PlatformWalletShutdownTests: XCTestCase {
             ("configureShielded", { try manager.configureShielded(dbPath: "unused.sqlite") }),
             ("startShieldedSync", { try manager.startShieldedSync() }),
             ("stopShieldedSync", { try manager.stopShieldedSync() }),
-            ("clearShielded", { try manager.clearShielded() }),
             ("setShieldedSyncInterval", { try manager.setShieldedSyncInterval(seconds: 1) }),
         ]
         for (name, operation) in syncOperations {
@@ -232,6 +231,14 @@ final class PlatformWalletShutdownTests: XCTestCase {
             XCTFail("Wallet sync was allowed after the early stop")
         } catch {
             assertShutdownError(error, operation: "syncShieldedWalletNow")
+        }
+        do {
+            try await manager.resyncWallet(walletId: Data(repeating: 7, count: 32))
+            XCTFail("Resync was allowed after the early stop")
+        } catch {
+            guard case .invalidHandle = error as? PlatformWalletError else {
+                return XCTFail("Expected shutdown rejection, got \(error)")
+            }
         }
 
         manager.finishNativeOp()

@@ -26,7 +26,7 @@ class KeyExchangeKeysTest {
 
     /**
      * The blob Rust gives for an identity lacking both keys, at key ids 6 and
-     * 7: the ML-KEM hybrid recipient key first, then the composite signing
+     * 7: the ML-KEM hybrid recipient key first, then the ECDSA P-384 signing
      * key, both bound to `keyExchange`.
      */
     private fun blob(
@@ -37,7 +37,7 @@ class KeyExchangeKeysTest {
     ): ByteArray {
         val keys = listOf(
             listOf(6, 13, 2, 3, 1233, 112),
-            listOf(7, 11, 0, 2, 2001, 80),
+            listOf(7, 10, 0, 3, 49, 48),
         ).take(rows)
         val out = ByteArrayOutputStream()
         DataOutputStream(out).apply {
@@ -76,16 +76,16 @@ class KeyExchangeKeysTest {
             assertFalse(keys.isEmpty)
             assertEquals(listOf(6, 7), keys.keys.map { it.keyId })
             assertEquals(
-                listOf(KeyType.ML_KEM_768_ECDH_P384, KeyType.ML_DSA_65_ECDSA_P384),
+                listOf(KeyType.ML_KEM_768_ECDH_P384, KeyType.ECDSA_P384),
                 keys.keys.map { it.keyType },
             )
-            assertEquals(listOf(112, 80), keys.keys.map { it.privateKey.size })
+            assertEquals(listOf(112, 48), keys.keys.map { it.privateKey.size })
             val keyExchange = ContractBounds.SingleContractDocumentType(keyExchangeContractId, "keyExchange")
             val rows = keys.identityUpdateRows()
             assertEquals(
                 listOf(
                     KeyPurpose.DECRYPTION to SecurityLevel.MEDIUM,
-                    KeyPurpose.AUTHENTICATION to SecurityLevel.HIGH,
+                    KeyPurpose.AUTHENTICATION to SecurityLevel.MEDIUM,
                 ),
                 rows.map { it.purpose to it.securityLevel },
             )
@@ -132,7 +132,7 @@ class KeyExchangeKeysTest {
     fun `should forward the key call and return Rust's keys`() = runTest {
         var forwarded: Triple<Long, Long, List<Byte>>? = null
         val registration = IdentityRegistration(
-            keyExchangeKeysNative = KeyExchangeKeysNativeCall { wallet, resolver, id ->
+            keyExchangeKeysNative = AddedIdentityKeysNativeCall { wallet, resolver, id ->
                 forwarded = Triple(wallet, resolver, id.toList())
                 blob()
             },
@@ -147,7 +147,7 @@ class KeyExchangeKeysTest {
     fun `should zero the key blob when it does not decode`() = runTest {
         val encoded = blob(trailing = byteArrayOf(1))
         val registration = IdentityRegistration(
-            keyExchangeKeysNative = KeyExchangeKeysNativeCall { _, _, _ -> encoded },
+            keyExchangeKeysNative = AddedIdentityKeysNativeCall { _, _, _ -> encoded },
         )
         val failure = runCatching { registration.keyExchangeKeys(1, 2, identityId) }.exceptionOrNull()
         assertTrue("$failure", failure is DashSdkError.SerializationError)
@@ -159,7 +159,7 @@ class KeyExchangeKeysTest {
         for (answer in listOf(true, false)) {
             var forwarded: Pair<Long, List<Byte>>? = null
             val registration = IdentityRegistration(
-                identityNeedsKeyExchangeKeysNative = IdentityNeedsKeyExchangeKeysNativeCall { wallet, id ->
+                identityNeedsKeyExchangeKeysNative = IdentityNeedsKeysNativeCall { wallet, id ->
                     forwarded = wallet to id.toList()
                     answer
                 },
@@ -180,8 +180,8 @@ class KeyExchangeKeysTest {
         for ((code, type) in expected) {
             val native = DashSDKException(code, "refused $code")
             val registration = IdentityRegistration(
-                keyExchangeKeysNative = KeyExchangeKeysNativeCall { _, _, _ -> throw native },
-                identityNeedsKeyExchangeKeysNative = IdentityNeedsKeyExchangeKeysNativeCall { _, _ -> throw native },
+                keyExchangeKeysNative = AddedIdentityKeysNativeCall { _, _, _ -> throw native },
+                identityNeedsKeyExchangeKeysNative = IdentityNeedsKeysNativeCall { _, _ -> throw native },
             )
             for (failure in listOf(
                 runCatching { registration.keyExchangeKeys(1, 2, identityId) }.exceptionOrNull(),

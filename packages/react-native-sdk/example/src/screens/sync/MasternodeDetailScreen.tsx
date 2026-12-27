@@ -1,8 +1,8 @@
 /**
  * One masternode, as SwiftExampleApp's masternode detail shows it: its
  * fields, the withdrawal keys the wallet holds for it, the masternodes that
- * vote with its voting key, and the claim (withdrawal) of its Platform
- * credits.
+ * vote with its voting key, its claimable balance (the credits of its
+ * Platform identity), and the claim (withdrawal) of them.
  *
  * Opened from the masternode list with the masternode as JSON
  * (`params.masternode`); every field stays editable without it.
@@ -15,9 +15,14 @@
  * keys lookup still in flight for the earlier values is dropped when it
  * ends: a claim never carries what was loaded or typed for another
  * masternode.
+ *
+ * The voters shown are those of the latest voting-key lookup for the current
+ * `managerId` and voting key: a new lookup, or a change of either, drops them,
+ * and an earlier lookup that ends later never shows its voters.
  */
 import React, { useRef, useState } from 'react';
 import {
+  getIdentityBalance,
   isDashSdkError,
   masternodeProTxHashes,
   masternodeWithdraw,
@@ -30,9 +35,14 @@ import type {
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
+import { platformRefusalNote } from '../../format';
 import { numberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
+import { base58OfHex } from '../identities/format';
+import { creditsAsDash } from '../names/Rows';
+import { Flow } from '../wallet/parts';
 import { masternodeStatus, masternodeTitle } from './MasternodesScreen';
 import { reversedHex, StatusRow } from './syncShared';
 
@@ -64,6 +74,16 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
   const [signingKey, setSigningKey] = useState<SigningKeyChoice>('omitted');
   const [destination, setDestination] = useState('');
   const [unconfirmed, setUnconfirmed] = useState(false);
+  // `platformRefusalNote` of the last not-confirmed withdrawal: shown instead
+  // of "may have gone through" when the package marked it as Platform's
+  // refusal. The warning is held the same way either way.
+  const [unconfirmedRefusal, setUnconfirmedRefusal] = useState<string | null>(null);
+  // Counts the not-confirmed withdrawals, so a balance read ends the warning
+  // only of one that came before the read began.
+  const unconfirmedCount = useRef(0);
+  const [claimable, setClaimable] = useScoped<string>(
+    `${managerId}\n${proTxHash}`,
+  );
 
   // What the keys, the key choice and the destination were loaded or typed
   // for; `generation` counts the changes and clears the keys lookup.
@@ -81,6 +101,25 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
     setKeys(null);
     setSigningKey('omitted');
     setDestination('');
+  }
+
+  // What the voters were looked up for; `lookupGeneration` counts the changes
+  // and clears the voting-key lookup.
+  const lookupFor = [managerId, votingKeyId].join('\n');
+  const [votersFor, setVotersFor] = useState(lookupFor);
+  const [lookupGeneration, setLookupGeneration] = useState(0);
+  // The manager and key as of the last render, read when a lookup ends.
+  const currentLookupFor = useRef(lookupFor);
+  currentLookupFor.current = lookupFor;
+  // Counts lookups and selection changes: only a lookup started after the
+  // latest of both shows its voters, so restoring an earlier key brings none
+  // back.
+  const lookups = useRef(0);
+  if (votersFor !== lookupFor) {
+    lookups.current += 1;
+    setVotersFor(lookupFor);
+    setLookupGeneration(count => count + 1);
+    setVoters(null);
   }
 
   const showKeys = (found: MasternodeWithdrawalKeys) => {
@@ -248,9 +287,22 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="masternodeProTxHashes"
-        note="Uses managerId. The masternodes on the current list that vote with this voting key; empty also while the list is not synced."
-        run={() => masternodeProTxHashes(managerId, votingKeyId)}
-        onSuccess={setVoters}
+        note="Uses managerId. Lists masternodes that vote with this key. The lookup fails if SPV cannot provide a current list."
+        run={() => {
+          lookups.current += 1;
+          const lookup = lookups.current;
+          setVoters(null);
+          return masternodeProTxHashes(managerId, votingKeyId).then(found => {
+            if (
+              lookup === lookups.current &&
+              lookupFor === currentLookupFor.current
+            ) {
+              setVoters(found);
+            }
+            return found;
+          });
+        }}
+        clearKey={lookupGeneration}
       >
         <TextField
           testID="masternodeProTxHashes-votingKeyId-input"
@@ -271,6 +323,41 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
           ))}
         </Section>
       )}
+
+      <Section
+        title="Claimable balance"
+        note="Uses managerId and proTxHash: the credit balance of the masternode's identity, as Platform proves it. A read made after a withdrawal that was not confirmed ends its warning."
+      >
+        <StatusRow
+          testID="masternodeDetail-claimable"
+          label="Claimable"
+          value={
+            claimable === null
+              ? '-'
+              : `${claimable} credits (${creditsAsDash(claimable)})`
+          }
+        />
+        <Flow
+          name="masternodeDetail-claimable-read"
+          title="Read the balance"
+          run={async () => {
+            const seen = unconfirmed ? unconfirmedCount.current : null;
+            setClaimable(null);
+            const balance = await getIdentityBalance(
+              managerId,
+              base58OfHex(reversedHex(proTxHash)),
+            );
+            if (typeof balance !== 'string') {
+              throw new Error('this masternode has no Platform identity yet');
+            }
+            setClaimable(balance);
+            if (seen !== null && seen === unconfirmedCount.current) {
+              setUnconfirmed(false);
+            }
+            return balance;
+          }}
+        />
+      </Section>
 
       <Action
         call="masternodeWithdraw"
@@ -294,6 +381,8 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
               error.delivery === 'maybeSent' &&
               currentSelection.current === sentFor
             ) {
+              unconfirmedCount.current += 1;
+              setUnconfirmedRefusal(platformRefusalNote(error));
               setUnconfirmed(true);
             }
             throw error;
@@ -325,7 +414,10 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
         <Section
           title="Withdrawal not confirmed"
           testID="masternodeDetail-unconfirmed"
-          note="The last withdrawal may have reached the network and may have gone through. Read the identity's balance again before withdrawing again."
+          note={
+            unconfirmedRefusal ??
+            "The last withdrawal may have reached the network and may have gone through. Read the identity's balance again before withdrawing again."
+          }
         />
       ) : null}
     </>

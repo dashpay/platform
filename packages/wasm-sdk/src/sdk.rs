@@ -779,10 +779,14 @@ impl WasmSdk {
         context.add_known_contract(contract);
         let client = Self::new(sdk.clone(), Some(context.clone().into()));
         let intent = client.build_batch(options).await?;
+        let attempts = intent.attempts().await?;
+        let [attempt] = attempts.as_slice() else {
+            return Err(WasmSdkError::generic("Expected one signed document attempt").into());
+        };
         let response = WaitForStateTransitionResultResponse::decode(response)
             .map_err(|e| WasmSdkError::invalid_argument(e.to_string()))?;
         sdk.mock()
-            .expect_batch_wait(&(&intent.transition()).into(), response, None)
+            .expect_raw_wait(attempt.as_ref(), response)
             .await
             .map_err(WasmSdkError::from)?;
         Ok(intent)

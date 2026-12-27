@@ -45,10 +45,13 @@ import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.SeedBackup
 import org.dashfoundation.example.navigation.WalletsHome
 import androidx.compose.material3.MaterialTheme
+import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.identity.secureDialogProperties
 
 /**
  * Holds the last-resort recovery phrase [WalletCreateRollbackException]
@@ -63,6 +66,9 @@ class CreateWalletViewModel : ViewModel() {
     var unrecoverablePhrase by mutableStateOf<String?>(null)
         private set
 
+    /** The phrase typed to import a wallet. Held here for the same reason: never in saved state. */
+    var importMnemonic by mutableStateOf("")
+
     fun recordUnrecoverablePhrase(phrase: String) {
         unrecoverablePhrase = phrase
     }
@@ -74,6 +80,7 @@ class CreateWalletViewModel : ViewModel() {
 
     override fun onCleared() {
         unrecoverablePhrase = null
+        importMnemonic = ""
         super.onCleared()
     }
 }
@@ -106,7 +113,7 @@ fun CreateWalletScreen(
 
     var name by rememberSaveable { mutableStateOf("") }
     var importExisting by rememberSaveable { mutableStateOf(false) }
-    var importMnemonic by rememberSaveable { mutableStateOf("") }
+    var wordCount by rememberSaveable { mutableStateOf(DEFAULT_PHRASE_WORDS) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var isCreating by rememberSaveable { mutableStateOf(false) }
     // Last-resort phrase surface: when creation fails AND the SDK could not
@@ -146,7 +153,7 @@ fun CreateWalletScreen(
                     "Restore a wallet from its recovery phrase. Derived " +
                         "addresses and balances populate after the next sync."
                 } else {
-                    "Name your wallet. A new 12-word recovery phrase will be " +
+                    "Name your wallet. A new $wordCount-word recovery phrase will be " +
                         "generated on the next screen for you to back up."
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -187,15 +194,9 @@ fun CreateWalletScreen(
 
             if (importExisting) {
                 FormSection(title = "Recovery Phrase") {
-                    OutlinedTextField(
-                        value = importMnemonic,
-                        onValueChange = { importMnemonic = it },
-                        label = { Text("Enter recovery phrase (12–24 words)") },
-                        minLines = 3,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp)
-                            .testTag("createWallet.importMnemonic"),
+                    RestorePhraseField(
+                        walletViewModel.importMnemonic,
+                        onChange = { walletViewModel.importMnemonic = it },
                     )
                     Text(
                         "Enter your recovery phrase words separated by spaces.",
@@ -203,13 +204,15 @@ fun CreateWalletScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            } else {
+                PhraseLengthSection(wordCount, enabled = !isCreating, onChange = { wordCount = it })
             }
 
             SubmitButton(
                 text = if (importExisting) "Import Wallet" else "Create Wallet",
                 isLoading = isCreating,
                 enabled = name.isNotBlank() && !isCreating &&
-                    (!importExisting || importMnemonic.isNotBlank()),
+                    (!importExisting || walletViewModel.importMnemonic.isNotBlank()),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("createWallet.submit"),
@@ -224,7 +227,7 @@ fun CreateWalletScreen(
                             // Normalize whitespace (multi-line field);
                             // BIP-39 word-list + checksum validation is
                             // Rust-side and surfaces via ErrorAlertDialog.
-                            val phrase = importMnemonic.trim()
+                            val phrase = walletViewModel.importMnemonic.trim()
                                 .split(Regex("\\s+"))
                                 .joinToString(" ")
                             // An imported mnemonic may already have on-chain
@@ -242,7 +245,7 @@ fun CreateWalletScreen(
                         } else {
                             // Rust generates the phrase; Kotlin only displays and
                             // stores it (Mnemonic.swift parity).
-                            val mnemonic = Mnemonic.generate(wordCount = 12)
+                            val mnemonic = Mnemonic.generate(wordCount)
                             val wallet = manager.createWallet(mnemonic, name = name.trim())
                             // Hand off to the backup + confirmation flow
                             // (← CreateWalletView's SeedBackupView push). The
@@ -275,36 +278,95 @@ fun CreateWalletScreen(
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 
-    // Emergency backup dialog — the phrase shown here exists NOWHERE else.
-    // Not dismissable by tapping outside; the user must acknowledge.
     unrecoverablePhrase?.let { phrase ->
-        AlertDialog(
-            onDismissRequest = { /* explicit acknowledgement required */ },
-            title = { Text("Back up this phrase now") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Wallet creation failed and the recovery phrase could not " +
-                            "be stored on this device. The phrase below is the ONLY " +
-                            "copy — write it down before dismissing this dialog.",
-                    )
-                    SelectionContainer {
-                        Text(
-                            phrase,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.testTag("createWallet.unrecoverablePhrase"),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { walletViewModel.clearUnrecoverablePhrase() },
-                    modifier = Modifier.testTag("createWallet.unrecoverablePhrase.ack"),
-                ) {
-                    Text("I wrote it down")
-                }
-            },
+        UnrecoverablePhraseDialog(phrase, onAcknowledge = { walletViewModel.clearUnrecoverablePhrase() })
+    }
+}
+
+private const val DEFAULT_PHRASE_WORDS = 12
+
+/** The lengths `CreateWalletView.swift` offers: all that BIP-39 has. */
+internal val PHRASE_WORD_COUNTS = listOf(12, 15, 18, 21, 24)
+
+/** How many words a new phrase gets (← the "Seed Phrase Length" section of `CreateWalletView.swift`). */
+@Composable
+internal fun PhraseLengthSection(wordCount: Int, enabled: Boolean, onChange: (Int) -> Unit) {
+    FormSection(title = "Seed Phrase Length") {
+        AccessiblePicker(
+            label = "Word Count",
+            options = PHRASE_WORD_COUNTS,
+            selected = wordCount,
+            optionLabel = { "$it words" },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            testTag = "createWallet.wordCount",
+            enabled = enabled,
+            optionTestTag = { "createWallet.wordCount.$it" },
+            onSelected = onChange,
+        )
+        Text(
+            "Choose the number of words for the generated recovery phrase.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** Takes the phrase to restore and shows it as it is typed. No screenshots while it is there. */
+@Composable
+internal fun RestorePhraseField(phrase: String, onChange: (String) -> Unit) {
+    HoldSecureWindow()
+    OutlinedTextField(
+        value = phrase,
+        onValueChange = onChange,
+        label = { Text("Enter recovery phrase (12–24 words)") },
+        minLines = 3,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+            .testTag("createWallet.importMnemonic"),
+    )
+}
+
+/**
+ * Emergency backup dialog: the [phrase] shown here exists NOWHERE else. Not
+ * dismissable by tapping outside or Back; the user must acknowledge.
+ */
+@Composable
+internal fun UnrecoverablePhraseDialog(phrase: String, onAcknowledge: () -> Unit) {
+    HoldSecureWindow()
+    AlertDialog(
+        onDismissRequest = { /* explicit acknowledgement required */ },
+        properties = secureDialogProperties(dismissible = false),
+        title = { Text("Back up this phrase now") },
+        text = {
+            // 24 words do not fit a small screen, and this is their only copy.
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Wallet creation failed and the recovery phrase could not " +
+                        "be stored on this device. The phrase below is the ONLY " +
+                        "copy — write it down before dismissing this dialog.",
+                )
+                SelectionContainer {
+                    Text(
+                        phrase,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.testTag("createWallet.unrecoverablePhrase"),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onAcknowledge,
+                modifier = Modifier.testTag("createWallet.unrecoverablePhrase.ack"),
+            ) {
+                Text("I wrote it down")
+            }
+        },
+    )
 }

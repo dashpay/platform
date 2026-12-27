@@ -15,6 +15,7 @@ import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.security.KeySecurityPolicy
 import org.dashfoundation.dashsdk.security.KeystoreManager
 import org.dashfoundation.dashsdk.security.WalletStorage
+import org.dashfoundation.dashsdk.security.WalletTombstonedException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,6 +90,7 @@ class WalletRemovalTest {
         )
         storage.storePrivateKey(publicKey.hex(), ByteArray(32) { 1 }, ownerWalletId = walletId)
         storage.storeMnemonic(walletId, MNEMONIC)
+        storage.storeKeyExchangeWrappingKey(walletId, ByteArray(32) { 3 })
     }
 
     private suspend fun remove(managerNetwork: Network) =
@@ -117,6 +119,30 @@ class WalletRemovalTest {
         assertTrue(storage.hasPrivateKey(publicKey.hex()))
         assertEquals(setOf(publicKey.hex()), storage.ownedPrivateKeyAliases(walletId))
         assertTrue(storage.hasMnemonic(walletId))
+        assertTrue(hasWrappingKey())
+    }
+
+    /** By its entry: this keystore decrypts nothing. */
+    private suspend fun hasWrappingKey(): Boolean =
+        "keyexchangekey.${walletId.hex()}" in storage.listEntryNames()
+
+    /**
+     * A key exchange read still running when its wallet is removed cannot
+     * leave a wrapping key behind that nothing would delete.
+     */
+    @Test
+    fun `should remove the key exchange wrapping key and take none for a removed wallet`() = runBlocking {
+        storeWallet(Network.TESTNET)
+
+        assertTrue(hasWrappingKey())
+
+        remove(Network.TESTNET)
+
+        assertFalse(hasWrappingKey())
+        assertThrows(WalletTombstonedException::class.java) {
+            runBlocking { storage.storeKeyExchangeWrappingKey(walletId, ByteArray(32) { 4 }) }
+        }
+        assertFalse(hasWrappingKey())
     }
 
     @Test

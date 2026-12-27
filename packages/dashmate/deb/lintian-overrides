@@ -1,0 +1,5 @@
+# /etc/apt/apt.conf.d/90dashmate-verify registers the apt hook /usr/lib/dashmate/apt-hook. It is
+# the registration of a program, not operator configuration: as a package file an upgrade
+# replaces it and removing the package removes it with the program, whereas a conffile would
+# outlive the program and make every apt run fail.
+dashmate: file-in-etc-not-marked-as-conffile [etc/apt/apt.conf.d/90dashmate-verify]

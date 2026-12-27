@@ -1,13 +1,17 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::execution_operation::signature_verification_operation::SignatureVerificationOperation;
-use crate::execution::types::execution_operation::{RetrieveIdentityInfo, ValidationOperation};
+use crate::execution::types::execution_operation::{
+    sha256_block_count, RetrieveIdentityInfo, ValidationOperation,
+};
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::authorization::IdentitySignatureAuthorization;
-use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::v0::SUPPORTED_KEY_TYPES;
+use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::v0::{
+    convert_to_consensus_signature_error, SUPPORTED_KEY_TYPES,
+};
 use dpp::consensus::signature::{
     ContractBoundedKeyNonBatchError, IdentityNotFoundError, InvalidIdentityPublicKeyTypeError,
     InvalidSignaturePublicKeyPurposeError, InvalidSignaturePublicKeySecurityLevelError,
@@ -18,6 +22,7 @@ use dpp::consensus::signature::{
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::{IdentityPublicKey, PartialIdentity, Purpose};
+use dpp::serialization::Signable;
 use dpp::state_transition::StateTransition;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
@@ -34,6 +39,7 @@ pub(super) trait ValidateStateTransitionIdentitySignatureV3 {
         request_identity_balance: bool,
         request_identity_revision: bool,
         authorization: &dyn IdentitySignatureAuthorization,
+        split_transaction_len: Option<usize>,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -51,12 +57,21 @@ impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
     /// read: after the key checks, before the checks of a contract-bound or a limited key. So a
     /// transition refused for several reasons is refused for the same one, and every refusal
     /// is without a fee, as in generation 2.
+    ///
+    /// One charge generation 2 does not make: the hashing of the bytes the signature is
+    /// checked over, by their SHA-256 blocks, beside the charge for verifying it. It is what
+    /// the transforms of the transitions an asset lock funds charge for their signature. The
+    /// bytes are the signable bytes of a transition in the legacy form, and the whole
+    /// transaction, `split_transaction_len`, of one in the split form. Like every charge of
+    /// this check it is dropped with a refusal made here, and paid with whatever a transition
+    /// that passes the check pays, a later refusal with a fee included.
     fn validate_state_transition_identity_signed_v3(
         &self,
         drive: &Drive,
         request_identity_balance: bool,
         request_identity_revision: bool,
         authorization: &dyn IdentitySignatureAuthorization,
+        split_transaction_len: Option<usize>,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -200,6 +215,15 @@ impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
             SignatureVerificationOperation::new(public_key.key_type()),
         ));
 
+        let hash_operation =
+            signed_bytes_hash_operation(self, split_transaction_len, platform_version)?;
+        if !hash_operation.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(
+                hash_operation.errors,
+            ));
+        }
+        execution_context.add_operation(hash_operation.into_data()?);
+
         let authorization_result =
             authorization.authorize_identity_signature(self, public_key, platform_version)?;
         if !authorization_result.is_valid() {
@@ -288,12 +312,50 @@ pub(in crate::execution) fn recheck_batch_key(
         context.add_operation(ValidationOperation::SignatureVerification(
             SignatureVerificationOperation::new(key.key_type()),
         ));
+        // Only a batch in the legacy form is rechecked here
+        let hash_operation = signed_bytes_hash_operation(st, None, platform_version)?;
+        if !hash_operation.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(
+                hash_operation.errors,
+            ));
+        }
+        context.add_operation(hash_operation.into_data()?);
         let limits = record_key_limits(drive, &identity, key, None, context, platform_version)?;
         if !limits.is_valid() {
             return Ok(ConsensusValidationResult::new_with_errors(limits.errors));
         }
     }
     Ok(ConsensusValidationResult::new_with_data(identity))
+}
+
+/// The charge for hashing the bytes the identity signature of `state_transition` is checked
+/// over: a double SHA-256 of their whole blocks, as the count `platform_version` selects
+/// counts them.
+///
+/// The bytes are the signable bytes of a transition in the legacy form, and the whole
+/// transaction, `split_transaction_len` bytes, of one in the split form: the lengths the
+/// transforms of the asset lock funded transitions and the address witness check count. A
+/// transition whose signable bytes cannot be encoded is refused without a fee, with the error
+/// the verification of its signature gives.
+fn signed_bytes_hash_operation(
+    state_transition: &StateTransition,
+    split_transaction_len: Option<usize>,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusValidationResult<ValidationOperation>, Error> {
+    let hashed_len = match split_transaction_len {
+        Some(transaction_len) => transaction_len,
+        None => match state_transition.signable_bytes() {
+            Ok(signable_bytes) => signable_bytes.len(),
+            Err(error) => {
+                return Ok(ConsensusValidationResult::new_with_error(
+                    convert_to_consensus_signature_error(error)?,
+                ));
+            }
+        },
+    };
+    Ok(ConsensusValidationResult::new_with_data(
+        ValidationOperation::DoubleSha256(sha256_block_count(hashed_len, platform_version)?),
+    ))
 }
 
 fn record_key_limits(

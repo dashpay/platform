@@ -692,6 +692,7 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
     func testResolverSignsEveryKeyTypeItDerivesAtItsBreadcrumb() throws {
         for (keyType, signatureSize) in [
             (KeyType.ecdsaHash160, 65),
+            (KeyType.ecdsaP384, 96),
             (KeyType.mlDsa65, 3_309),
             (KeyType.slhDsaSha2128s, 7_856),
             (KeyType.mlDsa65Hash256, 5_261),
@@ -738,13 +739,13 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
     }
 
     /// The keys the wallet derives but does not sign with (ML-KEM-768 and
-    /// 1024, ECDSA P-384, ML-KEM-768 ECDH P-384): a breadcrumb row whose data
+    /// 1024, ML-KEM-768 ECDH P-384): a breadcrumb row whose data
     /// and path are the ones Rust derives and formats for its type, with the
     /// wallet's mnemonic stored, is neither preflighted nor signed, through
     /// the resolver or the stored-key path. Rust's predicates decide; Swift
     /// routes nothing by key type.
     func testNoKeyTheWalletDerivesButDoesNotSignWithIsSigned() throws {
-        for keyType in [KeyType.mlKem768, .mlKem1024, .ecdsaP384, .mlKem768EcdhP384] {
+        for keyType in [KeyType.mlKem768, .mlKem1024, .mlKem768EcdhP384] {
             let container = try DashModelContainer.createInMemory()
             let walletId = Data(repeating: 0x7D, count: 32)
             let storage = InMemoryWalletStorage()

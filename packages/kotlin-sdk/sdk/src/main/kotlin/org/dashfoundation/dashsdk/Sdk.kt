@@ -145,6 +145,37 @@ class Sdk private constructor(
     }
 
     /**
+     * A subscription to committed state transitions that match any of [filters]
+     * (`subscribeToEvents`, protocol version 16), over `dash_sdk_subscription_open` and its
+     * siblings in `rs-sdk-ffi`. Nothing is sent until its
+     * [events][org.dashfoundation.dashsdk.subscriptions.EventSubscription.events] are
+     * collected; see [org.dashfoundation.dashsdk.subscriptions.EventSubscription] for the
+     * threads, cancellation, errors and the resume height.
+     *
+     * @param filters 1 to 16 filters, as the Rust SDK allows; it refuses any other count, and
+     *   every other rule on them, with its own error when the subscription opens
+     * @param fromBlockHeight scan from this height (inclusive), typically a saved
+     *   [resume height][org.dashfoundation.dashsdk.subscriptions.EventSubscription.resumeHeight];
+     *   null for a live start from the block after the newest one a proved read shows
+     * @param config settings to change, null for the SDK's defaults
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError.InvalidParameter when a where
+     *   clause or price value in [filters] is not JSON
+     */
+    fun subscribeToEvents(
+        filters: List<org.dashfoundation.dashsdk.subscriptions.SubscriptionFilter>,
+        fromBlockHeight: ULong? = null,
+        config: org.dashfoundation.dashsdk.subscriptions.SubscriptionConfig? = null,
+    ): org.dashfoundation.dashsdk.subscriptions.EventSubscription =
+        org.dashfoundation.dashsdk.subscriptions.EventSubscription(
+            filtersJson = org.dashfoundation.dashsdk.subscriptions.SubscriptionFilter.encode(filters),
+            fromBlockHeight = fromBlockHeight,
+            config = config,
+            // Held while the subscription opens, so a close waits for the open to return.
+            lease = { block -> queryGate.op { block(handle) } },
+            native = org.dashfoundation.dashsdk.subscriptions.SubscriptionNativeApi.Jni,
+        )
+
+    /**
      * The raw native handle for FFI calls. Throws if the SDK was closed —
      * matching the Swift SDK where a nil handle is a programmer error.
      */

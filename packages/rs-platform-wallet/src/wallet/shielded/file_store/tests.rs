@@ -102,7 +102,7 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
             .private_contact_redrives_for_wallet(wallet_id)
             .unwrap()
             .is_empty());
-        assert!(store.private_contact_payments.is_empty());
+        assert!(store.paid_contact_requests.is_empty());
     }
     {
         let store = fixtures::open_store(&path);
@@ -112,6 +112,218 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
             .is_empty());
         assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The record of a payment for a contact request through a key exchange keeps the two identities
+/// across a restart, is none of the older private kind, and leaves nothing in the journal. One that
+/// does not read stops the wallet that holds it, and no other. A damaged one of the older kind, which
+/// the journal answers for, does not.
+#[test]
+fn should_keep_the_two_of_a_request_through_a_key_exchange_across_reopen() {
+    let path = temp_tree_path("key_exchange_request_payment");
+    let wallet_id = [0x5E; 32];
+    let id = SubwalletId::new(wallet_id, 3);
+    let pair = ContactRequestPair {
+        sender: [0xB1; 32],
+        recipient: [0xA1; 32],
+    };
+    let record = PendingRedrive {
+        anchor_height: Some(5),
+        ..fixtures::redrive(
+            [0x11; 32],
+            [0x52; 32],
+            vec![[0x13; 32]],
+            private_document_create_bytes_to(
+                SystemDataContract::Dashpay.id(),
+                PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+                0xC5,
+            ),
+        )
+    };
+    let set = |assignment: &str| {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                &format!("UPDATE shielded_pending_spends SET {assignment}"),
+                [],
+            )
+            .unwrap();
+    };
+    let unreadable = |store: &FileBackedShieldedStore| {
+        assert!(store
+            .key_exchange_request_redrives_for_wallet([0x5F; 32])
+            .unwrap()
+            .is_empty());
+        matches!(
+            store.key_exchange_request_redrives_for_wallet(wallet_id),
+            Err(FileShieldedStoreError::RecoveryCorrupted { .. })
+        )
+    };
+    fixtures::open_store(&path)
+        .arm_key_exchange_request(id, record.clone(), pair)
+        .unwrap();
+
+    let store = fixtures::open_store(&path);
+    assert_eq!(
+        store
+            .key_exchange_request_redrives_for_wallet(wallet_id)
+            .unwrap(),
+        vec![(3, record.clone(), pair)]
+    );
+    assert!(store
+        .private_contact_redrives_for_wallet(wallet_id)
+        .unwrap()
+        .is_empty());
+    assert!(store.private_payment_journal(wallet_id).unwrap().is_empty());
+    drop(store);
+
+    set("private_contact_payment = x'01'");
+    assert!(unreadable(&fixtures::open_store(&path)));
+    set("attempts = -1");
+    let mut store = fixtures::open_store(&path);
+    assert!(unreadable(&store));
+    store.purge_wallet(wallet_id).unwrap();
+    assert!(!unreadable(&store));
+
+    let older = PendingRedrive {
+        st_bytes: private_document_create_bytes_to(
+            SystemDataContract::Dashpay.id(),
+            "privateContactRequest",
+            0xC6,
+        ),
+        ..record
+    };
+    let payment = PrivateContactPayment {
+        sender: pair.sender,
+        recipient: pair.recipient,
+        account_reference: 5,
+    };
+    let entry = PrivatePaymentEntry::for_commitment([0xC6; 32]);
+    store
+        .arm_private_contact_payment(id, older, payment, &[entry], 0, None)
+        .unwrap();
+    drop(store);
+    for damage in ["private_contact_payment = x'01'", "attempts = -1"] {
+        set(damage);
+        let store = fixtures::open_store(&path);
+        assert!(!unreadable(&store), "{damage}");
+        assert!(store
+            .private_contact_redrives_for_wallet(wallet_id)
+            .is_err());
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A rotation nobody was told of is kept across a restart, per wallet and pair, and dropped by its own
+/// account reference only.
+#[test]
+fn should_keep_a_rotation_nobody_was_told_of_until_it_is_told() {
+    let path = temp_tree_path("untold_rotations");
+    let (wallet_id, other_wallet) = ([0x5A; 32], [0x5B; 32]);
+    let pair = |recipient: u8| ContactRequestPair {
+        sender: [0xB1; 32],
+        recipient: [recipient; 32],
+    };
+    let store = fixtures::open_store(&path);
+    for (wallet, recipient, reference) in [
+        (wallet_id, 1, 0x1000_0001),
+        (wallet_id, 1, 0xF000_0002),
+        (wallet_id, 2, 0x1000_0003),
+        (other_wallet, 1, 0x1000_0004),
+    ] {
+        store
+            .note_untold_rotation(wallet, &pair(recipient), reference)
+            .unwrap();
+    }
+    store
+        .note_rotation_told(wallet_id, &pair(1), 0x1000_0001)
+        .unwrap();
+    drop(store);
+
+    let mut store = fixtures::open_store(&path);
+    let untold = |store: &FileBackedShieldedStore, wallet, recipient, reference| {
+        store
+            .is_rotation_untold(wallet, &pair(recipient), reference)
+            .unwrap()
+    };
+    assert!(untold(&store, wallet_id, 1, 0xF000_0002));
+    assert!(untold(&store, wallet_id, 2, 0x1000_0003));
+    for (wallet, recipient, reference) in [
+        (wallet_id, 1, 0x1000_0001),
+        (wallet_id, 2, 0xF000_0002),
+        (wallet_id, 1, 0x1000_0004),
+        (other_wallet, 1, 0xF000_0002),
+    ] {
+        assert!(
+            !untold(&store, wallet, recipient, reference),
+            "{reference:#x}"
+        );
+    }
+    let the_other_way = ContactRequestPair {
+        sender: [1; 32],
+        recipient: [0xB1; 32],
+    };
+    assert!(!store
+        .is_rotation_untold(wallet_id, &the_other_way, 0xF000_0002)
+        .unwrap());
+    store
+        .note_rotation_told(wallet_id, &pair(1), 0xF000_0002)
+        .unwrap();
+    assert!(!untold(&store, wallet_id, 1, 0xF000_0002));
+    assert!(untold(&store, wallet_id, 2, 0x1000_0003));
+    store.purge_wallet(wallet_id).unwrap();
+    assert!(!untold(&store, wallet_id, 2, 0x1000_0003));
+    assert!(untold(&store, other_wallet, 1, 0x1000_0004));
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A file from before a record named the two of a request through a key exchange, and before the
+/// rotations nobody was told of were kept, opens. Its spend is there, to be sent again as it is.
+#[test]
+fn should_open_a_file_from_before_requests_named_their_two() {
+    let path = temp_tree_path("before_the_two_were_named");
+    let wallet_id = [0x5F; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let record = PendingRedrive {
+        anchor_height: Some(5),
+        ..fixtures::redrive(
+            [0x11; 32],
+            [0x52; 32],
+            vec![[0x13; 32]],
+            private_document_create_bytes_to(
+                SystemDataContract::Dashpay.id(),
+                PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+                0xC7,
+            ),
+        )
+    };
+    // Those builds saved such a spend without what it pays for
+    fixtures::open_store(&path)
+        .arm_redrive(id, record.clone())
+        .unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE shielded_untold_rotations")
+        .unwrap();
+
+    let store = fixtures::open_store(&path);
+    assert_eq!(store.pending_redrives(id).unwrap(), vec![record]);
+    assert!(store
+        .key_exchange_request_redrives_for_wallet(wallet_id)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .private_contact_redrives_for_wallet(wallet_id)
+        .unwrap()
+        .is_empty());
+    let pair = ContactRequestPair {
+        sender: [0xB1; 32],
+        recipient: [1; 32],
+    };
+    assert!(!store.is_rotation_untold(wallet_id, &pair, 0).unwrap());
+    drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -152,18 +364,18 @@ fn should_drop_a_private_contact_payment_with_its_record() {
     store.save_note(id, &note).unwrap();
     arm(&mut store, id, 1, 11);
     store.mark_spent(id, &[11; 32]).unwrap();
-    assert!(store.private_contact_payments.is_empty());
+    assert!(store.paid_contact_requests.is_empty());
 
     arm(&mut store, id, 2, 12);
     store.clear_redrive(id, &[2; 32]).unwrap();
-    assert!(store.private_contact_payments.is_empty());
+    assert!(store.paid_contact_requests.is_empty());
 
     arm(&mut store, id, 3, 13);
     arm(&mut store, other, 4, 14);
     store.purge_subwallet(id).unwrap();
     assert_eq!(
         store
-            .private_contact_payments
+            .paid_contact_requests
             .keys()
             .copied()
             .collect::<Vec<_>>(),
@@ -173,14 +385,14 @@ fn should_drop_a_private_contact_payment_with_its_record() {
     store.purge_wallet(wallet_id).unwrap();
     assert_eq!(
         store
-            .private_contact_payments
+            .paid_contact_requests
             .keys()
             .copied()
             .collect::<Vec<_>>(),
         vec![(other, [4; 32])]
     );
-    store.purge_all_subwallets().unwrap();
-    assert!(store.private_contact_payments.is_empty());
+    store.purge_wallet(other.wallet_id).unwrap();
+    assert!(store.paid_contact_requests.is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -296,7 +508,7 @@ fn should_reject_corrupt_recovery_metadata_without_discarding_durable_rows() {
 
 #[test]
 fn should_keep_a_spends_protocol_context_across_a_reopen() {
-    use super::super::note_selection::ShieldedFeeKind;
+    use super::super::note_selection::{PrivateDocumentTargetSizes, ShieldedFeeKind};
 
     let path = temp_tree_path("spend_context");
     let id = SubwalletId::new([0x6C; 32], 0);
@@ -328,6 +540,9 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
             entry_count: 2,
             entry_size: 589,
         },
+        ShieldedFeeKind::PrivateDocumentCreateForTargets(
+            PrivateDocumentTargetSizes::new([(1, 1_371), (1, 784)]).unwrap(),
+        ),
     ];
     let saved: Vec<PendingRedrive> = kinds
         .into_iter()
@@ -788,7 +1003,7 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
     }
     {
         let mut store = fixtures::open_store(&path);
-        store.purge_all_subwallets().unwrap();
+        store.purge_wallet(id_b.wallet_id).unwrap();
         assert!(store.pending_redrives(id_b).unwrap().is_empty());
     }
     {
@@ -813,6 +1028,41 @@ fn should_keep_a_note_spent_when_a_stale_copy_is_re_saved() {
     store.save_note(id, &stale).unwrap();
     assert!(store.is_note_spent(id, &nf).unwrap());
     assert!(store.get_unspent_notes(id).unwrap().is_empty());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn should_report_the_end_of_the_held_notes_across_a_reopen() {
+    let path = temp_tree_path("held_notes_end");
+    let id = SubwalletId::new([0x9; 32], 0);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.held_notes_end(id).unwrap(), 0);
+    for (tag, position) in [(1u8, 7u64), (2, 3)] {
+        let note = ShieldedNote {
+            position,
+            ..fixtures::note([tag; 32], [tag; 32], 500, vec![0u8; 115])
+        };
+        store.save_note(id, &note).unwrap();
+    }
+    store.mark_spent(id, &[2; 32]).unwrap();
+    assert_eq!(store.held_notes_end(id).unwrap(), 8);
+    assert_eq!(
+        store.held_notes_end(id).unwrap(),
+        store
+            .get_all_notes(id)
+            .unwrap()
+            .iter()
+            .map(|note| note.position + 1)
+            .max()
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .held_notes_end(SubwalletId::new([0x9; 32], 1))
+            .unwrap(),
+        0
+    );
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -908,6 +1158,70 @@ fn tree_size_tracks_leaf_count_across_reload() {
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(size, N);
+}
+
+/// The sweep of unresolvable pending spends asks the tree whether an output landed. Pins that the
+/// tree's stored shards hold each commitment as its own bytes, over more than one shard, after
+/// checkpoints and a reopen.
+#[test]
+fn should_find_every_commitment_a_scan_read_in_the_tree_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let cmx = |leaf: u8| {
+        let mut cmx = [0xA0; 32];
+        cmx[0] = leaf;
+        cmx[31] = 0;
+        cmx
+    };
+    {
+        let mut store = fixtures::open_store(&path);
+        assert!(!store.tree_holds_any(&[cmx(0)]).unwrap(), "an empty tree");
+        for leaf in 0..40u8 {
+            store.append_commitment(&cmx(leaf), true).unwrap();
+            if leaf % 7 == 0 {
+                store.checkpoint_tree(u32::from(leaf) + 1).unwrap();
+            }
+        }
+    }
+    let mut store = fixtures::open_store(&path);
+    for leaf in 0..40u8 {
+        assert!(store.tree_holds_any(&[cmx(leaf)]).unwrap(), "leaf {leaf}");
+    }
+    assert!(store.tree_holds_any(&[cmx(200), cmx(39)]).unwrap());
+    assert!(!store.tree_holds_any(&[cmx(200), cmx(201)]).unwrap());
+    assert!(!store.tree_holds_any(&[]).unwrap());
+    store.reset_commitment_tree().unwrap();
+    assert!(!store.tree_holds_any(&[cmx(0)]).unwrap(), "an emptied tree");
+}
+
+#[test]
+fn should_leave_the_tree_whole_when_a_reset_fails_half_way() {
+    let path = temp_tree_path("reset_fails");
+    let mut store = fixtures::open_store(&path);
+    for leaf in 1..=6u8 {
+        store.append_commitment(&[leaf; 32], true).unwrap();
+    }
+    store.checkpoint_tree(6).unwrap();
+    let anchor = store.tree_anchor().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE DELETE ON commitment_tree_shards
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+
+    assert!(store.reset_commitment_tree().is_err());
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.tree_size().unwrap(), 6);
+    assert_eq!(store.tree_anchor().unwrap(), anchor);
+    assert!(store.witness_at_depth(0, 0).unwrap().is_some());
+
+    conn.execute_batch("DROP TRIGGER refuse;").unwrap();
+    store.reset_commitment_tree().unwrap();
+    assert_eq!(store.tree_size().unwrap(), 0);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -1017,6 +1331,18 @@ fn depth0_spend_anchor_mid_block_is_not_a_recorded_block_boundary_anchor() {
 }
 
 fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
+    private_document_create_bytes_to(
+        Identifier::from([0x44; 32]),
+        "privateContactRequest",
+        commitment,
+    )
+}
+
+fn private_document_create_bytes_to(
+    contract_id: Identifier,
+    document_type_name: &str,
+    commitment: u8,
+) -> Vec<u8> {
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
@@ -1033,8 +1359,8 @@ fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
     let mut entry = vec![commitment; 32];
     entry.extend_from_slice(&[0; 557]);
     PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        Identifier::from([0x44; 32]),
-        "privateContactRequest".to_string(),
+        contract_id,
+        document_type_name.to_string(),
         vec![BinaryData::new(entry)],
         vec![action.clone(), action],
         0,
@@ -1119,7 +1445,6 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
     assert!(store.pending_redrives(id).unwrap().is_empty());
     store.purge_subwallet(id).unwrap();
     store.purge_wallet(wallet_id).unwrap();
-    store.purge_all_subwallets().unwrap();
     drop(store);
     let mut store = fixtures::open_store(&path);
     assert!(store
@@ -1425,7 +1750,7 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("mark_spent");
     store.set_last_synced_note_index(id, 7).unwrap();
     assert_raised("set_last_synced_note_index");
-    store.restore_balance_metadata(id, 9, true, false);
+    store.restore_balance_metadata(id, 9, true, false).unwrap();
     assert_raised("restore_balance_metadata");
     store.purge_subwallet(id).unwrap();
     assert_raised("purge_subwallet");
@@ -1435,8 +1760,8 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("purge_wallet");
     store.save_note(id, &note(3, 50)).unwrap();
     assert_raised("save_note");
-    store.purge_all_subwallets().unwrap();
-    assert_raised("purge_all_subwallets");
+    store.rewind_scan_positions();
+    assert_raised("rewind_scan_positions");
 
     let _ = store.local_account_balance(id).unwrap();
     let _ = store.get_unspent_notes(id).unwrap();

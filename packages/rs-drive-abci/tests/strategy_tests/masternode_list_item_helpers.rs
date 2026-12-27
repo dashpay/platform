@@ -1,16 +1,56 @@
 use crate::BlsPrivateKey;
 use drive_abci::platform_types::masternode::payout_address::stored_payout_address;
 
-use dpp::dashcore_rpc::json::MasternodeListItem;
+use dpp::dashcore::address::{NetworkUnchecked, Payload};
+use dpp::dashcore::{Address, Network, ScriptBuf, ScriptHash};
+use dpp::dashcore_rpc::json::{DMNPayout, MasternodeListItem};
 use rand::prelude::IteratorRandom;
 use rand::rngs::StdRng;
 use rand::Rng;
 
+/// Build a Core script payout address from its script hash.
+pub fn script_address(hash: [u8; 20]) -> Address<NetworkUnchecked> {
+    Address::new(
+        Network::Mainnet,
+        Payload::ScriptHash(ScriptHash::from_byte_array(hash)),
+    )
+}
+
 pub trait UpdateMasternodeListItem {
+    /// Pay both the owner and operator to scripts.
+    fn set_script_payouts(&mut self, owner: [u8; 20], operator: [u8; 20]);
+    /// Replace the scalar owner payout with a sole or equally split script list.
+    fn set_owner_payout_list(&mut self, hashes: &[[u8; 20]]);
     fn random_keys_update(&mut self, num_fields_to_change: Option<usize>, rng: &mut StdRng);
 }
 
 impl UpdateMasternodeListItem for MasternodeListItem {
+    fn set_script_payouts(&mut self, owner: [u8; 20], operator: [u8; 20]) {
+        self.operator_reward = 10.0;
+        self.state.payouts = None;
+        self.state.payout_address = Some(script_address(owner));
+        self.state.operator_payout_address = Some(script_address(operator));
+    }
+
+    fn set_owner_payout_list(&mut self, hashes: &[[u8; 20]]) {
+        self.state.payout_address = None;
+        let reward = match hashes.len() {
+            1 => 10000,
+            2 => 5000,
+            _ => panic!("expected a sole or equally split payout"),
+        };
+        self.state.payouts = Some(
+            hashes
+                .iter()
+                .map(|&hash| DMNPayout {
+                    address: Some(script_address(hash)),
+                    script: ScriptBuf::new_p2sh(&ScriptHash::from_byte_array(hash)),
+                    reward,
+                })
+                .collect(),
+        );
+    }
+
     fn random_keys_update(&mut self, num_fields_to_change: Option<usize>, rng: &mut StdRng) {
         let mut available_fields: Vec<usize> = (0..8)
             .filter(|&field_idx| match field_idx {

@@ -28,9 +28,10 @@ use dash_sdk::platform::Fetch;
 use crate::changeset::AssetLockRecipient;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::orchestration::{
-    out_point_from_proof, FundingResolution, ResolvedFunding,
+    hold_resumable_lock, out_point_from_proof, FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::sync::tracking::not_an_unbound_top_up;
+use crate::wallet::asset_lock::unfinished::LockReconciliation;
 use crate::wallet::asset_lock::{min_top_up_duffs, AssetLockBuiltObserver, AssetLockFunding};
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::network::new_identity_keys::{
@@ -40,6 +41,13 @@ use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
 use super::*;
+
+/// A registered identity and the registration slot its keys are derived at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegisteredAtSlot {
+    pub identity: Identity,
+    pub identity_index: u32,
+}
 
 impl IdentityWallet {
     /// Register a new asset-lock-funded identity on Platform.
@@ -71,7 +79,17 @@ impl IdentityWallet {
     ///    derives at `identity_index` for its key id and type
     ///    ([`PlatformWalletError::IdentityKeysNotDerivedAtSlot`], the lock held).
     ///    A resume reads the seed through `key_seed` for that check, before
-    ///    submitting, and is refused without one.
+    ///    submitting, and is refused without one. Between the slot check and
+    ///    the key check the lock is reconciled with what Platform proves about
+    ///    it: when an earlier attempt already registered the identity, that
+    ///    identity is taken into the wallet and returned, with nothing signed or
+    ///    sent (its keys are the ones registered then, not `keys_map`), and a
+    ///    lock used up otherwise is
+    ///    [`PlatformWalletError::AssetLockAlreadyConsumed`]. When the lock is
+    ///    proved used but its identity could not be read, the resume ends with
+    ///    [`PlatformWalletError::IdentityLookupFailed`] and holds the lock, so
+    ///    resuming it again asks for the identity again. A read of the lock that
+    ///    fails, or that the network does not serve, changes nothing.
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof +
     ///    derivation path.
     /// 3. Switch to a ChainLock proof first if its estimate fits the lock
@@ -114,10 +132,15 @@ impl IdentityWallet {
     /// failed). If the CL retry itself fails, the asset-lock stays tracked (cleanup only runs on
     /// Platform success), carrying the ChainLock proof, so subsequent registration attempts can
     /// resume via `FromExistingAssetLock`.
+    ///
+    /// # The slot's hold
+    ///
+    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
+    /// ([`Self::provision_new_identity_keys`]), so the slot can be provisioned again.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_identity_with_funding<S, AS>(
         &self,
-        mut funding: AssetLockFunding,
+        funding: AssetLockFunding,
         identity_index: u32,
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
@@ -129,10 +152,76 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
+        self.register_identity_with_funding_and_slot(
+            funding,
+            identity_index,
+            keys_map,
+            identity_signer,
+            asset_lock_signer,
+            key_seed,
+            settings,
+        )
+        .await
+        .map(|registered| registered.identity)
+    }
+
+    /// [`Self::register_identity_with_funding`], returning the slot of the identity too: a resume
+    /// can return one an earlier attempt registered, which the wallet holds at another slot than
+    /// `identity_index` when its lock was rebuilt from the chain.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_identity_with_funding_and_slot<S, AS>(
+        &self,
+        funding: AssetLockFunding,
+        identity_index: u32,
+        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        identity_signer: &S,
+        asset_lock_signer: &AS,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<RegisteredAtSlot>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        let registered = self
+            .register_identity_with_funding_at_slot(
+                funding,
+                identity_index,
+                keys_map,
+                identity_signer,
+                asset_lock_signer,
+                key_seed,
+                settings,
+            )
+            .await;
+        self.settle_identity_slot(identity_index, &registered);
+        registered
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn register_identity_with_funding_at_slot<S, AS>(
+        &self,
+        mut funding: AssetLockFunding,
+        identity_index: u32,
+        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        identity_signer: &S,
+        asset_lock_signer: &AS,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<RegisteredAtSlot>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        // Refused before the funding is resolved: for a new lock nothing was built or sent
+        // (`NotSent`, which also ends a provisioning's hold on the slot); a resumed lock keeps
+        // its conservative class.
         if keys_map.is_empty() {
-            return Err(PlatformWalletError::InvalidIdentityData(
-                "keys_map must contain at least one identity public key".to_string(),
-            ));
+            return Err(
+                funding.refused_before_funding(PlatformWalletError::InvalidIdentityData(
+                    "keys_map must contain at least one identity public key".to_string(),
+                )),
+            );
         }
         {
             use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -141,15 +230,19 @@ impl IdentityWallet {
                     if k.security_level() == SecurityLevel::MASTER
                         && k.purpose() == Purpose::AUTHENTICATION => {}
                 Some(_) => {
-                    return Err(PlatformWalletError::InvalidIdentityData(
-                        "keys_map[0] must be a MASTER-level AUTHENTICATION key \
-                         (required to sign the IdentityCreate transition)"
-                            .to_string(),
+                    return Err(funding.refused_before_funding(
+                        PlatformWalletError::InvalidIdentityData(
+                            "keys_map[0] must be a MASTER-level AUTHENTICATION key \
+                             (required to sign the IdentityCreate transition)"
+                                .to_string(),
+                        ),
                     ));
                 }
                 None => {
-                    return Err(PlatformWalletError::InvalidIdentityData(
-                        "keys_map must include key id=0 with MASTER security level".to_string(),
+                    return Err(funding.refused_before_funding(
+                        PlatformWalletError::InvalidIdentityData(
+                            "keys_map must include key id=0 with MASTER security level".to_string(),
+                        ),
                     ));
                 }
             }
@@ -174,6 +267,47 @@ impl IdentityWallet {
                         *consume_invitation_voucher,
                     )
                     .await?;
+                let Some(key_seed) = key_seed else {
+                    return Err(self
+                        .asset_locks
+                        .funded_lock_error(
+                            PlatformWalletError::InvalidParameter(
+                                "a registration resumed from a tracked asset lock needs the \
+                                 wallet's seed, to check that its keys are derived at the lock's \
+                                 identity slot"
+                                    .to_string(),
+                            ),
+                            Some(*out_point),
+                        )
+                        .await);
+                };
+                // An earlier attempt may have registered the identity with the write of it lost
+                // here: then it is taken in, and nothing is signed or sent.
+                match Box::pin(self.reconcile_unfinished_lock(out_point, Some(key_seed))).await {
+                    Ok(LockReconciliation::Consumed {
+                        identity: Some(identity),
+                    }) => return Ok(identity),
+                    Ok(LockReconciliation::Consumed { identity: None }) => {
+                        return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point))
+                    }
+                    Ok(
+                        LockReconciliation::Unconsumed
+                        | LockReconciliation::ReadFailed
+                        | LockReconciliation::NotServed,
+                    ) => {}
+                    // The lock is proved used and the same resume can still take its identity in,
+                    // so it is named as held whatever its row's status, `RecoveredFromChain`
+                    // included.
+                    Err(error @ PlatformWalletError::IdentityLookupFailed { .. }) => {
+                        return Err(hold_resumable_lock(error, Some(*out_point)))
+                    }
+                    Err(error) => {
+                        return Err(self
+                            .asset_locks
+                            .funded_lock_error(error, Some(*out_point))
+                            .await)
+                    }
+                }
                 match self
                     .refuse_keys_not_derived_at_slot(
                         key_seed,
@@ -296,15 +430,21 @@ impl IdentityWallet {
                         settings,
                         None,
                         "identity registration",
-                        |proof, s| {
-                            placeholder.put_to_platform_and_wait_for_response_with_signer(
-                                &self.core.sdk,
-                                proof,
-                                &path,
-                                asset_lock_signer,
-                                identity_signer,
-                                s,
-                            )
+                        asset_lock_signer,
+                        |proof, s, asset_lock_signer| {
+                            let (placeholder, path) = (&placeholder, &path);
+                            async move {
+                                placeholder
+                                    .put_to_platform_and_wait_for_response_with_signer(
+                                        &self.core.sdk,
+                                        proof,
+                                        path,
+                                        &*asset_lock_signer,
+                                        identity_signer,
+                                        s,
+                                    )
+                                    .await
+                            }
                         },
                     )
                     .await?;
@@ -328,7 +468,10 @@ impl IdentityWallet {
         )
         .await;
 
-        Ok(identity)
+        Ok(RegisteredAtSlot {
+            identity,
+            identity_index,
+        })
     }
 
     async fn registration_proof<'a>(
@@ -417,9 +560,8 @@ impl IdentityWallet {
         // re-sync; see `IdentityManager::record_new_identity`. This mirrors
         // `register_from_addresses` Step 3.
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.core.wallet_id) {
-                Some(info) => info.identity_manager.record_new_identity(
+            match self.core.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
                     self.core.wallet_id,
@@ -427,7 +569,7 @@ impl IdentityWallet {
                     "register_identity_with_funding",
                     &self.persister,
                 ),
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         identity_id = %identity.id(),
                         "register_identity_with_funding: identity registered on \
@@ -570,9 +712,11 @@ impl IdentityWallet {
     {
         let funding = apply_top_up_minimum(funding)?;
         let looked_up = {
-            let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
-                .ok_or_else(|| {
+            self.core
+                .ledger()
+                .read()
+                .await
+                .map_err(|_| {
                     PlatformWalletError::WalletNotFound(
                         "Wallet info not found in wallet manager".to_string(),
                     )
@@ -784,7 +928,10 @@ impl IdentityWallet {
                     .funded_lock_error(error, Some(*out_point))
                     .await
             }
-            _ => error,
+            AssetLockFunding::FromExistingAssetLock { .. } => error,
+            AssetLockFunding::FromWalletBalance { .. }
+            | AssetLockFunding::DrainWalletBalance { .. }
+            | AssetLockFunding::DrainAccountBalance { .. } => error.before_dispatch(),
         }
     }
 
@@ -843,46 +990,32 @@ impl IdentityWallet {
         {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
         }
-        let (identity_id, managed) = {
-            let wm = self.core.wallet_manager.read().await;
-            let identities = wm
-                .get_wallet_info(&self.core.wallet_id)
-                .map(|info| &info.identity_manager);
+        let recipient = {
+            let state = self.core.ledger().read().await.ok();
+            let identities = state.as_ref().map(|info| &info.identity_manager);
             match lock.funding_type {
-                AssetLockFundingType::IdentityTopUp => {
-                    let identity_id = identities
-                        .and_then(|manager| manager.wallet_identities.get(&self.core.wallet_id))
-                        .and_then(|by_index| by_index.get(&lock.identity_index))
-                        .map(|managed| managed.identity.id())
-                        .ok_or_else(|| {
-                            let error = PlatformWalletError::AssetLockIdentityNotLoaded {
-                                out_point,
-                                identity_index: lock.identity_index,
-                            };
-                            // Held only while a resume can take the lock on:
-                            // one recovered from the chain may already have
-                            // paid, so it names no lock to resume.
-                            if lock.status.is_resumable() {
-                                error
-                            } else {
-                                error.without_held_lock()
-                            }
-                        })?;
-                    (identity_id, true)
-                }
-                AssetLockFundingType::IdentityTopUpNotBound => {
-                    let identity_id = lock
-                        .identity_recipient
-                        .ok_or(PlatformWalletError::AssetLockRecipientUnknown(out_point))?;
-                    // Only a signing-capable identity of this wallet takes
-                    // the managed route: an observed one has no index.
-                    let managed = identities.is_some_and(|manager| {
-                        manager
-                            .wallet_identity(&self.core.wallet_id, &identity_id)
-                            .is_some()
-                    });
-                    (identity_id, managed)
-                }
+                AssetLockFundingType::IdentityTopUp => identities
+                    .and_then(|manager| manager.wallet_identities.get(&self.core.wallet_id))
+                    .and_then(|by_index| by_index.get(&lock.identity_index))
+                    .map(|managed| managed.identity.id())
+                    .ok_or(PlatformWalletError::AssetLockIdentityNotLoaded {
+                        out_point,
+                        identity_index: lock.identity_index,
+                    })
+                    .map(|identity_id| (identity_id, true)),
+                AssetLockFundingType::IdentityTopUpNotBound => lock
+                    .identity_recipient
+                    .ok_or(PlatformWalletError::AssetLockRecipientUnknown(out_point))
+                    .map(|identity_id| {
+                        // Only a signing-capable identity of this wallet takes
+                        // the managed route: an observed one has no index.
+                        let managed = identities.is_some_and(|manager| {
+                            manager
+                                .wallet_identity(&self.core.wallet_id, &identity_id)
+                                .is_some()
+                        });
+                        (identity_id, managed)
+                    }),
                 _ => {
                     return Err(not_an_unbound_top_up(
                         out_point,
@@ -890,6 +1023,22 @@ impl IdentityWallet {
                         lock.identity_index,
                     ))
                 }
+            }
+        };
+        let (identity_id, managed) = match recipient {
+            Ok(recipient) => recipient,
+            // No one to pay now, but a lock Platform has already used needs no recipient. With one,
+            // the resume below makes this check.
+            Err(error) => {
+                return Err(
+                    match Box::pin(self.asset_locks.reconcile_with_outpoint(&out_point)).await {
+                        Ok(LockReconciliation::Consumed { .. }) => {
+                            PlatformWalletError::AssetLockAlreadyConsumed(out_point)
+                        }
+                        // Classed by the row as the read left it.
+                        _ => self.asset_locks.resume_error(error, &out_point).await,
+                    },
+                );
             }
         };
         let funding = AssetLockFunding::FromExistingAssetLock {
@@ -933,9 +1082,8 @@ impl IdentityWallet {
         new_balance: u64,
         metadata: ResponseMetadata,
     ) -> u64 {
-        let mut wm = self.core.wallet_manager.write().await;
-        match wm.get_wallet_info_mut(&self.core.wallet_id) {
-            Some(info) => info
+        match self.core.ledger().write().await {
+            Ok(mut info) => info
                 .identity_manager
                 .managed_identity_mut(identity_id)
                 .map_or(new_balance, |managed| {
@@ -945,7 +1093,7 @@ impl IdentityWallet {
                         &self.persister,
                     )
                 }),
-            None => {
+            Err(_) => {
                 tracing::warn!(
                     identity = %identity_id,
                     "identity top-up accepted on Platform but wallet info was not found \
@@ -1026,14 +1174,20 @@ impl IdentityWallet {
                         settings,
                         None,
                         "identity top-up",
-                        |proof, s| {
-                            identity.top_up_identity_with_signer_with_metadata(
-                                &self.core.sdk,
-                                proof,
-                                &path,
-                                asset_lock_signer,
-                                s,
-                            )
+                        asset_lock_signer,
+                        |proof, s, asset_lock_signer| {
+                            let path = &path;
+                            async move {
+                                identity
+                                    .top_up_identity_with_signer_with_metadata(
+                                        &self.core.sdk,
+                                        proof,
+                                        path,
+                                        &*asset_lock_signer,
+                                        s,
+                                    )
+                                    .await
+                            }
                         },
                     )
                     .await?;

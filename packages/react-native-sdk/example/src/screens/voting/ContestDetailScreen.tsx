@@ -14,6 +14,7 @@
 import React, { useState } from 'react';
 import {
   castContestedResourceVote,
+  castContestedResourceVoteWithWaitResult,
   castMasternodeContestedResourceVote,
   contestedIndexValueText,
   fetchContestVoteState,
@@ -37,6 +38,7 @@ import { useSession } from '../../session';
 import { Rows } from './Rows';
 import { base58FromHex, dateText, DPNS_POLL } from './support';
 import { EMPTY_VOTER, VoterFields, voterArg } from './voters';
+import { WalletMasternodePicker } from './WalletMasternodePicker';
 
 const CHOICES = ['towardsIdentity', 'abstain', 'lock'] as const;
 
@@ -195,6 +197,18 @@ export function ContestDetailScreen({ params }: ScreenProps) {
       />
 
       <Action
+        call="castContestedResourceVoteWithWaitResult"
+        note="The same vote with the poll, the choice and the voter above, returning what the SDK verified of its wait: the receipt, the proof's guarantee and the state before the block. It is a vote of its own: press one of the two."
+        run={() =>
+          castContestedResourceVoteWithWaitResult(managerId, {
+            ...poll,
+            choice: choice(),
+            voter: voterArg(voter),
+          })
+        }
+      />
+
+      <Action
         call="castMasternodeContestedResourceVote"
         note="Uses managerId and walletId: the wallet's own masternode signs with its HD voting key, in Rust. A maybeSent rejection may have been recorded: read the tallies before voting again."
         run={() =>
@@ -210,6 +224,7 @@ export function ContestDetailScreen({ params }: ScreenProps) {
           )
         }
       >
+        <WalletMasternodePicker onPick={setWalletProTxHash} />
         <TextField
           testID="castMasternodeContestedResourceVote-proTxHash-input"
           label="proTxHash of the wallet's masternode (hex, wire order)"

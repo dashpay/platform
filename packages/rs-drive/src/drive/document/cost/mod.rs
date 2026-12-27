@@ -287,6 +287,10 @@ impl DocumentCreateCost {
 /// contest's vote poll until it ends, which this does not price. A signing key
 /// type that does not exist at `platform_version` (an ECDSA_P384 key before
 /// protocol version 16, say) is refused: no such key can sign there.
+///
+/// It builds no batch, so it leaves out the archive fee and, from protocol
+/// version 16, the hash of the batch's signable bytes:
+/// [`document_type_create_cost_with_archive`] prices both.
 pub fn document_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,
@@ -486,6 +490,10 @@ fn check_mirrored_method_versions(platform_version: &PlatformVersion) -> Result<
 /// What creating a document of `document_type` costs, for a document of
 /// the sizes `choices` name (every other variable-size value at its middle
 /// size, every optional value present).
+///
+/// Like [`document_create_cost`] it leaves out the archive fee and the hash
+/// of the batch's signable bytes; [`document_type_create_cost_with_archive`]
+/// prices both.
 pub fn document_type_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,

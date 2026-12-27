@@ -41,6 +41,7 @@ import org.dashfoundation.example.services.IdentityKeys
 import org.dashfoundation.example.services.KeyDisableGate
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
@@ -195,12 +196,7 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
                         modifier = Modifier.fillMaxWidth().testTag("keyDetail.reveal"),
                     ) { Text("Reveal Private Key") }
                 } else {
-                    Text(
-                        revealed!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.testTag("keyDetail.privateKey"),
-                    )
+                    RevealedPrivateKey(revealed!!)
                 }
             }
 
@@ -314,6 +310,18 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
     }
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
+}
+
+/** The revealed private key. No screenshots while it is shown. */
+@Composable
+internal fun RevealedPrivateKey(keyHex: String) {
+    HoldSecureWindow()
+    Text(
+        keyHex,
+        style = MaterialTheme.typography.bodySmall,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier.testTag("keyDetail.privateKey"),
+    )
 }
 
 /**

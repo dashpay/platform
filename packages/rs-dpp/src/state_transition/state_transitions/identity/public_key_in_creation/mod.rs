@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 pub mod accessors;
 mod fields;
 mod methods;
+mod temporary_key_bounds;
+pub use temporary_key_bounds::TemporaryClassicalKeyBounds;
 mod types;
 pub mod v0;
 pub mod v1;

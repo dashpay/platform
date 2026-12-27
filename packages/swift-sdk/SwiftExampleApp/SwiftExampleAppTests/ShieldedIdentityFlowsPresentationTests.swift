@@ -439,22 +439,22 @@ final class ShieldedIdentityFlowsPresentationTests: XCTestCase {
         XCTAssertNil(ShieldedTopUpSubmitCheck.refusalMessage(.walletOperation("x")))
     }
 
-    // MARK: - After a shielded Clear
+    // MARK: - After a wallet change
 
-    func test_readCoordinator_readStartedBeforeAClear_neverAppliesAfterIt() throws {
+    func test_readCoordinator_readStartedBeforeAReset_neverAppliesAfterIt() throws {
         var reads = RecoveryReadCoordinator()
-        let beforeClear = try XCTUnwrap(reads.request())
-        // A follow-up was also requested before the Clear.
+        let beforeReset = try XCTUnwrap(reads.request())
+        // A follow-up was also requested before the reset.
         XCTAssertNil(reads.request())
         reads.reset()
-        // The pre-Clear read finishes after the reset: it does not apply and
+        // The earlier read finishes after the reset: it does not apply and
         // does not start the old follow-up.
-        let outcome = reads.finish(beforeClear)
+        let outcome = reads.finish(beforeReset)
         XCTAssertFalse(outcome.apply)
         XCTAssertNil(outcome.next)
-        // The read started after the Clear applies.
-        let afterClear = try XCTUnwrap(reads.request())
-        XCTAssertTrue(reads.finish(afterClear).apply)
+        // The read started after the reset applies.
+        let afterReset = try XCTUnwrap(reads.request())
+        XCTAssertTrue(reads.finish(afterReset).apply)
     }
 
     func test_readState_afterReset_isNotLoaded() {

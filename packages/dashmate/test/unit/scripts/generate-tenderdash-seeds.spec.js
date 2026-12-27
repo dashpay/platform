@@ -3,8 +3,12 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import seedSetHash from '../../../src/tenderdash/seedSetHash.js';
 
 const packageRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+// A git hook exports GIT_DIR, which would point these tests at the real repository.
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
 
 describe('generate-tenderdash-seeds CLI', () => {
   let dir;
@@ -15,10 +19,27 @@ describe('generate-tenderdash-seeds CLI', () => {
     return spawnSync(process.execPath, ['--import', path.join(dir, 'fetch.js'), path.join(dir, 'scripts/generate-tenderdash-seeds.js'), ...args], {
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...cleanEnv,
         ...env,
       },
     });
+  }
+
+  function git(...args) {
+    const result = spawnSync('git', args, {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...cleanEnv,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    });
+    expect(result.status, result.stderr).to.equal(0);
   }
 
   beforeEach(() => {
@@ -36,6 +57,7 @@ describe('generate-tenderdash-seeds CLI', () => {
     const snapshot = { seeds: [], previousSeedSetHashes: [] };
     original = JSON.stringify({ mainnet: snapshot, testnet: snapshot, version: '4.0.0' });
     fs.writeFileSync(snapshotPath, original);
+    git('init', '--quiet');
     fs.writeFileSync(path.join(dir, 'fetch.js'), `
       globalThis.fetch = async (url, options) => {
         const network = url === 'https://quorums.mainnet.networks.dash.org/masternodes' ? 'mainnet'
@@ -80,6 +102,34 @@ describe('generate-tenderdash-seeds CLI', () => {
     // Publishing checks the committed data offline.
     const check = run(['--check'], { SEED_TEST_FETCH_MODE: 'forbid' });
     expect(check.status, check.stderr).to.equal(0);
+  });
+
+  it('should remember the stock seeds of releases tagged on other branches', () => {
+    const stock = {
+      mainnet: [{ id: 'a'.repeat(40), host: '8.1.1.1', port: 26656 }],
+      testnet: [{ id: 'b'.repeat(40), host: '8.1.1.2', port: 36656 }],
+    };
+    git('commit', '--quiet', '--allow-empty', '-m', 'release without a snapshot');
+    git('tag', 'v4.0.0');
+    fs.writeFileSync(snapshotPath, JSON.stringify({
+      mainnet: { seeds: stock.mainnet, previousSeedSetHashes: [] },
+      testnet: { seeds: stock.testnet, previousSeedSetHashes: [] },
+      version: '4.0.1',
+    }));
+    git('add', 'configs');
+    git('commit', '--quiet', '-m', 'release from another branch');
+    git('tag', 'v4.0.1');
+    git('reset', '--quiet', '--soft', 'v4.0.0');
+    fs.writeFileSync(snapshotPath, original);
+
+    const result = run();
+    expect(result.status, result.stderr).to.equal(0);
+    expect(result.stdout).to.include('Stock seeds read from 1 release tags');
+    const snapshots = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+    for (const network of ['mainnet', 'testnet']) {
+      expect(snapshots[network].previousSeedSetHashes)
+        .to.have.members([seedSetHash([]), seedSetHash(stock[network])]);
+    }
   });
 
   it('should reuse a validated snapshot for a new version without touching its data', () => {

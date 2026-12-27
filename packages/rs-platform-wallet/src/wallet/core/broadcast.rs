@@ -5,13 +5,15 @@ use key_wallet::ReservationToken;
 
 use super::SignedCoreTransaction;
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
+use crate::wallet::ledger::Refusal;
 use crate::wallet::reservations::reservation_expired;
 use crate::{CoreWallet, PlatformWalletError};
 
 /// Outcome of [`CoreWallet::dispatch_unexpired`] — the guarded
 /// age-check-and-send. `Stale` means the broadcaster was never touched.
 pub(crate) enum GuardedDispatch {
-    /// The reservation aged past the bound; nothing was sent.
+    /// The reservation aged past the bound, or the wallet was registered again under its id
+    /// since the reservation was made; nothing was sent.
     Stale,
     /// The broadcaster was reached; its verbatim outcome.
     Sent(Result<dashcore::Txid, BroadcastError>),
@@ -24,13 +26,21 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         transaction: &Transaction,
     ) -> GuardedDispatch {
         let in_broadcast_pin = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id);
-            let height = info.map(|info| info.core_wallet.last_processed_height());
+            let info = match self.ledger().read_or_refusal().await {
+                Ok(info) => Some(info),
+                Err(Refusal::Removed) => None,
+                // The replacement holds the same coins and neither this registration's
+                // reservation nor a fence for this send, so it could spend the same inputs.
+                Err(Refusal::Replaced) => return GuardedDispatch::Stale,
+            };
+            let height = info
+                .as_ref()
+                .map(|info| info.core_wallet.last_processed_height());
             if reservation_expired(reservation_height, height) {
                 return GuardedDispatch::Stale;
             }
-            info.map(|info| info.generation.pin_in_broadcast(transaction))
+            info.as_ref()
+                .map(|info| info.generation.pin_in_broadcast(transaction))
         };
         let outcome = self.broadcaster.broadcast(transaction).await;
         if let Some(pin) = in_broadcast_pin {

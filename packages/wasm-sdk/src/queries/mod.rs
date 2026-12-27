@@ -13,6 +13,7 @@ pub mod group;
 pub mod identity;
 pub mod protocol;
 pub mod shielded;
+pub mod subscriptions;
 pub mod system;
 pub mod token;
 pub(crate) mod utils;

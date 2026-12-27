@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 mod v0;
 mod v1;
+mod v2;
 
 impl<C> Platform<C>
 where
@@ -54,9 +55,17 @@ where
                 transaction,
                 platform_version,
             ),
+            2 => self.update_masternode_identities_v2(
+                masternode_diff,
+                removed_masternodes,
+                block_info,
+                platform_state,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "update_masternode_identities".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

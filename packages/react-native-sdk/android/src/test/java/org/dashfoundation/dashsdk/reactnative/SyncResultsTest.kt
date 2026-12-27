@@ -2,6 +2,10 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.dashfoundation.dashsdk.wallet.MasternodeSource
 import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalKeys
 import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalSigningKey
@@ -201,6 +205,53 @@ class SyncResultsTest {
         assertEquals(SpvStart("/data/spv", emptyList(), false, null, null), minimal)
     }
 
+    /** A devnet has no seeds: with no peers given they are the masternodes its quorum service lists. */
+    @Test
+    fun `should look devnet peers up only when none are given and SPV is not restricted to them`() {
+        fun start(peers: List<String>, restrict: Boolean) = SpvStart("/data/spv", peers, restrict, null, null)
+        val unexpected: () -> List<String>? = { throw AssertionError("must not look peers up") }
+
+        assertEquals(listOf("192.0.2.1:20001"), start(emptyList(), false).devnetPeers { listOf("192.0.2.1:20001") })
+        assertEquals(listOf("192.0.2.9:20001"), start(listOf("192.0.2.9:20001"), true).devnetPeers(unexpected))
+        assertEquals(emptyList<String>(), start(emptyList(), true).devnetPeers(unexpected))
+        for (found in listOf(null, emptyList<String>())) {
+            assertRefused("the devnet's quorum service lists no active masternode to connect SPV to") { start(emptyList(), false).devnetPeers { found } }
+        }
+    }
+
+    @Test
+    fun `should not start SPV when it was stopped during the peer lookup`() = runBlocking<Unit> {
+        val starts = PendingSpvStarts()
+        val calls = mutableListOf<String>()
+        starts.stop { calls += "earlier stop" }
+        try {
+            starts.startAfter(lookup = { starts.stop { calls += "stop" } }, start = { calls += "start" })
+            fail("expected a refusal")
+        } catch (error: BridgeException) {
+            assertTrue(error.message.orEmpty().startsWith("SPV was stopped while the devnet's peers were looked up"))
+        }
+        assertEquals(listOf("earlier stop", "stop"), calls)
+
+        // A stop before the start does not count against it.
+        starts.startAfter(lookup = { "peers" }, start = { calls += "start with $it" })
+        assertEquals("start with peers", calls.last())
+    }
+
+    /** Past the lookup a stop must not return first, or SPV would come up after it. */
+    @Test
+    fun `should make a stop wait for a start that is past its peer lookup`() = runBlocking<Unit> {
+        val starts = PendingSpvStarts()
+        val calls = mutableListOf<String>()
+        var stopping: Job? = null
+        starts.startAfter(lookup = {}, start = {
+            stopping = launch { starts.stop { calls += "stop" } }
+            repeat(10) { yield() }
+            calls += "started"
+        })
+        stopping?.join()
+        assertEquals(listOf("started", "stop"), calls)
+    }
+
     @Test
     fun `should refuse every bad startSpv field by name`() {
         fun config(vararg overrides: Any?): JavaOnlyMap {
@@ -257,8 +308,8 @@ class SyncResultsTest {
             revocationReason = 0,
             status = 0,
             txCount = 3,
-            collateralTxid = null,
-            collateralVout = 0,
+            collateralTxid = ByteArray(32) { it.toByte() },
+            collateralVout = 1,
             ownerKeyHash = ByteArray(20) { 0x78 },
             votingKeyHash = null,
             serviceAddress = "192.0.2.7:19999",
@@ -283,7 +334,10 @@ class SyncResultsTest {
         val row = SyncResults.masternode(node)
         assertEquals("12".repeat(32), row["proTxHash"])
         assertEquals(4_294_967_295.0, row["registrationHeight"])
-        assertNull(row["collateralTxid"])
+        // The collateral txid, stored in wire order, is written in display
+        // order; the proTxHash keeps the wire order the voting calls take.
+        assertEquals((31 downTo 0).joinToString("") { "%02x".format(it) }, row["collateralTxid"])
+        assertEquals(1.0, row["collateralVout"])
         assertEquals("78".repeat(20), row["ownerKeyHash"])
         assertEquals(1443.0, row["platformHTTPPort"])
         assertEquals("bc".repeat(20), row["platformNodeId"])

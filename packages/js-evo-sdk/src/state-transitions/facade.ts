@@ -1,6 +1,12 @@
 import type * as wasm from '../wasm.js';
 import type { EvoSDK } from '../sdk.js';
 
+/**
+ * Every wait returns a `StateTransitionWaitResult`. From protocol version 16 its
+ * `stateBeforeBlock` says whether the node proved the transition's keys at the block
+ * before the one that executed it, and `stateBeforeBlock.verified` holds that state when
+ * it did. Pass `{ proveStateBeforeBlock: false }` in the settings to not ask for it.
+ */
 export class StateTransitionsFacade {
   private sdk: EvoSDK;
 
@@ -73,8 +79,10 @@ export class StateTransitionsFacade {
   }
 
   /**
-   * Broadcasts once and requires proof of execution. A merged batch needs
-   * a verified success receipt alongside its state proof. After
+   * Broadcasts once and requires proof of execution. A transition whose proof
+   * only authenticates the affected state (a merged batch, a balance transfer,
+   * an identity create or a document delete from protocol version 16, among
+   * others) needs a verified success receipt alongside its state proof. After
    * `ExecutionNotProved`, reconcile the original transition before resubmitting.
    */
   async broadcastAndWait(
@@ -90,7 +98,8 @@ export class StateTransitionsFacade {
    * state the transition affects (balance top-ups, credit transfers and
    * withdrawals, address funds movements, shields, no-history token
    * operations, key limits updates, contract updates, contract moderation
-   * and fee claims, and creates and deletes of indexOnly documents).
+   * and fee claims, creates and deletes of indexOnly documents, and from
+   * protocol version 16 identity creates and deletes of any document).
    * Execution-proved outcomes are accepted too. A snapshot authenticates
    * state at the proof's block; it does not prove this transition executed.
    * The StateTransitionWaitResult preserves the guarantee, proof height,

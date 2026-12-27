@@ -22,8 +22,9 @@ import java.util.Date
  *   `PersistentTransaction.inputs` — deleting a spending tx flips this TXO
  *   back to unspent, never deletes it).
  * - `account` → [accountId], SET_NULL (plain pointer, default nullify).
- * - `coreAddress` → [coreAddressId], CASCADE (Swift
- *   `PersistentCoreAddress.txos` declares `.cascade`).
+ * - `coreAddress` → ([walletId], [coreAddressId]), CASCADE (Swift
+ *   `PersistentCoreAddress.txos` declares `.cascade`): only ever a row of
+ *   this output's own wallet.
  */
 @Entity(
     tableName = "txos",
@@ -32,7 +33,7 @@ import java.util.Date
         Index(value = ["txid"]),
         Index(value = ["spendingTxid"]),
         Index(value = ["accountId"]),
-        Index(value = ["coreAddressId"]),
+        Index(value = ["walletId", "coreAddressId"]),
     ],
     foreignKeys = [
         ForeignKey(
@@ -55,8 +56,8 @@ import java.util.Date
         ),
         ForeignKey(
             entity = CoreAddressEntity::class,
-            parentColumns = ["address"],
-            childColumns = ["coreAddressId"],
+            parentColumns = ["walletId", "address"],
+            childColumns = ["walletId", "coreAddressId"],
             onDelete = ForeignKey.CASCADE,
         ),
     ],
@@ -103,7 +104,8 @@ data class TxoEntity(
     /** Fallback parent-account pointer (Swift `account` relationship). */
     val accountId: Long? = null,
     /**
-     * Owning `core_addresses.address` (Swift `coreAddress` relationship).
+     * Owning `core_addresses.address`, of [walletId]'s row (Swift
+     * `coreAddress` relationship).
      * The [address] string is the authoritative identifier; this FK is the
      * navigation pointer.
      */

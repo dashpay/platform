@@ -11,6 +11,61 @@ import org.junit.Test
 
 class DashSdkErrorTest {
 
+    @Test
+    fun shouldExposeBothNativeConstructorSignatures() {
+        val int = Integer.TYPE
+        val text = String::class.java
+        val boolean = Boolean::class.javaPrimitiveType!!
+        val exception = DashSDKException::class.java
+        exception.getConstructor(int, text, int, int, text)
+        exception.getConstructor(int, text, int, int, int, boolean, ByteArray::class.java, boolean, text)
+    }
+
+    @Test
+    fun shouldDecodeOnlyCompleteDocumentRefusalsThroughBothNativeConstructors() {
+        val fields = mapOf(
+            "type" to "documentActionNotPermitted",
+            "documentId" to "1".repeat(32),
+            "documentTypeName" to "page",
+            "action" to "replace",
+            "actorId" to "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+            "reason" to "FieldsNotGranted",
+        )
+        fun json(values: Map<String, String>) = values.entries.joinToString(",", "{", "}") { (key, value) ->
+            "\"$key\":\"$value\""
+        }
+        fun checkDetail(detail: String?, expected: DocumentActionNotPermitted?, code: Int = 40156) {
+            val verdict = if (code == 0) null else PlatformConsensusError(code, ConsensusErrorKind.STATE, expected)
+            for (native in listOf(
+                DashSDKException(5, "refused", code, 4, detail),
+                DashSDKException(1099, "refused", code, 4, MAYBE_SENT, false, null, true, detail),
+            )) {
+                assertEquals(verdict, native.consensusError)
+                assertEquals(verdict, DashSdkError.fromNative(native).consensusError)
+            }
+        }
+        for ((name, reason) in listOf(
+            "FieldsNotGranted" to DocumentActionNotPermitted.Reason.FIELDS_NOT_GRANTED,
+            "NotPermitted" to DocumentActionNotPermitted.Reason.NOT_PERMITTED,
+        )) {
+            checkDetail(
+                json(fields + ("reason" to name)),
+                DocumentActionNotPermitted(fields.getValue("documentId"), "page", "replace", fields.getValue("actorId"), reason),
+            )
+        }
+        val valid = json(fields)
+        for ((key, value) in fields) {
+            checkDetail(json(fields - key), null)
+            checkDetail(valid.replace("\"$key\":\"$value\"", "\"$key\":1"), null)
+        }
+        for (invalid in listOf(null, "{", "[]", "1", "null", json(fields + ("reason" to "future")),
+            json(fields + ("type" to "future")))) {
+            checkDetail(invalid, null)
+        }
+        checkDetail(valid, null, 40722)
+        checkDetail(valid, null, 0)
+    }
+
     /**
      * When the heap cannot hold a mapped error, the failure falls back to the
      * error Rust prepared for its class, mapped at load: the same instance
@@ -220,6 +275,35 @@ class DashSdkErrorTest {
         assertNull(DashSdkError.fromNative(DashSDKException(offset + 6, "legacy")).delivery)
     }
 
+    /**
+     * Whether a failure reads as Platform's refusal is the native result's
+     * marker, read as it is: Kotlin derives nothing from the consensus code
+     * or the class, and the class stays MAYBE_SENT beside it.
+     */
+    @Test
+    fun shouldReadThePlatformRefusalMarkerFromTheNativeResultAlone() {
+        val offset = DashSdkError.PLATFORM_WALLET_CODE_OFFSET
+        val refused = DashSdkError.fromNative(
+            DashSDKException(offset + 99, "refused", 40706, 4, MAYBE_SENT, false, null, true),
+        )
+        assertTrue(refused.isPlatformRefusal)
+        assertEquals(PaymentDelivery.MAYBE_SENT, refused.delivery)
+        assertFalse(refused.isRetryable)
+        assertEquals(40706, refused.consensusError?.code)
+
+        // The same code and class without Rust's marker are not a refusal:
+        // nothing here decides it from them.
+        val unmarked = DashSdkError.fromNative(
+            DashSDKException(offset + 99, "refused", 40706, 4, MAYBE_SENT, false),
+        )
+        assertFalse(unmarked.isPlatformRefusal)
+
+        // Errors with no platform-wallet result behind them carry no marker.
+        assertFalse(DashSdkError.fromNative(DashSDKException(5, "refused", 40706, 4)).isPlatformRefusal)
+        assertFalse(DashSdkError.fromNative(DashSDKException(offset + 6, "legacy")).isPlatformRefusal)
+        assertFalse(DashSdkError.PlatformWallet.WalletOperation("raised by Kotlin").isPlatformRefusal)
+    }
+
     @Test
     fun shouldReadRetryabilityFromTheNativeResultAlone() {
         val offset = DashSdkError.PLATFORM_WALLET_CODE_OFFSET
@@ -403,6 +487,18 @@ class DashSdkErrorTest {
         )
         // The message must warn against retrying, like the broadcast sibling.
         assertTrue(spendUnconfirmed.message!!.contains("do NOT retry"))
+        assertNull(spendUnconfirmed.consensusError)
+
+        // A node's refusal gives the reason and settles nothing: still no retry.
+        val spendRefused = DashSdkError.fromNative(
+            DashSDKException(offset + 18, "refused", 40719, 4, MAYBE_SENT, false),
+        )
+        assertTrue(spendRefused is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed)
+        assertEquals(
+            PlatformConsensusError(40719, ConsensusErrorKind.STATE),
+            spendRefused.consensusError,
+        )
+        assertFalse(spendRefused.isRetryable)
 
         val broadcastUnconfirmed =
             DashSdkError.fromNative(DashSDKException(offset + 20, "ambiguous broadcast"))
@@ -582,6 +678,32 @@ class DashSdkErrorTest {
         assertTrue(mapped is DashSdkError.PlatformWallet.PrivateContactRequestPending)
         assertEquals(detail, mapped.message)
         assertFalse("pending, not a failure to retry", mapped.isRetryable)
+    }
+
+    /**
+     * Code 71 has two meanings, and Rust's class says which: another request
+     * blocks this one, which sent nothing, or this one is paid for and not read
+     * back yet. Both arrive through the constructor the JNI library calls, with
+     * its last argument, and neither may be sent again as it is.
+     */
+    @Test
+    fun shouldKeepTheClassOfAPendingPrivateRequest() {
+        val detail = "a private contact request to 9fRYTJZW is in flight or not yet read back from the store"
+        for ((delivery, expected) in mapOf(
+            NOT_SENT to PaymentDelivery.NOT_SENT,
+            MAYBE_SENT to PaymentDelivery.MAYBE_SENT,
+        )) {
+            val native = DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 71, detail, 0, 0, delivery, false, null, false, null,
+            )
+            val mapped = DashSdkError.fromNative(native)
+            assertTrue("$expected", mapped is DashSdkError.PlatformWallet.PrivateContactRequestPending)
+            assertEquals(71, mapped.nativeResultCode?.value)
+            assertEquals(expected, mapped.delivery)
+            assertFalse("$expected", mapped.isRetryable)
+            assertFalse("not Platform's refusal", mapped.isPlatformRefusal)
+            assertEquals(detail, mapped.message)
+        }
     }
 
     /** Unrestored private payments hold the wallet: their own code, apart from 71. */
@@ -779,24 +901,6 @@ class DashSdkErrorTest {
     }
 
     /**
-     * Code 84: a shielded Clear refused while a shielded operation is in
-     * flight. Typed and retryable, so a host tells it apart from a Clear that
-     * failed and offers the Clear again.
-     */
-    @Test
-    fun shouldReportAShieldedClearRefusedDuringAnOperationByItsOwnRetryableCode() {
-        val detail =
-            "A shielded operation is in progress; clear the shielded state once it has finished"
-        val native = DashSDKException(
-            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 84, detail, 0, 0, NOT_SENT, true,
-        )
-        val mapped = DashSdkError.fromNative(native)
-        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedOperationInProgress)
-        assertEquals(detail, mapped.message)
-        assertTrue("Clear can be requested again", mapped.isRetryable)
-    }
-
-    /**
      * A refused tip has its own code (85), apart from a spend that may have
      * left the wallet (18): nothing was sent, and a shielded sync lifts it.
      */
@@ -812,6 +916,36 @@ class DashSdkErrorTest {
     }
 
     /**
+     * The refusals of a key exchange, and of a contact request through one,
+     * each have their own code (120 to 128), so a host tells an empty account
+     * from a pending exchange without reading the message. Whether to call
+     * again is Rust's to say.
+     */
+    @Test
+    fun shouldReportEveryKeyExchangeRefusalByItsOwnCode() {
+        val types = listOf(
+            DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds::class,
+            DashSdkError.PlatformWallet.KeyExchangeShieldedBalanceNotKnown::class,
+            DashSdkError.PlatformWallet.KeyExchangeSigningKeyMissing::class,
+            DashSdkError.PlatformWallet.KeyExchangeRecipientUnavailable::class,
+            DashSdkError.PlatformWallet.KeyExchangePending::class,
+            DashSdkError.PlatformWallet.KeyExchangeAlreadyEstablished::class,
+            DashSdkError.PlatformWallet.KeyExchangeReadNotSettled::class,
+            DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff::class,
+            DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp::class,
+        )
+        types.forEachIndexed { index, type ->
+            val code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 120 + index
+            for (retryable in listOf(true, false)) {
+                val mapped = DashSdkError.fromNative(DashSDKException(code, "why", 0, 0, NOT_SENT, retryable))
+                assertEquals(type, mapped::class)
+                assertEquals("why", mapped.message)
+                assertEquals(retryable, mapped.isRetryable)
+            }
+        }
+    }
+
+    /**
      * A tip refused because the contact's name moved to another identity has
      * its own code (86): nothing was sent, and sending again does not help.
      */
@@ -823,6 +957,31 @@ class DashSdkErrorTest {
         assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch)
         assertEquals(detail, mapped.message)
         assertFalse("the recipient is picked again, not retried", mapped.isRetryable)
+    }
+
+    /**
+     * A tip's name that does not exist (95), a profile with no valid shielded
+     * address (96) and a recipient that changed since the review (97) each
+     * have their own code: nothing was sent, and the same call does not help.
+     */
+    @Test
+    fun shouldReportTheTipsTypedRecipientRefusalsByTheirOwnCodes() {
+        val detail = "the wallet's reason"
+        val types = mapOf(
+            95 to DashSdkError.PlatformWallet.ShieldedTipNameNotFound::class.java,
+            96 to DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress::class.java,
+            97 to DashSdkError.PlatformWallet.ShieldedTipRecipientChanged::class.java,
+        )
+        for ((code, type) in types) {
+            val mapped = DashSdkError.fromNative(
+                DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, detail, 0, 0, NOT_SENT, false),
+            )
+            assertEquals("code $code", type, mapped.javaClass)
+            assertEquals(detail, mapped.message)
+            assertEquals(detail, mapped.userMessage)
+            assertEquals(PaymentDelivery.NOT_SENT, mapped.delivery)
+            assertFalse("code $code is not retried", mapped.isRetryable)
+        }
     }
 
     /**
@@ -850,7 +1009,7 @@ class DashSdkErrorTest {
     fun shouldReportAContactInfoNotFullyReadableByItsOwnCode() {
         val detail = "the details saved on Platform for contact B1 were not changed"
         val native = DashSDKException(
-            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 101, detail, 0, 0, NOT_SENT, false,
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 129, detail, 0, 0, NOT_SENT, false,
         )
         val mapped = DashSdkError.fromNative(native)
         assertTrue(mapped is DashSdkError.PlatformWallet.ContactInfoNotFullyReadable)
@@ -1240,6 +1399,97 @@ class DashSdkErrorTest {
     }
 
     /**
+     * A request refused because an earlier operation's outcome is not known
+     * (101), and one the wallet found already executed (102), name the
+     * earlier operation by the id the pending operations list shows. The
+     * class and the retry are Rust's. A detail that does not decode keeps the
+     * code in Generic rather than inventing an id.
+     */
+    @Test
+    fun shouldNameTheEarlierOperationOfARefusedOrAlreadyExecutedRequest() {
+        val id = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        val inProgress = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 101,
+                """{"operationId":"$id"}""",
+                0,
+                0,
+                NOT_SENT,
+                false,
+            ),
+        )
+        inProgress as DashSdkError.PlatformWallet.PendingOperationInProgress
+        assertEquals(id, inProgress.operationId)
+        assertTrue(inProgress.userMessage, inProgress.userMessage.contains("($id) is still in progress"))
+        assertTrue(inProgress.userMessage, inProgress.userMessage.contains("Nothing was sent for this request"))
+        assertEquals(PaymentDelivery.NOT_SENT, inProgress.delivery)
+        assertFalse("not until the earlier operation settles", inProgress.isRetryable)
+
+        val executed = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 102,
+                """{"operationId":"$id"}""",
+                0,
+                0,
+                NOT_SENT,
+                false,
+            ),
+        )
+        executed as DashSdkError.PlatformWallet.EarlierOperationExecuted
+        assertEquals(id, executed.operationId)
+        assertTrue(executed.userMessage, executed.userMessage.contains("($id) was found to have executed"))
+        assertEquals(PaymentDelivery.NOT_SENT, executed.delivery)
+        assertFalse(executed.isRetryable)
+
+        val unreadable = listOf(
+            "not-json",
+            "{}",
+            """{"operationId":7}""",
+            """{"operationId":"0a1b"}""",
+            """{"operationId":"${id.uppercase()}"}""",
+            """{"operationId":"${id.dropLast(1)}g"}""",
+        )
+        for (code in listOf(101, 102)) {
+            for (detail in unreadable) {
+                val unread = DashSdkError.fromNative(
+                    DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, detail),
+                )
+                assertTrue("$code $detail", unread is DashSdkError.PlatformWallet.Generic)
+                assertEquals(code, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+            }
+        }
+    }
+
+    /**
+     * A failing store of pending operations (103) and a give-up Rust refused
+     * (104) have their own types, with Rust's message, class and retry.
+     */
+    @Test
+    fun shouldTypeAFailingPendingOperationStoreAndARefusedGiveUp() {
+        val store = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 103,
+                "The pending operation store failed: android.database.sqlite.SQLiteFullException",
+                0,
+                0,
+                NOT_SENT,
+                true,
+            ),
+        )
+        assertTrue(store is DashSdkError.PlatformWallet.PendingOperationStore)
+        assertTrue(store.userMessage, store.userMessage.contains("SQLiteFullException"))
+        assertEquals(PaymentDelivery.NOT_SENT, store.delivery)
+        assertTrue("a new request can be asked again once the store works", store.isRetryable)
+
+        val refused = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 104, "not open"),
+        )
+        assertTrue(refused is DashSdkError.PlatformWallet.PendingOperationNotAbandoned)
+        assertEquals("not open", refused.userMessage)
+        assertFalse(refused.isRetryable)
+    }
+
+    /**
      * A new identity's registration carrying the classical DashPay pair on a
      * network with key exchanges has its own code (105), with the key ids and
      * the network's version decoded from Rust's JSON detail. Not sent and not
@@ -1395,6 +1645,34 @@ class DashSdkErrorTest {
             )
             assertTrue(detail, unread is DashSdkError.PlatformWallet.Generic)
             assertEquals(115, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+        }
+    }
+
+    /**
+     * A spend refused for its fee carries both figures, exact past
+     * Long.MAX_VALUE, and Rust's class: nothing was sent. A message that does
+     * not decode keeps the code in Generic.
+     */
+    @Test
+    fun shouldReportAFeeAboveTheLimitWithBothFigures() {
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 116,
+            """{"feeCredits":18446744073709551615,"maxFeeCredits":20}""",
+            null,
+            PaymentDelivery.NOT_SENT,
+        )
+        val refused = DashSdkError.fromNative(native)
+        assertTrue("$refused", refused is DashSdkError.PlatformWallet.AddressFeeAboveLimit)
+        refused as DashSdkError.PlatformWallet.AddressFeeAboveLimit
+        assertEquals(ULong.MAX_VALUE, refused.feeCredits)
+        assertEquals(20uL, refused.maxFeeCredits)
+        assertEquals(PaymentDelivery.NOT_SENT, refused.delivery)
+
+        for (detail in listOf("not-json", """{"feeCredits":1}""", """{"feeCredits":-1,"maxFeeCredits":2}""")) {
+            val unread = DashSdkError.fromNative(
+                DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 116, detail),
+            )
+            assertEquals(detail, 116, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
         }
     }
 

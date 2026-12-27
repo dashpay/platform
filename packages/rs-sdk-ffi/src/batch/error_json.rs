@@ -15,7 +15,9 @@ use dash_sdk::platform::transition::batch::BatchError;
 use serde_json::{json, Value};
 
 use super::result_json::receipt_to_json;
-use crate::{DashSDKConsensusErrorKind, DashSDKError, DashSDKErrorCode, FFIError};
+use crate::{
+    consensus_error_detail, DashSDKConsensusErrorKind, DashSDKError, DashSDKErrorCode, FFIError,
+};
 
 /// The tags of the typed batch errors. They are only ever added, never renumbered.
 pub const INSUFFICIENT_BALANCE_TAG: u16 = 0;
@@ -49,6 +51,7 @@ pub fn batch_error_to_json(error: &BatchError) -> Option<Value> {
                 "tag": REFUSED_TAG,
                 "consensus_code": code,
                 "consensus_kind": consensus_kind(code),
+                "consensus_detail": consensus_error_detail(&refusal.error),
                 "message": refusal.error.to_string(),
                 "item_index": refusal.item_index,
                 "receipt": receipt_to_json(&refusal.receipt),
@@ -81,18 +84,6 @@ pub fn batch_error_to_json(error: &BatchError) -> Option<Value> {
     })
 }
 
-fn with_consensus_code(error: DashSDKError, code: u32) -> DashSDKError {
-    let kind = DashSDKConsensusErrorKind::of_code(code);
-    if kind == DashSDKConsensusErrorKind::ConsensusErrorKindNone {
-        return error;
-    }
-    DashSDKError {
-        consensus_code: code,
-        consensus_kind: kind,
-        ..error
-    }
-}
-
 /// The `DashSDKError` of `error`, signed by `owner_id`. A typed refusal is a
 /// `ProtocolError` stamped with its consensus code; an insufficient balance carries the code
 /// of the node's balance refusal, whether the SDK or the node found it; `execution_not_proved`
@@ -103,31 +94,25 @@ pub fn batch_error_to_dash_sdk_error(error: BatchError, owner_id: Identifier) ->
         BatchError::InsufficientBalance { required, found } => {
             let consensus: ConsensusError =
                 IdentityInsufficientBalanceError::new(owner_id, found, required).into();
-            with_consensus_code(
-                DashSDKError::new(
-                    DashSDKErrorCode::ProtocolError,
-                    format!("insufficient balance: required {required}, found {found}"),
-                ),
-                consensus.code(),
+            DashSDKError::new(
+                DashSDKErrorCode::ProtocolError,
+                format!("insufficient balance: required {required}, found {found}"),
             )
+            .with_consensus(consensus.code(), Some(&consensus))
         }
         BatchError::Refused(refusal) => {
             let code = refusal.error.code();
-            with_consensus_code(
-                DashSDKError::new(
-                    DashSDKErrorCode::ProtocolError,
-                    format!("batch refused: {}", refusal.error),
-                ),
-                code,
-            )
-        }
-        BatchError::MissingDetail { code, message, .. } => with_consensus_code(
             DashSDKError::new(
                 DashSDKErrorCode::ProtocolError,
-                format!("batch refused with code {code} (unverified node hint: {message})"),
-            ),
-            code,
-        ),
+                format!("batch refused: {}", refusal.error),
+            )
+            .with_consensus(code, Some(&refusal.error))
+        }
+        BatchError::MissingDetail { code, message, .. } => DashSDKError::new(
+            DashSDKErrorCode::ProtocolError,
+            format!("batch refused with code {code} (unverified node hint: {message})"),
+        )
+        .with_consensus(code, None),
         BatchError::Sdk(sdk) => match *sdk {
             dash_sdk::Error::ExecutionNotProved(message) => DashSDKError::new(
                 DashSDKErrorCode::InvalidParameter,

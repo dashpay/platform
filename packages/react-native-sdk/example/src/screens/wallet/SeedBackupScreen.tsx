@@ -20,7 +20,7 @@
  * chips), `seedBackup-progress` and `seedBackup-mistake`.
  */
 import React, { useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { createWallet, generateMnemonic } from '@dashevo/react-native-sdk';
 import {
   Section,
@@ -33,6 +33,7 @@ import { useSession } from '../../session';
 import { monospace, usePalette } from '../../theme';
 import { Flow } from './parts';
 import { quizTap, shuffledIndexes } from './walletLogic';
+import { IdText } from '../../components/identified';
 
 const WORD_COUNTS = ['12', '15', '18', '21', '24'] as const;
 
@@ -101,7 +102,7 @@ export function SeedBackupScreen() {
             setRevealed(value => !value);
           }}
         />
-        <Text
+        <IdText
           testID="seedBackup-words"
           selectable={revealed}
           style={[styles.words, { color: palette.text }]}
@@ -111,7 +112,7 @@ export function SeedBackupScreen() {
             : revealed
             ? words.map((word, index) => `${index + 1}. ${word}`).join('   ')
             : words.map((_, index) => `${index + 1}. ••••`).join('   ')}
-        </Text>
+        </IdText>
       </Section>
 
       <Section
@@ -126,13 +127,13 @@ export function SeedBackupScreen() {
             setQuizShown(value => !value);
           }}
         />
-        <Text testID="seedBackup-progress" style={{ color: palette.muted }}>
+        <IdText testID="seedBackup-progress" style={{ color: palette.muted }}>
           {`${confirmed} of ${words.length} words`}
-        </Text>
+        </IdText>
         {mistake ? (
-          <Text testID="seedBackup-mistake" style={{ color: palette.error }}>
+          <IdText testID="seedBackup-mistake" style={{ color: palette.error }}>
             That was not the next word: starting over.
-          </Text>
+          </IdText>
         ) : null}
         {quizShown && !done ? (
           <View style={styles.chips}>
