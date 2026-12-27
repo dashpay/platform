@@ -3648,6 +3648,51 @@ describe('the same two identities in another wallet', () => {
     expect(list()).toContain('No contacts yet.');
   });
 
+  test('should list no contact of a wallet that was deleted while its stored requests were loaded', async () => {
+    nativeModule.inMemoryIdentityIds.mockResolvedValue([OURS]);
+    const rows = deferred<unknown[]>();
+    nativeModule.dashPayContactRequests.mockReturnValueOnce(rows.promise);
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+    await open('wallet');
+    await press('deleteWallet-button');
+    const stored = [storedRequest(BOB, true), storedRequest(BOB, false)];
+    await settle(() => rows.resolve(stored));
+
+    await open('dashpay-contact-list');
+    expect(isShown('contacts-row-0')).toBe(false);
+    nativeModule.dashPayContactRequests.mockResolvedValue(stored);
+    await press('contactRequests-refresh-button');
+    expect(isShown('contacts-row-0')).toBe(true);
+  });
+
+  test('should not end what may be paid for by a refresh that began before the wallet was deleted', async () => {
+    nativeModule.inMemoryIdentityIds.mockResolvedValue([OURS]);
+    nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+      mayLand(rejection(18, 'maybeSent')),
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await press('dashpay.addContact.submitted.done');
+    const rows = deferred<unknown[]>();
+    nativeModule.dashPayContactRequests.mockReturnValueOnce(rows.promise);
+    await open('dashpay-contact-list');
+    await press('contactRequests-refresh-button');
+    await open('wallet');
+    await press('deleteWallet-button');
+
+    // Restored, and looked at while the wallet still says that one may land.
+    await open('dashpay-add-contact');
+    await press('dashpay.addContact.check');
+    latestRequest('none');
+    await settle(() => rows.resolve([]));
+    expect(contactRequests.current().unsettled.has(KEY)).toBe(true);
+    expect(isOff('dashpay.addContact.send')).toBe(true);
+
+    await press('dashpay.addContact.check');
+    expect(isOff('dashpay.addContact.send')).toBe(false);
+  });
+
   test('should offer no Send for a restored wallet by a read of the holds that began before the deletion', async () => {
     const held = deferred<boolean>();
     isUnsettled();

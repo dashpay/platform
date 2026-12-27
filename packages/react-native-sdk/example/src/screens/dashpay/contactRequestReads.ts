@@ -236,7 +236,12 @@ export const contactRequestReads = {
     walletId: string,
     identityId: string,
   ): Promise<void> {
+    const wallet = walletKey(managerId, walletId);
+    const deleted = deletions.get(wallet);
     const rows = await dashPayContactRequests(managerId, identityId);
+    if (deletions.get(wallet) !== deleted) {
+      return;
+    }
     contactRequestReads.setRows(
       managerId,
       walletId,
@@ -332,6 +337,9 @@ export const contactRequestReads = {
         }));
       }
       setRunning(wallet, -1);
+    }
+    if (deletions.get(wallet) !== deleted) {
+      return calls;
     }
     await contactRequests.refreshed(
       { managerId, walletId, identityId },
