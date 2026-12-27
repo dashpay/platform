@@ -1252,6 +1252,9 @@ sealed class DashSdkError(
          * now belongs to another identity. Nothing was sent. Not retryable:
          * the user picks the recipient again, and a tip to the name's new
          * owner is started from the name, not from the contact.
+         * The same for a contact request from a scanned contact code whose
+         * username now belongs to another identity
+         * ([org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestFromCode]).
          * ← Swift `PlatformWalletError.shieldedTipRecipientMismatch`.
          */
         class ShieldedTipRecipientMismatch(message: String, cause: Throwable? = null) :

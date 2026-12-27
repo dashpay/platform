@@ -11641,10 +11641,10 @@
           "reason": "ContactCodes.swift wraps the code to show with its kind, its expiry and whether this device has a record of it (showContactCode), the senders of the pending requests that came from one (contactRequestsFromCode) and the kind of a scanned one (contactCodeKind); sendKeyExchangeContactRequest with a contactCode sends from one, and ContactRequest.hasContactCodeProof() says whether the request carries its proof. The first two and the send are counted as native manager operations. KeyExchangeTests cover the marshalling, the admission and that a refused send says nothing was sent. The record is Rust's, in the shielded store, so the mark is the same after a restart; the host keeps none. The example app shows the code on the own profile, sends a scanned one by the guards of every first request, and repeats a held one from its code. Requests lists the requests from the code first, with a mark, and asks the wallet again after each read and whenever the list is shown. ContactCodeTests cover the texts, the order and that a scanned request goes out from its code. No test shows a code on a loaded wallet or sends from one: that needs a network of protocol version 16 and shielded funds. Not run on a device (test plan row DP-67)."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
+          "sdk": "partial",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "rs-unified-sdk-jni exports the five calls. The Kotlin SDK does not declare them yet, so KotlinExampleApp shows the text of the code alone (Dashpay.buildAutoAcceptQr), sends a scanned one through a key exchange without its proof, and marks no request."
+          "reason": "Dashpay.showContactCode gives the code to show with its kind, its expiry and whether this device has a record of it, contactRequestsFromCode the senders of the pending requests that came from one, contactCodeKind the kind of a scanned one; PlatformWalletManager.sendKeyExchangeContactRequestFromCode sends from one, and ContactRequestRef.hasContactCodeProof says whether the request carries its proof. ShownContactCodeTest covers the bytes that cross, the JNI tests hold all five declarations to the exports, and FfiSmokeTest the bound symbols. The record is Rust's, so the mark is the same after a restart; the host keeps none. The example app shows the code on the own profile, sends a scanned one by the guards of every first request, repeats a held one from its code, and shows the requests from the code first, with a mark, asking the wallet again with every read and whenever the list is shown. ContactCodeTest covers the texts, the mark and the order, ContactRequestRunsTest that a scanned request goes out from its code. The app has no use for the kind of a scanned code. No test shows a code on a loaded wallet or sends from one: that needs a network of protocol version 16 and shielded funds. Not run on a device (test plan row DP-67)."
         }
       },
       "verification": [
@@ -11670,6 +11670,22 @@
           "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ContactCodeTests.swift",
           "id": "testShouldSendAScannedRequestFromItsCode",
           "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ContactCodeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/tokens/ShownContactCodeTest.kt",
+          "id": "should read a shown code from its bytes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ShownContactCodeTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/testDebug/java/org/dashfoundation/example/ui/dashpay/ContactCodeTest.kt",
+          "id": "should show the requests from the code first, each group in the order it had",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContactCodeTest'",
           "covers_restart": false
         }
       ]

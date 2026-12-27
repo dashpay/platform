@@ -2205,6 +2205,31 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decision_proposals::tests::kotlin_signature_in;
+
+    const DASHPAY_NATIVE_KT: &str = include_str!(
+        "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/DashpayNative.kt"
+    );
+
+    /// JNI binds an export by its name alone: a Kotlin declaration whose parameters drifted would
+    /// pass the wrong values at run time.
+    #[test]
+    fn should_declare_the_contact_code_exports_in_kotlin_as_they_are_taken() {
+        let declared = |name| kotlin_signature_in(DASHPAY_NATIVE_KT, name);
+        assert_eq!(
+            declared("showContactCode"),
+            (
+                ["Long", "ByteArray", "String", "Long"]
+                    .map(String::from)
+                    .to_vec(),
+                "ByteArray?".to_string()
+            )
+        );
+        assert_eq!(
+            declared("contactCodeKind"),
+            (vec!["String".to_string()], "Int".to_string())
+        );
+    }
 
     /// Kotlin reads the code from the seventh byte on.
     #[test]

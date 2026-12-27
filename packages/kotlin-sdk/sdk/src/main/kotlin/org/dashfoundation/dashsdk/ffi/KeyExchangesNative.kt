@@ -92,6 +92,23 @@ internal object KeyExchangesNative {
     ): LongArray?
 
     /**
+     * Send a first contact request through a key exchange to
+     * [recipientIdentityId], the owner of the scanned contact [code]
+     * (`platform_wallet_manager_send_private_contact_request_v2_from_code`).
+     * Pays, blocks, returns and is built in as [sendContactRequest].
+     */
+    external fun sendContactRequestFromCode(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        secretStoreHandle: Long,
+        account: Int,
+        senderIdentityId: ByteArray,
+        recipientIdentityId: ByteArray,
+        code: String,
+    ): LongArray?
+
+    /**
      * Accept the incoming request [requestHandle], of any type, with a request
      * through a key exchange paid from [account]'s shielded notes, or by
      * adopting the one already sent
