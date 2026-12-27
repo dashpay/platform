@@ -63,14 +63,14 @@ use crate::consensus::basic::document::{
     BatchDocumentEraseError, BatchMintMissingRecipientError,
     ContestedDocumentsTemporarilyNotAllowedError, DataContractNotPresentError,
     DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError,
-    DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError,
-    DocumentPropertyNotDistinctError, DocumentPropertyNotGeneratedError,
-    DocumentReferencePreimageInvalidError, DocumentTransitionsAreAbsentError,
-    DocumentTypePrivateError, DuplicateDocumentTransitionsWithIdsError,
-    DuplicateDocumentTransitionsWithIndicesError, DuplicatePrivateDocumentEntryError,
-    DuplicatePrivateDocumentTargetError, InconsistentCompoundIndexDataError,
-    InvalidDocumentTransitionActionError, InvalidDocumentTransitionIdError,
-    InvalidDocumentTypeError, InvalidEncryptedPropertyShapeError,
+    DocumentGeneratedPropertiesTooLargeError, DocumentPropertyConstraintViolatedError,
+    DocumentPropertyMaxBytesExceededError, DocumentPropertyNotDistinctError,
+    DocumentPropertyNotGeneratedError, DocumentReferencePreimageInvalidError,
+    DocumentTransitionsAreAbsentError, DocumentTypePrivateError,
+    DuplicateDocumentTransitionsWithIdsError, DuplicateDocumentTransitionsWithIndicesError,
+    DuplicatePrivateDocumentEntryError, DuplicatePrivateDocumentTargetError,
+    InconsistentCompoundIndexDataError, InvalidDocumentTransitionActionError,
+    InvalidDocumentTransitionIdError, InvalidDocumentTypeError, InvalidEncryptedPropertyShapeError,
     InvalidPrivateDocumentEntryCountError, InvalidPrivateDocumentEntrySizeError,
     InvalidPrivateDocumentTargetCountError, MaxDocumentsTransitionsExceededError,
     MissingDataContractIdBasicError, MissingDocumentTransitionActionError,
@@ -968,6 +968,11 @@ pub enum BasicError {
 
     #[error(transparent)]
     DuplicatePrivateDocumentTargetError(DuplicatePrivateDocumentTargetError),
+
+    // The `generatedFrom` properties a document leaves out take more text than the platform
+    // writes into one document (protocol version 16).
+    #[error(transparent)]
+    DocumentGeneratedPropertiesTooLargeError(DocumentGeneratedPropertiesTooLargeError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1340,6 +1345,17 @@ mod tests {
                 DuplicatePrivateDocumentTargetError::new(0, 1)
             )),
             226
+        );
+        // The generated text the platform writes into one document (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DocumentGeneratedPropertiesTooLargeError(
+                DocumentGeneratedPropertiesTooLargeError::new(
+                    "note".to_string(),
+                    "lowerBody".to_string(),
+                    65_535
+                )
+            )),
+            227
         );
     }
 
