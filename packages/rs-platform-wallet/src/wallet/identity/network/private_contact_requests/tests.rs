@@ -5727,6 +5727,8 @@ struct HookedCrypto {
     before_contact_info_open: Option<Hook>,
     /// Every `contactInfo` privateData plaintext it was asked to seal, in order.
     sealed: Mutex<Vec<Vec<u8>>>,
+    /// Fails to seal a `contactInfo`.
+    refuses_contact_info_seal: AtomicBool,
     /// Does not give the keys of the Core accounts kept per contact.
     withholds_contact_accounts: AtomicBool,
     /// Whether it was asked for the private key of a contact code.
@@ -5742,6 +5744,7 @@ impl HookedCrypto {
             before_page_scan: None,
             before_contact_info_open: None,
             sealed: Mutex::default(),
+            refuses_contact_info_seal: AtomicBool::new(false),
             withholds_contact_accounts: AtomicBool::new(false),
             exported: AtomicBool::new(false),
         }
@@ -5813,6 +5816,9 @@ impl ContactCryptoProvider for HookedCrypto {
         private_data_plaintext: &[u8],
         private_data_iv: &[u8; 16],
     ) -> WalletResult<super::super::contact_requests::ContactInfoSealed> {
+        if self.refuses_contact_info_seal.load(Ordering::SeqCst) {
+            return Err(PlatformWalletError::KeyDerivation("seal refused".into()));
+        }
         self.sealed
             .lock()
             .expect("sealed")
@@ -11573,11 +11579,46 @@ async fn should_report_a_contact_info_save_without_an_encryption_key_as_not_sent
     })
     .await;
 
-    assert!(
-        refusal.to_string().contains("encryption key"),
-        "{refusal:?}"
+    assert_matches!(
+        refusal.dispatched_source(),
+        PlatformWalletError::InvalidIdentityData(message) if message.contains("encryption key")
     );
     assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+}
+
+/// The document to write is known when sealing fails, so the edit is kept locally.
+#[tokio::test]
+async fn should_report_a_contact_info_save_that_cannot_be_sealed_as_not_sent_and_keep_the_edit() {
+    let (_manager, alice_wallet) = alice_with_contact_info_for_bob(None).await;
+    let alice = identity(ALICE_PHRASE, ALICE);
+    let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+    alice_crypto
+        .refuses_contact_info_seal
+        .store(true, Ordering::SeqCst);
+
+    let refusal = alice_wallet
+        .test_dashpay()
+        .set_contact_info_with_external_signer(
+            &alice.id(),
+            &Identifier::from(BOB),
+            Some("Bob".to_string()),
+            None,
+            false,
+            &signer(ALICE_PHRASE, &alice),
+            &alice_crypto,
+        )
+        .await
+        .expect_err("sealing fails");
+
+    assert_matches!(
+        refusal.dispatched_source(),
+        PlatformWalletError::KeyDerivation(_)
+    );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert_eq!(
+        bob_held_by(&alice_wallet).await,
+        (Some("Bob".to_string()), None, false)
+    );
 }
 
 /// A save that started first and is still reading the stored document holds back a later
