@@ -118,7 +118,8 @@ pub(super) mod wallet_tests;
 /// coordinator.
 ///
 /// The spend was checked against the network before the hook, so a hook
-/// should answer promptly: an anchor pruned meanwhile fails the spend.
+/// should answer promptly: an anchor pruned meanwhile fails the spend, and
+/// Platform may charge an identity that pays for it.
 #[async_trait]
 pub trait ShieldedDispatch: Send + Sync {
     /// See `payload`'s spend before its first broadcast. Its recovery record

@@ -37,6 +37,7 @@ use crate::wallet::shielded::operations::expect_epoch_refresh;
 use crate::wallet::shielded::store::ShieldedStore;
 use crate::wallet::shielded::token_pool::{self, insert_note_for_test, TokenPoolConnection};
 use crate::wallet::shielded::token_pool_identity::tests::{token_contract, CONTRACT, IDENTITY};
+use crate::wallet::shielded::token_pool_identity_spend::open_spend_markers;
 use crate::wallet::shielded::viewing_key_bind_tests::{
     coordinator_at, platform_wallet_on, CapturingPersistence, BIND_SEED,
 };
@@ -490,6 +491,8 @@ async fn should_put_a_wallet_s_spends_to_its_coordinator_s_hook() {
             .unwrap()[0]
             .reserved_by;
         assert_eq!(held, None, "{kind:?}");
+        let records = store.with_token_pool_conn(|conn| open_spend_markers(conn));
+        assert!(records.unwrap().is_empty(), "{kind:?}");
     }
 }
 
