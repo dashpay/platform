@@ -118,6 +118,7 @@ class ContactRequestTextColorsTest {
         show {
             IncomingRequestRow(
                 item = RequestRowItem(ByteArray(32), "bob", avatarUrl = null, createdAtMillis = 0),
+                isFromCode = false,
                 isInFlight = true,
                 runningMessage = "Sending your private reply to bob.",
                 errorMessage = ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,

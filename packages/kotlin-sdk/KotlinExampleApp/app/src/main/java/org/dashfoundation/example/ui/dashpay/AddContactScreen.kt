@@ -54,7 +54,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.tokens.Dashpay
-import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.di.LocalAppContainer
@@ -95,8 +94,8 @@ private const val NO_WALLET_MESSAGE = "No wallet available for this identity"
  * it ended. While one through a key exchange that may have been sent holds the
  * recipient, the user can have the wallet look at it again
  * ([HeldRequestRetryButton]). A scanned code whose owner is reached that way
- * sends an ordinary first request, after asking, and the owner accepts it by
- * hand.
+ * sends a first request from the code, after asking, and the wallet says whether
+ * it carries the code's proof. The owner accepts it with a tap.
  *
  * Deviation from Swift: the DPNS hint recorded on success is written to the
  * device-local meta store directly here (Swift funnels it through the tab's
@@ -298,7 +297,9 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 if (!form.submittedFromQr && resolvedRecipient?.toHex() == form.submittedTo) {
                     ended.routeAfterTap?.let { routeState = it }
                 }
-            ContactRequestEnd.AlreadySent, ContactRequestEnd.Landed, is ContactRequestEnd.Failed -> Unit
+            is ContactRequestEnd.SentFromCode, ContactRequestEnd.AlreadySent, ContactRequestEnd.Landed,
+            is ContactRequestEnd.Failed,
+            -> Unit
         }
     }
 
@@ -365,7 +366,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         val (ownerHolds, hasOurs) = readOwner()
                         val now = coordinator.state.value
                         if (now.offers(ownerKey, ownerHolds, hasOurs).submit) {
-                            form.ownerToConfirm = ScannedOwner(username, ownerKey.contactIdHex)
+                            form.ownerToConfirm = ScannedOwner(username, ownerKey.contactIdHex, code)
                         } else {
                             qrErrorOwner = ownerKey.contactIdHex
                             qrError = now.scanAnswer(ownerKey, ownerHolds, hasOurs, stopped = null)
@@ -946,19 +947,15 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         AlertDialog(
             onDismissRequest = { form.ownerToConfirm = null },
             title = { Text("Send a private request?") },
-            text = {
-                Text(
-                    "$PRIVATE_AND_PAID_NOTE ${owner.username} has to accept it by hand: this code " +
-                        "does not accept a private request.",
-                )
-            },
+            text = { Text("$PRIVATE_AND_PAID_NOTE ${owner.username} has to accept it.") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         form.ownerToConfirm = null
                         val ownerId = owner.identityIdHex.hexToBytes()
-                        submit(ownerId, Request(Kind.FIRST, owner.username), fromQr = true) { w, m ->
-                            sendThroughKeyExchange(w, m, idBytes, ownerId, KeyExchangeRequestIntent.FIRST)
+                        val request = Request(Kind.FIRST, owner.username, code = owner.code)
+                        submit(ownerId, request, fromQr = true) { w, m ->
+                            sendThroughKeyExchange(w, m, idBytes, ownerId, request)
                         }
                     },
                     enabled = isReady,

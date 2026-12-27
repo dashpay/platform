@@ -57,7 +57,9 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
      * What was asked for. [contactName] is what a text calls the contact.
      * [isRetry]: the user asked the wallet again about one that is held
      * ([State.retryOf]). [accountLabel] went out with a first request; a reply
-     * carries none.
+     * carries none. [code]: the scanned contact code that a first request through a key
+     * exchange is sent from. It has a key in it, so it is neither logged nor kept over the
+     * end of the app.
      */
     data class Request(
         val kind: Kind,
@@ -65,6 +67,7 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         val way: Way = Way.KEY_EXCHANGE,
         val isRetry: Boolean = false,
         val accountLabel: String? = null,
+        val code: String? = null,
     )
 
     /**

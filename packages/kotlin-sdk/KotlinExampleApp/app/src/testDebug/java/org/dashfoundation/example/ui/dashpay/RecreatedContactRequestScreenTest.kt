@@ -55,7 +55,7 @@ class RecreatedContactRequestScreenTest {
             idText = "id"
             accountLabel = "Main"
             sendPrivately = true
-            ownerToConfirm = ScannedOwner("carol", "0a")
+            ownerToConfirm = ScannedOwner("carol", "0a", "dash:?du=carol&dapk=x")
             collision = ContactRequestSubmission(recipient, KEY_EXCHANGE, false, "Main", "bob")
             submitted("0b", fromQr = true)
         }
@@ -65,7 +65,7 @@ class RecreatedContactRequestScreenTest {
         assertEquals("id", form.idText)
         assertEquals("Main", form.accountLabel)
         assertTrue(form.sendPrivately)
-        assertEquals(ScannedOwner("carol", "0a"), form.ownerToConfirm)
+        assertEquals(ScannedOwner("carol", "0a", "dash:?du=carol&dapk=x"), form.ownerToConfirm)
         assertEquals("0b", form.submittedTo)
         assertTrue(form.submittedFromQr)
         assertArrayEquals(recipient, form.collision!!.recipient)

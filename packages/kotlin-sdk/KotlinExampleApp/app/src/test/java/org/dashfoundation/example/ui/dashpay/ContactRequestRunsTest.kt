@@ -1018,6 +1018,106 @@ class ContactRequestRunsTest {
         assertTrue("it is settled, so another one may follow", state.offersRotation(key, POSSIBLE))
     }
 
+    private val scanned = Request(Kind.FIRST, "bob", code = "dash:?du=bob&dapk=x")
+
+    /** The plain send would carry no proof that the request came from the code. */
+    @Test
+    fun `should send from the code that was scanned, and otherwise as before`() = runTest {
+        for (request in listOf(scanned, first.copy(accountLabel = "Main"))) {
+            val sends = mutableListOf<String?>()
+            val end = request.sendFirst(
+                fromCode = { sends += it; ContactRequestEnd.SentFromCode(true) },
+                plain = { sends += it; ContactRequestEnd.Sent },
+            )
+            assertEquals(listOf(request.code ?: "Main"), sends)
+            assertEquals(request.code != null, end is ContactRequestEnd.SentFromCode)
+        }
+    }
+
+    /** Only what the wallet says of the proof is told. One that it could not be asked about was sent all the same. */
+    @Test
+    fun `should say what the wallet says of the proof of a request from a code`() {
+        val withProof = KeyExchangeRequestOutcome.SENT.asEndFromCode { true }
+        val without = KeyExchangeRequestOutcome.SENT.asEndFromCode { false }
+        assertEquals(
+            ContactRequestClosingNotice(
+                "Request sent",
+                "Sent, with the proof that it came from their code. They have to accept it.",
+            ),
+            withProof.closingNotice,
+        )
+        assertEquals(
+            ContactRequestClosingNotice("Request sent", "Sent. They will see it as an ordinary request."),
+            without.closingNotice,
+        )
+        assertEquals(
+            "Your private request to bob was sent, with the proof that it came from their code. " +
+                "They have to accept it.",
+            ended(scanned, withProof).message,
+        )
+        assertEquals(
+            "Your private request to bob was sent. They will see it as an ordinary request.",
+            ended(scanned, without).message,
+        )
+        assertEquals(ContactRequestEnd.Sent, KeyExchangeRequestOutcome.SENT.asEndFromCode { error("no such handle") })
+        assertEquals(
+            "it was sent before, and nothing is said of a proof",
+            ContactRequestEnd.AlreadySent,
+            KeyExchangeRequestOutcome.ALREADY_SENT.asEndFromCode { error("not asked") },
+        )
+    }
+
+    /** It is sent, with or without the proof: nothing waits, nothing is held, and nobody is asked again. */
+    @Test
+    fun `should treat a request from a code that was sent as any other that was`() = runTest {
+        for (hasProof in listOf(true, false)) {
+            val coordinator = coordinator()
+            val end = ContactRequestEnd.SentFromCode(hasProof)
+            assertTrue(end.isDelivered && end.isWithContact)
+            assertNull(end.failure)
+            coordinator.start(key, scanned) { sentUnsettled }
+            assertTrue(key in coordinator.state.value.unsettled)
+            coordinator.start(key, scanned.copy(isRetry = true)) { end }
+            val state = coordinator.state.value
+            assertTrue(state.unsettled.isEmpty() && state.unconfirmed.isEmpty())
+            assertTrue(state.offers(key, free, false).submit)
+            assertNull(state.stillToSay(key, free, false) { it.messageBesideHolds("01", free) })
+            assertTrue(state.notices(setOf("aa")).single().isDelivered)
+        }
+    }
+
+    /** The same request once more, so from the same code. */
+    @Test
+    fun `should ask the wallet again about a request from the code it was sent from`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, scanned) { sentUnsettled }
+        assertEquals(scanned.copy(isRetry = true), coordinator.state.value.retryOf(key))
+    }
+
+    /** The wallet looks the username up again. A refusal for that sent nothing, and says nothing of a send before it. */
+    @Test
+    fun `should keep a request that may have been sent where the code's username has a new owner`() = runTest {
+        val moved = DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch(
+            "86",
+            DashSDKException(1086, "86", null, paymentDelivery = PaymentDelivery.NOT_SENT),
+        )
+        val refused = runRequest { called -> called(); throw moved }
+        val why = "The username of this code belongs to somebody else now. " +
+            "Scan the code again to see whom a request would go to."
+        assertEquals("Nothing was sent. $why", refused.failure)
+        assertFalse(refused.isWithContact)
+
+        val coordinator = coordinator()
+        coordinator.start(key, scanned) { refused }
+        assertTrue("nothing is held for it", coordinator.state.value.offers(key, free, false).submit)
+        coordinator.start(key, scanned) { sentUnsettled }
+        coordinator.start(key, scanned.copy(isRetry = true)) { refused }
+        val state = coordinator.state.value
+        assertEquals(scanned, state.unsettled[key])
+        assertFalse(state.offers(key, free, false).submit)
+        assertEquals("Nothing new was sent. $why", state.ended[key]?.messageBesideHolds("01", free))
+    }
+
     /** Nor does the release hide what the wallet said of a call it refused. */
     @Test
     fun `should keep the wallet's refusal when their request cannot be closed`() = runTest {

@@ -992,6 +992,7 @@ class ContactRequestOutcomesTest {
             refusal({ DashSdkError.PlatformWallet.KeyExchangeReadNotSettled("126", it) }, true) to "Try again in a moment.",
             refusal({ DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff("127", it) }) to "turned off",
             refusal({ DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp("128", it) }) to "no more can be sent",
+            refusal({ DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch("86", it) }) to "Scan the code again",
         )
         val contact = PrivateRepliesPendingSnapshot().recorded(privatelyHeld(), listOf("01"))
         for ((outcome, text) in messages) {

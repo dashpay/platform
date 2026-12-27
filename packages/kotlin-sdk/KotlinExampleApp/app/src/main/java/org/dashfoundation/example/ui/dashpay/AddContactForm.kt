@@ -24,8 +24,8 @@ internal sealed interface SearchState {
     data class Found(val results: List<DpnsSearchResult>) : SearchState
 }
 
-/** The owner of a scanned contact QR. */
-internal data class ScannedOwner(val username: String, val identityIdHex: String)
+/** The owner of the scanned contact [code]. */
+internal data class ScannedOwner(val username: String, val identityIdHex: String, val code: String)
 
 /**
  * What the user put into the Add Contact form and what it waits for. It is
@@ -126,6 +126,7 @@ internal class AddContactForm {
                     form.sendPrivately,
                     form.ownerToConfirm?.username,
                     form.ownerToConfirm?.identityIdHex,
+                    form.ownerToConfirm?.code,
                     form.submittedTo,
                     form.submittedFromQr,
                     form.collision?.recipient?.toHex(),
@@ -146,7 +147,8 @@ internal class AddContactForm {
                     idText = text()!!
                     accountLabel = text()!!
                     sendPrivately = flag()
-                    ownerToConfirm = both(text(), text(), ::ScannedOwner)
+                    val owner = both(text(), text(), ::Pair)
+                    ownerToConfirm = both(owner, text()) { (username, id), code -> ScannedOwner(username, id, code) }
                     submittedTo = text()
                     submittedFromQr = flag()
                     val recipient = text()
@@ -167,7 +169,7 @@ internal class AddContactForm {
             },
         )
 
-        private fun <T> both(first: String?, second: String?, make: (String, String) -> T): T? =
+        private fun <A : Any, T> both(first: A?, second: String?, make: (A, String) -> T): T? =
             if (first != null && second != null) make(first, second) else null
     }
 }
