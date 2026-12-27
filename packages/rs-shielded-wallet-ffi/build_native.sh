@@ -110,6 +110,9 @@ case "$PLATFORM" in
             *) echo "Invalid --target '$IOS_TARGET' (device|sim|all)" >&2; exit 1 ;;
         esac
         export IPHONEOS_DEPLOYMENT_TARGET="$IOS_MIN"
+        # build.rs writes the header next to its own output, which Cargo may be
+        # configured to keep somewhere else than the library.
+        export CARGO_BUILD_BUILD_DIR="$TARGET_DIR"
         for triple in "${TRIPLES[@]}"; do
             cargo rustc --package "$PACKAGE" --lib --profile "$PROFILE" \
                 --crate-type staticlib --target "$triple"

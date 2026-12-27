@@ -20,9 +20,15 @@ use crate::api::{self, Arguments};
 
 /// A Java string, strictly: `JNIEnv::get_string` turns text that is not valid into other text.
 fn text(env: &mut JNIEnv, text: &JString) -> Result<String, String> {
-    let java = env
-        .get_string(text)
-        .map_err(|_| "an argument is missing".to_string())?;
+    let java = match env.get_string(text) {
+        Ok(java) => java,
+        Err(_) => {
+            // The virtual machine may have thrown, for lack of memory. Nothing else may be asked of
+            // it before that is cleared, and the refusal below says what it means for a payment.
+            let _ = env.exception_clear();
+            return Err("an argument is missing or could not be read".into());
+        }
+    };
     cesu8::from_java_cesu8(java.to_bytes())
         .map(|text| text.into_owned())
         // Without the text, which may be the mnemonic.
@@ -52,7 +58,7 @@ fn answer(env: &mut JNIEnv, answer: impl Into<Answer>) -> jobjectArray {
             let code = env.new_string(code)?;
             env.set_object_array_element(&answer, 0 as jsize, code)?;
         }
-        let text = env.new_string(text)?;
+        let text = env.new_string(&*text)?;
         env.set_object_array_element(&answer, 1 as jsize, text)?;
         Ok::<_, jni::errors::Error>(answer.into_raw())
     };

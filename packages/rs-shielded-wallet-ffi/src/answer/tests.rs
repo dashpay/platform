@@ -6,7 +6,7 @@ use crate::session::{Poll, SessionError, SessionResult, Transaction};
 fn failed(error: SessionError) -> (String, String) {
     let answer = Answer::from(SessionResult::<()>::Err(error));
     let code = answer.code.expect("a failure").to_str().expect("a name");
-    (code.to_string(), answer.text)
+    (code.to_string(), answer.text.to_string())
 }
 
 #[test]
@@ -76,5 +76,5 @@ fn should_answer_a_poll_in_the_shape_the_react_native_package_reads() {
 
 #[test]
 fn should_answer_null_for_a_call_without_a_result() {
-    assert_eq!(Answer::from(Ok(())).text, "null");
+    assert_eq!(*Answer::from(Ok(())).text, "null");
 }

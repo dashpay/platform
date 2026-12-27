@@ -4,7 +4,7 @@
 //! the same build: nothing checks at run time that they match.
 
 use std::ffi::{c_char, CStr, CString};
-use std::ptr;
+use std::{mem, ptr};
 
 use zeroize::{Zeroize, Zeroizing};
 
@@ -26,9 +26,10 @@ where
     Answer: From<T>,
 {
     fn from(result: T) -> Self {
-        let Answer { code, text } = result.into();
-        // JSON holds no NUL character, and a reason loses nothing by it.
-        let text = CString::new(text.replace('\0', "")).unwrap_or_default();
+        let Answer { code, mut text } = result.into();
+        // Taken, not copied. JSON holds no NUL character, and a reason loses nothing by it.
+        text.retain(|character| character != '\0');
+        let text = CString::new(mem::take(&mut *text)).unwrap_or_default();
         Self {
             code: code.map_or(ptr::null(), CStr::as_ptr),
             text: text.into_raw(),

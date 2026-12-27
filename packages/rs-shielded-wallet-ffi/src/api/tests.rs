@@ -1,6 +1,7 @@
 use std::future::Future;
 
 use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use super::{
@@ -60,6 +61,16 @@ fn should_class_a_spend_whose_failure_the_wallet_did_not_class_as_maybe_sent() {
 #[test]
 fn should_class_another_call_that_panicked_as_failed() {
     assert_failed(block_on::<()>(async { panic!("a bug") }));
+}
+
+#[test]
+fn should_give_an_error_when_a_call_cannot_be_started() {
+    // What Tokio does when the system refuses it another thread.
+    let no_thread = |_: &Runtime| -> JoinHandle<SessionResult<()>> { panic!("no thread left") };
+    assert_failed(run(Stake::Nothing, no_thread));
+    for stake in [Stake::Payment, Stake::Confirmation] {
+        assert_maybe_sent(run(stake, no_thread));
+    }
 }
 
 #[test]

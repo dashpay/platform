@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use platform_wallet::error::panicked_payment_class;
@@ -78,8 +79,19 @@ fn runtime() -> Result<&'static Runtime, String> {
 }
 
 /// Start a call on one of the library's threads and wait for it. The calling thread only waits,
-/// so its own stack size does not matter. A panic becomes an error for the host, never a crash.
+/// so its own stack size does not matter. A panic becomes an error for the host, never a crash: one
+/// in the call, and one on the way to it, as Tokio panics when the system has no thread left.
 fn run<T>(
+    stake: Stake,
+    start: impl FnOnce(&Runtime) -> JoinHandle<SessionResult<T>>,
+) -> SessionResult<T> {
+    // Nothing the closure touches is used after a panic but the runtime, which survives one.
+    catch_unwind(AssertUnwindSafe(|| wait_for(stake, start))).unwrap_or_else(|_| {
+        Err(stake.unfinished("the call could not be run: the system may be out of threads".into()))
+    })
+}
+
+fn wait_for<T>(
     stake: Stake,
     start: impl FnOnce(&Runtime) -> JoinHandle<SessionResult<T>>,
 ) -> SessionResult<T> {
