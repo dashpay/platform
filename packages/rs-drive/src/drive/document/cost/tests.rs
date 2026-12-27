@@ -602,6 +602,7 @@ fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
         (KeyType::ECDSA_SECP256K1, 65),
         (KeyType::ML_DSA_65, 3309),
         (KeyType::ML_DSA_65_HASH256, 3309 + 1952),
+        (KeyType::ML_DSA_65_ECDSA_P384_HASH256, 3405 + 2001),
         (KeyType::SLH_DSA_SHA2_128S, 7856),
     ] {
         let signed: StateTransition = BatchTransitionV1 {

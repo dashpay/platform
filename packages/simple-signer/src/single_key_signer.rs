@@ -104,7 +104,8 @@ impl SingleKeySigner {
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_65_ECDSA_P384
             | KeyType::ML_DSA_44
-            | KeyType::ML_KEM_768_ECDH_P384 => false,
+            | KeyType::ML_KEM_768_ECDH_P384
+            | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => false,
         }
     }
 }

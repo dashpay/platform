@@ -110,6 +110,15 @@ enum class KeyType(val ffiValue: Int) {
      * key.
      */
     ML_KEM_768_ECDH_P384(13),
+
+    /**
+     * The hashed form of [ML_DSA_65_ECDSA_P384], from protocol version 16. Its
+     * data is the 32-byte SHA-256 of the 2,001-byte composite public key, and
+     * a signature carries the public key in front of the signature, 5,406
+     * bytes. The wallet does not derive this type; a stored private key (the
+     * same 80 bytes as [ML_DSA_65_ECDSA_P384]) signs with it, through Rust.
+     */
+    ML_DSA_65_ECDSA_P384_HASH256(14),
 }
 
 /**

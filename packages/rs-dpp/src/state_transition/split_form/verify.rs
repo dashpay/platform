@@ -23,8 +23,8 @@ use crate::util::hash::hash_double;
 use crate::util::witness_signature::verify_bls;
 use crate::util::witness_signature::{
     identity_entry_len, verify_ecdsa_p384, verify_ml_dsa_44, verify_ml_dsa_65,
-    verify_ml_dsa_65_ecdsa_p384, verify_ml_dsa_65_hash256, verify_secp256k1,
-    verify_slh_dsa_sha2_128s, Secp256k1Signer, SignatureScheme,
+    verify_ml_dsa_65_ecdsa_p384, verify_ml_dsa_65_ecdsa_p384_hash256, verify_ml_dsa_65_hash256,
+    verify_secp256k1, verify_slh_dsa_sha2_128s, Secp256k1Signer, SignatureScheme,
 };
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
@@ -34,7 +34,8 @@ use platform_value::BinaryData;
 use std::collections::BTreeMap;
 
 /// The context string identity keys sign under, for the transition and for a proof of
-/// possession alike. A hashed `ML_DSA_65_HASH256` key signs under a context string of its own.
+/// possession alike. A hashed `ML_DSA_65_HASH256` or `ML_DSA_65_ECDSA_P384_HASH256` key signs
+/// under a context string of its own.
 const IDENTITY_KEY_CONTEXT: &[u8] = &[];
 
 fn refused(message: String) -> ProtocolError {
@@ -53,9 +54,10 @@ fn address_refused(message: String) -> ProtocolError {
 ///
 /// The entry has the exact length of its key type. An `ECDSA_HASH160` key names a key hash, so
 /// the signature recovers the compressed key of that hash under the header `31 + recid`. An
-/// `ML_DSA_65_HASH256` entry is the public key followed by the signature: the key must hash to
-/// `key_data`, and the signature verifies under the context string of that key type. Every
-/// other key type signs with its full key, as [`verify_proof_of_possession_entry`] verifies.
+/// `ML_DSA_65_HASH256` or `ML_DSA_65_ECDSA_P384_HASH256` entry is the public key followed by the
+/// signature: the key must hash to `key_data`, and the signature verifies under the context
+/// string of that key type. Every other key type signs with its full key, as
+/// [`verify_proof_of_possession_entry`] verifies.
 ///
 /// # Parameters
 /// - `signed_part`: the common prefix before the slot index.
@@ -100,6 +102,10 @@ pub fn verify_identity_key_entry(
         }
         KeyType::ML_DSA_65_HASH256 => verify_ml_dsa_65_hash256(&message, entry, key_data)
             .map_err(|e| refused(format!("{key_type} signature does not verify: {e}"))),
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+            verify_ml_dsa_65_ecdsa_p384_hash256(&message, entry, key_data)
+                .map_err(|e| refused(format!("{key_type} signature does not verify: {e}")))
+        }
         KeyType::ECDSA_SECP256K1
         | KeyType::BLS12_381
         | KeyType::ECDSA_P384
@@ -400,6 +406,7 @@ fn verify_with_full_key(
         // A hashed key type names no full key to verify with.
         KeyType::ECDSA_HASH160
         | KeyType::ML_DSA_65_HASH256
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::BIP13_SCRIPT_HASH
         | KeyType::EDDSA_25519_HASH160
         | KeyType::ML_KEM_768

@@ -86,7 +86,8 @@ fn network_from_name(network: &str) -> Result<Network, JsValue> {
 ///
 /// dpp derives those key types there and refuses the others: a secp256k1 identity key is
 /// derived with BIP32, which needs no seed, and an `ECDSA_P384` key in key-wallet's P-384 tree,
-/// which this binding does not reach.
+/// which this binding does not reach. An `ML_DSA_65_ECDSA_P384_HASH256` key is refused too: the
+/// tree has no branch for it.
 ///
 /// @param seed - The wallet's BIP39 seed, 64 bytes
 /// @param network - `mainnet`, `testnet`, `devnet` or `regtest`
@@ -126,7 +127,8 @@ pub fn derive_hardened_identity_private_key_wasm(
 ///
 /// @param keyType - The identity key's type
 /// @param privateKey - The private key: 32 bytes, the 64 byte seed of an ML-KEM key, the 48 byte
-///   scalar of an `ECDSA_P384` key, the 80 bytes of an `ML_DSA_65_ECDSA_P384` key, or the 112
+///   scalar of an `ECDSA_P384` key, the 80 bytes of an `ML_DSA_65_ECDSA_P384` or
+///   `ML_DSA_65_ECDSA_P384_HASH256` key, or the 112
 ///   bytes of an `ML_KEM_768_ECDH_P384` key
 #[wasm_bindgen(js_name = publicKeyDataFromPrivateKey)]
 pub fn public_key_data_from_private_key(

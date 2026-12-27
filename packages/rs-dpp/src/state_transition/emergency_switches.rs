@@ -639,6 +639,42 @@ mod tests {
         }
     }
 
+    /// An ML_DSA_65_ECDSA_P384_HASH256 key has a switch of its own: neither the switch of the
+    /// composite key it is the hash of nor that of the other hashed key type reaches it, and it
+    /// reaches neither of them.
+    #[test]
+    fn should_gate_an_ml_dsa_65_ecdsa_p384_hash256_key_with_its_own_switch() {
+        let own = EmergencySwitch::KeyTypeMlDsa65EcdsaP384Hash256;
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(own.id(), 18);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ML_DSA_65_ECDSA_P384_HASH256)),
+            vec![own]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_DSA_65_ECDSA_P384_HASH256),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![EmergencySwitch::KeyTypeMlDsa65, own]
+        );
+        for other in [KeyType::ML_DSA_65_ECDSA_P384, KeyType::ML_DSA_65_HASH256] {
+            assert!(!switches(&update_adding(other), Some(other)).contains(&own));
+        }
+    }
+
     /// An ML_DSA_44 key has a switch of its own: stopping ML_DSA_65 keys, the larger parameter
     /// set of the same scheme, leaves it signing, and stopping it leaves them signing.
     #[test]
