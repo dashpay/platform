@@ -59,6 +59,12 @@ use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTr
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+};
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
+use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::tests::fixtures::{get_dashpay_contract_fixture, instant_asset_lock_proof_fixture};
 use dpp::util::hash::hash_single;
 use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
@@ -782,6 +788,63 @@ async fn should_count_the_kept_place_in_the_cost_of_an_order() {
     for has_place in [false, true] {
         assert_eq!(taken(&[], has_place), (0, fitting / 8));
     }
+}
+
+/// These hide who sent them, and still make a block load the contracts that they name.
+#[test]
+fn should_count_the_contracts_that_shielded_transitions_name() {
+    let p = platform();
+    let contract = get_dashpay_contract_fixture(None, 1, VERSION.protocol_version);
+    let contract = contract.data_contract_owned();
+    p.drive
+        .insert_contract(&contract, BlockInfo::default(), true, None, VERSION)
+        .unwrap();
+    let known = contract.id();
+    let read = |transition: StateTransition| {
+        let transaction = transition.serialize_to_bytes().unwrap();
+        run_cost(&p, &transaction).read
+    };
+    let documents = |named: &[Identifier]| {
+        let target = |id: &Identifier| PrivateDocumentEntriesTarget {
+            data_contract_id: *id,
+            document_type_name: "note".to_string(),
+            bucket: 0,
+            entries: Vec::new(),
+        };
+        let transition = PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+            targets: named.iter().map(target).collect(),
+            actions: Vec::new(),
+            value_balance: 0,
+            anchor: [0; 32],
+            proof: Vec::new(),
+            binding_signature: [0; 64],
+        };
+        read(PrivateDocumentCreateFromShieldedPoolTransition::V1(transition).into())
+    };
+    let purchase = TokenPurchaseFromShieldedPoolTransitionV0 {
+        data_contract_id: known,
+        token_contract_position: 0,
+        token_id: Identifier::default(),
+        token_count: 1,
+        total_agreed_price: 1,
+        token_actions: Vec::new(),
+        token_anchor: [0; 32],
+        token_proof: Vec::new(),
+        token_binding_signature: [0; 64],
+        fee_actions: Vec::new(),
+        fee_anchor: [0; 32],
+        fee_proof: Vec::new(),
+        fee_binding_signature: [0; 64],
+        credit_amount: 1,
+    };
+    let loaded = read(TokenPurchaseFromShieldedPoolTransition::V0(purchase).into());
+    assert!(loaded > 0);
+    let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
+    let each = u64::from(costs.contract_loaded);
+    assert_eq!(documents(&[known]), loaded + each);
+    assert_eq!(documents(&[known, known]), loaded + each);
+    let unknown = Identifier::from([9; 32]);
+    assert_eq!(documents(&[known, unknown]), loaded + 2 * each);
 }
 
 /// A platform whose Dash Core knows a chain lock.

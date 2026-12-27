@@ -82,6 +82,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
                 transition: 900,
                 kilobyte: 50,
                 signature: 100,
+                address: 400,
                 identity_key: 450,
                 batch_member: 2_750,
                 index_level_written: 750,

@@ -1,7 +1,11 @@
 use super::ledger::new_keys;
 use crate::execution::validation::state_transition::authorization::shielded_bundle_sizes;
 use dpp::address_funds::AddressWitness;
+use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
+use dpp::state_transition::address_funds_transfer_transition::accessors::AddressFundsTransferTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
+use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::version::OrderCosts;
 
@@ -24,10 +28,33 @@ pub(crate) fn static_cost(transition: &StateTransition, size: usize, costs: &Ord
     u64::from(costs.transition)
         + part(size.div_ceil(1024), costs.kilobyte)
         + part(address_signatures(transition), costs.signature)
-        + part(new_keys(transition).len(), costs.identity_key)
+        + part(addresses(transition), costs.address)
+        + part(changed_keys(transition), costs.identity_key)
         + own
         + part(bundles.len(), costs.bundle)
         + part(bundles.iter().sum(), costs.bundle_action)
+}
+
+/// How many addresses it takes from and pays to, beside the two of a plain payment. What names one
+/// address at most is not listed.
+fn addresses(transition: &StateTransition) -> usize {
+    let paid = match transition {
+        StateTransition::IdentityCreditTransferToAddresses(one) => one.recipient_addresses().len(),
+        StateTransition::AddressFundsTransfer(one) => one.outputs().len(),
+        StateTransition::AddressFundingFromAssetLock(one) => one.outputs().len(),
+        _ => 0,
+    };
+    let all = paid + transition.inputs().map_or(0, |inputs| inputs.len());
+    all.saturating_sub(2)
+}
+
+/// How many keys it adds to an identity and disables.
+fn changed_keys(transition: &StateTransition) -> usize {
+    let disabled = match transition {
+        StateTransition::IdentityUpdate(one) => one.public_key_ids_to_disable().len(),
+        _ => 0,
+    };
+    new_keys(transition).len() + disabled
 }
 
 /// How many signatures the owners of addresses gave. An address can ask for several.
@@ -55,6 +82,9 @@ fn address_signatures(transition: &StateTransition) -> usize {
 mod tests {
     use super::super::KEPT_SHARE;
     use super::*;
+    use dpp::address_funds::PlatformAddress;
+    use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
+    use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
     use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
     use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
     use dpp::state_transition::data_contract_create_transition::{
@@ -62,6 +92,10 @@ mod tests {
     };
     use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
     use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+    use dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0::IdentityCreditTransferToAddressesTransitionV0;
+    use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
+    use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+    use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use dpp::tests::fixtures::get_dashpay_contract_fixture;
     use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
@@ -116,6 +150,20 @@ mod tests {
     }
 
     #[test]
+    fn should_count_each_key_that_an_identity_disables() {
+        let ordering = PlatformVersion::latest().consensus.ordering;
+        let costs = ordering.expect("orders").costs;
+        let cost = |count| {
+            let update = IdentityUpdateTransitionV0 {
+                disable_public_keys: (0..count).collect(),
+                ..Default::default()
+            };
+            static_cost(&IdentityUpdateTransition::V0(update).into(), 100, &costs)
+        };
+        assert_eq!(cost(10) - cost(1), 9 * u64::from(costs.identity_key));
+    }
+
+    #[test]
     fn should_count_each_signature_for_an_address() {
         let ordering = PlatformVersion::latest().consensus.ordering;
         let costs = ordering.expect("orders").costs;
@@ -137,5 +185,52 @@ mod tests {
         let signatures = |count: u64| cost(Vec::new()) + count * u64::from(costs.signature);
         assert_eq!(cost(vec![single()]), signatures(1));
         assert_eq!(cost(vec![single(), shared(7)]), signatures(8));
+    }
+
+    #[test]
+    fn should_count_each_address_beside_the_two_of_a_payment() {
+        let ordering = PlatformVersion::latest().consensus.ordering;
+        let costs = ordering.expect("orders").costs;
+        let address = |number: usize| PlatformAddress::P2pqkh([number as u8; 32]);
+        let to = |count: usize| (0..count).map(|number| (address(number), 1));
+        let cost = |one: StateTransition| static_cost(&one, 100, &costs);
+        let transfer = |inputs: usize, outputs| {
+            cost(StateTransition::from(AddressFundsTransferTransition::V0(
+                AddressFundsTransferTransitionV0 {
+                    inputs: (0..inputs)
+                        .map(|number| (address(200 + number), (1, 1)))
+                        .collect(),
+                    outputs: to(outputs).collect(),
+                    ..Default::default()
+                },
+            )))
+        };
+        let gift = |outputs| {
+            cost(StateTransition::from(
+                IdentityCreditTransferToAddressesTransition::V0(
+                    IdentityCreditTransferToAddressesTransitionV0 {
+                        recipient_addresses: to(outputs).collect(),
+                        ..Default::default()
+                    },
+                ),
+            ))
+        };
+        let funding = |outputs| {
+            cost(StateTransition::from(
+                AddressFundingFromAssetLockTransition::V0(
+                    AddressFundingFromAssetLockTransitionV0 {
+                        outputs: to(outputs)
+                            .map(|(one, credits)| (one, Some(credits)))
+                            .collect(),
+                        ..Default::default()
+                    },
+                ),
+            ))
+        };
+        let each = |count: u64| count * u64::from(costs.address);
+        assert_eq!(transfer(1, 1), transfer(0, 0));
+        assert_eq!(transfer(16, 128) - transfer(1, 1), each(142));
+        assert_eq!(gift(128) - gift(2), each(126));
+        assert_eq!(funding(128) - funding(2), each(126));
     }
 }

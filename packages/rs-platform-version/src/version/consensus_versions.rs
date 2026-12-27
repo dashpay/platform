@@ -70,7 +70,9 @@ pub struct OrderCosts {
     pub kilobyte: u32,
     /// Each signature for an address. That of an identity is part of its transition.
     pub signature: u32,
-    /// Each key that an identity gets.
+    /// Each platform address that it takes from or pays to, beside the two of a plain payment.
+    pub address: u32,
+    /// Each key that an identity gets or disables.
     pub identity_key: u32,
     /// Each document or token transition of a batch.
     pub batch_member: u32,

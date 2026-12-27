@@ -37,7 +37,11 @@ use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFee
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
+use dpp::state_transition::token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0;
+use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::accessors::TokenShieldedTransferWithShieldedFeeTransitionAccessorsV0;
+use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessors::TokenUnshieldWithShieldedFeeTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::version::{OrderCosts, PlatformVersion};
 use dpp::voting::vote_polls::VotePoll;
@@ -543,9 +547,22 @@ impl<C> Platform<C> {
                 let bounds = bounds.filter_map(|key| key.contract_bounds());
                 reads.others(bounds.map(|bounds| *bounds.identifier()).collect())?;
             }
+            StateTransition::TokenShieldedTransferWithShieldedFee(one) => {
+                reads.own(one.data_contract_id())?;
+            }
+            StateTransition::TokenUnshieldWithShieldedFee(one) => {
+                reads.own(one.data_contract_id())?;
+            }
+            StateTransition::TokenPurchaseFromShieldedPool(one) => {
+                reads.own(one.data_contract_id())?;
+            }
+            StateTransition::PrivateDocumentCreateFromShieldedPool(one) => {
+                let targets = one.targets().into_iter();
+                reads.others(targets.map(|target| target.data_contract_id).collect())?;
+            }
             // How many contracts these name is not counted: each costs a fee for its registration.
             StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_) => {}
-            // These have nothing to do with a contract, or only append to one tree.
+            // These have nothing to do with a contract.
             StateTransition::IdentityTopUp(_)
             | StateTransition::IdentityCreditWithdrawal(_)
             | StateTransition::IdentityCreditTransfer(_)
@@ -561,11 +578,7 @@ impl<C> Platform<C> {
             | StateTransition::ShieldedWithdrawal(_)
             | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityTopUpFromShieldedPool(_)
-            | StateTransition::IdentityKeyLimitsUpdate(_)
-            | StateTransition::TokenShieldedTransferWithShieldedFee(_)
-            | StateTransition::TokenUnshieldWithShieldedFee(_)
-            | StateTransition::TokenPurchaseFromShieldedPool(_)
-            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
+            | StateTransition::IdentityKeyLimitsUpdate(_) => {}
         }
         let left = usual_limit(costs).saturating_sub(reads.cost);
         let drops = reads.drops(left)?;
