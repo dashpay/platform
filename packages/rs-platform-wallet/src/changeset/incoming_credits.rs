@@ -8,7 +8,7 @@
 //! other change to an identity's balance, such as a moderator-pot payout, a storage refund, a
 //! sale's proceeds or an identity's starting balance, has none.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
@@ -36,7 +36,8 @@ pub struct IncomingCreditEntry {
 }
 
 impl IncomingCreditEntry {
-    /// The key a host stores the row under. The stream delivers at least once, so the same
+    /// The key a host stores the row under, within its wallet: two wallets may hold one
+    /// identity, and each has its own rows, heights and gaps. The stream delivers at least once, so the same
     /// transition can come again: it keys the same row, with the same facts. Only `amount` can
     /// differ: a build that knows the block's protocol version fills what an earlier one stored
     /// as `None`. A host upserts by the key and never replaces a known amount with `None`.
@@ -86,7 +87,10 @@ pub struct IncomingCreditGap {
 /// Removing a wallet, or identity X, deletes their rows, resume heights and gaps together, or
 /// the resume heights first: a height left behind without its rows would skip history. In one
 /// [`PlatformWalletChangeSet`](crate::changeset::PlatformWalletChangeSet) a backend applies
-/// `identities.removed` before `incoming_credits`. A backend that buffers or merges
+/// `identities.removed` before `incoming_credits`, also one that applies its other removals
+/// last, or the removal takes what was stored for the identity added again. Merging two
+/// changesets drops what the earlier one held for an identity the later one removes. A
+/// backend that buffers or merges
 /// changesets keeps that order across a removal: nothing stored before X's removal is applied
 /// after it, and nothing stored after it (X added again) is deleted by it.
 ///
@@ -96,7 +100,7 @@ pub struct IncomingCreditGap {
 /// makes through `PlatformWallet::apply` (a changeset whose `identities.removed` holds X)
 /// changes only the wallet's memory and stores no tombstone. For that path the host's part is:
 /// call `apply` first, and delete X's incoming credit rows, resume heights and gaps only after
-/// `apply` returns. From then on the wallet writes nothing more for X: its incoming credit
+/// `apply` returns `Ok`. From then on the wallet writes nothing more for X: its incoming credit
 /// watch checks X's removal count under the wallet manager's lock, which it holds across the
 /// store. One limit: a store that ended
 /// [`Unsettled`](crate::changeset::PersistenceErrorKind::Unsettled) before the removal may
@@ -174,6 +178,16 @@ impl IncomingCreditChangeSet {
         }
     }
 
+    /// Drop every part of `identities`, which were removed.
+    pub(crate) fn forget(&mut self, identities: &BTreeSet<Identifier>) {
+        self.entries
+            .retain(|entry| !identities.contains(&entry.identity_id));
+        self.resume_heights
+            .retain(|identity, _| !identities.contains(identity));
+        self.gaps
+            .retain(|gap| !identities.contains(&gap.identity_id));
+    }
+
     /// Raise the height `identity_id` resumes from to `height`; a lower one is ignored.
     pub fn raise_resume_height(&mut self, identity_id: Identifier, height: u64) {
         let resume = self.resume_heights.entry(identity_id).or_insert(height);
@@ -228,6 +242,53 @@ mod tests {
 
         assert_eq!(earlier.entries.len(), 2);
         assert_eq!(earlier.resume_heights.get(&identity), Some(&20));
+    }
+
+    /// Merged in either order with a removal, only what came with or after it is left.
+    #[test]
+    fn should_drop_on_merge_only_what_came_before_a_removal() {
+        use crate::changeset::{IdentityChangeSet, PlatformWalletChangeSet};
+
+        let (removed, kept) = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+        let credits = |identities: &[u8], height| {
+            let mut changeset = IncomingCreditChangeSet::default();
+            for &identity in identities {
+                let identity_id = Identifier::from([identity; 32]);
+                changeset.record(entry(identity, identity));
+                changeset.raise_resume_height(identity_id, height);
+                changeset.record_gap(IncomingCreditGap {
+                    identity_id,
+                    from_height: None,
+                    to_height: height,
+                });
+            }
+            PlatformWalletChangeSet::from(changeset)
+        };
+        let removal = || {
+            PlatformWalletChangeSet::from(IdentityChangeSet {
+                removed: [removed].into(),
+                ..Default::default()
+            })
+        };
+
+        let mut before = credits(&[1, 2], 200);
+        before.merge(removal());
+        assert_eq!(before.incoming_credits, credits(&[2], 200).incoming_credits);
+
+        let mut after = removal();
+        after.merge(credits(&[1], 100));
+        assert_eq!(after.incoming_credits, credits(&[1], 100).incoming_credits);
+
+        // Added again in the later changeset: its lower height, not the old one's maximum.
+        let mut again = removal();
+        again.merge(credits(&[1], 100));
+        let mut all = credits(&[1, 2], 200);
+        all.merge(again);
+        let merged = all.incoming_credits.expect("credits");
+        assert_eq!(merged.resume_heights[&removed], 100);
+        assert_eq!(merged.resume_heights[&kept], 200);
+        assert_eq!(merged.entries.len(), 2);
+        assert_eq!(merged.gaps.len(), 2);
     }
 
     #[test]

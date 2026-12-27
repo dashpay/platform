@@ -935,11 +935,11 @@ impl<G: Generation> Machine<G> {
     }
 
     fn on_match(&mut self, event: &StateTransitionEvent, actions: &mut VecDeque<Action<G>>) {
-        let streamed = match &self.phase {
-            Phase::Streaming { streamed, .. } => streamed.clone(),
+        let rows = match &self.phase {
+            Phase::Streaming { streamed, .. } => on_match(streamed, event),
             Phase::Idle | Phase::Waiting | Phase::ReadingTip(_) | Phase::Opening { .. } => return,
         };
-        for (generation, row) in on_match(&streamed, event) {
+        for (generation, row) in rows {
             if !self.holds(&generation, &row.identity_id) {
                 continue;
             }
