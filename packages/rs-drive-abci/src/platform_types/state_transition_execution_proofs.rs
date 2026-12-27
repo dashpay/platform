@@ -68,7 +68,7 @@ pub const REGISTRATION_LIFETIME: Duration = Duration::from_secs(15 * 60);
 pub const PROOF_RETENTION_BLOCKS: u64 = 64;
 
 /// How long a registration and a proof stay at least, however many blocks came since. When blocks
-/// come twice a second, 64 of them take less time than a client may wait.
+/// come several times a second, 64 of them take less time than a client may wait.
 pub const SHORTEST_RETENTION: Duration = Duration::from_secs(10 * 60);
 
 /// How long finding and proving the state before one block may take: hashing the block's

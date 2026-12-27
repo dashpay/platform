@@ -7,8 +7,8 @@ use platform_version::version::PlatformVersion;
 
 impl Drive {
     /// Records the total like generation 0, but only once in each stretch of time, for blocks that
-    /// come twice a second. What changes later in the stretch is recorded by the first block after
-    /// it, and what enters and leaves in the meantime is counted from the entry that is there.
+    /// come several times a second. What changes later in the stretch is recorded by the first block
+    /// after it, and what enters and leaves in the meantime is counted from the entry that is there.
     pub(super) fn record_total_credits_history_v1(
         &self,
         block_info: &BlockInfo,

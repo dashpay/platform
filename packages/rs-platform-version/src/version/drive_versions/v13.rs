@@ -16,12 +16,12 @@ use crate::version::drive_versions::{
 ///   validators of these blocks, whose list is fixed for the term of their quorum.
 /// * `fetch_block_marks` and `store_block_marks` are `Some(0)`: Drive keeps the first block of each
 ///   ten minutes of the last two days, for what counts by time.
-/// * `prune_anchors` 1: with blocks twice a second the last 1,000 blocks are less than eight
+/// * `prune_anchors` 1: with several blocks a second the last 1,000 blocks are about five
 ///   minutes, too short for a proof that is signed on another device. The anchors that the ten
 ///   minutes of the last two days began with stay as well. A pool is looked at when it changes.
 /// * `record_total_credits_history` 1 and `withdrawal_flow_expiration` 1: the daily withdrawal
 ///   limit adds up what entered and left Platform since a total of a day ago, with one entry for
-///   each block that had any: up to 200,000 in 25 hours now. The totals are recorded once in ten
+///   each block that had any: up to 300,000 in 25 hours now. The totals are recorded once in ten
 ///   minutes, and what lies between two of them has one entry.
 pub const DRIVE_VERSION_V13: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {

@@ -1,8 +1,8 @@
 use super::v3::DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V3;
 use super::DriveAbciWithdrawalConstants;
 
-/// Withdrawal constants of protocol version 18, whose blocks come twice a second. Differs from
-/// [`DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V3`] in:
+/// Withdrawal constants of protocol version 18, whose blocks come several times a second.
+/// Differs from [`DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V3`] in:
 ///
 /// * `pooling_interval_ms`: up to 4 withdrawals are pooled in 6 seconds and not in every block.
 ///   Platform takes in 100 completed ones with each Core block, which comes every 2.5 minutes. More

@@ -41,7 +41,7 @@ const LAG: i64 = 2;
 /// completed block, which grows older while it asks for it.
 const KEPT_ORDERS: i64 = 64;
 /// How many of the last completed blocks a proposer looks at to see how much the validators can run.
-const BLOCKS_LOOKED_AT: i64 = 16;
+const BLOCKS_LOOKED_AT: i64 = 24;
 /// How long a proposer may look at transactions, of the time that others wait for its proposal.
 const LONGEST_PICK: Duration = Duration::from_millis(100);
 /// What the application hash of an order starts with, before it is hashed.

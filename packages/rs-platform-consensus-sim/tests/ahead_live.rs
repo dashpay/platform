@@ -197,7 +197,7 @@ async fn should_make_blocks_only_for_transactions() {
         send(&network, number % 4, &format!("plain {number}")).await;
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    // At 450 ms, more than twenty would be there by now.
+    // At 300 ms, more than thirty would be there by now.
     assert!(network.is_ahead(0));
     assert!(network.height(0) < 15, "{}", network.height(0));
     network.check().expect("one chain");

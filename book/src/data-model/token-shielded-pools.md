@@ -130,8 +130,8 @@ name an anchor the pool has recorded.
 A group burn from the pool inherits a deadline from that requirement, and it is worth stating
 plainly because nothing in the group machinery announces it. The proposer's bundle spends notes,
 so it names an anchor, and the pool keeps an anchor only for `shielded_anchor_retention_blocks`.
-From protocol version 18 on, where blocks come about twice a second, that is a few minutes, and the
-bundle should name an anchor that a [mark](#anchor-recording) keeps for two days.
+From protocol version 18 on, where blocks come several times a second, that is a few minutes, and
+the bundle should name an anchor that a [mark](#anchor-recording) keeps for two days.
 The bundle cannot be re-proved against a fresher anchor to buy more time: the action id covers
 the digest of the actions and the signatures are over a sighash that includes the anchor, so a
 bundle rebuilt on a new anchor is a different group action rather than the same one continued.

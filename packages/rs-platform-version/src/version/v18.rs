@@ -31,8 +31,8 @@ pub const PROTOCOL_VERSION_18: ProtocolVersion = 18;
 /// 3. **Blocks are ordered ahead**: consensus version 5, with its pace and its smaller blocks
 ///    (`consensus`).
 /// 4. **What was counted in blocks and means time follows the time of the blocks**, as they come
-///    twice a second now. The state marks the first block of each ten minutes for two days. The
-///    shielded anchors that these began with stay, beside those of the last 1,000 blocks
+///    several times a second now. The state marks the first block of each ten minutes for two
+///    days. The shielded anchors that these began with stay, beside those of the last 1,000 blocks
 ///    (`DRIVE_VERSION_V13`, `DRIVE_ABCI_VALIDATION_VERSIONS_V13`). What Platform holds is
 ///    recorded once in ten minutes for the daily withdrawal limit, which adds up one entry for all
 ///    that enters or leaves in between. Withdrawals are pooled every 6 seconds
@@ -61,7 +61,7 @@ pub const PLATFORM_V18: PlatformVersion = PlatformVersion {
             is_ahead: true,
             validator_term_ms: 3_600_000,
             local_validator_term_ms: 60_000,
-            block_interval_ms: 450,
+            block_interval_ms: 300,
             propose_ms: 600,
             propose_delta_ms: 200,
             vote_ms: 300,

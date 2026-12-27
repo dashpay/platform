@@ -278,7 +278,7 @@ pub fn params(threshold: usize, ordered_from: i64, version: i32) -> ConsensusPar
         proposer_silence: 600 * MILLISECOND,
         ordered_from,
         block_interval: match version >= 5 {
-            true => 450 * MILLISECOND,
+            true => 300 * MILLISECOND,
             false => 0,
         },
         ..genesis_params(version)

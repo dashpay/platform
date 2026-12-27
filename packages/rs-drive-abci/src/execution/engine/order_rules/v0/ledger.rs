@@ -72,7 +72,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The heights for which an anchor has to last longer than the blocks that are ordered: a block may
 /// take its time, and orders go on meanwhile.
-const SPARE_HEIGHTS: u64 = 8;
+const SPARE_HEIGHTS: u64 = 12;
 
 /// An identity, and the contract for which it counts, if it does so for one.
 type NonceHolder = (Identifier, Option<Identifier>);
@@ -808,5 +808,18 @@ fn new_keys(transition: &StateTransition) -> &[IdentityPublicKeyInCreation] {
         StateTransition::IdentityCreateFromShieldedPool(one) => one.public_keys(),
         StateTransition::IdentityUpdate(one) => one.public_keys_to_add(),
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Blocks can stand still for some seconds while a proposer is away.
+    #[test]
+    fn should_order_nothing_whose_anchor_ends_within_seconds() {
+        let ordering = PlatformVersion::latest().consensus.ordering;
+        let interval = u64::from(ordering.expect("orders").block_interval_ms);
+        assert!(SPARE_HEIGHTS * interval >= 3_600);
     }
 }
