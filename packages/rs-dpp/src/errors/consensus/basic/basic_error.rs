@@ -122,9 +122,9 @@ use crate::consensus::basic::state_transition::{
     ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError,
     ShieldedInvalidDenominationError, ShieldedInvalidValueBalanceError, ShieldedNoActionsError,
     ShieldedTooManyActionsError, ShieldedZeroAnchorError, StateTransitionMaxSizeExceededError,
-    StateTransitionNotActiveError, TransitionNoInputsError, TransitionNoOutputsError,
-    TransitionOverMaxInputsError, TransitionOverMaxOutputsError, WithdrawalBalanceMismatchError,
-    WithdrawalBelowMinAmountError,
+    StateTransitionNotActiveError, StateTransitionTakesTooLongError, TransitionNoInputsError,
+    TransitionNoOutputsError, TransitionOverMaxInputsError, TransitionOverMaxOutputsError,
+    WithdrawalBalanceMismatchError, WithdrawalBelowMinAmountError,
 };
 use crate::consensus::basic::{
     IncompatibleProtocolVersionError, UnsupportedFeatureError, UnsupportedProtocolVersionError,
@@ -968,6 +968,9 @@ pub enum BasicError {
 
     #[error(transparent)]
     DuplicatePrivateDocumentTargetError(DuplicatePrivateDocumentTargetError),
+
+    #[error(transparent)]
+    StateTransitionTakesTooLongError(StateTransitionTakesTooLongError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1340,6 +1343,13 @@ mod tests {
                 DuplicatePrivateDocumentTargetError::new(0, 1)
             )),
             226
+        );
+        // One that no block has time for (protocol version 18).
+        assert_eq!(
+            discriminant_of(BasicError::StateTransitionTakesTooLongError(
+                StateTransitionTakesTooLongError::new(2, 1)
+            )),
+            227
         );
     }
 
