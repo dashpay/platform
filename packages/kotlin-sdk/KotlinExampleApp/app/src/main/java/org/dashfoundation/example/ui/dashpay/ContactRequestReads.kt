@@ -229,6 +229,7 @@ internal interface ContactRequestWallet {
  * of the requests that nobody saw go out ([settleUnseen]).
  */
 internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntity, manager: PlatformWalletManager?) {
+    val readAfter = contactRequestCoordinator.state.value.ends
     fun loaded() = identity.walletId?.let { manager?.wallet(forWalletId = it) }
     contactRequestReads.refresh(
         identity,
@@ -245,6 +246,7 @@ internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntit
         hasReadAll = read == ContactRequestReadState.Complete,
         loaded(),
         manager,
+        readAfter,
     )
 }
 

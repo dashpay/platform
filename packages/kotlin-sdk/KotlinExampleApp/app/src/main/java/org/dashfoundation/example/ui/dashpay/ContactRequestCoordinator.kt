@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.dashpay
 
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,9 @@ import kotlinx.coroutines.launch
  * sending: whether a request may go out is the wallet's to say.
  */
 internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
+
+    /** Tells this one, and with it this run of the app, from the one before ([KeepOpenRequests]). */
+    val id: String = UUID.randomUUID().toString()
 
     /** The pair of one of this app's identities and a contact (lowercase hex ids). */
     data class Key(val identityIdHex: String, val contactIdHex: String)
@@ -125,14 +129,31 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
          */
         val unsettled: Map<Key, Request> = emptyMap(),
         /**
-         * What was being prepared when the app was closed ([SavedLooks.cameBack]). It
-         * may have gone out after the screen was saved, and nobody saw it. Nothing is
-         * sent to the contact until all requests were read and the wallet can say
-         * ([settleUnseen]), to no contact of the identity where it was not known yet
-         * whom it was for ([UNKNOWN_CONTACT]).
+         * The first requests and replies of any kind that ended with nobody knowing whether
+         * they were sent ([ContactRequestEnd.isUnconfirmed]), until the contact has one or
+         * all requests were read since ([settleUnseen]). A later attempt that sent nothing
+         * does not end this. While the app runs, the wallet's holds and [unsettled] say what
+         * may be offered. This is for the one that comes back after it was closed
+         * ([KeepOpenRequests]).
+         */
+        val unconfirmed: Map<Key, Ended> = emptyMap(),
+        /**
+         * What was being prepared ([SavedLooks.cameBack]), or [open], when the app was
+         * closed. It may have gone out, and nobody saw it. Nothing is sent to the contact
+         * until all requests were read and the wallet can say ([settleUnseen]), to no
+         * contact of the identity where it was not known yet whom it was for
+         * ([UNKNOWN_CONTACT]).
          */
         val unseen: Map<Key, Request> = emptyMap(),
     ) {
+        /**
+         * The first requests and replies of which it is not known now whether they went
+         * out. The rotations are the wallet's to keep.
+         */
+        val open: Map<Key, Request>
+            get() = unseen + unconfirmed.mapValues { it.value.request } +
+                running.filterValues { it.kind != Kind.ROTATION }
+
         /** What keeps [key] waiting so. */
         fun unseenFor(key: Key): Request? = unseen[key] ?: unseen[key.copy(contactIdHex = UNKNOWN_CONTACT)]
 
@@ -230,6 +251,11 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
                             end is ContactRequestEnd.Failed && end.mayHaveBeenSent -> it.unsettled + (key to request)
                         else -> it.unsettled
                     },
+                    unconfirmed = when {
+                        end.isDelivered -> it.unconfirmed - key
+                        request.kind != Kind.ROTATION && end.isUnconfirmed -> it.unconfirmed + (key to ended)
+                        else -> it.unconfirmed
+                    },
                 )
             }
         }
@@ -272,7 +298,11 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
                     last?.number ?: 0,
                 )
             }
-            state.copy(unsettled = state.unsettled - key, ended = state.ended + (key to end))
+            state.copy(
+                unsettled = state.unsettled - key,
+                unconfirmed = state.unconfirmed - key,
+                ended = state.ended + (key to end),
+            )
         }
     }
 
@@ -291,6 +321,11 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
             unseen = current.unseen - key,
             ended = if (hasLanded) current.ended + (key to landed) else current.ended,
         )
+    }
+
+    /** The same of [ended], one of the [State.unconfirmed]. This app saw it end, so its screens say the rest. */
+    fun confirmed(key: Key, ended: Ended) = _state.update { current ->
+        if (current.unconfirmed[key] == ended) current.copy(unconfirmed = current.unconfirmed - key) else current
     }
 
     /**
