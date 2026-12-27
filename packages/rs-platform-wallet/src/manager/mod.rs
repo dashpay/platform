@@ -61,6 +61,7 @@ use crate::manager::dashpay_sync::DashPaySyncManager;
 use crate::manager::dpns_sync::DpnsSyncManager;
 use crate::manager::identity_sync::IdentitySyncManager;
 use crate::manager::identity_sync::TokenReadsOnDemand;
+use crate::manager::incoming_credit_watch::IncomingCreditWatch;
 use crate::manager::pending_operations::PendingOperationsManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
@@ -102,6 +103,9 @@ pub enum WalletWorker {
     /// The state transition stream that wakes the platform address and
     /// DashPay coordinators, started with the first of them.
     StateTransitionWatch,
+    /// The state transition stream that records credit transfers to the
+    /// wallets' identities, started when a host turns it on.
+    IncomingCreditWatch,
     /// The resume loop, which finds the outcome of operations that were sent
     /// with an unknown outcome. Started by the manager once it holds a
     /// wallet.
@@ -269,6 +273,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// registered. See [`DashPaySyncManager`].
     pub(super) dashpay_sync_manager: Arc<DashPaySyncManager>,
     pub(super) state_transition_watch: Arc<StateTransitionWatch>,
+    /// Records credit transfers to the wallets' identities from the state
+    /// transition stream, once a host turns it on.
+    pub(super) incoming_credit_watch: Arc<IncomingCreditWatch>,
     pub(super) dpns_sync_manager: Arc<DpnsSyncManager>,
     /// The resume loop over the pending operations of every wallet.
     pub(super) pending_operations_manager: Arc<PendingOperationsManager>,
@@ -502,6 +509,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             },
             Arc::clone(&registry),
         );
+        let incoming_credit_watch = IncomingCreditWatch::new(
+            Arc::clone(&sdk),
+            Arc::clone(&wallets),
+            Arc::clone(&registry),
+        );
         Self {
             sdk,
             wallet_manager,
@@ -512,6 +524,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             identity_sync_manager: identity_sync,
             dashpay_sync_manager: dashpay_sync,
             state_transition_watch,
+            incoming_credit_watch,
             dpns_sync_manager: dpns_sync,
             pending_operations_manager,
             dashpay_payment_handler,
@@ -1264,6 +1277,7 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();
         self.registry.cancel(WalletWorker::StateTransitionWatch);
+        self.registry.cancel(WalletWorker::IncomingCreditWatch);
     }
 }
 

@@ -17,6 +17,7 @@ use crate::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
 use crate::manager::dashpay_sync::DashPaySyncManager;
 use crate::manager::dpns_sync::DpnsSyncManager;
 use crate::manager::identity_sync::IdentitySyncManager;
+use crate::manager::incoming_credit_watch::IncomingCreditWatch;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
@@ -595,6 +596,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// and DashPay coordinators.
     pub fn state_transition_watch(&self) -> &StateTransitionWatch {
         &self.state_transition_watch
+    }
+
+    /// Access the watch that records credit transfers to the wallets' identities.
+    pub fn incoming_credit_watch(&self) -> &Arc<IncomingCreditWatch> {
+        &self.incoming_credit_watch
     }
 
     /// Access the recurring DPNS username-marketplace sync coordinator.
