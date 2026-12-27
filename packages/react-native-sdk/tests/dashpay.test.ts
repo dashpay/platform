@@ -15,8 +15,10 @@ import type {
   NativeInvitationPreview,
   NativeContactRequestSyncReport,
   NativeKeyExchangeContactSyncReport,
+  NativeKeyExchangeRequestFromCode,
   NativeLatestContactRequests,
   NativePrivateContactReadiness,
+  NativeShownContactCode,
   NativeStoredContactRequest,
   NativeStoredDashPayPayment,
   NativeStoredIgnoredSender,
@@ -24,6 +26,7 @@ import type {
 } from '../src/NativeDashSdkDashPay';
 import type { NativeDashPayProfile } from '../src/NativeDashSdk';
 import type {
+  ContactCodeKind,
   ContactRequestRoute,
   DashPayPayment,
   DashPayPaymentAddressSupport,
@@ -36,10 +39,12 @@ import type {
   LatestContactRequest,
   LatestContactRequests,
   KeyExchangeReadDisposition,
+  KeyExchangeRequestFromCode,
   KeyExchangeRequestIntent,
   KeyExchangeRequestOutcome,
   KeyExchangeRotation,
   PrivateContactReadiness,
+  ShownContactCode,
   StoredContactRequest,
   StoredDashPayPayment,
   StoredIgnoredSender,
@@ -48,6 +53,7 @@ import type {
 import { profileArgs } from './cases/dashpay';
 import { shape } from './helpers/shapes';
 import { C, I, M, W } from './helpers/forwarding';
+import { readSpecs } from './helpers/specs';
 import { nativeModuleOf, resetNativeModule } from './react-native-mock';
 
 beforeEach(() => {
@@ -64,6 +70,8 @@ describe('native shapes of DashSdkDashPay', () => {
       shape<PrivateContactReadiness, NativePrivateContactReadiness>(true),
       shape<KeyExchangeContactSyncReport, NativeKeyExchangeContactSyncReport>(true),
       shape<LatestContactRequests, NativeLatestContactRequests>(true),
+      shape<ShownContactCode, NativeShownContactCode>(true),
+      shape<KeyExchangeRequestFromCode, NativeKeyExchangeRequestFromCode>(true),
       shape<ContactRequestSyncReport, NativeContactRequestSyncReport>(true),
       shape<DashPayPaymentSent, NativeDashPayPaymentSent>(true),
       shape<DashPayPayment, NativeDashPayPayment>(true),
@@ -164,6 +172,11 @@ describe('words both bridges pass for a request through a key exchange', () => {
   const routes: ContactRequestRoute[] = ['classical', 'keyExchange', 'keyExchangeKeysMissing', 'classicalKeysMissing'];
   const intents: KeyExchangeRequestIntent[] = ['first', 'rotation'];
   const outcomes: KeyExchangeRequestOutcome[] = ['sent', 'alreadySent'];
+  const PAYING = [
+    'sendKeyExchangeContactRequest',
+    'sendKeyExchangeContactRequestFromCode',
+    'acceptContactRequestThroughKeyExchange',
+  ];
 
   it.each([...routes, ...intents, ...outcomes])('should write or read "%s" on both platforms', (word) => {
     expect(ios).toContain(`"${word}"`);
@@ -178,9 +191,13 @@ describe('words both bridges pass for a request through a key exchange', () => {
     const body = (name: string) => module.split(`override fun ${name}(`)[1].split('override fun ')[0];
 
     expect(body('sendKeyExchangeContactRequest')).toContain('takingPaidResult(');
+    // That the proof cannot be read says nothing against the send.
+    expect(body('sendKeyExchangeContactRequestFromCode')).toMatch(
+      /takingPaidResult\(sent, ::logFailure\) \{\s+val hasProof = orNullReporting\([^{]*\{\s+it\.request\.hasContactCodeProof\(\)/,
+    );
     expect(body('acceptContactRequestThroughKeyExchange')).toContain('payingWith(');
     expect(body('acceptContactRequestThroughKeyExchange')).toContain('takingPaidResult(');
-    ['sendKeyExchangeContactRequest', 'acceptContactRequestThroughKeyExchange'].forEach((name) => {
+    PAYING.forEach((name) => {
       expect(body(name)).not.toMatch(/\.use\s*\{|\.close\(\)/);
     });
   });
@@ -199,7 +216,7 @@ describe('words both bridges pass for a request through a key exchange', () => {
     const module = read('android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative', 'DashSdkDashPayModule.kt');
     const impl = read('ios', 'DashSdkDashPayImpl.swift');
 
-    ['sendKeyExchangeContactRequest', 'acceptContactRequestThroughKeyExchange'].forEach((name) => {
+    PAYING.forEach((name) => {
       const kotlin = module.split(`override fun ${name}(`)[1].split('override fun ')[0];
       expect(kotlin).toContain('calls.runPaying(promise) { onPaying ->');
       expect(kotlin).toContain('onPaying = onPaying');
@@ -208,8 +225,41 @@ describe('words both bridges pass for a request through a key exchange', () => {
       expect(swift).toContain('DashSdkPayments.read(reject');
       expect(swift).toContain('DashSdkPayments.run(resolve, reject)');
       // Right before the SDK is called, after every lookup of the module's own.
-      expect(swift).toMatch(new RegExp(`willPay\\(\\)\\s+(let outcome|_) = try await entry\\.manager\\.${name}`));
+      // The send from a code is the Swift SDK's send with one more argument.
+      const sdkCall = name.replace('FromCode', '');
+      expect(swift).toMatch(new RegExp(`willPay\\(\\)\\s+(let outcome|_) = try await entry\\.manager\\.${sdkCall}\\(`));
     });
+  });
+
+  it('should write the kind of a contact code by the name of its own case', () => {
+    const words = ['olderRequest', 'keyExchangeRequest'] satisfies ContactCodeKind[];
+    const swift = [...swiftBody('contactCodeKind').matchAll(/case \.(\w+): return "(\w+)"/g)];
+    const kotlin = [...kotlinBody('contactCodeKind').matchAll(/\.([A-Z_]+) -> "(\w+)"/g)];
+
+    expect(kotlin.map(([, , word]) => word)).toEqual(words);
+    expect(kotlin.map(([, from]) => camelCase(from))).toEqual(words);
+    expect(kotlinBody('contactCodeKind')).not.toMatch(/else ->/);
+    expect(swift.map(([, , word]) => word)).toEqual(words);
+    expect(swift.map(([, from]) => from)).toEqual(words);
+    expect(swiftBody('contactCodeKind')).not.toMatch(/default:/);
+  });
+
+  it('should pass a contact code on as each SDK gives it, and send from it to the identity that was agreed to', () => {
+    const read = (...parts: string[]) => readFileSync(path.join(ROOT, ...parts), 'utf8');
+    const impl = read('ios', 'DashSdkDashPayImpl.swift');
+    const body = (name: string) => impl.split(`public func ${name}(`)[1].split('@objc(')[0];
+
+    const fields: (keyof NativeShownContactCode)[] = ['code', 'kind', 'validUntil', 'recorded'];
+    fields.forEach((field) => {
+      expect(swiftBody('shownContactCode')).toMatch(new RegExp(`"${field}": [^\\n]*shown\\.${field}\\b`));
+      expect(kotlinBody('shownContactCode')).toMatch(new RegExp(`"${field}" to [^\\n]*shown\\.${field}\\b`));
+    });
+    expect(body('sendKeyExchangeContactRequestFromCode')).toMatch(
+      /senderIdentityId: input\.sender,\s+recipientIdentityId: input\.recipient,\s+contactCode: input\.code\)/,
+    );
+    // That the proof cannot be read says nothing against the send.
+    expect(swiftBody('keyExchangeRequestFromCode')).toContain('try? outcome.request.hasContactCodeProof()');
+    expect(swiftBody('keyExchangeRequestFromCode')).not.toMatch(/try [^?]/);
   });
 
   // The answers an app decides from. Each case of the SDKs has its own word, the
@@ -294,6 +344,26 @@ describe('words both bridges pass for a request through a key exchange', () => {
       .join('\n');
 
     expect(glue).not.toMatch(/import DashSDKFFI|\b(platform_wallet|contact_request|established_contact|managed_identity)_\w+\(/);
+  });
+});
+
+describe('the methods of DashSdkDashPay', () => {
+  const read = (...parts: string[]) => readFileSync(path.join(__dirname, '..', ...parts), 'utf8');
+  const { methods } = readSpecs().find((spec) => spec.module === 'DashSdkDashPay')!;
+
+  it('should all be in the module of each platform', () => {
+    const android = read('android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative', 'DashSdkDashPayModule.kt');
+    const ios = read('ios', 'DashSdkDashPay.mm');
+
+    expect(methods.filter((name) => !android.includes(`override fun ${name}(`))).toEqual([]);
+    expect(methods.filter((name) => !new RegExp(`^- \\(void\\)${name}:`, 'm').test(ios))).toEqual([]);
+  });
+
+  it('should never put a contact code into a log or an error', () => {
+    const module = read('android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative', 'DashSdkDashPayModule.kt');
+
+    expect(module).not.toMatch(/(Log\.\w|logFailure\(|Exception\()[^\n]*\b(shown|code)\b/);
+    expect(read('ios', 'DashSdkDashPayImpl.swift')).not.toMatch(/(print|NSLog|Logger|BridgeError)\([^\n]*\b(shown|code)\b/);
   });
 });
 

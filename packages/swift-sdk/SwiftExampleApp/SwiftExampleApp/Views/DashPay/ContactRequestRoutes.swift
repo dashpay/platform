@@ -277,18 +277,44 @@ extension PlatformWalletManager {
     /// from, and so the one asked again about it (`HeldRequestRetryButton`).
     private static let contactRequestAccount: UInt32 = 0
 
+    /// Sends `submission`, a first request, through a key exchange to `pair`'s
+    /// contact, now or once more: with its account label, or from the contact code
+    /// it was scanned from.
+    func sendThroughKeyExchange(
+        _ submission: ContactRequestActivity.Submission,
+        wallet: ManagedPlatformWallet,
+        of pair: ContactRequestPair
+    ) async throws -> KeyExchangeRequestOutcome {
+        try await sendContactRequestThroughKeyExchange(
+            wallet: wallet, from: pair.identityId, to: pair.contactId, intent: .first,
+            accountLabel: submission.accountLabel, contactCode: submission.contactCode)
+    }
+
     /// Sends a contact request through a key exchange with the keys in this
     /// device's Keychain, from the wallet's first shielded account. A first one
     /// that may be paid for is remembered (`ContactRequestActivity.tracking`).
+    /// `contactCode`, for a first one alone, is the scanned text it is sent from.
     func sendContactRequestThroughKeyExchange(
         wallet: ManagedPlatformWallet,
         from identityId: Identifier,
         to contactId: Identifier,
         intent: KeyExchangeRequestIntent,
-        accountLabel: String? = nil
+        accountLabel: String? = nil,
+        contactCode: String? = nil
     ) async throws -> KeyExchangeRequestOutcome {
         func send() async throws -> KeyExchangeRequestOutcome {
-            try await sendKeyExchangeContactRequest(
+            if let contactCode {
+                return try await sendKeyExchangeContactRequest(
+                    walletId: wallet.walletId,
+                    resolver: MnemonicResolver(),
+                    secretStore: KeyExchangeSecretStore(),
+                    account: Self.contactRequestAccount,
+                    senderIdentityId: identityId,
+                    recipientIdentityId: contactId,
+                    contactCode: contactCode
+                )
+            }
+            return try await sendKeyExchangeContactRequest(
                 walletId: wallet.walletId,
                 resolver: MnemonicResolver(),
                 secretStore: KeyExchangeSecretStore(),

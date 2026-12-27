@@ -846,13 +846,8 @@ struct AddContactView: View {
                 case .keyExchange:
                     // Adding a contact is a first request: one already sent
                     // is found and not paid for again.
-                    let sent = try await walletManager.sendContactRequestThroughKeyExchange(
-                        wallet: wallet,
-                        from: identity.identityId,
-                        to: recipient,
-                        intent: .first,
-                        accountLabel: label
-                    )
+                    let sent = try await walletManager.sendThroughKeyExchange(
+                        submission, wallet: wallet, of: pair(recipient))
                     if case .alreadySent = sent {
                         // For the name: a restored wallet knows the request,
                         // not how the contact was found

@@ -1,8 +1,6 @@
 package org.dashfoundation.example.ui.dashpay
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,8 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
@@ -59,6 +54,7 @@ import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
+import org.dashfoundation.dashsdk.tokens.ShownContactCode
 import org.dashfoundation.dashsdk.wallet.DashPaySyncSummary
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.FormSection
@@ -78,8 +74,8 @@ import org.dashfoundation.example.util.errorMessageWithCode
 /**
  * Own DashPay profile — port of `DashPayProfileView.swift` plus its companion
  * editor: read-only display (avatar / name / DPNS / public message / id), the
- * DIP-15 auto-accept QR (via `buildAutoAcceptQr`, rendered with the ZXing
- * `generateQrBitmap` helper), and an inline edit mode calling
+ * contact code (`showContactCode`, rendered with the ZXing
+ * `generateQrBitmap` helper; [ShownContactCodeContent]), and an inline edit mode calling
  * `createOrUpdateProfile` (doCreate when no profile exists yet).
  *
  * The profile's public payment addresses show read-only below the header
@@ -119,12 +115,12 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     // The profile Edit started from: an update sends only the text fields
     // the user changed from it, so it cannot write back stale text.
     var editSnapshot by remember { mutableStateOf<DashPayProfile?>(null) }
-    var qrUri by remember { mutableStateOf<String?>(null) }
+    var shownCode by remember { mutableStateOf<ShownContactCode?>(null) }
     var qrError by remember { mutableStateOf<String?>(null) }
 
     // Encode the QR off the main thread (ZXing is CPU work).
-    val qrBitmap by produceState<Bitmap?>(initialValue = null, qrUri) {
-        val uri = qrUri
+    val qrBitmap by produceState<Bitmap?>(initialValue = null, shownCode) {
+        val uri = shownCode?.code
         value = if (uri != null) withContext(Dispatchers.Default) { generateQrBitmap(uri) } else null
     }
 
@@ -270,10 +266,12 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     LaunchedEffect(wallet) {
         val w = wallet ?: return@LaunchedEffect
         val m = manager
-        if (m != null && qrUri == null && qrError == null) {
+        if (m != null && shownCode == null && qrError == null) {
             val username = (identity?.mainDpnsName ?: identity?.dpnsName)?.trim().orEmpty()
             try {
-                qrUri = w.dashpay.buildAutoAcceptQr(idBytes, username, m.mnemonicResolverHandle)
+                shownCode = w.dashpay.showContactCode(idBytes, username, m.mnemonicResolverHandle)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 qrError = "Couldn't build the QR: ${e.message ?: "unknown error"}"
             }
@@ -640,40 +638,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
             }
 
             FormSection(title = "Add me (DIP-15 QR)") {
-                val uri = qrUri
+                val shown = shownCode
                 when {
-                    uri != null -> {
-                        val bitmap = qrBitmap
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (bitmap != null) {
-                                Image(
-                                    bitmap = bitmap.asImageBitmap(),
-                                    contentDescription = "Auto-accept QR",
-                                    modifier = Modifier
-                                        .size(200.dp)
-                                        .background(Color.White, RoundedCornerShape(12.dp))
-                                        .padding(8.dp),
-                                )
-                            }
-                            Text(
-                                "Scan to send me a contact request — auto-accepted for 1 hour.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                uri,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                modifier = Modifier.testTag("dashpay.profile.qrURI"),
-                            )
-                        }
-                    }
+                    shown != null -> ShownContactCodeContent(shown, qrBitmap)
                     qrError != null -> Text(
                         qrError!!,
                         style = MaterialTheme.typography.bodySmall,
