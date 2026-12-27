@@ -8,7 +8,9 @@ use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use dpp::block::epoch::Epoch;
+use dpp::data_contract::DataContract;
 use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
 
 use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
@@ -79,6 +81,29 @@ impl Drive {
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "get_contract_with_fetch_info_and_fee".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+        }
+    }
+
+    /// What [`Self::get_contract_with_fetch_info_and_fee`] bills for building `contract`, within the
+    /// fee it returns with an epoch: nothing before generation 2.
+    pub fn billed_cost_to_build_contract(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, Error> {
+        match platform_version
+            .drive
+            .methods
+            .contract
+            .get
+            .get_contract_with_fetch_info
+        {
+            0 | 1 => Ok(0),
+            2 => Ok(contract.cost_to_build(platform_version)?),
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "billed_cost_to_build_contract".to_string(),
                 known_versions: vec![0, 1, 2],
                 received: version,
             })),
@@ -221,7 +246,9 @@ impl Drive {
 #[cfg(feature = "server")]
 #[cfg(test)]
 mod tests {
-    use crate::drive::contract::tests::setup_reference_contract_at;
+    use crate::drive::contract::tests::{
+        setup_history_contract, setup_reference_contract, setup_reference_contract_at,
+    };
     use crate::util::storage_flags::StorageFlags;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
@@ -236,6 +263,7 @@ mod tests {
     use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
     use dpp::data_contract::document_type::random_document::CreateRandomDocument;
     use dpp::version::PlatformVersion;
+    use grovedb::TransactionArg;
     use std::borrow::Cow;
     use std::sync::Arc;
 
@@ -361,6 +389,54 @@ mod tests {
             .expect("should be present");
 
         assert_eq!(fetch_info_from_cache.contract.version(), 2);
+    }
+
+    /// The contract cache weighs an entry by the bytes its read loaded. A read loads the same
+    /// bytes whether the contract is committed, was just written by the reader's own
+    /// transaction or is read again, and at least the bytes it is stored in, for a contract
+    /// that keeps its history as for one that does not.
+    #[test]
+    fn should_load_the_same_bytes_for_a_contract_however_it_is_read() {
+        let platform_version = PlatformVersion::latest();
+        for (drive, mut contract) in [setup_reference_contract(), setup_history_contract()] {
+            let contract_id = contract.id().to_buffer();
+            contract.increment_version();
+            let transaction = drive.grove.start_transaction();
+            drive
+                .update_contract(
+                    &contract,
+                    BlockInfo::default_with_time(2000),
+                    true,
+                    Some(&transaction),
+                    platform_version,
+                )
+                .expect("expected to update the contract");
+            // Each read is made from state, as the read that fills the cache is
+            let loaded = |transaction: TransactionArg| {
+                drive.cache.data_contracts.clear();
+                let fetch_info = drive
+                    .get_contract_with_fetch_info(contract_id, true, transaction, platform_version)
+                    .expect("expected to read the contract")
+                    .expect("expected the contract to be in state");
+                assert_eq!(fetch_info.contract.version(), contract.version());
+                fetch_info.cost.storage_loaded_bytes
+            };
+            let written_by_the_transaction = loaded(Some(&transaction));
+            drive
+                .commit_transaction(transaction, &platform_version.drive)
+                .expect("expected to commit");
+            let committed = loaded(None);
+            let next_transaction = drive.grove.start_transaction();
+            let through_the_next_transaction = loaded(Some(&next_transaction));
+
+            assert_eq!(written_by_the_transaction, committed);
+            assert_eq!(through_the_next_transaction, committed);
+            let stored = contract
+                .serialize_to_storage_bytes(platform_version)
+                .expect("expected to serialize the contract")
+                .len() as u64;
+            assert!(committed >= stored, "{committed} < {stored}");
+        }
     }
 
     #[test]

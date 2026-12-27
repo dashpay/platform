@@ -71,7 +71,7 @@ impl Drive {
             platform_version,
         )?;
         if let (Some(fetch_info), Some(_)) = (&fetched, epoch) {
-            let cost = fetch_info.contract.cost_to_build(platform_version)?;
+            let cost = Self::billed_cost_to_build_contract(&fetch_info.contract, platform_version)?;
             drive_operations.push(PreCalculatedFeeResult(FeeResult::new_from_processing_fee(
                 cost,
             )));

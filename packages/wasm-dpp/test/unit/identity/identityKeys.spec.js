@@ -225,6 +225,20 @@ describe('identity keys', () => {
       expect(result.getFirstError().getCode()).to.equal(10517);
     });
 
+    it('should refuse a disabled key', () => {
+      const keys = keysOfType(TYPES.ML_DSA_65, [SECURITY_LEVELS.MASTER, SECURITY_LEVELS.HIGH]);
+      keys[1].setDisabledAt(new Date());
+
+      const result = validateIdentityPublicKeysStructure(
+        keys.map((key) => key.toBuffer()),
+        true,
+        getLatestProtocolVersion(),
+      );
+
+      expect(result.isValid()).to.equal(false);
+      expect(result.getFirstError().getPublicKeyId()).to.equal(1);
+    });
+
     it('should refuse a protocol version it does not know', () => {
       expect(() => validateIdentityPublicKeysStructure([], true, getLatestProtocolVersion() + 1))
         .to.throw();

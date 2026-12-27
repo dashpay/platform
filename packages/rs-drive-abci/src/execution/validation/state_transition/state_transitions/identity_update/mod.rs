@@ -3393,6 +3393,9 @@ mod tests {
     }
     mod key_limits {
         use super::*;
+        use crate::execution::check_tx::CheckTxLevel;
+        use crate::platform_types::platform::PlatformRef;
+        use crate::platform_types::platform_state::PlatformStateV0Methods;
         use dpp::consensus::codes::ErrorWithCode;
         use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
         use dpp::identity::{IdentityPublicKey, TimestampMillis};
@@ -3432,23 +3435,24 @@ mod tests {
             expires_at: Option<TimestampMillis>,
         }
 
-        /// Processes an identity update, signed by the master key, that adds one version 1 key
-        /// with the given limits, and gives back the platform to look at the outcome.
-        async fn add_key(
-            added_key: AddedKey,
-        ) -> (
-            crate::test::helpers::setup::TempPlatform<crate::rpc::core::MockCoreRPCLike>,
-            Identifier,
-            StateTransitionExecutionResult,
-        ) {
-            let platform_version = PlatformVersion::latest();
-            let mut platform = TestPlatformBuilder::new()
+        fn latest_platform(
+        ) -> crate::test::helpers::setup::TempPlatform<crate::rpc::core::MockCoreRPCLike> {
+            TestPlatformBuilder::new()
                 .with_latest_protocol_version()
                 .build_with_mock_rpc()
-                .set_genesis_state();
+                .set_genesis_state()
+        }
+
+        /// An identity on `platform`, and its update, signed by the master key, that adds one
+        /// version 1 key with the given limits.
+        async fn update_adding(
+            platform: &mut crate::test::helpers::setup::TempPlatform<
+                crate::rpc::core::MockCoreRPCLike,
+            >,
+            added_key: AddedKey,
+        ) -> (Identifier, StateTransition) {
             let (identity, signer, _, master_key) =
-                setup_identity_return_master_key(&mut platform, 958, dash_to_credits!(0.1));
-            let platform_state = platform.state.load();
+                setup_identity_return_master_key(platform, 958, dash_to_credits!(0.1));
 
             let mut rng = SecpStdRng::seed_from_u64(292);
             let new_key_pair = random_secret_key(&mut rng);
@@ -3498,6 +3502,23 @@ mod tests {
                     .expect("expected to sign"),
             );
 
+            (identity.id(), update_transition)
+        }
+
+        /// Processes the update of [`update_adding`] and gives back the platform to look at the
+        /// outcome.
+        async fn add_key(
+            added_key: AddedKey,
+        ) -> (
+            crate::test::helpers::setup::TempPlatform<crate::rpc::core::MockCoreRPCLike>,
+            Identifier,
+            StateTransitionExecutionResult,
+        ) {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = latest_platform();
+            let (identity_id, update_transition) = update_adding(&mut platform, added_key).await;
+            let platform_state = platform.state.load();
+
             let transaction = platform.drive.grove.start_transaction();
             let processing_result = platform
                 .platform
@@ -3524,7 +3545,7 @@ mod tests {
                 .unwrap()
                 .expect("expected to commit");
             drop(platform_state);
-            (platform, identity.id(), execution)
+            (platform, identity_id, execution)
         }
 
         fn stored_key(
@@ -3589,6 +3610,47 @@ mod tests {
                 "{execution:?}"
             );
             assert_eq!(stored_key(&platform, identity_id), None);
+        }
+
+        /// A block charges the identity for the update of the test above. The last block's time
+        /// already shows that the key has expired, so check_tx refuses it unpaid.
+        #[tokio::test]
+        async fn should_refuse_at_check_tx_an_update_adding_an_expired_key() {
+            let mut platform = latest_platform();
+            let last_block_time_ms = platform.state.load().last_block_info().time_ms;
+            let (_, update) = update_adding(
+                &mut platform,
+                AddedKey {
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::HIGH,
+                    total_budget: Some(5_000_000),
+                    expires_at: Some(last_block_time_ms),
+                },
+            )
+            .await;
+            let state = platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+
+            for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                let errors = platform
+                    .check_tx(
+                        &update.serialize_to_bytes().expect("expected to serialize"),
+                        level,
+                        &platform_ref,
+                        PlatformVersion::latest(),
+                    )
+                    .expect("expected to check tx")
+                    .errors;
+                assert!(
+                    matches!(errors.as_slice(), [error] if error.code() == IDENTITY_PUBLIC_KEY_ALREADY_EXPIRED),
+                    "{errors:?}"
+                );
+            }
         }
 
         /// A temporary classical key is added with the largest budget and the longest lifetime

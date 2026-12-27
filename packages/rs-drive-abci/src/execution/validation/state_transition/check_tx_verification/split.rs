@@ -22,6 +22,7 @@ use crate::execution::validation::state_transition::batch::{
     BatchTransitionCheckTxStateValidatingTransformer,
 };
 use crate::execution::validation::state_transition::common::validate_identity_public_key_ids_exist_in_state::validate_identity_public_key_ids_exist_in_state;
+use crate::execution::validation::state_transition::common::validate_identity_public_keys_limits::validate_identity_public_keys_not_expired;
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
@@ -167,6 +168,15 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
 ) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
     let st = execution_input.state_transition();
     let last = platform.state.last_block_info();
+    // As in the legacy form: free here, charged for in a block
+    let result = validate_identity_public_keys_not_expired(
+        st.public_keys_in_creation(),
+        last,
+        platform_version,
+    )?;
+    if !result.is_valid() {
+        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+    }
     let next = next_block_info(last);
     let checked = validate_before_proofs(
         platform,

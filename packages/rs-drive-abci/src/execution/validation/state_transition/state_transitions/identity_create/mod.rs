@@ -3194,6 +3194,9 @@ mod tests {
             /// The valid keys, except that the master key and the critical key are ML_DSA_65
             /// keys
             MlDsa65,
+            /// The [`Self::MlDsa65`] keys, except that the critical key expires at this block
+            /// time, in milliseconds
+            MlDsa65CriticalKeyExpiringAt(u64),
             /// The valid keys, and an ENCRYPTION key (id 3) and a DECRYPTION key (id 4) of this
             /// key type to encrypt to: an ML-KEM key type, or ML_KEM_768_ECDH_P384
             MlKem(KeyType),
@@ -3288,15 +3291,17 @@ mod tests {
                         platform_version,
                     )
                 }
-                Keys::MlDsa65 => IdentityPublicKey::random_key_with_known_attributes(
-                    0,
-                    &mut StdRng::seed_from_u64(58),
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::MASTER,
-                    ML_DSA_65,
-                    None,
-                    platform_version,
-                ),
+                Keys::MlDsa65 | Keys::MlDsa65CriticalKeyExpiringAt(_) => {
+                    IdentityPublicKey::random_key_with_known_attributes(
+                        0,
+                        &mut StdRng::seed_from_u64(58),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::MASTER,
+                        ML_DSA_65,
+                        None,
+                        platform_version,
+                    )
+                }
                 Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
                     0,
                     &mut StdRng::seed_from_u64(58),
@@ -3344,15 +3349,17 @@ mod tests {
                         platform_version,
                     )
                 }
-                Keys::MlDsa65 => IdentityPublicKey::random_key_with_known_attributes(
-                    1,
-                    &mut StdRng::seed_from_u64(999),
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::CRITICAL,
-                    ML_DSA_65,
-                    None,
-                    platform_version,
-                ),
+                Keys::MlDsa65 | Keys::MlDsa65CriticalKeyExpiringAt(_) => {
+                    IdentityPublicKey::random_key_with_known_attributes(
+                        1,
+                        &mut StdRng::seed_from_u64(999),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::CRITICAL,
+                        ML_DSA_65,
+                        None,
+                        platform_version,
+                    )
+                }
                 Keys::MlDsa44 => IdentityPublicKey::random_key_with_known_attributes(
                     1,
                     &mut StdRng::seed_from_u64(999),
@@ -3390,6 +3397,9 @@ mod tests {
                 };
                 second_key_v0.contract_bounds =
                     Some(ContractBounds::SingleContract { id: contract_id });
+            }
+            if let Keys::MlDsa65CriticalKeyExpiringAt(expires_at) = keys {
+                second_key = second_key.with_limits(None, Some(expires_at));
             }
             signer.add_identity_public_key(second_key.clone(), second_private_key);
 
@@ -4212,6 +4222,59 @@ mod tests {
                     None
                 );
             }
+        }
+
+        /// check_tx refuses, unpaid, an identity create with a key already expired at the last
+        /// block's time, also on a recheck. A block charges the asset lock for the same create.
+        #[tokio::test]
+        async fn should_refuse_at_check_tx_an_identity_create_with_an_expired_key_a_block_charges_for(
+        ) {
+            use dpp::consensus::state::state_error::StateError;
+
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version.protocol_version);
+            let last_block_time_ms = platform.state.load().last_block_info().time_ms;
+            let expired = registration(
+                Keys::MlDsa65CriticalKeyExpiringAt(last_block_time_ms),
+                platform_version,
+            )
+            .await;
+            let expiring_later = registration(
+                Keys::MlDsa65CriticalKeyExpiringAt(last_block_time_ms + 1),
+                platform_version,
+            )
+            .await;
+
+            for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                let errors = check_tx(&platform, &expired.transition, level);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::StateError(
+                        StateError::IdentityPublicKeyAlreadyExpiredError(error)
+                    )] if error.public_key_id() == 1,
+                    "{errors:?}"
+                );
+                assert_eq!(
+                    check_tx(&platform, &expiring_later.transition, level),
+                    vec![]
+                );
+            }
+
+            let charged = process_block(&platform, &[&expired.transition]);
+            assert_matches!(
+                charged.as_slice(),
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::StateError(
+                        StateError::IdentityPublicKeyAlreadyExpiredError(_)
+                    ),
+                    ..
+                }],
+                "{charged:?}"
+            );
+            assert_matches!(
+                asset_lock_info(&platform, &expired, platform_version),
+                StoredAssetLockInfo::PartiallyConsumed(_)
+            );
         }
 
         /// An identity create whose master key and critical key are ML_DSA_65 keys carries two
