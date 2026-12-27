@@ -1167,7 +1167,7 @@ Shared plumbing, which areas use and do not edit:
   emits events.
 - Android: `ModuleCalls` (the coroutine scope, settling promises, the
   manager and wallet lookups, an `EventGate` for a module's own emitter);
-  `PaidResults` (what a call that pays needs, `classingByPayment` among it);
+  `PaidResults` (what a call that pays needs, `launchPayingOnce` among it);
   `Args`, `Marshal`, `Results` and `ErrorInfo`; `ManagerEntry.onClose`.
 
 An area's own converters go in its own files (a Swift extension, a Kotlin

@@ -1,54 +1,45 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
 
-/** What a paying call failed with, and whether it had started to pay ([classingByPayment]). */
+/** What a paying call failed with, and whether it had started to pay ([launchPayingOnce]). */
 internal class PayingCallException(val failure: Throwable, val hasStartedPaying: Boolean) :
     Exception(failure.message, failure)
 
 /**
- * Runs [block], which makes one call that pays and passes its argument on as the
- * SDK's `onPaying`: the SDK calls that right before it asks Rust to pay. What
- * [block] throws is told apart by it ([ErrorInfo]): before, nothing was sent,
- * whatever class the error has (Rust gives a failed read one too); from then on
- * an error with no class may have been sent.
+ * [launchSettlingOnce] for a [block] that makes one call that pays and passes its
+ * argument on as the SDK's `onPaying`: the SDK calls that right before it asks
+ * Rust to pay. Every rejection is told apart by it ([ErrorInfo]): before, nothing
+ * was sent, whatever class the error has (Rust gives a failed read one too), also
+ * when the call is cancelled before [block] starts; from then on an error with no
+ * class may have been sent.
  */
-internal suspend fun <T> classingByPayment(block: suspend (onPaying: () -> Unit) -> T): T {
+internal fun CoroutineScope.launchPayingOnce(
+    target: PromiseTarget,
+    report: (String, Throwable) -> Unit,
+    block: suspend (onPaying: () -> Unit) -> Any?,
+) {
     val hasStartedPaying = AtomicBoolean(false)
-    return try {
-        block { hasStartedPaying.set(true) }
-    } catch (failure: Throwable) {
-        throw PayingCallException(failure, hasStartedPaying.get())
-    }
-}
+    val classed = object : PromiseTarget {
+        override fun resolve(value: Any?) = target.resolve(value)
 
-/**
- * A call that pays returned, and what it returned could not be read. The
- * payment happened, so [ErrorInfo] reports it as Rust reports a payment whose
- * result is not known: code 18, `maybeSent`.
- */
-internal class PaidResultUnreadException(what: String, cause: Throwable) :
-    Exception("$what may have been sent: its result could not be read (${cause.message}). Do not send it again.", cause)
+        override fun reject(error: Throwable) = target.reject(PayingCallException(error, hasStartedPaying.get()))
+    }
+    launchSettlingOnce(classed, report) { block { hasStartedPaying.set(true) } }
+}
 
 /**
  * What [read] takes out of the [result] a paying call returned; [result] is
  * closed afterwards. Once such a call has returned, its outcome is what the
- * caller gets: a close that fails is only reported, and a [read] that fails is a
- * [PaidResultUnreadException], never an error that could pass for a refusal.
- * [what] names the payment in its message.
+ * caller gets: a close that fails is only reported. The SDK has read what Rust
+ * returned by then, and gave its own error where it could not.
  */
 internal inline fun <R : AutoCloseable, T> takingPaidResult(
     result: R,
-    what: String,
     noinline report: (String, Throwable) -> Unit,
     read: (R) -> T,
-): T = payingWith(result, report) {
-    try {
-        read(it)
-    } catch (failure: Throwable) {
-        throw PaidResultUnreadException(what, failure)
-    }
-}
+): T = payingWith(result, report, read)
 
 /**
  * [pay] with [input], which is closed afterwards. A close that fails is only

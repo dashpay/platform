@@ -1,6 +1,8 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import java.security.GeneralSecurityException
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,7 +61,7 @@ class PaidResultsTest {
     }
 
     private fun send(result: FakeResult) = settled {
-        takingPaidResult(result, "The contact request", report) {
+        takingPaidResult(result, report) {
             DashPayMarshal.keyExchangeRequestOutcome(it.outcome())
         }
     }
@@ -92,7 +94,7 @@ class PaidResultsTest {
         val request = FakeResult(closeFailure = requestFailure)
         val contact = FakeResult(closeFailure = resultFailure)
 
-        val settled = settled { payingWith(request, report) { takingPaidResult(contact, "The reply", report) { null } } }
+        val settled = settled { payingWith(request, report) { takingPaidResult(contact, report) { null } } }
 
         assertEquals(null, settled.value)
         assertEquals(null, settled.error)
@@ -101,19 +103,22 @@ class PaidResultsTest {
         assertEquals(1, contact.closes)
     }
 
-    /** The class of code 18 as `maybeSent`: never one without a class. */
+    /** As on iOS: no code of the wallet, which gave none, and `maybeSent`, as the call had started to pay. */
     @Test
     fun shouldSayThatASendMayHaveBeenSentWhenItsOutcomeCannotBeRead() {
         for (unreadable in listOf(IllegalStateException("unknown outcome"), OutOfMemoryError("heap"))) {
             val result = FakeResult(unreadable = unreadable, closeFailure = IllegalStateException("closed twice"))
 
-            val info = ErrorInfo.of(checkNotNull(send(result).error))
+            val info = rejection { onPaying ->
+                onPaying()
+                takingPaidResult(result, report) { DashPayMarshal.keyExchangeRequestOutcome(it.outcome()) }
+            }
 
-            assertEquals("wallet", info.domain)
-            assertEquals(18, info.code)
+            assertEquals("bridge", info.domain)
+            assertEquals(null, info.code)
             assertEquals("maybeSent", info.delivery)
             assertEquals(false, info.retryable)
-            assertTrue(info.message, info.message.startsWith("The contact request may have been sent"))
+            assertEquals(unreadable.message, info.message)
             assertEquals(1, result.closes)
         }
     }
@@ -124,7 +129,6 @@ class PaidResultsTest {
         val settled = settled {
             takingPaidResult(
                 FakeResult(closeFailure = OutOfMemoryError("heap")),
-                "The contact request",
                 report = { _, _ -> throw OutOfMemoryError("the log") },
             ) { DashPayMarshal.keyExchangeRequestOutcome(it.outcome()) }
         }
@@ -154,8 +158,12 @@ class PaidResultsTest {
         DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, "wallet says why", 0, 0, delivery, false),
     )
 
+    private fun paying(block: suspend (onPaying: () -> Unit) -> Any?): Settled = Settled().also {
+        CoroutineScope(SupervisorJob() + Dispatchers.Unconfined).launchPayingOnce(it, report, block)
+    }
+
     private fun rejection(block: suspend (onPaying: () -> Unit) -> Any?): ErrorInfo =
-        ErrorInfo.of(checkNotNull(settled { classingByPayment(block) }.error))
+        ErrorInfo.of(checkNotNull(paying(block).error))
 
     /** A bad id, a closed manager, a store that is missing, or a read of the wallet, whatever class Rust gives that. */
     @Test
@@ -206,11 +214,9 @@ class PaidResultsTest {
     fun shouldSayThatItMayHaveBeenSentWhenTheCallIsCancelledWhileItPays() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val settled = Settled()
-        scope.launchSettlingOnce(settled, report) {
-            classingByPayment { onPaying ->
-                onPaying()
-                awaitCancellation()
-            }
+        scope.launchPayingOnce(settled, report) { onPaying ->
+            onPaying()
+            awaitCancellation()
         }
 
         scope.cancel()
@@ -218,13 +224,32 @@ class PaidResultsTest {
         assertEquals("maybeSent", ErrorInfo.of(checkNotNull(settled.error)).delivery)
     }
 
+    /** The module is torn down: before the call, or while it waits for a thread. Nothing was sent either way. */
+    @Test
+    fun shouldSayThatNothingWasSentWhenTheCallIsCancelledBeforeItStarts() {
+        val waiting = mutableListOf<Runnable>()
+        val busy = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                waiting += block
+            }
+        }
+        for (cancelsFirst in listOf(true, false)) {
+            val scope = CoroutineScope(SupervisorJob() + busy)
+            val settled = Settled()
+            if (cancelsFirst) scope.cancel()
+            scope.launchPayingOnce(settled, report) { error("must not run") }
+            scope.cancel()
+            waiting.forEach(Runnable::run)
+
+            assertEquals("notSent", ErrorInfo.of(checkNotNull(settled.error)).delivery)
+        }
+    }
+
     @Test
     fun shouldGiveTheResultOfACallThatPaid() {
-        val settled = settled {
-            classingByPayment { onPaying ->
-                onPaying()
-                "sent"
-            }
+        val settled = paying { onPaying ->
+            onPaying()
+            "sent"
         }
 
         assertEquals("sent", settled.value)

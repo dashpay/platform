@@ -305,8 +305,10 @@ export type ContactRequestRoute =
  * wallet that was stopped after a payment does not know whether an earlier
  * request landed.
  *
- * - `first`: the first one to the contact. One already sent is the answer, and
- *   nothing is paid for it again.
+ * - `first`: the first one through a key exchange to the contact. One already sent
+ *   that way is the answer, and nothing is paid for it again. So is one of an older
+ *   type that the wallet finds only while this call waits. One of an older type it
+ *   knew before is replaced, and that is paid for.
  * - `rotation`: another one, after one already sent, which gives the contact a
  *   new shielded address. Every call can pay, a repeated one included: send it
  *   only on the user's explicit wish, and never repeat it as a retry.

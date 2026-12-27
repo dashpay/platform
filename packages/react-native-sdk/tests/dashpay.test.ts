@@ -185,6 +185,15 @@ describe('words both bridges pass for a request through a key exchange', () => {
     });
   });
 
+  it('should make up no code of the wallet on either platform', () => {
+    const read = (...parts: string[]) => readFileSync(path.join(ROOT, ...parts), 'utf8');
+    const kotlin = path.join('android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative');
+
+    expect(read(kotlin, 'ErrorInfo.kt')).not.toMatch(/ErrorInfo\("(wallet|sdk)"/);
+    expect(read(kotlin, 'PaidResults.kt')).not.toMatch(/ErrorInfo\(|maybeSent|\b18\b/);
+    expect(read('ios', 'DashSdkPayments.swift')).not.toMatch(/"(code|domain)"/);
+  });
+
   it('should tell on both platforms whether a paying call failed before it could pay', () => {
     const read = (...parts: string[]) => readFileSync(path.join(ROOT, ...parts), 'utf8');
     const module = read('android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative', 'DashSdkDashPayModule.kt');
@@ -192,7 +201,7 @@ describe('words both bridges pass for a request through a key exchange', () => {
 
     ['sendKeyExchangeContactRequest', 'acceptContactRequestThroughKeyExchange'].forEach((name) => {
       const kotlin = module.split(`override fun ${name}(`)[1].split('override fun ')[0];
-      expect(kotlin).toContain('classingByPayment { onPaying ->');
+      expect(kotlin).toContain('calls.runPaying(promise) { onPaying ->');
       expect(kotlin).toContain('onPaying = onPaying');
 
       const swift = impl.split(`public func ${name}(`)[1].split('@objc(')[0];

@@ -237,27 +237,25 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
-        classingByPayment { onPaying ->
-            val request = Args.of(args, "args")
-            val account = request.count("account")
-            val sender = request.hex("senderId", ByteLength.IDENTITY_ID)
-            val recipient = request.hex("recipientId", ByteLength.IDENTITY_ID)
-            val intent = DashPayMarshal.keyExchangeRequestIntent(request.string("intent"), "args.intent")
-            val label = request.optString("accountLabel")
-            val wallet = walletIdBytes(walletId)
-            val sent = entry(managerId).manager.sendKeyExchangeContactRequest(
-                walletId = wallet,
-                senderIdentityId = sender,
-                recipientIdentityId = recipient,
-                intent = intent,
-                accountLabel = label,
-                account = account,
-                onPaying = onPaying,
-            )
-            takingPaidResult(sent, "The contact request", ::logFailure) {
-                DashPayMarshal.keyExchangeRequestOutcome(it.outcome)
-            }
+    ) = calls.runPaying(promise) { onPaying ->
+        val request = Args.of(args, "args")
+        val account = request.count("account")
+        val sender = request.hex("senderId", ByteLength.IDENTITY_ID)
+        val recipient = request.hex("recipientId", ByteLength.IDENTITY_ID)
+        val intent = DashPayMarshal.keyExchangeRequestIntent(request.string("intent"), "args.intent")
+        val label = request.optString("accountLabel")
+        val wallet = walletIdBytes(walletId)
+        val sent = entry(managerId).manager.sendKeyExchangeContactRequest(
+            walletId = wallet,
+            senderIdentityId = sender,
+            recipientIdentityId = recipient,
+            intent = intent,
+            accountLabel = label,
+            account = account,
+            onPaying = onPaying,
+        )
+        takingPaidResult(sent, ::logFailure) {
+            DashPayMarshal.keyExchangeRequestOutcome(it.outcome)
         }
     }
 
@@ -274,26 +272,24 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         senderIdentityId: String?,
         account: Double?,
         promise: Promise,
-    ) = calls.run(promise) {
-        classingByPayment { onPaying ->
-            val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
-            val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
-            val accountNumber = Marshal.count(account, "account")
-            val entry = entry(managerId)
-            val wallet = entry.wallet(walletIdBytes(walletId))
-            val request = wallet.dashpay.incomingContactRequest(ours, sender) ?: throw BridgeException(
-                "The wallet holds no incoming contact request from senderIdentityId to ourIdentityId; " +
-                    "sync contact requests first",
+    ) = calls.runPaying(promise) { onPaying ->
+        val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
+        val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
+        val accountNumber = Marshal.count(account, "account")
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val request = wallet.dashpay.incomingContactRequest(ours, sender) ?: throw BridgeException(
+            "The wallet holds no incoming contact request from senderIdentityId to ourIdentityId; " +
+                "sync contact requests first",
+        )
+        payingWith(request, ::logFailure) {
+            val contact = entry.manager.acceptContactRequestThroughKeyExchange(
+                wallet.walletId,
+                it,
+                accountNumber,
+                onPaying = onPaying,
             )
-            payingWith(request, ::logFailure) {
-                val contact = entry.manager.acceptContactRequestThroughKeyExchange(
-                    wallet.walletId,
-                    it,
-                    accountNumber,
-                    onPaying = onPaying,
-                )
-                takingPaidResult(contact, "The reply", ::logFailure) { null }
-            }
+            takingPaidResult(contact, ::logFailure) { null }
         }
     }
 
