@@ -380,7 +380,7 @@ fun ContactDetailScreen(
                     ),
                     hasPrivateAddress = sentThroughKeyExchange == true,
                     lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange == true),
-                    coordinator = container.keyExchangeRequestCoordinator,
+                    coordinator = container.contactRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
                     isShieldedBound = isShieldedBound,
                 )

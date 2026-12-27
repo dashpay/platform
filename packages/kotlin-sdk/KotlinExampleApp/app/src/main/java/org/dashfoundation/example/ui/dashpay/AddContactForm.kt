@@ -63,8 +63,8 @@ internal class AddContactForm {
     var collision by mutableStateOf<ContactRequestSubmission?>(null)
 
     /**
-     * The contact (lower hex) the form's last request through a key exchange
-     * is for. [KeyExchangeRequestCoordinator] has the request itself.
+     * The contact (lower hex) the form's last request is for.
+     * [ContactRequestCoordinator] has the request itself.
      */
     var submittedTo by mutableStateOf<String?>(null)
         private set
@@ -72,9 +72,6 @@ internal class AddContactForm {
     /** Whether that one was for the owner of a scanned code. */
     var submittedFromQr by mutableStateOf(false)
         private set
-
-    /** An older send or accept of this form runs. It lives as long as the screen does. */
-    var isSendingOlder by mutableStateOf(false)
 
     /**
      * What the user types ends the choice made for the text before, and what was
@@ -117,34 +114,26 @@ internal class AddContactForm {
     }
 
     companion object {
-        /**
-         * Keeps nothing while an older send runs: that one is lost with the
-         * screen, and a form that came back filled would offer it again.
-         */
         val Saver: Saver<AddContactForm, Any> = Saver(
             save = { form ->
-                if (form.isSendingOlder) {
-                    null
-                } else {
-                    arrayListOf<Any?>(
-                        form.mode.name,
-                        form.searchText,
-                        form.selectedResult?.label,
-                        form.selectedResult?.identityId?.toHex(),
-                        form.idText,
-                        form.accountLabel,
-                        form.sendPrivately,
-                        form.ownerToConfirm?.username,
-                        form.ownerToConfirm?.identityIdHex,
-                        form.submittedTo,
-                        form.submittedFromQr,
-                        form.collision?.recipient?.toHex(),
-                        form.collision?.route?.name,
-                        form.collision?.sendPrivately,
-                        form.collision?.accountLabel,
-                        form.collision?.dpnsLabel,
-                    )
-                }
+                arrayListOf<Any?>(
+                    form.mode.name,
+                    form.searchText,
+                    form.selectedResult?.label,
+                    form.selectedResult?.identityId?.toHex(),
+                    form.idText,
+                    form.accountLabel,
+                    form.sendPrivately,
+                    form.ownerToConfirm?.username,
+                    form.ownerToConfirm?.identityIdHex,
+                    form.submittedTo,
+                    form.submittedFromQr,
+                    form.collision?.recipient?.toHex(),
+                    form.collision?.route?.name,
+                    form.collision?.sendPrivately,
+                    form.collision?.accountLabel,
+                    form.collision?.dpnsLabel,
+                )
             },
             restore = { saved ->
                 val values = (saved as List<*>).iterator()

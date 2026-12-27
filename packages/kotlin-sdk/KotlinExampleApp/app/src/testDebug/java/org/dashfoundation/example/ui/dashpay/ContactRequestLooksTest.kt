@@ -15,9 +15,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Key
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Kind
-import org.dashfoundation.example.ui.dashpay.KeyExchangeRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -40,8 +41,8 @@ class ContactRequestLooksTest(private val place: Place) {
 
     enum class Place(val contactIdHex: String?, internal val request: Request) {
         SEND("01", Request(Kind.FIRST, "bob")),
-        SCAN(null, Request(Kind.FIRST, "bob", isOlder = true)),
-        ACCEPT("01", Request(Kind.REPLY, "bob", isOlder = true)),
+        SCAN(null, Request(Kind.FIRST, "bob", Way.PUBLIC)),
+        ACCEPT("01", Request(Kind.REPLY, "bob", Way.IN_KIND)),
     }
 
     @get:Rule
@@ -50,7 +51,7 @@ class ContactRequestLooksTest(private val place: Place) {
     /** What lives as long as the app's process does. */
     private class Process {
         val looks = ContactRequestLooks()
-        val coordinator = KeyExchangeRequestCoordinator(CoroutineScope(Dispatchers.Unconfined))
+        val coordinator = ContactRequestCoordinator(CoroutineScope(Dispatchers.Unconfined))
     }
 
     private var process = Process()
@@ -185,7 +186,7 @@ class ContactRequestLooksTest(private val place: Place) {
     @Test
     fun `should leave it to the request itself where the look went on to one in the background`() {
         val goOn = CompletableDeferred<Unit>()
-        val sent = CompletableDeferred<KeyExchangeRequestEnd>()
+        val sent = CompletableDeferred<ContactRequestEnd>()
         look {
             goOn.await()
             sends(it, "01")
@@ -194,16 +195,16 @@ class ContactRequestLooksTest(private val place: Place) {
         val before = saveNow()
         goOn.complete(Unit)
         compose.waitForIdle()
-        for (end in listOf(null, KeyExchangeRequestEnd.Sent)) {
+        for (end in listOf(null, ContactRequestEnd.Sent)) {
             end?.let(sent::complete)
             val next = SavedLooks.Saver.restore(before)!!
-            runBlocking { next.cameBack(process.looks, process.coordinator, "aa") }
+            CoroutineScope(Dispatchers.Unconfined).launch { next.cameBack(process.looks, process.coordinator, "aa") }
             assertTrue("$end", next.stopped.isEmpty() && state.unseen.isEmpty())
             assertNotNull(state.running[contact] ?: state.ended[contact])
         }
     }
 
-    /** An older one runs in its screen, and how it ended went with that. */
+    /** Then nothing here can say how it ended. */
     @Test
     fun `should not say that nothing was sent where the look went on to a request that this app does not keep`() {
         val goOn = CompletableDeferred<Unit>()
