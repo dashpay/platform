@@ -23,6 +23,7 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::query::{ValueClause, WhereClause};
 
+pub use participants::{identity_credit, IdentityCredit, IdentityCreditKind};
 pub use proto::subscribe_request;
 pub use resolved::{FilterMatch, ResolvedFilters};
 

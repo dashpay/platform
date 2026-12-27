@@ -310,6 +310,17 @@ pub trait PlatformWalletPersistence: Send + Sync {
         false
     }
 
+    /// Whether this backend persists the
+    /// [`IncomingCreditChangeSet`](crate::changeset::IncomingCreditChangeSet) a changeset
+    /// carries (rows, resume heights and gaps) and hands the resume heights back on load, as
+    /// that type's backend contract says.
+    ///
+    /// **Fail-closed:** the default is `false`, and the wallet then records no incoming
+    /// credits: a backend that dropped them after acknowledging the store would lose them.
+    fn stores_incoming_credits(&self) -> bool {
+        false
+    }
+
     /// Whether this backend serves a read-only view and refuses every
     /// [`store`](Self::store) — a storage backend opened to recover a damaged database, for example.
     ///
