@@ -255,6 +255,7 @@ impl LiveNetwork {
             signed: self.signed.clone(),
             record: disk.record.clone(),
             fate: fate.clone(),
+            is_dark: Arc::default(),
         };
         let mut guard = Guard::open(
             Box::new(disks()) as Box<_>,
