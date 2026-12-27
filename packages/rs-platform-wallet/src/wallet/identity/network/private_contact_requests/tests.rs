@@ -11320,13 +11320,16 @@ async fn bob_held_by(alice_wallet: &PlatformWallet) -> (Option<String>, Option<S
 async fn alice_with_contact_info_for_bob(
     stored_plaintext: Option<Vec<u8>>,
 ) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
-    alice_with_contact_infos_for_bob(stored_plaintext.into_iter().collect()).await
+    alice_with_contact_infos_for_bob(stored_plaintext.into_iter().collect(), false).await
 }
 
 /// [`alice_with_contact_info_for_bob`] with one stored contactInfo document for Bob per
-/// plaintext, oldest first: the read answers them in that (`$updatedAt`) order.
+/// plaintext, oldest first: the read answers them in that (`$updatedAt`) order. With
+/// `then_unusable`, a newest document follows whose root key index is out of the hardened
+/// range, so no key path can be built for it.
 async fn alice_with_contact_infos_for_bob(
     stored_plaintexts: Vec<Vec<u8>>,
+    then_unusable: bool,
 ) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
     use dash_sdk::query_types::Documents;
 
@@ -11410,6 +11413,25 @@ async fn alice_with_contact_infos_for_bob(
                         Value::U32(u32::from(slot)),
                     ),
                     ("privateData".to_string(), Value::Bytes(sealed.private_data)),
+                ]
+                .into(),
+                revision: Some(1),
+                ..Default::default()
+            })),
+        );
+    }
+    if then_unusable {
+        let doc_id = Identifier::from([0xDF; 32]);
+        stored.insert(
+            doc_id,
+            Some(Document::V0(DocumentV0 {
+                id: doc_id,
+                owner_id: alice.id(),
+                properties: [
+                    ("encToUserId".to_string(), Value::Bytes32([0x11; 32])),
+                    ("rootEncryptionKeyIndex".to_string(), Value::U32(1 << 31)),
+                    ("derivationEncryptionKeyIndex".to_string(), Value::U32(0)),
+                    ("privateData".to_string(), Value::Bytes(vec![0x22; 64])),
                 ]
                 .into(),
                 revision: Some(1),
@@ -11723,11 +11745,12 @@ async fn should_refuse_to_replace_a_zero_padded_contact_info_of_a_newer_minor_ve
 /// Returns the save's result and every privateData plaintext it sealed.
 async fn save_over_contact_infos_for_bob(
     stored: Vec<Vec<u8>>,
+    then_unusable: bool,
 ) -> (
     Result<ContactInfoPublishOutcome, PlatformWalletError>,
     Vec<Vec<u8>>,
 ) {
-    let (_manager, alice_wallet) = alice_with_contact_infos_for_bob(stored).await;
+    let (_manager, alice_wallet) = alice_with_contact_infos_for_bob(stored, then_unusable).await;
     let alice = identity(ALICE_PHRASE, ALICE);
     let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
     let result = alice_wallet
@@ -11755,11 +11778,23 @@ async fn should_replace_the_newest_contact_info_over_an_older_unreadable_one() {
     older.resize(32, 0);
 
     let (_, sealed) =
-        save_over_contact_infos_for_bob(vec![older, stored_contact_info(vec![5])]).await;
+        save_over_contact_infos_for_bob(vec![older, stored_contact_info(vec![5])], false).await;
 
     assert_eq!(sealed.len(), 1, "one contactInfo payload sealed");
     let saved = decode_private_data(&sealed[0]).expect("the sealed payload decodes");
     assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+    assert_eq!(saved.accepted_accounts, vec![5]);
+}
+
+/// A stored document whose key path cannot be built, after Bob's, is skipped: the save still
+/// replaces Bob's document and keeps its accounts.
+#[tokio::test]
+async fn should_skip_a_contact_info_whose_key_path_cannot_be_built() {
+    let (_, sealed) =
+        save_over_contact_infos_for_bob(vec![stored_contact_info(vec![5])], true).await;
+
+    assert_eq!(sealed.len(), 1, "one contactInfo payload sealed");
+    let saved = decode_private_data(&sealed[0]).expect("the sealed payload decodes");
     assert_eq!(saved.accepted_accounts, vec![5]);
 }
 
@@ -11771,7 +11806,7 @@ async fn should_refuse_a_newest_unreadable_contact_info_over_an_older_readable_o
     newer.resize(32, 0);
 
     let (result, sealed) =
-        save_over_contact_infos_for_bob(vec![stored_contact_info(vec![5]), newer]).await;
+        save_over_contact_infos_for_bob(vec![stored_contact_info(vec![5]), newer], false).await;
 
     assert!(sealed.is_empty(), "nothing sealed: {result:?}");
     assert_matches!(
