@@ -136,6 +136,13 @@ pub enum IdentityCreateKeysError {
         /// The network's protocol version.
         network: u32,
     },
+    /// A key is disabled. A key a new identity registers cannot say so, so Platform would
+    /// register it enabled (dpp's `IdentityPublicKeyInCreation::from_enabled_keys`).
+    #[error("key {key_id} is disabled, and a new identity would register it as an enabled key")]
+    DisabledKey {
+        /// The disabled key.
+        key_id: KeyID,
+    },
     /// Platform's key structure or expiry check refuses the keys.
     #[error("Platform at protocol version {network} would refuse these identity keys: {error}")]
     Refused {
@@ -156,8 +163,9 @@ pub enum IdentityCreateKeysError {
 /// create is not active with there yet (dpp's
 /// `IdentityPublicKeyInCreation::identity_create_active_version_range`, the range the
 /// transition's activation check uses: a key type added later, a key bound to a contract group,
-/// a key in the version 1 format), or a key set Platform's key structure check of that version
-/// refuses. A version this build has no tables for is refused, as the keys cannot be checked.
+/// a key in the version 1 format), a key that is disabled, or a key set Platform's key structure
+/// check of that version refuses. A version this build has no tables for is refused, as the keys
+/// cannot be checked.
 ///
 /// This offline check cannot bound expiry relative to a block. Before funding, use
 /// [`check_identity_create_keys_now`].
@@ -188,10 +196,15 @@ fn check_identity_create_keys_structure<'a>(
             latest_supported: PlatformVersion::latest().protocol_version,
         }
     })?;
-    let keys: Vec<IdentityPublicKeyInCreation> = keys
-        .into_iter()
-        .map(IdentityPublicKeyInCreation::from)
-        .collect();
+    let keys =
+        IdentityPublicKeyInCreation::from_enabled_keys(keys).map_err(|error| match error {
+            ProtocolError::PublicKeyIsDisabledError(error) => {
+                IdentityCreateKeysError::DisabledKey {
+                    key_id: error.public_key_id(),
+                }
+            }
+            error => IdentityCreateKeysError::Check(Box::new(error)),
+        })?;
     let active = IdentityPublicKeyInCreation::identity_create_active_version_range(&keys);
     if !active.contains(&network_version) {
         return Err(IdentityCreateKeysError::NotActive {
@@ -1163,6 +1176,7 @@ mod derivation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{KeyType, Purpose, SecurityLevel};
     use dpp::util::ml_dsa_65;
@@ -1213,6 +1227,35 @@ mod tests {
             ml_dsa_65::public_key_from_seed(&[3; 32]),
         );
         assert!(check_identity_create_keys(16, [&ml_dsa_65]).is_ok());
+    }
+
+    /// A new identity would register a disabled key as an enabled one, so its keys are refused
+    /// before anything is funded.
+    #[test]
+    fn should_refuse_a_disabled_key() {
+        let master = key(
+            0,
+            KeyType::ML_DSA_65,
+            SecurityLevel::MASTER,
+            ml_dsa_65::public_key_from_seed(&[3; 32]),
+        );
+        let mut disabled = key(
+            1,
+            KeyType::ML_DSA_65,
+            SecurityLevel::HIGH,
+            ml_dsa_65::public_key_from_seed(&[4; 32]),
+        );
+        assert!(check_identity_create_keys(16, [&master, &disabled]).is_ok());
+
+        disabled.set_disabled_at(1);
+        let refused = check_identity_create_keys(16, [&master, &disabled]);
+        assert!(
+            matches!(
+                refused,
+                Err(IdentityCreateKeysError::DisabledKey { key_id: 1 })
+            ),
+            "{refused:?}"
+        );
     }
 
     /// A key of a type that starts at protocol version 16 is refused at 15.
