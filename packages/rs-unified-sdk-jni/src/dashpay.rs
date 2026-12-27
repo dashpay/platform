@@ -1069,6 +1069,58 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_buildAu
     })
 }
 
+/// A shown contact code as [`Java_org_dashfoundation_dashsdk_ffi_DashpayNative_showContactCode`]
+/// returns it: `u8 kind` (`CONTACT_CODE_KIND_*`), `u8 recorded` (0 or 1), `u32 validUntil`
+/// big-endian in Unix seconds, then the code's text in UTF-8.
+fn shown_code_blob(kind: u8, recorded: bool, valid_until: u32, code: &str) -> Vec<u8> {
+    let mut blob = vec![kind, u8::from(recorded)];
+    blob.extend_from_slice(&valid_until.to_be_bytes());
+    blob.extend_from_slice(code.as_bytes());
+    blob
+}
+
+/// The contact code `identityId` shows to be added as a contact (bridges
+/// `platform_wallet_show_contact_code`), as [`shown_code_blob`] lays it out.
+/// `username` is as for `buildAutoAcceptQr`. Blocking (network). Null with an
+/// exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_showContactCode(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+    username: JString,
+    core_signer_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(id) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let Ok(username) = opt_jstring_to_cstring(env, "username", &username) else {
+            return ptr::null_mut();
+        };
+        let mut shown = platform_wallet_ffi::ShownContactCodeFFI::empty();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_show_contact_code(
+                wallet_handle as Handle,
+                id.as_ptr(),
+                username.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
+                core_signer_handle as *mut MnemonicResolverHandle,
+                &mut shown,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let code = unsafe { opt_cstr(shown.code) }.unwrap_or_default();
+        unsafe { platform_wallet_ffi::platform_wallet_string_free(shown.code) };
+        let blob = shown_code_blob(shown.kind, shown.recorded, shown.valid_until, &code);
+        env.byte_array_from_slice(&blob)
+            .map(|array| array.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
 /// The username the scanned contact code `code` names (bridges
 /// `platform_wallet_contact_code_username`): it signs, sends and looks up
 /// nothing. Throws for a text that is no contact code.
@@ -1100,10 +1152,41 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contact
     })
 }
 
-/// Scan-to-send: parse a DIP-15 auto-accept QR `uri` and send the
-/// contact request it describes from `senderIdentityId` (bridges
-/// `platform_wallet_send_contact_request_from_qr`) — the recipient's
-/// embedded proof key lets the owner auto-accept. Blocking (network).
+/// Which kind of contact request the scanned contact code `code` holds a key for,
+/// as one of the C interface's `CONTACT_CODE_KIND_*` numbers (bridges
+/// `platform_wallet_contact_code_kind`). Throws for a text that is no contact
+/// code. 0 with an exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contactCodeKind(
+    mut env: JNIEnv,
+    _class: JClass,
+    code: JString,
+) -> jint {
+    guard(&mut env, 0, |env| {
+        let code = match opt_jstring_to_cstring(env, "code", &code) {
+            Ok(Some(code)) => code,
+            Ok(None) => {
+                throw_sdk_exception(env, 1, "code must not be null");
+                return 0;
+            }
+            Err(()) => return 0,
+        };
+        let mut kind = 0u8;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_contact_code_kind(code.as_ptr(), &mut kind)
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        jint::from(kind)
+    })
+}
+
+/// Scan-to-send: read the contact code `uri` and send a public contact
+/// request to its owner from `senderIdentityId` (bridges
+/// `platform_wallet_send_contact_request_from_qr`). Whether it carries a proof
+/// that it came from the code is
+/// `TokensNative.contactRequestHasContactCodeProof`. Blocking (network).
 /// Returns the created `ContactRequest` handle (destroy via
 /// `TokensNative.contactRequestDestroy`).
 #[no_mangle]
@@ -2122,6 +2205,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kotlin reads the code from the seventh byte on.
+    #[test]
+    fn should_lay_out_a_shown_contact_code_as_kotlin_reads_it() {
+        assert_eq!(
+            shown_code_blob(2, true, 0x6B2F_0380, "dash:?du=a"),
+            [&[2, 1, 0x6B, 0x2F, 0x03, 0x80][..], b"dash:?du=a"].concat()
+        );
+        assert_eq!(shown_code_blob(1, false, 1, ""), [1, 0, 0, 0, 0, 1]);
+    }
 
     // The natives above need a JVM; the counter layout Kotlin decodes and the
     // handle release are pure and are pinned here.

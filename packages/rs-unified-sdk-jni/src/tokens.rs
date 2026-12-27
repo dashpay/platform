@@ -1416,6 +1416,62 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_unignore
     })
 }
 
+/// Whether the request of a `ContactRequest` handle carries the proof of a
+/// contact code of its own kind that was valid when it was sent (bridges
+/// `contact_request_has_contact_code_proof`). False with an exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactRequestHasContactCodeProof(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jboolean {
+    guard(&mut env, jboolean::from(false), |env| {
+        let mut has_proof = false;
+        let result = unsafe {
+            platform_wallet_ffi::contact_request_has_contact_code_proof(
+                handle as Handle,
+                &mut has_proof,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return jboolean::from(false);
+        }
+        jboolean::from(has_proof)
+    })
+}
+
+/// The 32-byte sender ids of the pending contact requests to `identityId` that
+/// came from a contact code it showed on this device, as a flat `byte[]` blob
+/// (`u32 count` + `count × 32`; bridges
+/// `platform_wallet_get_contact_requests_from_code`). Local, but it waits while
+/// the shielded store is written. Null with an exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactRequestsFromCode(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(identity) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let mut senders = platform_wallet_ffi::IdentifierArray::empty();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_get_contact_requests_from_code(
+                wallet_handle as Handle,
+                identity.as_ptr(),
+                &mut senders,
+            )
+        };
+        // Empty on every failure
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        unsafe { take_identifier_array_blob(env, senders) }
+    })
+}
+
 /// Release a `ContactRequest` handle from [`sendContactRequest`]. Safe on 0.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactRequestDestroy(

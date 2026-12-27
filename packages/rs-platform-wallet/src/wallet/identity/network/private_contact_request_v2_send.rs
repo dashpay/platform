@@ -8,7 +8,8 @@
 //!   (`docs/protocol/key-exchange.md`, "What the chain stores"). If a key the exchange names is
 //!   disabled right before that block, both readers refuse the exchange and the request with
 //!   it, and the fee is spent.
-//! - **What it carries.** No extended public key, and no auto-accept proof. Its account reference
+//! - **What it carries.** No extended public key. An auto-accept proof only when it is sent from a
+//!   scanned contact code that holds a key for one (`contact_code`). Its account reference
 //!   and the salt of its entry are `platform_encryption::ContactRequestV2Keys`', from keys the
 //!   signer derives. Its Core address roots are those of its version, which the signer derives too
 //!   (`dpp::identity::dashpay_address_roots`): no wallet pays them yet. The shielded
@@ -57,6 +58,7 @@ use super::private_contact_requests_v2::{request_bucket, requests_read_with};
 use super::{dashpay_contract, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::crypto::auto_accept::KeyExchangeCodeKey;
 use crate::wallet::identity::state::managed_identity::same_request;
 use crate::wallet::identity::types::dashpay::contact_request::{
     key_exchange_address_reference, ContactRequest,
@@ -604,6 +606,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// come before the account reference, whose mask hashes them. The wallet does not watch them,
     /// and no wallet pays them yet (`dash_sdk::platform::dashpay::AddressRootNotPayable`).
     ///
+    /// `code_key`, that of a scanned contact code, gives it the proof that it came from the code.
+    ///
     /// Nothing here is random: the same request made again is the same one.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn prepare_private_contact_request_v2<'a, C>(
@@ -612,6 +616,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         recipient_id: &Identifier,
         previous: Option<&ContactRequest>,
         account_label: Option<String>,
+        code_key: Option<&KeyExchangeCodeKey>,
         keys: &'a ContactRequestV2Keys,
         crypto: &C,
         identity_account: u32,
@@ -653,7 +658,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             account_reference,
             address_roots,
             account_label,
-            auto_accept_proof: None,
+            auto_accept_proof: code_key
+                .map(|key| key.proof(sender_id, recipient_id, account_reference)),
             shielded_address: Some(shielded_address.address),
         };
         // Sealing checks it too, but only once a new exchange has been signed for the request

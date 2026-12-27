@@ -6,8 +6,9 @@ use std::sync::PoisonError;
 
 use super::private_payments::{key_exchange_target, KeyExchangePair};
 use super::*;
+use crate::wallet::identity::crypto::auto_accept::{ContactCodeKey, KeyExchangeCodeKey};
 use crate::wallet::identity::network::{LatestContactRequests, RotationReadiness};
-use crate::WalletResult;
+use crate::{ContactRequestRoute, WalletResult};
 
 /// Where a send reads what the network holds: the network, through the SDK, or a test's canned
 /// answers.
@@ -24,9 +25,24 @@ pub(crate) struct ContactRequestToSend<'a> {
     recipient_id: &'a Identifier,
     account_label: Option<String>,
     asked_for: RequestAskedFor,
+    /// The key of the scanned contact code it is sent from.
+    code_key: Option<KeyExchangeCodeKey>,
     /// Shared with the call that asked, which counts as running until it returns, whatever it still
     /// does once the request is sent.
     running: Arc<RunningContactRequest>,
+}
+
+impl ContactRequestToSend<'_> {
+    /// This request, sent from a scanned contact code. It carries a proof where the code holds a
+    /// key for a request through a key exchange, and none where it holds one for the older types:
+    /// that key proves nothing here.
+    pub(crate) fn with_code_key(mut self, key: ContactCodeKey) -> Self {
+        self.code_key = match key {
+            ContactCodeKey::KeyExchange(key) => Some(key),
+            ContactCodeKey::Older { .. } => None,
+        };
+        self
+    }
 }
 
 pub(super) type RunningContactRequests =
@@ -99,6 +115,7 @@ impl PlatformWallet {
             recipient_id,
             account_label,
             asked_for,
+            code_key: None,
             running,
         })
     }
@@ -115,6 +132,7 @@ impl PlatformWallet {
             recipient_id,
             account_label: None,
             asked_for: RequestAskedFor::Reply,
+            code_key: None,
             running: self.count_contact_request(sender_id, recipient_id, false)?,
         })
     }
@@ -191,6 +209,56 @@ impl PlatformWallet {
         let request = self
             .start_contact_request(coordinator, sender_id, recipient_id, account_label, intent)
             .await?;
+        Box::pin(self.pay_for_contact_request(coordinator, seed, account, request, crypto, prover))
+            .await
+    }
+
+    /// Sends a first contact request from `sender_id` to `recipient_id`, the identity a scanned
+    /// contact `code` names, as [`Self::send_private_contact_request_v2`] sends one, where
+    /// [`IdentityWallet::contact_request_route`] says that it goes through a key exchange.
+    ///
+    /// `recipient_id` is who the user agreed to send to. The code holds a username, which is looked
+    /// up here again: where it belongs to another identity by now, the request is refused with
+    /// [`PlatformWalletError::ContactCodeRecipientMismatch`].
+    ///
+    /// The request carries a proof that it came from the code, where the code holds a key for requests
+    /// through a key exchange. From a code for the older types it is sent without one. The request that
+    /// is returned tells ([`ContactRequest::has_contact_code_proof`]). One already sent is the answer
+    /// here too, with or without a proof as it was sent.
+    ///
+    /// Refused as `NotSent`, besides what that method refuses: a code that cannot be read or whose
+    /// username resolves to no identity or to another one than `recipient_id`, before anything is
+    /// paid or recorded, and a request that goes with one of the older types, which
+    /// [`DashPayView::send_contact_request_from_qr`](crate::wallet::identity::DashPayView::send_contact_request_from_qr)
+    /// sends.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_private_contact_request_v2_from_code<C, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        sender_id: &Identifier,
+        recipient_id: &Identifier,
+        code: &str,
+        crypto: &C,
+        prover: P,
+    ) -> WalletResult<KeyExchangeRequestOutcome>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        P: OrchardProver + Send + Sync,
+    {
+        let through_exchange = ContactRequestRoute::KeyExchange;
+        let (_, key) = self
+            .identity()
+            .dashpay()
+            .read_scanned_code(sender_id, code, through_exchange, Some(recipient_id))
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let first = KeyExchangeRequestIntent::First;
+        let request = self
+            .start_contact_request(coordinator, sender_id, recipient_id, None, first)
+            .await?
+            .with_code_key(key);
         Box::pin(self.pay_for_contact_request(coordinator, seed, account, request, crypto, prover))
             .await
     }
@@ -461,6 +529,7 @@ impl PlatformWallet {
             recipient_id,
             account_label,
             asked_for,
+            code_key,
             running: _running,
         } = new;
         let ContactRequestSources {
@@ -542,6 +611,7 @@ impl PlatformWallet {
                 recipient_id,
                 previous.as_ref(),
                 account_label,
+                code_key.as_ref(),
                 &own_keys,
                 crypto,
                 identity_account,
