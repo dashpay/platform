@@ -485,10 +485,13 @@ pub async fn stop(alias: String) -> SessionResult<String> {
     let Some(session) = SESSIONS.lock().await.remove(&alias) else {
         return Ok("STOPPED".to_string());
     };
-    if !session.manager.shielded_sync().quiesce().await {
+    // Shut down even when the pass did not drain: a manager left running keeps the store's
+    // files claimed, and the alias is already out of the registry.
+    let drained = session.manager.shielded_sync().quiesce().await;
+    let report = session.manager.shutdown().await;
+    if !drained {
         return Err(format!("stop {alias}: a sync pass did not finish").into());
     }
-    let report = session.manager.shutdown().await;
     if !report.all_clean() {
         return Err(format!("stop {alias}: shutdown not clean: {report:?}").into());
     }
