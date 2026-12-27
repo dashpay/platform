@@ -336,7 +336,8 @@ pub(in crate::wallet::shielded) async fn await_dispatch(
         }),
         Err(reason) => Err(PlatformWalletError::ShieldedBuildError(format!(
             "the spend could not be shown to the host's hook: {reason}"
-        ))),
+        ))
+        .before_dispatch()),
     };
     answer.map_err(|error| SpendFailure {
         error,
