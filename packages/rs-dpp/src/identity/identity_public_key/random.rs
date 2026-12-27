@@ -719,6 +719,18 @@ impl IdentityPublicKey {
             )
             .map(|(key, private_key)| (key, private_key.to_vec()));
         }
+        // Refused before anything is drawn, as `random_key_with_known_attributes` refuses it.
+        let structure_version = platform_version
+            .dpp
+            .identity_versions
+            .identity_key_structure_version;
+        if structure_version != 0 {
+            return Err(ProtocolError::UnknownVersionMismatch {
+                method: "IdentityPublicKey::random_key_with_private_key_bytes".to_string(),
+                known_versions: vec![0],
+                received: structure_version,
+            });
+        }
         let mut seed = [0u8; 32];
         rng.fill(&mut seed);
         let mut key_rng = StdRng::from_seed(seed);
@@ -736,30 +748,17 @@ impl IdentityPublicKey {
                 Err(_) => {}
             }
         };
-        match platform_version
-            .dpp
-            .identity_versions
-            .identity_key_structure_version
-        {
-            0 => {
-                let key = IdentityPublicKeyV0 {
-                    id,
-                    purpose,
-                    security_level,
-                    contract_bounds,
-                    key_type,
-                    read_only: false,
-                    data: data.into(),
-                    disabled_at: None,
-                };
-                Ok((key.into(), private_key))
-            }
-            version => Err(ProtocolError::UnknownVersionMismatch {
-                method: "IdentityPublicKey::random_key_with_private_key_bytes".to_string(),
-                known_versions: vec![0],
-                received: version,
-            }),
-        }
+        let key = IdentityPublicKeyV0 {
+            id,
+            purpose,
+            security_level,
+            contract_bounds,
+            key_type,
+            read_only: false,
+            data: data.into(),
+            disabled_at: None,
+        };
+        Ok((key.into(), private_key))
     }
 
     /// A random authentication key at `security_level` that a transition may add at
