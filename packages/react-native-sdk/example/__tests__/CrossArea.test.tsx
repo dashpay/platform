@@ -554,14 +554,20 @@ describe('the DashPay status under the home list', () => {
 });
 
 describe('DashPay links and addresses', () => {
-  test('should draw the Add me link as a QR code, of the identity it was built for only', async () => {
-    nativeModule.buildAutoAcceptQr.mockResolvedValue('dash:?du=alice&dapk=x');
+  test('should draw the contact code as a QR code, of the identity that shows it only', async () => {
+    nativeModule.showContactCode.mockResolvedValue({
+      code: 'dash:?du=alice&dapk=x',
+      kind: 'olderRequest',
+      validUntil: 1798243200,
+      recorded: false,
+    });
     await open('dashpay-profile');
-    expect(shown('buildAutoAcceptQr-qr')).toBe(false);
-    await press('buildAutoAcceptQr-button');
-    expect(shown('buildAutoAcceptQr-qr')).toBe(true);
+    expect(shown('dashpay.profile.qr')).toBe(false);
+    await press('showContactCode-button');
+    expect(shown('dashpay.profile.qr')).toBe(true);
+    expect(qrLabel('dashpay.profile.qr')).toBe('QR code of your contact code');
     await type('session-identityId-input', W2);
-    expect(shown('buildAutoAcceptQr-qr')).toBe(false);
+    expect(shown('dashpay.profile.qr')).toBe(false);
   });
 
   test('should draw the invitation QR code only when asked, and never name the link in it', async () => {
@@ -590,10 +596,15 @@ describe('DashPay links and addresses', () => {
   });
 
   test('should say so when a link is too long for a QR code', async () => {
-    nativeModule.buildAutoAcceptQr.mockResolvedValue('x'.repeat(3000));
+    nativeModule.showContactCode.mockResolvedValue({
+      code: 'x'.repeat(3000),
+      kind: 'olderRequest',
+      validUntil: 1798243200,
+      recorded: false,
+    });
     await open('dashpay-profile');
-    await press('buildAutoAcceptQr-button');
-    expect(text('buildAutoAcceptQr-qr')).toContain('too long for a QR code');
+    await press('showContactCode-button');
+    expect(text('dashpay.profile.qr')).toContain('too long for a QR code');
   });
 
   test("should set the profile's Core address to the wallet's, on the manager's network, asking for one address only", async () => {

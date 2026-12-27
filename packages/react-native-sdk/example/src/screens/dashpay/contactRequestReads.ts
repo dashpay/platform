@@ -7,6 +7,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import {
+  contactRequestsFromCode,
   dashPayContactRequests,
   dashPaySyncNow,
   inMemoryIdentityIds,
@@ -130,9 +131,16 @@ export interface ContactRequestReadsState {
   running: Readonly<Record<string, number>>;
   last: Readonly<Record<string, WalletRead>>;
   rows: Readonly<Record<string, readonly StoredContactRequest[]>>;
+  /** The senders (lowercase) of the requests that came from an identity's contact code, as the wallet said when its rows were loaded. */
+  fromCode: Readonly<Record<string, ReadonlySet<string>>>;
 }
 
-const initial: ContactRequestReadsState = { running: {}, last: {}, rows: {} };
+const initial: ContactRequestReadsState = {
+  running: {},
+  last: {},
+  rows: {},
+  fromCode: {},
+};
 let state = initial;
 const listeners = new Set<() => void>();
 
@@ -173,6 +181,18 @@ export function rowsOfIdentity(
   return current.rows[rowsKey(managerId, walletId, identityId)] ?? null;
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
+/** The senders (lowercase) of the pending requests that came from the identity's contact code, as the wallet said last. */
+export function fromCodeOfIdentity(
+  current: ContactRequestReadsState,
+  managerId: string,
+  walletId: string,
+  identityId: string,
+): ReadonlySet<string> {
+  return current.fromCode[rowsKey(managerId, walletId, identityId)] ?? NONE;
+}
+
 export function readStateOf(
   current: ContactRequestReadsState,
   managerId: string,
@@ -199,6 +219,58 @@ export function readStateOf(
     : { kind: 'notRead' };
 }
 
+/** Counts the asks for the requests from a code: an answer that comes after a later one is dropped. */
+let asks = 0;
+const lastAsks = new Map<string, number>();
+
+/** Takes the answer to `ask`, unless a later one was answered. */
+function setFromCode(key: string, ask: number, senders: unknown): void {
+  if (ask <= (lastAsks.get(key) ?? 0)) {
+    return;
+  }
+  lastAsks.set(key, ask);
+  const ids: string[] = Array.isArray(senders) ? senders : [];
+  update(current => ({
+    ...current,
+    fromCode: {
+      ...current.fromCode,
+      [key]: new Set(ids.map(id => id.toLowerCase())),
+    },
+  }));
+}
+
+/** What tells a request from others apart from another of the same sender, by the sender (lowercase). */
+const requestsBySender = (rows: readonly StoredContactRequest[]) =>
+  new Map(
+    rows
+      .filter(row => !row.isOutgoing)
+      .map(row => [
+        row.contactIdentityId.toLowerCase(),
+        `${row.createdAtMillis} ${row.autoAcceptProof}`,
+      ]),
+  );
+
+/**
+ * Takes the stored rows of an identity. A mark stays only on the row it was read for,
+ * and an answer still to come was asked for the rows before.
+ */
+function setRows(key: string, rows: readonly StoredContactRequest[]): void {
+  lastAsks.set(key, asks);
+  update(current => {
+    const before = requestsBySender(current.rows[key] ?? []);
+    const now = requestsBySender(rows);
+    const marked = [...(current.fromCode[key] ?? [])];
+    return {
+      ...current,
+      rows: { ...current.rows, [key]: rows },
+      fromCode: {
+        ...current.fromCode,
+        [key]: new Set(marked.filter(id => before.get(id) === now.get(id))),
+      },
+    };
+  });
+}
+
 function setRunning(wallet: string, by: 1 | -1): void {
   update(current => ({
     ...current,
@@ -212,38 +284,75 @@ function setRunning(wallet: string, by: 1 | -1): void {
 export const contactRequestReads = {
   current: (): ContactRequestReadsState => state,
 
-  setRows(
+  /**
+   * Asks the wallet which pending requests to the identity came from its contact code.
+   * With each load of the rows, as the wallet makes the answer anew each time. Where it
+   * cannot say, which rejects, they are ordinary ones. What a deleted wallet was asked
+   * does not count.
+   */
+  async askFromCode(
     managerId: string,
     walletId: string,
     identityId: string,
-    rows: readonly StoredContactRequest[],
-  ): void {
-    update(current => ({
-      ...current,
-      rows: {
-        ...current.rows,
-        [rowsKey(managerId, walletId, identityId)]: rows,
-      },
-    }));
+  ): Promise<readonly string[]> {
+    const key = rowsKey(managerId, walletId, identityId);
+    const isSameWallet = untilDeleted(walletId);
+    asks += 1;
+    const ask = asks;
+    const answer = await outcomeOfRead(() =>
+      contactRequestsFromCode(managerId, walletId, identityId),
+    );
+    if (isSameWallet()) {
+      setFromCode(key, ask, 'report' in answer ? answer.report : []);
+    }
+    if ('error' in answer) {
+      throw answer.error;
+    }
+    return answer.report;
   },
 
-  /** Loads the stored rows of an identity: a local read. */
+  /** `askFromCode` on its own, as it can wait for the shielded store. Never rejects. */
+  async loadFromCode(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<void> {
+    await outcomeOfRead(() =>
+      contactRequestReads.askFromCode(managerId, walletId, identityId),
+    );
+  },
+
+  /**
+   * Loads the stored rows of an identity: a local read. By itself it does not ask which
+   * came from the contact code, so one that is new has no mark.
+   */
+  async loadRowsAlone(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<readonly StoredContactRequest[]> {
+    const isSameWallet = untilDeleted(walletId);
+    const rows = await dashPayContactRequests(managerId, identityId);
+    if (isSameWallet()) {
+      setRows(
+        rowsKey(managerId, walletId, identityId),
+        Array.isArray(rows) ? rows : [],
+      );
+    }
+    return rows;
+  },
+
+  /** Loads the stored rows of an identity, and asks which came from its contact code. */
   async loadRows(
     managerId: string,
     walletId: string,
     identityId: string,
   ): Promise<void> {
     const isSameWallet = untilDeleted(walletId);
-    const rows = await dashPayContactRequests(managerId, identityId);
-    if (!isSameWallet()) {
-      return;
+    await contactRequestReads.loadRowsAlone(managerId, walletId, identityId);
+    if (isSameWallet()) {
+      contactRequestReads.loadFromCode(managerId, walletId, identityId);
     }
-    contactRequestReads.setRows(
-      managerId,
-      walletId,
-      identityId,
-      Array.isArray(rows) ? rows : [],
-    );
   },
 
   /**
@@ -359,11 +468,17 @@ export const contactRequestReads = {
           ([key]) => !key.startsWith(`${wallet}\n`),
         ),
       ),
+      fromCode: Object.fromEntries(
+        Object.entries(current.fromCode).filter(
+          ([key]) => !key.startsWith(`${wallet}\n`),
+        ),
+      ),
     }));
   },
 
   /** Back to the state of an app just started, for tests. */
   reset(): void {
+    lastAsks.clear();
     update(() => initial);
   },
 };

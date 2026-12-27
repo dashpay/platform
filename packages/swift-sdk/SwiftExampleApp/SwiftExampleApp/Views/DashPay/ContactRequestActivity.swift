@@ -48,6 +48,10 @@ final class ContactRequestActivity: ObservableObject {
         let contactName: String
         /// The account label that goes out with a first request.
         var accountLabel: String?
+        /// The scanned text of the contact code a first request through a key
+        /// exchange is sent from. The wallet makes the proof that it came from the
+        /// code with it, so it is sent again from it too.
+        var contactCode: String?
 
         private var noun: String {
             "\(way == .privately ? "private " : "")\(kind.rawValue) to \(contactName)"

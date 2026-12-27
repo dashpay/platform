@@ -5,12 +5,14 @@ use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::Ke
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
 use dpp::util::{ecdsa_p384, ml_dsa_65};
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use test_case::test_case;
 
 /// A mock SDK that builds at the latest protocol version, on a network a verified answer
@@ -264,6 +266,22 @@ async fn should_check_expiry_on_addition_even_without_temporary_bounds(
     assert!(
         matches!(error.consensus_error(), Some(ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(e)))
             if e.public_key_id() == 1 && e.expires_at() == 100 && e.block_time_ms() == 100),
+        "{error:?}"
+    );
+}
+
+/// Refused with no query: this SDK knows no network version to check limits at.
+#[tokio::test]
+async fn should_refuse_adding_a_disabled_key_before_asking_the_network() {
+    let mut key = session_key(KeyType::ML_DSA_65, SecurityLevel::HIGH);
+    key.set_disabled_at(1);
+
+    let error = check_added_key_limits_now(&sdk_on(None), &[key])
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, Error::Protocol(ProtocolError::PublicKeyIsDisabledError(e)) if e.public_key_id() == 1),
         "{error:?}"
     );
 }

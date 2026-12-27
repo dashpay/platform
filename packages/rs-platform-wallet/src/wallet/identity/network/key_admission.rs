@@ -133,8 +133,9 @@ pub(crate) fn identity_create_keys_refusal(error: IdentityCreateKeysError) -> Pl
             latest_supported,
         },
         IdentityCreateKeysError::NetworkVersion(error) => PlatformWalletError::Sdk(*error),
-        not_active @ IdentityCreateKeysError::NotActive { .. } => {
-            PlatformWalletError::NewIdentityKeysRefused(not_active.to_string())
+        refused @ (IdentityCreateKeysError::NotActive { .. }
+        | IdentityCreateKeysError::DisabledKey { .. }) => {
+            PlatformWalletError::NewIdentityKeysRefused(refused.to_string())
         }
         // Apps show the text as it is.
         IdentityCreateKeysError::Refused { network, error } => {
