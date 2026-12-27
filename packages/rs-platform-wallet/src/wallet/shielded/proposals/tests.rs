@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::TryLockError;
 
 use std::assert_matches;
 
@@ -123,21 +124,17 @@ fn should_forget_a_proposal_that_may_have_been_sent() {
 }
 
 #[test]
-fn should_not_call_a_proposal_sent_while_another_confirmation_of_it_is_being_signed() {
+fn should_make_a_second_confirmation_wait_while_the_first_is_being_signed() {
     let book = ShieldedProposals::default();
     let id = book.add(transfer(7)).unwrap().id;
-    let (signing, started) = std::sync::mpsc::channel();
-    std::thread::scope(|threads| {
-        let first = threads.spawn(|| {
-            book.take(&id, || {
-                signing.send(()).unwrap();
-                // Long enough for the second confirmation to reach the book.
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                Err::<(), _>("not a mnemonic")
-            })
-        });
-        started.recv().unwrap();
-        assert!(book.take(&id, seed).is_ok());
-        assert!(first.join().unwrap().unwrap_err().proposal_stands);
+    let refused = book.take(&id, || {
+        // Another confirmation cannot look the id up now, so it cannot find it missing.
+        assert!(matches!(
+            book.entries.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        Err::<(), _>("not a mnemonic")
     });
+    assert!(refused.unwrap_err().proposal_stands);
+    assert!(book.take(&id, seed).is_ok());
 }
