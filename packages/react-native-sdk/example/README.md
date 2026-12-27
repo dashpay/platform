@@ -105,9 +105,11 @@ call that pays.
   made, only the wallet's own `notSent` says that nothing went out; an error with
   no class counts as possibly paid. A first request or an accept can then only be
   asked for again behind a confirmation, which makes the same call, and Rust
-  decides. That stays so, however often it fails, until one ended as sent or the
-  wallet has the request. A rotation cannot be asked for again, until the app is
-  started again.
+  decides. That stays so, however often it fails, until one ended as sent, or the
+  wallet has the request or says that nothing is on its way. A rotation cannot be
+  asked for again. A new one is offered once the wallet says that one can follow
+  (`rotation` is `possible`), which **Check** and the sync on the contact's page ask
+  it for.
 - **A reload loses the store**, as the end of the app does. Rust's saved payment
   decides then.
 - **How far the requests were read** is kept in

@@ -494,11 +494,14 @@ requests through a key exchange of version 16.
   `'keyExchange'` names the two calls above, `'classical'` the older ones, and the other two
   answers name keys the identity has to add first. Both calls are paid from the shielded
   account and take a minute or two, so keep them running when the user leaves the screen, and
-  start no second one for the pair meanwhile. `intent` is the user's: `'first'` adds a contact
-  and resolves `'alreadySent'`, with nothing paid, where a request was sent before;
-  `'rotation'` gives the contact a new shielded address and can pay on every call. Offer it
-  only where `latestContactRequests(manager, walletId, identityId, contactId)` answers
-  `rotation: 'possible'`.
+  start no second one for the pair meanwhile. `intent` is the user's:
+  - `'first'`: the first one through a key exchange to the contact. One already sent that way
+    is the answer (`'alreadySent'`), and nothing is paid for it again. So is one of an older
+    type that the wallet finds only while this call waits. One of an older type it knew before
+    is replaced, and that is paid for.
+  - `'rotation'` gives the contact a new shielded address and can pay on every call. Offer it
+    only where `latestContactRequests(manager, walletId, identityId, contactId)` answers
+    `rotation: 'possible'`.
 - **A contact's Core address.** `reserveContactPaymentAddress` returns the next address as
   text and consumes it for good, so call it only once the user has confirmed the payment.
   The wallet then pays it with its own Core transaction.
@@ -574,7 +577,7 @@ Every function rejects with a `DashSdkError` for an error the SDK or the module 
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering, see [Error Codes](../error-handling/error-codes.md)), and `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state`, or `unknown` (Android only). `null` when `consensusCode` is `null` |
 | `documentActionNotPermitted` | For code 40156 with a typed refusal, `documentId` and `actorId` in lowercase hex, `documentTypeName`, `action` and `reason` (`FieldsNotGranted` or `NotPermitted`). Otherwise `null`, including when either ID cannot be decoded as 32 bytes. |
-| `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and always for `keystore` and `bridge` |
+| `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and for every `keystore` and `bridge` error, but for the two calls that pay for a contact request through a key exchange: every rejection of those by the module carries one |
 | `retryable` | Whether the SDK says the same call may be made again. Always `false` for `keystore` and `bridge` |
 | `message` | For people. Never branch on it |
 
