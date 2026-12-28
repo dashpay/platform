@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
+use grovedb_commitment_tree::PaymentAddress;
 use platform_encryption::SHIELDED_DIVERSIFIER_INDEX_LEN;
 
 use super::activity::{compute_activity_id, independent_receipts};
@@ -173,8 +174,13 @@ impl PlatformWallet {
         let mut payments = Vec::new();
         if let Some(views) = views {
             let contacts = contact_indices(&views, identity_id, &given);
+            // Looking an address up is most of the work, and many payments have few addresses
+            let mut looked_up = BTreeMap::new();
             for (note, first_seen_ms) in receipts {
-                let paid_to = paid_address(&views, &contacts, &note)?;
+                let address = readable_address(&note)?;
+                let paid_to = *looked_up
+                    .entry(address.to_raw_address_bytes())
+                    .or_insert_with(|| paid_address(&views, &contacts, &address));
                 if is_account_proved || matches!(paid_to, PaidShieldedAddress::OfContact(_)) {
                     payments.push(ReceivedShieldedPayment {
                         paid_to,
@@ -264,24 +270,28 @@ fn contact_indices(
         .collect()
 }
 
-fn paid_address(
-    views: &AccountViewingKeys,
-    contacts: &ContactIndices,
-    note: &ShieldedNote,
-) -> WalletResult<PaidShieldedAddress> {
-    // As a spend refuses it: the payment of a damaged note is of nobody the wallet can name
-    let address = note_recipient(&note.note_data).ok_or_else(|| {
+/// The address `note` was paid to. A note without one is refused, as a spend of it is: nobody can be
+/// named for it.
+fn readable_address(note: &ShieldedNote) -> WalletResult<PaymentAddress> {
+    note_recipient(&note.note_data).ok_or_else(|| {
         PlatformWalletError::ShieldedStoreError(format!(
             "the stored note at position {} has no readable address",
             note.position
         ))
-    })?;
-    Ok(match views.contact_index_of(&address) {
+    })
+}
+
+fn paid_address(
+    views: &AccountViewingKeys,
+    contacts: &ContactIndices,
+    address: &PaymentAddress,
+) -> PaidShieldedAddress {
+    match views.contact_index_of(address) {
         None => PaidShieldedAddress::Other,
         Some(index) => contacts
             .get(&index)
             .map_or(PaidShieldedAddress::OfUnknownContact, |contact| {
                 PaidShieldedAddress::OfContact(*contact)
             }),
-    })
+    }
 }
