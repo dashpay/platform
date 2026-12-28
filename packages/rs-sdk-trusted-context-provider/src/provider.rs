@@ -2756,7 +2756,7 @@ pub(crate) mod tests {
     /// The token market system contract is served only from its activation version on.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]
-    fn should_serve_token_market_only_from_protocol_18() {
+    fn should_serve_token_market_only_from_protocol_19() {
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
         use dpp::version::PlatformVersion;
 
@@ -2795,7 +2795,7 @@ pub(crate) mod tests {
     /// A build without the token market feature still refuses a contract preloaded under the
     /// token market's id before protocol version 19, and serves it from 19.
     #[test]
-    fn should_refuse_a_preloaded_token_market_id_before_protocol_18_in_any_build() {
+    fn should_refuse_a_preloaded_token_market_id_before_protocol_19_in_any_build() {
         use dpp::data_contract::config::DataContractConfig;
         use dpp::data_contract::v1::DataContractV1;
         use dpp::version::PlatformVersion;
@@ -2960,7 +2960,7 @@ pub(crate) mod tests {
     /// so no source may serve one under its id there: a fallback provider
     /// asked after the local contracts must not be able to supply it either.
     #[test]
-    fn should_refuse_a_token_market_contract_from_the_fallback_before_protocol_18() {
+    fn should_refuse_a_token_market_contract_from_the_fallback_before_protocol_19() {
         use dpp::version::PlatformVersion;
 
         // A numeric loopback URL avoids DNS; contract lookups make no HTTP requests.

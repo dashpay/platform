@@ -292,7 +292,7 @@ mod tests {
     /// whatever its caller checked: before, none, without an error.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]
-    fn should_load_no_token_market_contract_before_protocol_18() {
+    fn should_load_no_token_market_contract_before_protocol_19() {
         let id = data_contracts::SystemDataContract::TokenMarket.id();
         assert!(
             system_data_contract(&id, PlatformVersion::get(15).expect("protocol version 15"))
@@ -340,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn should_mark_only_the_token_market_inactive_before_protocol_18() {
+    fn should_mark_only_the_token_market_inactive_before_protocol_19() {
         let pv15 = PlatformVersion::get(15).expect("protocol version 15");
         let marketplace_version = token_marketplace_version();
         let token_market = data_contracts::SystemDataContract::TokenMarket.id();

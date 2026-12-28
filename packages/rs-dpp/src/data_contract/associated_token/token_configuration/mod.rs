@@ -1249,7 +1249,7 @@ mod marketplace_rules_tests {
     /// Protocol versions 15, 16 and 17 decode the mode and still refuse it: every version below the
     /// one that admits it does.
     #[test]
-    fn should_refuse_a_tradeable_token_as_not_active_before_protocol_version_18() {
+    fn should_refuse_a_tradeable_token_as_not_active_before_protocol_version_19() {
         let configurations = BTreeMap::from([(1, tradeable())]);
         let protocol_version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
         let protocol_version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
@@ -1283,7 +1283,7 @@ mod marketplace_rules_tests {
     }
 
     #[test]
-    fn should_accept_a_tradeable_transferable_token_from_protocol_version_18() {
+    fn should_accept_a_tradeable_transferable_token_from_protocol_version_19() {
         let configurations = BTreeMap::from([(0, tradeable())]);
         assert!(validate_token_configurations(
             &configurations,

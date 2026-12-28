@@ -783,7 +783,7 @@ mod tradeable {
     }
 
     #[tokio::test]
-    async fn should_make_a_transferable_token_tradeable_from_protocol_version_18() {
+    async fn should_make_a_transferable_token_tradeable_from_protocol_version_19() {
         let (check_tx_errors, result, is_tradeable) =
             make_tradeable(TEST_PROTOCOL_VERSION_6, false).await;
         assert!(check_tx_errors.is_empty(), "{check_tx_errors:?}");

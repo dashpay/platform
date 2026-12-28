@@ -544,6 +544,7 @@ fn assert_writes_what_the_snapshot_holds(replay: &Replay, protocol_versions: &[u
 
     let (shipped, latest) = snapshot.split_once("latest protocol version").unwrap();
     let (_, pv15) = shipped.split_once("protocol version 15").unwrap();
+    let (pv15, _) = pv15.split_once("protocol version 16").unwrap();
     assert!(!stored_list_lines(pv15).is_empty());
     assert_eq!(
         stored_list_lines(pv15),
@@ -588,7 +589,7 @@ fn first_differing_lines<'a>(left: &'a str, right: &'a str) -> Vec<(&'a str, &'a
 fn should_write_what_shipped_protocol_versions_wrote_for_core_23_operator_payouts() {
     assert_writes_what_the_snapshot_holds(
         &operator_payout_recording("v23.1.8", "core_23_operator_payouts"),
-        &[9, 13, 14, 15],
+        &[9, 13, 14, 15, 16],
     );
 }
 
@@ -597,14 +598,14 @@ fn should_write_what_shipped_protocol_versions_wrote_for_core_23_operator_payout
 fn should_write_what_shipped_protocol_versions_wrote_for_core_24_operator_payouts() {
     assert_writes_what_the_snapshot_holds(
         &operator_payout_recording("v24.0.0-rc.3", "core_24_operator_payouts"),
-        &[13, 14, 15],
+        &[13, 14, 15, 16],
     );
 }
 
 /// Payout lists, which Core prints from v24 on and Platform reads from protocol version 14 on.
 #[test]
 fn should_write_what_shipped_protocol_versions_wrote_for_payout_lists() {
-    assert_writes_what_the_snapshot_holds(&payout_list_recording(), &[14, 15]);
+    assert_writes_what_the_snapshot_holds(&payout_list_recording(), &[14, 15, 16]);
 }
 
 /// The mainnet list, at the first and the last shipped protocol version.
@@ -612,13 +613,18 @@ fn should_write_what_shipped_protocol_versions_wrote_for_payout_lists() {
 /// protocol versions 13 and 14 against the app hashes of a release.
 #[test]
 fn should_write_what_shipped_protocol_versions_wrote_for_the_mainnet_list() {
-    let snapshot = assert_writes_what_the_snapshot_holds(&mainnet_recording(), &[13, 15]);
+    let snapshot = assert_writes_what_the_snapshot_holds(&mainnet_recording(), &[13, 15, 16]);
 
     let owner = format!("  owner of {MAINNET_SCRIPT_PAYOUT_MASTERNODE}");
     let mut lines = snapshot.lines().filter(|line| {
         line.starts_with("    key 0 TRANSFER") && line.contains(MAINNET_SCRIPT_PAYOUT_HASH)
     });
-    for kind in ["ECDSA_HASH160", "ECDSA_HASH160", "BIP13_SCRIPT_HASH"] {
+    for kind in [
+        "ECDSA_HASH160",
+        "ECDSA_HASH160",
+        "BIP13_SCRIPT_HASH",
+        "BIP13_SCRIPT_HASH",
+    ] {
         let key =
             format!("    key 0 TRANSFER CRITICAL {kind} {MAINNET_SCRIPT_PAYOUT_HASH} enabled");
         assert!(snapshot.contains(&format!("{owner}\n{key}")));
@@ -708,8 +714,8 @@ fn should_write_typed_payout_keys_from_protocol_version_16_and_key_hash_keys_at_
         in_full: true,
         listed_masternodes: vec![],
     };
-    let snapshot = assert_writes_what_the_snapshot_holds(&replay, &[15]);
-    let (before, after) = snapshot.split_once("latest protocol version").unwrap();
+    let snapshot = assert_writes_what_the_snapshot_holds(&replay, &[15, 16]);
+    let (before, after) = snapshot.split_once("protocol version 16").unwrap();
     assert!(!before.contains("BIP13_SCRIPT_HASH"));
     assert!(after.contains(&format!(
         "TRANSFER CRITICAL BIP13_SCRIPT_HASH {HASH_A1} enabled"

@@ -374,7 +374,7 @@ fn distributions() -> StructureNode {
     ])
 }
 
-/// The tokens the token marketplace holds in escrow for open listings, from protocol 18.
+/// The tokens the token marketplace holds in escrow for open listings, from protocol 19.
 fn order_escrow() -> StructureNode {
     StructureNode::fixed(
         "order_escrow",

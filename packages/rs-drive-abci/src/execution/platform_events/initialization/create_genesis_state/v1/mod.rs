@@ -395,7 +395,7 @@ mod tests {
         /// token marketplace. No protocol version of this release reaches it: the mock version
         /// with the marketplace does.
         #[test]
-        pub fn should_register_the_token_market_contract_only_from_protocol_version_18() {
+        pub fn should_register_the_token_market_contract_only_from_protocol_version_19() {
             let token_market_id = SystemDataContract::TokenMarket.id();
 
             for (platform_version, expected) in [

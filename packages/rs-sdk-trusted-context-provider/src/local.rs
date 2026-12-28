@@ -274,7 +274,7 @@ mod tests {
     /// The SPV and adaptive providers read contracts only from the resolver,
     /// so it must refuse a contract preloaded under that id there itself.
     #[test]
-    fn should_refuse_a_preloaded_token_market_contract_before_protocol_18() {
+    fn should_refuse_a_preloaded_token_market_contract_before_protocol_19() {
         let resolver = LocalContextResolver::new();
         let mut contract = app_contract();
         let id = SystemDataContract::TokenMarket.id();

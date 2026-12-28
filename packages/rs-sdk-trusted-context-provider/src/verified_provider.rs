@@ -3155,7 +3155,7 @@ mod tests {
     /// served under its id then, not even one preloaded into the known contracts, whichever
     /// contract features the build has. From 15 the preloaded one is.
     #[test]
-    fn should_refuse_a_preloaded_token_market_id_before_protocol_18_in_any_build() {
+    fn should_refuse_a_preloaded_token_market_id_before_protocol_19_in_any_build() {
         let provider = with_sources(&["https://127.0.0.1"]).expect("a provider");
         let id = data_contracts::SystemDataContract::TokenMarket.id();
         provider.add_known_contract(empty_contract(id));
@@ -3193,7 +3193,7 @@ mod tests {
     /// protocol version 19, without an error, and the system contract from 19.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]
-    fn should_load_the_token_market_contract_only_from_protocol_18() {
+    fn should_load_the_token_market_contract_only_from_protocol_19() {
         let provider = with_sources(&["https://127.0.0.1"]).expect("a provider");
         let id = data_contracts::SystemDataContract::TokenMarket.id();
 
