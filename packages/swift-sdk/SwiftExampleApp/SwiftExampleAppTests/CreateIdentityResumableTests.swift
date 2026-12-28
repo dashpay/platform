@@ -45,6 +45,22 @@ final class CreateIdentityResumableTests: XCTestCase {
         }
     }
 
+    /// The slot offered for a lock rebuilt from the chain can be taken while
+    /// the form is open, so the submission takes the one Rust names then, and
+    /// none when the lock registers nothing any more.
+    func testShouldTakeTheSlotRustNamesAtTheSubmission() throws {
+        let resumed = try XCTUnwrap(ResumedRegistration(try row(.registerIdentity(identityIndex: 1))))
+        let moved = try row(.registerIdentity(identityIndex: 2)).lock
+        XCTAssertEqual(resumed.updated(from: [moved])?.identityIndex, 2)
+        XCTAssertNil(resumed.updated(from: [try row(.registrationSlotTaken(identityIndex: 1)).lock]))
+        XCTAssertNil(resumed.updated(from: []), "used, or not tracked any more")
+    }
+
+    func testIdentitySlotLabelNamesAnUnknownSlot() {
+        XCTAssertEqual(PersistentAssetLock.identitySlotLabel(3), "#3")
+        XCTAssertEqual(PersistentAssetLock.identitySlotLabel(UInt32(bitPattern: -1)), "unknown")
+    }
+
     // MARK: - slot occupancy
 
     /// Exhaustive predicate test for which controller phases hold
@@ -143,16 +159,18 @@ final class CreateIdentityResumableTests: XCTestCase {
         // A controller stuck `.inFlight` (isActive == true) — the gate
         // must hold. Use a never-returning body so the phase stays
         // `.inFlight` for the duration of the assertion.
+        let resumed = try row(.registerIdentity(identityIndex: 2)).lock.outPoint
         let inFlight = coordinator.startRegistration(
             walletId: walletId,
             identityIndex: 2,
-            fundingKind: .shieldedPool
+            resuming: resumed
         ) {
             try await Task.sleep(nanoseconds: 60_000_000_000)
             return Data()
         }
         XCTAssertTrue(inFlight.phase.isActive)
         XCTAssertEqual(coordinator.runningSlots, [.init(walletId: walletId, identityIndex: 2)])
+        XCTAssertEqual(coordinator.resumedLocks, [resumed])
         XCTAssertTrue(
             coordinator.hasInFlightRegistrations,
             "an active (.inFlight) controller must hold the network-switch gate; the gate is exactly phase.isActive, which also covers .unconfirmed"

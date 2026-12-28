@@ -85,7 +85,7 @@ pub type StalePendingSpend = ([u8; 32], [u8; 32], Option<[u8; 32]>, Option<u64>)
 /// An unresolved signed transition and its durable retry guard: the signed transition bytes plus
 /// everything the sync-time re-drive needs to resolve the ambiguity actively — re-broadcast the
 /// transition ([`nullifiers`](Self::nullifiers) detect a landing, `anchor` feeds the prune
-/// backstop, `activity_id` links the UI row, `attempts` bounds the retries.
+/// backstop, `activity_id` links the UI row, `attempts` paces the retries).
 ///
 /// Identity-funded shields arm this record before broadcast and have no input nullifiers. Their
 /// guard survives even after rebroadcasting stops. Note spends arm it before their first dispatch
@@ -109,7 +109,9 @@ pub struct PendingRedrive {
     /// The signed state transition, platform-serialized byte-exact as
     /// originally broadcast.
     pub st_bytes: Vec<u8>,
-    /// Re-broadcast attempts made so far.
+    /// The re-broadcasts claimed so far, each counted durably before it is sent. A note spend's
+    /// are paced (`rebroadcast_pace`): past the first ones, one claim takes every sending the
+    /// chain's height allowed by then, so this can exceed the number of re-broadcasts.
     pub attempts: u32,
     /// A proved height at which [`Self::anchor`] was in Platform's recorded anchor set: the height
     /// of the set the spend's anchor was read from, or of a later set seen holding it
@@ -812,13 +814,20 @@ pub trait ShieldedStore: Send + Sync + 'static {
         wallet_id: WalletId,
     ) -> Result<Vec<(SubwalletId, PendingRedrive)>, Self::Error>;
 
-    /// Increment the attempt counter on `id`'s redrive keyed by `activity_id`, returning the new
-    /// count (`0` when no such record exists).
-    fn bump_redrive_attempts(
+    /// The attempt count ([`PendingRedrive::attempts`]) of `id`'s redrive keyed by `activity_id`,
+    /// read without copying the record, or `None` when there is no such record.
+    fn redrive_attempts(&self, id: SubwalletId, activity_id: &[u8; 32]) -> Option<u32>;
+
+    /// Set the attempt count ([`PendingRedrive::attempts`]) of `id`'s redrive keyed by
+    /// `activity_id` to `attempts`, durably where the backend persists the record. Returns whether
+    /// there is such a record. The caller computes the count from the record under the same store
+    /// write lock.
+    fn set_redrive_attempts(
         &mut self,
         id: SubwalletId,
         activity_id: &[u8; 32],
-    ) -> Result<u32, Self::Error>;
+        attempts: u32,
+    ) -> Result<bool, Self::Error>;
 
     /// Drop the redrive record keyed by `activity_id`: the spend executed (it was seen on chain).
     /// A tip recipient staged with it is confirmed in the same write
@@ -1261,14 +1270,11 @@ impl SubwalletState {
         self.redrives.get(activity_id).map(|r| r.attempts)
     }
 
-    pub(super) fn bump_redrive_attempts(&mut self, activity_id: &[u8; 32]) -> u32 {
+    pub(super) fn set_redrive_attempts(&mut self, activity_id: &[u8; 32], attempts: u32) -> bool {
         self.redrives
             .get_mut(activity_id)
-            .map(|r| {
-                r.attempts = r.attempts.saturating_add(1);
-                r.attempts
-            })
-            .unwrap_or(0)
+            .map(|redrive| redrive.attempts = attempts)
+            .is_some()
     }
 
     pub(super) fn clear_redrive(&mut self, activity_id: &[u8; 32]) {
@@ -1715,16 +1721,22 @@ impl ShieldedStore for InMemoryShieldedStore {
             .collect())
     }
 
-    fn bump_redrive_attempts(
+    fn redrive_attempts(&self, id: SubwalletId, activity_id: &[u8; 32]) -> Option<u32> {
+        self.subwallets
+            .get(&id)
+            .and_then(|sw| sw.redrive_attempts(activity_id))
+    }
+
+    fn set_redrive_attempts(
         &mut self,
         id: SubwalletId,
         activity_id: &[u8; 32],
-    ) -> Result<u32, Self::Error> {
+        attempts: u32,
+    ) -> Result<bool, Self::Error> {
         Ok(self
             .subwallets
             .get_mut(&id)
-            .map(|sw| sw.bump_redrive_attempts(activity_id))
-            .unwrap_or(0))
+            .is_some_and(|sw| sw.set_redrive_attempts(activity_id, attempts)))
     }
 
     fn clear_redrive(

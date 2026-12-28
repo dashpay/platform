@@ -125,18 +125,13 @@ impl Drive {
     /// estimation call (`estimated_costs_only_with_layer_info` set) registers
     /// the counter's layer, its keys sized by `estimated_key_size` (called
     /// only then), reads nothing and prices the read and the write the change
-    /// makes: an insert for a create, a rewrite or the removal for a delete. A counter is
-    /// written at most once per batch because a documents batch carries one
-    /// transition (`max_transitions_in_documents_batch`), not because of the
-    /// source: a source keyed by more than its owner holds several entries of
-    /// one owner in one group. Each document's conversion reads the counter
-    /// from committed state, so two documents moving one counter in one batch
-    /// would both write the same next value. The guard against that is the
-    /// batch methods' `Drive::refuse_repeated_counter_moves`, which refuses a
-    /// batch moving one type's counters for more than one document (an
-    /// insert of a referenced document that preallocates them included),
-    /// estimation included; raising the cap needs the counter moves folded
-    /// across documents first (see that limit). The check below is defence
+    /// makes: an insert for a create, a rewrite or the removal for a delete. One source can
+    /// hold several entries for the same owner in one group. Through PV15
+    /// a document batch holds one item. PV16 applies items separately, so
+    /// each counter read sees the preceding item's update in the transaction.
+    /// Within a single Drive batch two independent conversions could still
+    /// write the same next value. `Drive::refuse_repeated_counter_moves` guards
+    /// that path, including preallocation and estimation. The check below is defence
     /// for a direct Drive caller: it refuses, rather than folds, a second
     /// write of the counter that this conversion's operations, or the
     /// `previous_batch_operations` a caller hands in (a multi-document

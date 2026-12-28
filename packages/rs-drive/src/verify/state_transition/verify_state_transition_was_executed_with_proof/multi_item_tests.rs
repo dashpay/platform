@@ -111,8 +111,7 @@ pub(in crate::verify::state_transition) fn batch(transitions: Vec<Item>) -> Stat
 
 impl Fixture {
     pub(in crate::verify::state_transition) fn new() -> Self {
-        let mut version = PlatformVersion::latest().clone();
-        version.system_limits.max_transitions_in_documents_batch = 10;
+        let version = PlatformVersion::latest().clone();
         let drive = setup_drive_with_initial_state_structure(Some(&version));
         let mut json: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1192,8 +1191,9 @@ fn should_refuse_multi_item_proof_and_verify_when_cap_is_one() {
     let f = Fixture::new();
     let st = batch(vec![f.item("mint", 1), f.item("doc", 2)]);
     let bytes = f.proof(&st);
-    let version = PlatformVersion::latest();
-    assert_eq!(version.system_limits.max_transitions_in_documents_batch, 1);
+    let mut capped = f.version.clone();
+    capped.system_limits.max_transitions_in_documents_batch = 1;
+    let version = &capped;
     refused(&f, &st, version);
     let mut disabled = f.version.clone();
     disabled.drive.methods.prove.prove_batch_state_transition = None;

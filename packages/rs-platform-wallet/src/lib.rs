@@ -41,9 +41,9 @@ pub use outbox::view::{
 
 pub use error::{
     handback_failure_payment_class, is_platform_refusal, panicked_payment_class,
-    pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
-    signing_material_failure_payment_class, PaymentDelivery, PlatformWalletError,
-    ShieldedFreshSelection, SigningMaterialFailure,
+    pending_batch_recovery_failure_payment_class, proposal_confirmation_failure_payment_class,
+    refused_before_submission_payment_class, signing_material_failure_payment_class,
+    PaymentDelivery, PlatformWalletError, ShieldedFreshSelection, SigningMaterialFailure,
 };
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -74,7 +74,7 @@ pub use wallet::asset_lock::manager::AssetLockManager;
 pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 pub use wallet::asset_lock::{
     AssetLockBuiltObserver, AssetLockFunding, UnfinishedLock, UnfinishedLockAction,
-    UnfinishedLocksRefresh,
+    UnfinishedLocksRefresh, UNKNOWN_REGISTRATION_SLOT,
 };
 pub use wallet::core::WalletBalance;
 pub use wallet::core::{
@@ -193,6 +193,10 @@ pub use wallet::identity::types::dashpay::payment_address::{
     ProfilePaymentAddressKind, ProfilePaymentAddressSupport,
 };
 
+#[cfg(feature = "shielded")]
+pub use wallet::shielded::received_payments::{
+    PaidShieldedAddress, ReceivedShieldedPayment, ReceivedShieldedPayments,
+};
 #[cfg(feature = "shielded")]
 pub use wallet::shielded::tip_payment::{
     parse_shielded_tip_amount, ShieldedIdentityBalance, ShieldedTipAdmission, ShieldedTipRecipient,

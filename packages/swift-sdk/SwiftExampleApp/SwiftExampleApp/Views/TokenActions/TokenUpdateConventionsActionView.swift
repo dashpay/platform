@@ -17,11 +17,12 @@ struct TokenLocalizationRow: Identifiable, Equatable {
 /// and does not decide.
 ///
 /// The form refuses only what it cannot send: decimals that are not a number
-/// from 0 to 255, and the same language code twice. Platform applies a
-/// conventions change without checking the names, the language codes or the
-/// decimals, so the form says so instead of checking them itself. It sends
-/// the names and the language codes as the fields hold them, whitespace
-/// included, so a submission never rewrites a stored name the user left alone.
+/// from 0 to 255, and the same language code twice. From protocol version 16
+/// Platform holds the names, the language codes and the decimals to the rules
+/// of a new token; earlier versions apply the change without checking them.
+/// The form says so instead of checking them itself. It sends the names and
+/// the language codes as the fields hold them, whitespace included, so a
+/// submission never rewrites a stored name the user left alone.
 struct TokenUpdateConventionsActionView: View {
     let token: PersistentToken
     let identity: PersistentIdentity
@@ -44,7 +45,7 @@ struct TokenUpdateConventionsActionView: View {
             idPrefix: "tokenConventions",
             currentValueLabel: "Current conventions",
             currentValue: Self.summary(of: current),
-            explanation: "The update replaces all of the token's names and its decimals with what this form holds. Platform decides whether this identity may change the conventions. It applies the change without checking the names, the language codes or the decimals, so check them yourself. An update of the whole contract does check them: conventions it would refuse can make every later update of the contract fail.",
+            explanation: "The update replaces all of the token's names and its decimals with what this form holds. Platform decides whether this identity may change the conventions. From protocol version 16 it refuses names, language codes and decimals that a new token may not have. Earlier versions apply the change without checking them, so check them yourself.",
             newValueSectionTitle: "New conventions",
             change: change
         ) {

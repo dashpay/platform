@@ -121,9 +121,9 @@ pub enum PlatformWalletError {
         reason: UnreadableContactInfo,
     },
 
-    /// No key of the identity can sign `transition`: none has one of `purposes`, one of
-    /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
-    /// its contract bounds.
+    /// Automatic selection found no key of the identity eligible to sign `transition` under
+    /// the wallet's policy (one of `purposes`, `security_levels` and `key_types`, enabled,
+    /// inside its contract bounds) and its local clock (unexpired).
     #[error(
         "identity {identity_id} has no usable key with purpose in {purposes:?} \
          of type {key_types:?} at security level {security_levels:?} to sign {transition}"
@@ -1620,6 +1620,12 @@ pub enum PlatformWalletError {
     )]
     ShieldedSpendNotExecuted { operation: &'static str },
 
+    /// The host's dispatch hook refused a shielded spend before its first
+    /// broadcast (`wallet::shielded::dispatch::ShieldedDispatch`). Nothing was
+    /// sent: the spend's record was retired and its notes released.
+    #[error("Shielded spend was not sent: {reason}")]
+    ShieldedDispatchRefused { reason: String },
+
     /// A masternode (evonode) identity credit withdrawal was broadcast and accepted, or may have
     /// been delivered, but its execution result could not be confirmed (a broadcast attempt that
     /// failed in transport, an endpoint's refusal or consensus verdict, which no proof backs, a
@@ -1687,6 +1693,15 @@ pub enum PlatformWalletError {
 
     #[error("Shielded sub-wallet not bound: call bind_shielded first")]
     ShieldedNotBound,
+
+    /// A shielded spend's `*_with_keyset` entry point was handed an Orchard
+    /// keyset that does not match `account`'s bound keys, so it was refused
+    /// before anything was parsed, built, proven or written. The keyset may
+    /// come from another seed, account or network, or be inconsistent in its
+    /// own fields: nothing was reserved or recorded, and the spend can be
+    /// retried with the account's own keyset.
+    #[error("Shielded keyset does not match the bound keys for shielded account {account}")]
+    ShieldedKeysetMismatch { account: u32 },
 
     /// The wallet has no durable store for the batches it signs, so a signed batch would
     /// leave nothing that outlives the process to hold its attempts and nonces until a proof
@@ -2457,6 +2472,15 @@ pub fn signing_material_failure_payment_class(
 /// wallet is called cannot rule out execution. Callers must reconcile the original
 /// submission before signing again.
 pub fn pending_batch_recovery_failure_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::MaybeSent, false)
+}
+
+/// The class of a confirmation of a shielded transfer proposal that did not get as far as its
+/// proposal: the wallet is not open, or does not hold the id. This confirmation sent nothing, but
+/// an earlier one of the same proposal may have, its answer lost with the process that waited for
+/// it, so it is [`PaymentDelivery::MaybeSent`]: anything less invites the host to quote and pay
+/// again. A boundary that cannot reach the wallet reports this class; it does not choose its own.
+pub fn proposal_confirmation_failure_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
 }
 

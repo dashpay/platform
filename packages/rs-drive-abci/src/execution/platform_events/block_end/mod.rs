@@ -15,5 +15,9 @@ pub(in crate::execution) mod update_checkpoints;
 /// Deletes documents whose time to live has passed, after the block's state transitions
 pub(in crate::execution) mod expire_documents;
 
+/// Removes the expired windows of time range indexes with a time to live, after the block's
+/// state transitions
+pub(in crate::execution) mod drain_expired_time_range_windows;
+
 /// Creates a GroveDB checkpoint (called after transaction commit)
 pub(crate) mod create_grovedb_checkpoint;

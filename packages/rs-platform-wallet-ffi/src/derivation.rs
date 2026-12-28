@@ -506,10 +506,19 @@ mod tests {
             .as_deref(),
             Ok("m/9'/5'/5'/0'/13'/0'/4'")
         );
+        assert_eq!(
+            path(
+                FFINetwork::Mainnet,
+                KeyType::ML_DSA_65_ECDSA_P384_HASH256 as u8,
+                0,
+                0
+            )
+            .as_deref(),
+            Ok("m/9'/5'/5'/0'/14'/0'/0'")
+        );
         for key_type in [
             KeyType::BLS12_381 as u8,
             KeyType::BIP13_SCRIPT_HASH as u8,
-            KeyType::ML_DSA_65_ECDSA_P384_HASH256 as u8,
             0xFF,
         ] {
             assert_eq!(

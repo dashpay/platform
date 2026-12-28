@@ -48,6 +48,15 @@ struct ResumedRegistration: Identifiable, Equatable {
     }
 
     var id: AssetLockBuiltOutPoint { lock.outPoint }
+
+    /// The same resume with what Rust says of the lock in `locks`, read
+    /// later: the slot offered for a lock rebuilt from the chain is one that
+    /// was free, and may be taken since. `nil` when the lock is not listed
+    /// any more, or no longer registers an identity.
+    func updated(from locks: [UnfinishedAssetLock]) -> ResumedRegistration? {
+        locks.first { $0.outPoint == lock.outPoint }
+            .flatMap { ResumedRegistration(.init(walletId: walletId, lock: $0)) }
+    }
 }
 
 struct CreateIdentityView: View {
@@ -65,7 +74,7 @@ struct CreateIdentityView: View {
     // This view registers the rows at the slot it gets back, unchanged. The
     // screen asks Rust whether the network takes the pair only to show the
     // toggle (`newIdentityTakesClassicalDashPayKeys()`). A resume registers
-    // at its tracked lock's own slot
+    // at the slot Rust gives for its tracked lock
     // (`prePersistIdentityKeysForRegistration(identityIndex:)`), with no pair.
 
     /// Credits per DASH (1e11) — the divisor used for Platform-side
@@ -261,6 +270,10 @@ struct CreateIdentityView: View {
     /// its identity slot (`RegistrationCoordinator.holdAgainst`). It keeps
     /// Create Identity off until its release or another selection.
     @State private var registrationHold: RegistrationHold? = nil
+
+    /// The slot the last submission of a resume read from Rust, for the
+    /// summary; `nil` before one, when it is the tapped row's.
+    @State private var resumeSlot: UInt32? = nil
 
     /// The selected wallet's P2PQKH address records as Rust last held them,
     /// for the Platform Payment accounts' balances.
@@ -621,15 +634,17 @@ struct CreateIdentityView: View {
             )
             summaryRow(
                 "Identity Slot",
-                value: "#\(resuming.identityIndex)"
+                value: PersistentAssetLock.identitySlotLabel(resumeSlot ?? resuming.identityIndex)
             )
         } header: {
             Text("Resuming Registration")
         } footer: {
             Text(
                 "Tap Create Identity to complete this in-flight "
-                + "registration. The wallet, slot, and asset lock are "
-                + "fixed by the original registration. "
+                + "registration. The wallet and asset lock are fixed by "
+                + "the original registration. So is the slot, unless the "
+                + "wallet was restored and no longer knows it: then it is "
+                + "one the wallet has free. "
                 + PersistentAssetLock.resumeExplanation(statusRaw: statusRaw)
             )
         }
@@ -1323,8 +1338,8 @@ struct CreateIdentityView: View {
     /// key is derived, or `nil` with `submitError` set when the form cannot
     /// be submitted as it is. Every check that does not need the keys runs
     /// here, so its refusal leaves no slot provisioned. The form is read
-    /// before the one suspension, Rust's answer on the shielded pool's
-    /// fallback address.
+    /// before the one suspension, Rust's answer on the resumed lock or on the
+    /// shielded pool's fallback address.
     private func submissionPlan(
         walletId: Data,
         managedWallet: ManagedPlatformWallet
@@ -1350,15 +1365,34 @@ struct CreateIdentityView: View {
                 submitError = .init(message: "No unfinished registration was chosen to resume.")
                 return nil
             }
+            // Read again, once: the plan, the hold check, the keys and the
+            // registration all use this slot.
+            let current: ResumedRegistration
+            do {
+                guard let listed = resuming.updated(from: try await managedWallet.unfinishedAssetLocks()) else {
+                    submitError = .init(
+                        message: "This asset lock can no longer register an identity. Close this form to see "
+                            + "what is left of it."
+                    )
+                    return nil
+                }
+                current = listed
+            } catch {
+                submitError = .init(
+                    message: "Could not read the asset lock's identity slot: \(error.localizedDescription)"
+                )
+                return nil
+            }
+            resumeSlot = current.identityIndex
             let plan = SubmissionPlan.resumed(
-                identityIndex: resuming.identityIndex,
-                outPoint: resuming.lock.outPoint
+                identityIndex: current.identityIndex,
+                outPoint: current.lock.outPoint
             )
             // The lock fixes the slot, so one an earlier registration holds
             // is refused here, before any key is derived.
             registrationHold = walletManager.registrationCoordinator.holdAgainst(
                 walletId: walletId,
-                identityIndex: resuming.identityIndex,
+                identityIndex: current.identityIndex,
                 resuming: plan.resuming
             )
             return registrationHold == nil ? plan : nil
@@ -2284,7 +2318,7 @@ private enum SubmissionPlan {
     case platformPayment(accountIndex: UInt32, amountCredits: UInt64)
     /// A BIP44 standard account funds an asset lock of this amount.
     case coreFunded(accountIndex: UInt32, amountDuffs: UInt64)
-    /// A tracked asset lock is resumed at its own slot.
+    /// A tracked asset lock is resumed at the slot Rust gives for it.
     case resumed(identityIndex: UInt32, outPoint: AssetLockBuiltOutPoint)
     /// The shielded pool spends this denomination, with the REQUIRED
     /// Type-20 creation-failure fallback address.

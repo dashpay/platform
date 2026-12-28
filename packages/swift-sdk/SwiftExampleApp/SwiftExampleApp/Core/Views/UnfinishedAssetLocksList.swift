@@ -20,7 +20,8 @@ struct UnfinishedAssetLocksList: View {
     var body: some View {
         let sections = UnfinishedAssetLocksModel.sections(
             of: model.rows,
-            runningRegistrations: registrations.runningSlots
+            runningRegistrations: registrations.runningSlots,
+            resumedLocks: registrations.resumedLocks
         )
         if !sections.registrations.isEmpty {
             Section("Resumable Registrations (\(sections.registrations.count))") {
@@ -239,7 +240,14 @@ struct UnfinishedAssetLocksUpdates: ViewModifier {
     }
 
     private struct StoredState: Equatable {
-        let locks: [String: Int]
+        struct Lock: Equatable {
+            let statusRaw: Int
+            /// Recorded by the first resume of a lock rebuilt from the chain.
+            /// Another such lock is offered another slot from then on.
+            let identityIndexRaw: Int32
+        }
+
+        let locks: [String: Lock]
         let identityIds: [Data]
     }
 
@@ -253,9 +261,17 @@ struct UnfinishedAssetLocksUpdates: ViewModifier {
             }
             // A flow that ended may have learned that its lock is used. Watched
             // apart, so one that starts at the same moment does not hide it.
+            // One that starts takes its slot from the locks rebuilt from the
+            // chain, which Rust then offers another.
             .onChange(of: registrations.runningSlots) { before, now in
-                guard !before.isSubset(of: now) else { return }
-                Task { await model.refresh(from: wallets) }
+                let hasEnded = !before.isSubset(of: now)
+                Task {
+                    if hasEnded {
+                        await model.refresh(from: wallets)
+                    } else {
+                        await model.reload(from: wallets)
+                    }
+                }
             }
             .onChange(of: topUps.endedCount) { _, _ in
                 Task { await model.refresh(from: wallets) }
@@ -272,7 +288,9 @@ struct UnfinishedAssetLocksUpdates: ViewModifier {
     private var storedState: StoredState {
         StoredState(
             locks: Dictionary(
-                storedLocks.map { ($0.outPointHex, $0.statusRaw) },
+                storedLocks.map {
+                    ($0.outPointHex, .init(statusRaw: $0.statusRaw, identityIndexRaw: $0.identityIndexRaw))
+                },
                 uniquingKeysWith: { first, _ in first }
             ),
             identityIds: identityIds

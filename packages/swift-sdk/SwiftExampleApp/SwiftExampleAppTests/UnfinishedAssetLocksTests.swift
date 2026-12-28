@@ -45,7 +45,7 @@ final class UnfinishedAssetLocksTests: XCTestCase {
                 Row(walletId: walletA, lock: lock(1, .registerIdentity(identityIndex: 0), status: status)),
                 Row(walletId: walletA, lock: lock(2, .topUpIdentity(identityId: identity), status: status)),
             ]
-            let sections = UnfinishedAssetLocksModel.sections(of: rows, runningRegistrations: [])
+            let sections = UnfinishedAssetLocksModel.sections(of: rows, runningRegistrations: [], resumedLocks: [])
             XCTAssertEqual(sections.registrations, [rows[0]], "\(status)")
             XCTAssertEqual(sections.topUps, [rows[1]], "\(status)")
         }
@@ -63,7 +63,8 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         ]
         let sections = UnfinishedAssetLocksModel.sections(
             of: registrations + topUps,
-            runningRegistrations: []
+            runningRegistrations: [],
+            resumedLocks: []
         )
         XCTAssertEqual(sections.registrations, registrations)
         XCTAssertEqual(sections.topUps, topUps)
@@ -79,10 +80,25 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         let topUp = Row(walletId: walletA, lock: lock(4, .loadIdentity(identityIndex: 3)))
         let sections = UnfinishedAssetLocksModel.sections(
             of: [running, otherWallet, otherSlot, topUp],
-            runningRegistrations: [.init(walletId: walletA, identityIndex: 3)]
+            runningRegistrations: [.init(walletId: walletA, identityIndex: 3)],
+            resumedLocks: []
         )
         XCTAssertEqual(sections.registrations, [otherWallet, otherSlot])
         XCTAssertEqual(sections.topUps, [topUp])
+    }
+
+    /// Until Rust recorded the slot a lock rebuilt from the chain is resumed
+    /// at, it lists the lock at another free one. The lock itself is held back
+    /// then, and another such lock is not.
+    func testShouldLeaveOutAResumedLockListedAtAnotherSlot() {
+        let resumed = Row(walletId: walletA, lock: lock(1, .registerIdentity(identityIndex: 2)))
+        let other = Row(walletId: walletA, lock: lock(2, .registerIdentity(identityIndex: 2)))
+        let sections = UnfinishedAssetLocksModel.sections(
+            of: [resumed, other],
+            runningRegistrations: [.init(walletId: walletA, identityIndex: 1)],
+            resumedLocks: [resumed.lock.outPoint]
+        )
+        XCTAssertEqual(sections.registrations, [other])
     }
 
     // MARK: - rows

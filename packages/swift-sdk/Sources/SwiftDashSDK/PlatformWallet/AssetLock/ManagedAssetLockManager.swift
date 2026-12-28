@@ -80,6 +80,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         public let vout: UInt32
         public let accountIndex: UInt32
         public let fundingType: FundingType
+        /// The identity slot as the lock records it: `UInt32.max` on a
+        /// registration lock rebuilt from the chain that no resume took a slot
+        /// for. `PlatformWalletManager.trackedAssetLocks(for:)` gives the slot
+        /// to resume it at.
         public let identityIndex: UInt32
         public let amount: UInt64
         public let status: AssetLockStatus

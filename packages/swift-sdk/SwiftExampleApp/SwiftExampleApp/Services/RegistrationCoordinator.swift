@@ -80,6 +80,14 @@ final class RegistrationCoordinator: ObservableObject {
         Set(controllers.filter { $1.phase.isActive }.keys)
     }
 
+    /// The asset locks the running registrations resume, left out with
+    /// `runningSlots`. The slot is not enough for one rebuilt from the chain:
+    /// until Rust has recorded the slot it is resumed at, it lists the lock at
+    /// the lowest free one, which that resume already made another.
+    var resumedLocks: Set<AssetLockBuiltOutPoint> {
+        Set(controllers.values.filter(\.phase.isActive).compactMap(\.resuming))
+    }
+
     /// Look up the controller for a slot if one exists. Returns
     /// `nil` when there's no active registration for the slot —
     /// callers use that to decide whether to spawn a new controller

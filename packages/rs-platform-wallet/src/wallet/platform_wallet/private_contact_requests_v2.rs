@@ -436,6 +436,7 @@ impl PlatformWallet {
                     PrivateDocumentAppend::ToTargets(targets),
                     purpose,
                     &payment_started,
+                    coordinator.shielded_dispatch(),
                     &prover,
                 )
                 .await
@@ -454,7 +455,9 @@ impl PlatformWallet {
         identity_id: &Identifier,
     ) -> WalletResult<u32> {
         if let Some(account) = self.prepared_shielded_identity_account(identity_id).await {
-            return Ok(account);
+            if self.is_shielded_account_watched(account).await {
+                return Ok(account);
+            }
         }
         self.prepare_shielded_identity_address(seed, identity_id, coordinator)
             .await?;

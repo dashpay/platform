@@ -11,6 +11,10 @@ public struct UnfinishedAssetLock: Sendable, Equatable, Identifiable {
         /// `ManagedPlatformWallet.resumeIdentityWithAssetLock`. When the lock
         /// already registered its identity, the resume returns that one and
         /// sends nothing.
+        ///
+        /// For a lock rebuilt from the chain, whose slot is not known, it is
+        /// the lowest slot the wallet has free, the same for several such
+        /// locks: read the list again before each resume.
         case registerIdentity(identityIndex: UInt32)
         /// Nothing: another identity is at `identityIndex`, the slot the lock
         /// registers. Do not resume it: Platform would refuse the registration

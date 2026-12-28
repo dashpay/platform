@@ -124,6 +124,12 @@ extension PersistentAssetLock {
             : "Someone else (recorded with the lock)"
     }
 
+    /// An identity slot as the screens show it. `UInt32.max` is the slot of a
+    /// registration lock rebuilt from the chain that no resume took one for.
+    static func identitySlotLabel(_ slot: UInt32) -> String {
+        slot == .max ? "unknown" : "#\(slot)"
+    }
+
     var statusLabel: String { Self.statusLabel(statusRaw: statusRaw) }
 
     /// `statusLabel` over a plain status, for a lock Rust listed.

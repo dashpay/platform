@@ -1996,19 +1996,21 @@ impl ShieldedStore for FileBackedShieldedStore {
             .collect())
     }
 
-    fn bump_redrive_attempts(
+    fn redrive_attempts(&self, id: SubwalletId, activity_id: &[u8; 32]) -> Option<u32> {
+        self.subwallets
+            .get(&id)
+            .and_then(|sw| sw.redrive_attempts(activity_id))
+    }
+
+    fn set_redrive_attempts(
         &mut self,
         id: SubwalletId,
         activity_id: &[u8; 32],
-    ) -> Result<u32, Self::Error> {
-        let Some(next) = self
-            .subwallets
-            .get(&id)
-            .and_then(|sw| sw.redrive_attempts(activity_id))
-            .map(|attempts| attempts.saturating_add(1))
-        else {
-            return Ok(0);
-        };
+        attempts: u32,
+    ) -> Result<bool, Self::Error> {
+        if self.redrive_attempts(id, activity_id).is_none() {
+            return Ok(false);
+        }
         {
             let conn = self.pending_conn.lock().expect("pending_conn mutex");
             conn.execute(
@@ -2018,17 +2020,15 @@ impl ShieldedStore for FileBackedShieldedStore {
                     id.wallet_id.as_slice(),
                     id.account_index,
                     activity_id.as_slice(),
-                    next,
+                    attempts,
                 ],
             )
-            .map_err(|e| FileShieldedStoreError::Storage(format!("bump redrive attempts: {e}")))?;
+            .map_err(|e| FileShieldedStoreError::Storage(format!("set redrive attempts: {e}")))?;
         }
-        let attempts = self
+        Ok(self
             .subwallets
             .get_mut(&id)
-            .map(|sw| sw.bump_redrive_attempts(activity_id))
-            .unwrap_or(0);
-        Ok(attempts)
+            .is_some_and(|sw| sw.set_redrive_attempts(activity_id, attempts)))
     }
 
     fn clear_redrive(

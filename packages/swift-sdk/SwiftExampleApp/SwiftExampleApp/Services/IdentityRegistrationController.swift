@@ -193,6 +193,10 @@ final class IdentityRegistrationController: ObservableObject {
     /// unchanged.
     let fundingKind: FundingKind
 
+    /// The asset lock the most recent `submit` call resumes, `nil` for a
+    /// fresh registration.
+    private(set) var resuming: AssetLockBuiltOutPoint?
+
     /// Timestamp of the most recent `submit` call. Used by the
     /// coordinator's TTL-based retention policy (`.completed` rows
     /// purge ~30s after the success transition).
@@ -265,6 +269,7 @@ final class IdentityRegistrationController: ObservableObject {
         body: @escaping () async throws -> Data
     ) {
         guard phase.permitsSubmit(resuming: resuming) else { return }
+        self.resuming = resuming
         phase = .inFlight
         // Clear any stage attribution carried over from a previous failed
         // attempt before this one runs.

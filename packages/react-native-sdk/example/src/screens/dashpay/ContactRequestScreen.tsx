@@ -10,7 +10,8 @@
  * reference apps do. The older accept that replies the way the request came is
  * `acceptContactRequest` on DashPay > Contacts. While a request through a key
  * exchange of the pair runs, or may be paid for, the other buttons here make no
- * call, and their output says so.
+ * call, and their output says so. Both accepts are paid from the shielded balance
+ * and ask first.
  */
 import React, { useState } from 'react';
 import {
@@ -25,6 +26,7 @@ import { Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { useAcceptQuestion } from './AcceptQuestion';
 import { AcceptRequest } from './AcceptRequest';
 import { contactRequests } from './contactRequests';
 
@@ -115,15 +117,17 @@ function IncomingRequestActions({
   setAccount: (value: string) => void;
 }) {
   const pair = { managerId, walletId, identityId, contactId: contactId.trim() };
+  const accept = useAcceptQuestion('acceptPrivateContactRequest-question');
   return (
     <>
       <AcceptRequest pair={pair} />
       <Action
         call="acceptPrivateContactRequest"
         pays
-        note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Replies privately, paid from the shielded account."
-        run={() =>
-          contactRequests.unlessBusy(pair, () =>
+        note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Replies privately, paid from the shielded account. Asks first."
+        run={async () => {
+          await accept.ask(pair, async () => true);
+          return contactRequests.unlessBusy(pair, () =>
             acceptPrivateContactRequest(
               managerId,
               walletId,
@@ -131,8 +135,8 @@ function IncomingRequestActions({
               contactId,
               requiredNumberArg(account),
             ),
-          )
-        }
+          );
+        }}
       >
         <TextField
           testID="acceptPrivateContactRequest-account-input"
@@ -141,6 +145,7 @@ function IncomingRequestActions({
           onChangeText={setAccount}
         />
       </Action>
+      {accept.question}
 
       <Action
         call="ignoreContactSender"

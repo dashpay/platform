@@ -2,9 +2,12 @@
 //!
 //! This module provides helper functions for creating and sending DashPay contact requests
 //! according to DIP-15 specification, for creating, updating and fetching DashPay profiles,
-//! the DashPay invitation link codec and claim, private contact requests (protocol version 15),
+//! the DashPay invitation link codec and claim, the derivation paths behind contact codes, private
+//! contact requests (protocol version 15),
 //! and private contact requests through a key exchange (protocol version 16).
 
+#[cfg(feature = "core_key_wallet")]
+mod contact_code_path;
 mod contact_request;
 mod contact_request_queries;
 mod invitation;
@@ -12,6 +15,11 @@ mod private_contact_request;
 mod private_contact_request_v2;
 mod profile;
 
+#[cfg(feature = "core_key_wallet")]
+pub use contact_code_path::{
+    contact_code_key_path, is_contact_code_key_path, is_older_contact_code_path,
+    older_contact_code_path,
+};
 pub use contact_request::{
     dashpay_contact_requests_carry_shielded_address,
     recipient_key_purpose_is_acceptable_on_receive, recipient_key_purpose_is_valid,
