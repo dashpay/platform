@@ -656,19 +656,24 @@ impl SelectionResultOwned for (Vec<&ShieldedNote>, u64, u64) {
     }
 }
 
+const SERIALIZED_NOTE_LEN: usize = 43 + 8 + 32 + 32;
+
+/// The address the serialized note `data` pays. Unlike [`deserialize_note`] it does not compute the
+/// note's commitment, which takes about a millisecond, so it suits a read of a whole history.
+pub(in crate::wallet::shielded) fn note_recipient(data: &[u8]) -> Option<PaymentAddress> {
+    if data.len() != SERIALIZED_NOTE_LEN {
+        return None;
+    }
+    let recipient_bytes: [u8; 43] = data[0..43].try_into().ok()?;
+    PaymentAddress::from_raw_address_bytes(&recipient_bytes).into_option()
+}
+
 pub(in crate::wallet::shielded) fn deserialize_note(
     data: &[u8],
 ) -> Option<grovedb_commitment_tree::Note> {
     use grovedb_commitment_tree::{Note, NoteValue, RandomSeed, Rho};
 
-    const SERIALIZED_NOTE_LEN: usize = 43 + 8 + 32 + 32;
-
-    if data.len() != SERIALIZED_NOTE_LEN {
-        return None;
-    }
-
-    let recipient_bytes: [u8; 43] = data[0..43].try_into().ok()?;
-    let recipient = PaymentAddress::from_raw_address_bytes(&recipient_bytes).into_option()?;
+    let recipient = note_recipient(data)?;
 
     let value_bytes: [u8; 8] = data[43..51].try_into().ok()?;
     let value = NoteValue::from_raw(u64::from_le_bytes(value_bytes));

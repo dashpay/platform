@@ -826,6 +826,29 @@ fn sweep_amount(
     }
 }
 
+/// The fee of a shielded transfer that spends one note, at `platform_version`. A note that holds no
+/// more cannot be spent without another.
+pub(super) fn lone_note_transfer_fee(platform_version: &PlatformVersion) -> WalletResult<Credits> {
+    SelectionFee::from(ShieldedFeeKind::Base)
+        .fee(SPEND_MIN_ACTIONS, SpendAmount::Net(1), platform_version)
+        .map_err(PlatformWalletError::shielded_build)
+}
+
+/// What a shielded transfer sweeping `unspent` delivers at `platform_version`
+/// ([`ShieldedSpendAmount::Sweep`]): 0 when there is nothing to send, or the fee takes all of it.
+pub(super) fn transferable_amount(
+    unspent: &[ShieldedNote],
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
+    match sweep_amount(unspent, ShieldedFeeKind::Base.into(), platform_version) {
+        Err(
+            PlatformWalletError::ShieldedNoUnspentNotes
+            | PlatformWalletError::ShieldedInsufficientBalance { .. },
+        ) => Ok(0),
+        amount => amount,
+    }
+}
+
 /// The minimum Orchard action count of an amount-based spend: one spend plus the recipient
 /// output, so a single note is still charged for two actions.
 pub const SPEND_MIN_ACTIONS: usize = 2;

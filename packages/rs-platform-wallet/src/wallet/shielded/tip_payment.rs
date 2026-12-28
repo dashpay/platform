@@ -20,7 +20,6 @@ use dpp::state_transition::StateTransition;
 
 use super::activity::compute_activity_id;
 use super::activity_recorder::visible_outputs;
-use super::balance::ShieldedLocalBalanceState;
 use super::file_store::FileBackedShieldedStore;
 use super::keys::AccountViewingKeys;
 use super::operations::shielded_actions;
@@ -864,21 +863,18 @@ impl PlatformWallet {
             return Ok(ShieldedIdentityBalance::Unverified);
         };
         self.ensure_shielded_bound_on(coordinator)?;
-        let established = match coordinator.local_balance_snapshot(self.wallet_id()).await? {
-            ShieldedLocalBalanceState::Ready(snapshot) => snapshot
-                .accounts
-                .get(&account)
-                .filter(|balance| balance.is_established())
-                .map(|balance| balance.spendable_credits),
-            ShieldedLocalBalanceState::Unbound | ShieldedLocalBalanceState::RestoreIncomplete => {
-                None
-            }
-        };
+        let established = coordinator
+            .local_balance_snapshot(self.wallet_id())
+            .await?
+            .established_account(account);
         if self.prepared_shielded_identity_account(identity_id).await != Some(account) {
             return Ok(ShieldedIdentityBalance::Unverified);
         }
         Ok(match established {
-            Some(credits) => ShieldedIdentityBalance::Available { account, credits },
+            Some(balance) => ShieldedIdentityBalance::Available {
+                account,
+                credits: balance.spendable_credits,
+            },
             None => ShieldedIdentityBalance::Unavailable { account },
         })
     }
