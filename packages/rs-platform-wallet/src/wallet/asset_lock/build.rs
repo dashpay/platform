@@ -46,6 +46,7 @@ use super::orchestration::verified_network_version;
 use super::shielded_fee::{drain_lock_floor, shield_from_asset_lock_num_actions};
 use super::top_up_floor::min_top_up_duffs;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
+use super::unfinished::NewLockAdmission;
 use super::{input_cap_violation, AssetLockOperationContext, AssetLockOperationState};
 
 /// A funding address handed back in memory, located for clearing its stored
@@ -939,6 +940,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///   the registration index identifying which identity is being topped up).
     /// * `signer` — External ECDSA signer (Swift Keychain-backed in
     ///   production via `MnemonicResolverCoreSigner`).
+    ///
+    /// Not refused beside an unfinished lock of the same purpose, as the registration and top-up of
+    /// [`IdentityWallet`](crate::IdentityWallet) are: a caller of this low-level build decides
+    /// itself whether an earlier lock may still pay for the same.
     pub async fn create_funded_asset_lock_proof<S: ExtendedPubKeySigner>(
         &self,
         amount_duffs: u64,
@@ -952,6 +957,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             account_index,
             funding_type,
             identity_index,
+            None,
             None,
             signer,
             None,
@@ -968,6 +974,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         recipient: Option<AssetLockRecipient>,
+        admission: Option<&NewLockAdmission<'_>>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
@@ -979,6 +986,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_type,
             identity_index,
             recipient,
+            admission,
             signer,
             on_built,
             on_dispatch,
@@ -1030,6 +1038,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_account,
             funding_type,
             identity_index,
+            None,
             None,
             signer,
             None,
@@ -1113,6 +1122,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_type,
             identity_index,
             None,
+            None,
             signer,
             None,
             |_| {},
@@ -1132,6 +1142,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         recipient: Option<AssetLockRecipient>,
+        admission: Option<&NewLockAdmission<'_>>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
@@ -1143,6 +1154,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_type,
             identity_index,
             recipient,
+            admission,
             signer,
             on_built,
             on_dispatch,
@@ -1159,22 +1171,25 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         recipient: Option<AssetLockRecipient>,
+        admission: Option<&NewLockAdmission<'_>>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
     ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         let (path, out_point) = self
-            .broadcast_funded_asset_lock_tracked(
+            .broadcast_funded_asset_lock_tracked_gated(
                 amount,
                 funding_sources,
                 source_index,
                 funding_type,
                 identity_index,
                 recipient,
+                admission,
                 signer,
                 None,
                 on_built,
                 on_dispatch,
+                None,
             )
             .await?;
         let proof = self
@@ -1227,6 +1242,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             account_index,
             funding_type,
             identity_index,
+            None,
             None,
             signer,
             None,
@@ -1525,6 +1541,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_type,
             identity_index,
             recipient,
+            None,
             signer,
             drain,
             on_built,
@@ -1543,6 +1560,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         recipient: Option<AssetLockRecipient>,
+        admission: Option<&NewLockAdmission<'_>>,
         signer: &S,
         drain: Option<(&AssetLockOperationContext, Option<u64>)>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
@@ -1618,6 +1636,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let build_persist_guard = Arc::clone(&self.operations.build_persist_serial)
             .lock_owned()
             .await;
+
+        // Under the guard, so a lock another payment builds meanwhile is either tracked by now or
+        // built only after this one is. Nothing is reserved yet.
+        if let Some(admission) = admission {
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            admission
+                .refuse_beside_a_lock_built_since(&info)
+                .map_err(PlatformWalletError::before_dispatch)?;
+        }
 
         let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools, fee) =
             self.build_asset_lock_transaction_fenced(

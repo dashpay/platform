@@ -462,6 +462,17 @@ pub enum PlatformWalletError {
     #[error("Asset lock {0} is not tracked by this wallet")]
     AssetLockNotTracked(dashcore::OutPoint),
 
+    /// [`IdentityWallet::acknowledge_unfinished_lock`] was asked about a lock no refusal
+    /// ([`Self::UnfinishedAssetLocks`]) has named since it was built or the wallet was loaded. The
+    /// warning was about an earlier lock at the same outpoint, so nothing was recorded.
+    ///
+    /// [`IdentityWallet::acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
+    #[error(
+        "no refused payment has named asset lock {0} since it was built or the wallet was loaded, \
+         so there is nothing to agree to; start the payment again"
+    )]
+    UnfinishedAssetLockNotNamed(dashcore::OutPoint),
+
     /// A one-shot asset lock outpoint cannot be reused. This can come from a local `Consumed`
     /// tombstone or an unauthenticated Platform consumption report; callers must not infer
     /// completion of the requested operation from this signal alone.
@@ -485,6 +496,34 @@ pub enum PlatformWalletError {
          and is assigned one only with the acknowledgement that it may be spent"
     )]
     AssetLockConsumptionUnknown(dashcore::OutPoint),
+
+    /// A new identity registration or top-up was refused because earlier asset locks of this
+    /// wallet for the same purpose are unfinished: any registration lock for a registration, the
+    /// locks that pay the same identity for a top-up. Funding a new lock beside one that may still
+    /// execute can pay twice. Nothing was built, signed or sent.
+    ///
+    /// Each lock is one [`IdentityWallet::unfinished_locks`] lists, with what takes it further. A
+    /// caller that wants to pay with a new lock anyway acknowledges every one of them first
+    /// ([`IdentityWallet::acknowledge_unfinished_lock`]). A registration then starts over from
+    /// [`IdentityWallet::provision_new_identity_keys`]: the refusal gave its slot back.
+    ///
+    /// [`IdentityWallet::provision_new_identity_keys`]: crate::IdentityWallet::provision_new_identity_keys
+    /// [`IdentityWallet::unfinished_locks`]: crate::IdentityWallet::unfinished_locks
+    /// [`IdentityWallet::acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
+    #[error(
+        "this wallet has not finished an earlier payment of the same kind, paid with asset locks \
+         {}; resume one of them, or acknowledge them to pay with a new one. Nothing was sent",
+        joined(.out_points)
+    )]
+    UnfinishedAssetLocks {
+        /// Every lock that blocks the payment, in the order of the list.
+        out_points: Vec<dashcore::OutPoint>,
+        /// For a refused top-up, the first of them a resume pays the same identity with, reported as
+        /// the held lock. `None` when no resume is known to take any of them on (Platform may
+        /// already have used the lock), and always for a refused registration: its slot holds
+        /// nothing, and the earlier lock is not its own.
+        top_up_to_resume: Option<dashcore::OutPoint>,
+    },
 
     /// A tracked outpoint belongs to another funding family or identity
     /// index.
@@ -1397,6 +1436,23 @@ pub enum PlatformWalletError {
         operation: String,
     },
 
+    /// An earlier request for this same operation, whose outcome was not known, was closed while
+    /// this request was being admitted with nothing to show whether it executed: what it spends
+    /// (the nonces it signed) was used up, and for as long as the wallet kept asking no read
+    /// showed whether by that request or by another spend. It may have executed. Nothing new was
+    /// signed or sent: the caller asked again without knowing that, and sending again could pay
+    /// twice. The refusal is made once: the earlier record is closed, so the same request made
+    /// again is a new operation and goes ahead.
+    #[error(
+        "an earlier request ({operation}) for this operation may have executed: what it spends \
+         was used up, and the wallet cannot tell whether by that request. Nothing new was signed \
+         or sent. Check the balance, then ask again if it is still needed"
+    )]
+    EarlierOperationUnattributed {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
     /// A pending operation could not be abandoned: the wallet holds no such open operation,
     /// the operation is not one that can be given up on (it is being signed now, or its
     /// outcome is already known), or the caller did not acknowledge that the operation may
@@ -2106,6 +2162,11 @@ pub enum PlatformWalletError {
     },
 }
 
+fn joined(out_points: &[dashcore::OutPoint]) -> String {
+    let out_points: Vec<String> = out_points.iter().map(ToString::to_string).collect();
+    out_points.join(", ")
+}
+
 /// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
 /// `proved_at_height`, or the page of its entry.
 fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> String {
@@ -2403,7 +2464,8 @@ pub enum PaymentDelivery {
     /// The payment holds the tracked asset lock at this outpoint: the lock may be on the network
     /// and its funds have left the spendable balance. The payment goes on by resuming this lock,
     /// never by funding a new one, so the failed operation is not retryable: the resume is the way
-    /// on.
+    /// on. For a new top-up refused beside unfinished locks
+    /// ([`PlatformWalletError::UnfinishedAssetLocks`]) it is the earlier top-up's lock.
     LockHeld(dashcore::OutPoint),
 }
 

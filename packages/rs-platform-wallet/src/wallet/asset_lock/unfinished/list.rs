@@ -4,6 +4,8 @@
 //! from the wallet's own rows. [`IdentityWallet::refresh_unfinished_locks`] asks Platform about each
 //! of them, so that the list read after it leaves out the ones already used.
 
+use std::collections::BTreeSet;
+
 use dashcore::OutPoint;
 use dpp::prelude::Identifier;
 use futures::{stream, StreamExt};
@@ -13,9 +15,9 @@ use super::{identity_id_of, LockReconciliation};
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::registration_slot::{registration_slot, slot_to_resume_at};
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::identity::network::IdentityWallet;
+use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet};
 use crate::wallet::identity::state::manager::IdentityManager;
-use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::WalletResult;
 
 /// How many locks a refresh asks about at once: enough that a Platform that does not answer costs
@@ -33,6 +35,9 @@ pub struct UnfinishedLock {
     pub status: AssetLockStatus,
     pub amount_duffs: u64,
     pub action: UnfinishedLockAction,
+    /// Whether the user agreed to pay with a new lock although this one is unfinished
+    /// ([`IdentityWallet::acknowledge_unfinished_lock`]). It can still be resumed.
+    pub acknowledged: bool,
 }
 
 /// What takes an [`UnfinishedLock`] further.
@@ -71,11 +76,12 @@ impl UnfinishedLock {
     /// `None` for a consumed lock, and for one that funds no registration or top-up of an identity:
     /// an invitation is resumed only by its own reclaim, and the locks that pay Platform and
     /// shielded addresses have their own flows.
-    fn of(
+    pub(super) fn of(
         lock: &TrackedAssetLock,
         identities: &IdentityManager,
         wallet_id: &WalletId,
         free_slot: u32,
+        acknowledged: &BTreeSet<OutPoint>,
     ) -> Option<Self> {
         if lock.status.is_consumed() {
             return None;
@@ -115,7 +121,21 @@ impl UnfinishedLock {
             status: lock.status.clone(),
             amount_duffs: lock.amount,
             action,
+            acknowledged: acknowledged.contains(&lock.out_point),
         })
+    }
+
+    /// The slot the list names for a registration lock, `None` for a top-up.
+    fn registration_slot(&self) -> Option<u32> {
+        match self.action {
+            UnfinishedLockAction::RegisterIdentity { identity_index }
+            | UnfinishedLockAction::RegistrationSlotTaken { identity_index } => {
+                Some(identity_index)
+            }
+            UnfinishedLockAction::TopUpIdentity { .. }
+            | UnfinishedLockAction::LoadIdentity { .. }
+            | UnfinishedLockAction::AssignRecipient => None,
+        }
     }
 }
 
@@ -125,7 +145,16 @@ impl IdentityWallet {
     /// paying with is among them.
     pub async fn unfinished_locks(&self) -> WalletResult<Vec<UnfinishedLock>> {
         let info = self.core.ledger().read().await?;
-        let free_slot = self.lowest_free_slot(&info)?;
+        self.unfinished_locks_of(&info)
+    }
+
+    /// [`Self::unfinished_locks`] of this wallet's `info`.
+    pub(super) fn unfinished_locks_of(
+        &self,
+        info: &PlatformWalletInfo,
+    ) -> WalletResult<Vec<UnfinishedLock>> {
+        let free_slot = self.lowest_free_slot(info)?;
+        let acknowledged = self.acknowledged_locks();
         Ok(info
             .tracked_asset_locks
             .values()
@@ -135,6 +164,7 @@ impl IdentityWallet {
                     &info.identity_manager,
                     &self.core.wallet_id,
                     free_slot,
+                    &acknowledged,
                 )
             })
             .collect())
@@ -153,27 +183,59 @@ impl IdentityWallet {
     /// timeouts.
     pub async fn refresh_unfinished_locks(&self) -> WalletResult<UnfinishedLocksRefresh> {
         let locks = self.unfinished_locks().await?;
+        let unanswered = self.reconcile_locks(&locks, None).await;
+        Ok(UnfinishedLocksRefresh {
+            read_failed: unanswered.read_failed,
+            not_served: unanswered.not_served.len(),
+        })
+    }
+
+    /// Reconcile each of `locks` with what Platform proves about it
+    /// ([`Self::reconcile_unfinished_lock`]), and return what gave no answer. With `key_seed` a
+    /// registration is settled as by a resume at the slot the list names.
+    pub(super) async fn reconcile_locks(
+        &self,
+        locks: &[UnfinishedLock],
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+    ) -> Unanswered {
+        let locks: Vec<_> = locks
+            .iter()
+            .map(|lock| (lock.out_point, lock.registration_slot()))
+            .collect();
         let mut answers = stream::iter(locks)
-            .map(|lock| async move {
-                let answer = Box::pin(self.reconcile_unfinished_lock(&lock.out_point, None)).await;
-                (lock.out_point, answer)
+            .map(|(out_point, slot)| async move {
+                let resume = slot.zip(key_seed);
+                let answer = Box::pin(self.reconcile_unfinished_lock(&out_point, resume)).await;
+                (out_point, answer)
             })
             .buffer_unordered(READS_AT_ONCE);
-        let mut refresh = UnfinishedLocksRefresh::default();
+        let mut unanswered = Unanswered::default();
         while let Some((out_point, answer)) = answers.next().await {
             match answer {
                 Ok(LockReconciliation::Consumed { .. } | LockReconciliation::Unconsumed) => {}
                 Ok(LockReconciliation::ReadFailed)
-                | Err(PlatformWalletError::IdentityLookupFailed { .. }) => refresh.read_failed += 1,
-                Ok(LockReconciliation::NotServed) => refresh.not_served += 1,
-                // Swept, used up or removed with its wallet during the read.
+                | Err(PlatformWalletError::IdentityLookupFailed { .. }) => {
+                    unanswered.read_failed += 1
+                }
+                Ok(LockReconciliation::NotServed) => {
+                    unanswered.not_served.insert(out_point);
+                }
+                // Swept, used up or removed with its wallet during the read, or, with a seed, an
+                // identity that could not be taken in. The row says which.
                 Err(error) => tracing::info!(
                     %out_point,
                     %error,
-                    "an unfinished asset lock was gone before its state could be written"
+                    "an unfinished asset lock was not settled"
                 ),
             }
         }
-        Ok(refresh)
+        unanswered
     }
+}
+
+/// The locks a reconciliation got no answer about.
+#[derive(Default)]
+pub(super) struct Unanswered {
+    read_failed: usize,
+    pub(super) not_served: BTreeSet<OutPoint>,
 }

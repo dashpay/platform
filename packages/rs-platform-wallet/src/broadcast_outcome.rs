@@ -85,9 +85,8 @@ pub(crate) struct TrackedBroadcast {
     /// spends stays held.
     ///
     /// `None` after an earlier dispatch that may have been delivered: the later refusal can be
-    /// its effect (the nullifiers it spent), so the result is still to be waited for and the
-    /// refusal must not be shown as the reason.
-    #[cfg_attr(not(feature = "shielded"), allow(dead_code))]
+    /// its effect (the nullifiers it spent, the address nonce it used), so the result is still
+    /// to be waited for and the refusal must not be shown as the reason.
     pub(crate) refusal: Option<Box<ConsensusError>>,
 }
 
@@ -171,13 +170,27 @@ pub(crate) async fn broadcast_stored_checked<E>(
     check: impl FnMut() -> Result<(), E>,
     platform_version: &PlatformVersion,
 ) -> Result<BroadcastDelivery, DispatchStopped<E>> {
+    broadcast_stored_tracked(sdk, transition, raw, settings, check, platform_version)
+        .await
+        .map(|broadcast| broadcast.delivery)
+}
+
+/// [`broadcast_stored_checked`], with the refusal that ended the dispatches when it is their
+/// reason ([`TrackedBroadcast::refusal`]).
+pub(crate) async fn broadcast_stored_tracked<E>(
+    sdk: &dash_sdk::Sdk,
+    transition: &StateTransition,
+    raw: &RawStateTransition,
+    settings: Option<PutSettings>,
+    check: impl FnMut() -> Result<(), E>,
+    platform_version: &PlatformVersion,
+) -> Result<TrackedBroadcast, DispatchStopped<E>> {
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
     track_delivery_checked(transition, dispatches, check, || {
         sdk.broadcast_raw_in_version(raw, Some(single_dispatch), platform_version)
     })
     .await
-    .map(|broadcast| broadcast.delivery)
 }
 
 /// Track the admitting node while checking the creation fee schedule before each attempt.
@@ -268,6 +281,22 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
 {
+    track_broadcast(state_transition, dispatches, dispatch)
+        .await
+        .delivery
+}
+
+/// [`track_delivery`], with the refusal that is the reason ([`TrackedBroadcast::refusal`]).
+#[cfg(test)]
+pub(crate) async fn track_broadcast<F, Fut>(
+    state_transition: &dpp::state_transition::StateTransition,
+    dispatches: usize,
+    dispatch: F,
+) -> TrackedBroadcast
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
     track_delivery_checked(
         state_transition,
         dispatches,
@@ -275,10 +304,7 @@ where
         dispatch,
     )
     .await
-    .map_or_else(
-        |stopped| match stopped.error {},
-        |broadcast| broadcast.delivery,
-    )
+    .unwrap_or_else(|stopped| match stopped.error {})
 }
 
 async fn track_delivery_checked<E, C, F, Fut>(
