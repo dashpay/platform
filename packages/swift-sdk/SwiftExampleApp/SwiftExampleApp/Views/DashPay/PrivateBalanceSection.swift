@@ -63,7 +63,8 @@ final class PrivateBalanceMove: ObservableObject {
         guard case .confirming(let planned) = phase else { return }
         phase = .moving
         do {
-            let isSent = try await transfers.run(from: walletId) { try await actions.send(planned) }
+            let payment = "\(formatCreditsAsDash(planned.plan.amount)) to this wallet's own shielded balance"
+            let isSent = try await transfers.run(payment, from: walletId) { try await actions.send(planned) }
             phase = isSent ? .moved(planned.plan.amount) : .failed(Self.notStarted)
         } catch {
             let failure = PaymentFailure.ofPayment(error)

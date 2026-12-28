@@ -153,9 +153,9 @@ struct SendTransactionView: View {
     private func sendForm(coreBalance: UInt64, sources: [FundSource]) -> some View {
         if let refusal = viewModel.recipientRefusal {
             Form {
-                Text(refusal)
+                Text(refusal.text)
                     .foregroundColor(FailureMark.failed.tint)
-                    .accessibilityIdentifier("dashpay.detail.payPrivately.addressChanged")
+                    .accessibilityIdentifier(refusal.identifier)
             }
         } else {
             sendFields(coreBalance: coreBalance, sources: sources)
@@ -1412,6 +1412,10 @@ struct ShieldedTransferHoldRows: View {
                 Label(failure.title, systemImage: failure.mark.icon)
                     .font(.headline)
                     .foregroundColor(failure.mark.tint)
+                if let payment = transfers.heldPayment(of: walletId) {
+                    Text(payment)
+                        .font(.callout)
+                }
                 Text(failure.message)
                     .font(.callout)
                     .foregroundColor(.secondary)

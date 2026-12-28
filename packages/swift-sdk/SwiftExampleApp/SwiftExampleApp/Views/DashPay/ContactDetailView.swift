@@ -92,13 +92,13 @@ struct ContactDetailView: View {
     }
 
     /// The shielded payment address the contact gave us in their contact
-    /// request (DashPay v3 `encryptedShieldedAddress`), as text. The wallet
-    /// read and checked it and stored it on the **incoming** row;
-    /// `platform-wallet` renders the bytes. Read-only.
-    private var contactShieldedAddress: String? {
-        pairRows.first(where: { !$0.isOutgoing })?.contactShieldedAddress.flatMap {
-            DashPayProfile.paymentAddressString(
-                kind: .shielded, bytes: $0, network: identity.network)
+    /// request, as text. The wallet read and checked it, and says it.
+    private var contactShieldedAddress: Result<String?, Error> {
+        Result {
+            try privateAddress(
+                of: contactId, givenTo: identity.identityId,
+                by: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
+                network: identity.network)
         }
     }
 
@@ -155,8 +155,10 @@ struct ContactDetailView: View {
     @State private var publishNotice: String?
 
     var body: some View {
-        List {
-            headerSection
+        // Asked once for a pass: the page shows the address that it pays
+        let shieldedAddress = contactShieldedAddress
+        return List {
+            headerSection(shieldedAddress: (try? shieldedAddress.get()) ?? nil)
             DashPayPublishedPaymentAddressesSection(
                 profile: profile,
                 network: identity.network,
@@ -164,7 +166,8 @@ struct ContactDetailView: View {
                 showsUnpublished: false,
                 isLastKnown: true
             )
-            sendSection
+            sendSection(PrivatePaymentOffer(
+                reads: reads.state(of: identity.persistentModelID), address: shieldedAddress))
             if latest.showsRotationSection(of: pair, hasSentRequest: pairRows.contains(where: \.isOutgoing)) {
                 KeyExchangeRotationSection(
                     identity: identity, contactId: contactId,
@@ -173,7 +176,7 @@ struct ContactDetailView: View {
                         rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
                     latest: latest, holds: $rotationHolds)
             }
-            paymentsSection
+            paymentsSection(isReachedPrivately: ((try? shieldedAddress.get()) ?? nil) != nil)
             localSettingsSection
         }
         .bringsRotationAnswerIntoView(
@@ -256,7 +259,7 @@ struct ContactDetailView: View {
 
     // MARK: - Sections
 
-    private var headerSection: some View {
+    private func headerSection(shieldedAddress: String?) -> some View {
         Section {
             HStack(spacing: 14) {
                 DashPayAvatarView(
@@ -310,7 +313,7 @@ struct ContactDetailView: View {
 
             // The shielded address the contact gave us in their contact
             // request, which Pay privately pays.
-            if let shieldedAddress = contactShieldedAddress {
+            if let shieldedAddress {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Their shielded address")
                         .font(.caption2)
@@ -327,20 +330,11 @@ struct ContactDetailView: View {
         }
     }
 
-    private var privatePayment: PrivatePaymentOffer {
-        PrivatePaymentOffer(
-            reads: reads.state(of: identity.persistentModelID), hasAddress: contactShieldedAddress != nil)
-    }
-
-    /// Why **Send Dash** is not offered, from the wallet's own answer.
-    private var textInPlaceOfSendDash: String? {
-        privatePayment.textInPlaceOfSendDash(for: latest.last(of: pair)?.received)
-    }
-
-    /// The payment on the Core chain.
+    /// The payment on the Core chain, or why it is not offered, from the wallet's own
+    /// answer.
     @ViewBuilder
-    private var sendDashRows: some View {
-        if let text = textInPlaceOfSendDash {
+    private func sendDashRows(_ privatePayment: PrivatePaymentOffer) -> some View {
+        if let text = privatePayment.textInPlaceOfSendDash(for: latest.last(of: pair)?.received) {
             Text(text)
                 .font(.caption)
                 .foregroundColor(.secondary)
@@ -368,9 +362,9 @@ struct ContactDetailView: View {
         }
     }
 
-    private var sendSection: some View {
+    private func sendSection(_ privatePayment: PrivatePaymentOffer) -> some View {
         Section {
-            sendDashRows
+            sendDashRows(privatePayment)
 
             PrivatePaymentRows(
                 offer: privatePayment,
@@ -398,14 +392,23 @@ struct ContactDetailView: View {
         }
     }
 
-    /// Opens the Send form for the contact's address as it is stored now. The
+    /// Opens the Send form for the contact's address as the wallet has it now. The
     /// form pays, once the user entered an amount and tapped Send there.
     private func payPrivately() {
-        let latest = { @MainActor [container = modelContext.container, contactId,
-                                   identityId = identity.identityId, network = identity.network] in
-            storedPrivateAddress(in: container, of: contactId, givenTo: identityId, network: network)
+        let latest = { @MainActor [walletManager, contactId, row = identity.persistentModelID,
+                                   identityId = identity.identityId, network = identity.network,
+                                   walletId = identity.wallet?.walletId] in
+            try confirmedPrivateAddress(ContactRequestReads.shared.state(of: row)) {
+                try privateAddress(
+                    of: contactId, givenTo: identityId,
+                    by: walletId.flatMap { walletManager.wallet(for: $0) }, network: network)
+            }
         }
-        guard identity.wallet != nil, let address = latest() else { return }
+        guard let address = (try? latest()) ?? nil else {
+            // The page looks again, and says why
+            latestReads += 1
+            return
+        }
         privateRecipient = FixedShieldedRecipient(name: displayName, address: address, latest: latest)
     }
 
@@ -413,7 +416,7 @@ struct ContactDetailView: View {
         contactPayments(core: payments, received: receivedPrivately.received, contactId: contactId)
     }
 
-    private var paymentsSection: some View {
+    private func paymentsSection(isReachedPrivately: Bool) -> some View {
         let allPayments = allPayments
         return Section {
             if allPayments.isEmpty {
@@ -449,7 +452,7 @@ struct ContactDetailView: View {
             }
             // Also while the address was not read since the start: an earlier run
             // can have paid it
-            if contactShieldedAddress != nil {
+            if isReachedPrivately {
                 Text(PrivatePaymentTexts.sentPrivately)
                     .font(.caption)
                     .foregroundColor(.secondary)

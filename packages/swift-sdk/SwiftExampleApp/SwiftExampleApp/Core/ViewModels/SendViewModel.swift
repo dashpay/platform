@@ -381,7 +381,7 @@ class SendViewModel: ObservableObject {
     /// shielded balance pays. Nil where the user names the recipient.
     let fixedRecipient: FixedShieldedRecipient?
     /// Why the fixed recipient is not paid any more. The form is of no use then.
-    @Published private(set) var recipientRefusal: String?
+    @Published private(set) var recipientRefusal: PrivateAddressRefusal?
 
     init(
         network: Network,
@@ -408,6 +408,11 @@ class SendViewModel: ObservableObject {
         guard fixedRecipient != nil, detectedFlow == .shieldedToShielded,
               let fee = shieldedFeeEstimates[.transfer], let amountCredits else { return false }
         return amountCredits > 0 && amountCredits < fee
+    }
+
+    /// Names a shielded transfer where a form opened later says that it is held.
+    func nameOfShieldedTransfer(of credits: UInt64, to address: String) -> String {
+        "\(formatCreditsAsDash(credits)) to \(fixedRecipient?.name ?? address)"
     }
 
     /// Whether another shielded transfer of the wallet runs, or may have gone
@@ -1131,7 +1136,8 @@ class SendViewModel: ObservableObject {
                 // Per-operation spend authority: the resolver fires
                 // exactly for this spend (launch binds are
                 // viewing-key only and never read the mnemonic).
-                let isSent = try await shieldedTransfers.run(from: wallet.walletId) {
+                let payment = nameOfShieldedTransfer(of: amountCredits, to: trimmed)
+                let isSent = try await shieldedTransfers.run(payment, from: wallet.walletId) {
                     try await walletManager.shieldedTransfer(
                         walletId: wallet.walletId,
                         resolver: MnemonicResolver(),

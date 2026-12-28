@@ -1,6 +1,5 @@
 import Foundation
 import SwiftDashSDK
-import SwiftData
 import SwiftUI
 
 /// A recipient that the Send form shows by name and does not let the user
@@ -10,39 +9,93 @@ struct FixedShieldedRecipient: Identifiable {
     let name: String
     /// As it was when the form was opened.
     let address: String
-    /// The address stored for the contact now, nil when there is none.
-    let latest: @MainActor () -> String?
-
-    static let outdatedMessage = "This contact has given a newer private address since this screen was "
-        + "opened, so nothing was sent. Open it again to pay the new one."
+    /// The contact's address now (`confirmedPrivateAddress`).
+    let latest: @MainActor () throws -> String?
 
     static let belowFeeHint = "This is less than the fee of a private payment, so the contact cannot "
         + "spend it on its own."
 
     /// Why `address` is not to be paid any more, nil while it is the latest.
     @MainActor
-    func refusal() -> String? {
-        guard let now = latest() else { return "Nothing was sent. \(PrivatePaymentOffer.noAddress.text)" }
-        return now == address ? nil : Self.outdatedMessage
+    func refusal() -> PrivateAddressRefusal? {
+        do {
+            guard let now = try latest() else { return .noAddress }
+            return now == address ? nil : .changed
+        } catch {
+            return .notKnown
+        }
     }
 }
 
-/// The private address that `contactId` gave `identityId` in their latest
-/// request, as it is stored at this moment: a new context reads the store, and
-/// no copy of the row that a view holds.
-@MainActor
-func storedPrivateAddress(
-    in container: ModelContainer, of contactId: Data, givenTo identityId: Data, network: Network
-) -> String? {
-    var descriptor = FetchDescriptor<PersistentDashpayContactRequest>(
-        predicate: #Predicate {
-            $0.ownerIdentityId == identityId && $0.contactIdentityId == contactId && !$0.isOutgoing
-        })
-    descriptor.fetchLimit = 1
-    let request = try? ModelContext(container).fetch(descriptor).first
-    return request?.contactShieldedAddress.flatMap {
-        DashPayProfile.paymentAddressString(kind: .shielded, bytes: $0, network: network)
+/// Why a contact is not paid at the address the form was opened with. Nothing was
+/// sent. `changed` and `notKnown` read the same in KotlinExampleApp.
+enum PrivateAddressRefusal: String {
+    case changed = "addressChanged"
+    case noAddress = "addressGone"
+    /// The wallet could not say, or the last read of the requests did not go to the
+    /// end.
+    case notKnown = "addressNotKnown"
+
+    var text: String {
+        switch self {
+        case .changed:
+            return "This contact has given a newer private address since this screen was opened, so nothing "
+                + "was sent. Open it again to pay the new one."
+        case .noAddress:
+            return "Nothing was sent. \(PrivatePaymentOffer.noAddress.text)"
+        case .notKnown:
+            return "This contact's private address is not known right now, so nothing was sent. Open the "
+                + "contact and read it again."
+        }
     }
+
+    var identifier: String { "dashpay.detail.payPrivately.\(rawValue)" }
+}
+
+/// Nobody could say which private address a contact gave.
+struct PrivateAddressUnknown: Error {}
+
+/// The private address `contactId` gave `identityId` in their latest request, as text,
+/// nil when that request gave none.
+///
+/// The wallet says it, and no stored row: a wallet belongs to one network, but the app
+/// keeps one row for an identity. Where the same two identities exist on two networks,
+/// the wallets of both write the same contact row.
+@MainActor
+func privateAddress(
+    of contactId: Data, givenTo identityId: Data, by wallet: ManagedPlatformWallet?, network: Network
+) throws -> String? {
+    guard let wallet else { throw PrivateAddressUnknown() }
+    let identity = try wallet.managedIdentity(identityId: identityId)
+    guard let bytes = try latestPrivateAddress(of: contactId, in: identity) else { return nil }
+    guard let text = DashPayProfile.paymentAddressString(kind: .shielded, bytes: bytes, network: network) else {
+        throw PrivateAddressUnknown()
+    }
+    return text
+}
+
+func latestPrivateAddress(of contactId: Data, in identity: ManagedIdentity) throws -> Data? {
+    try latestPrivateAddress(try identity.privateContact(contactId: contactId)) {
+        try identity.getEstablishedContact(contactId: contactId)?.getShieldedAddress()
+    }
+}
+
+/// The wallet keeps the address of a request that came privately, of either kind, apart
+/// from the one of a public request (`ofPublicRequest`), and says which the latest is.
+func latestPrivateAddress(
+    _ contact: PrivateContactInfo?, ofPublicRequest: () throws -> Data?
+) rethrows -> Data? {
+    guard let contact, contact.receivedPrivately else { return try ofPublicRequest() }
+    return contact.shieldedAddress
+}
+
+/// What `read` gives, where `reads`, the last read of the requests in this run of the
+/// app, went to the end: only that confirms an address.
+func confirmedPrivateAddress(
+    _ reads: ContactRequestReads.State, _ read: () throws -> String?
+) throws -> String? {
+    guard reads == .complete else { throw PrivateAddressUnknown() }
+    return try read()
 }
 
 /// What a contact's page offers for a payment to their private address.
@@ -50,16 +103,22 @@ enum PrivatePaymentOffer: Equatable {
     case pay
     case noAddress
     /// The contact requests were not read to the end since the app started. The
-    /// contact may have rotated meanwhile, so the stored address is not paid.
+    /// contact may have rotated meanwhile, so an address from before is not paid.
     case unread(ContactRequestReads.State)
 
-    init(reads: ContactRequestReads.State, hasAddress: Bool) {
-        if reads == .complete {
-            self = hasAddress ? .pay : .noAddress
-        } else {
+    /// `address`: what the wallet says of it now (`privateAddress`).
+    init(reads: ContactRequestReads.State, address: Result<String?, Error>) {
+        guard reads == .complete else {
             self = .unread(reads)
+            return
+        }
+        switch address {
+        case .success(let address): self = address == nil ? .noAddress : .pay
+        case .failure: self = .unread(.failed(Self.notKnownMessage))
         }
     }
+
+    static let notKnownMessage = "This contact's private address is not known right now."
 
     var text: String {
         switch self {

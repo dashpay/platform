@@ -1,4 +1,4 @@
-import SwiftData
+import DashSDKFFI
 import XCTest
 @testable import SwiftDashSDK
 @testable import SwiftExampleApp
@@ -7,9 +7,7 @@ import XCTest
 /// DP-66): what the contact's page offers, and the Send form it opens.
 @MainActor
 final class PrivatePaymentTests: XCTestCase {
-    private let alice = Data(repeating: 1, count: 32)
     private let bob = Data(repeating: 2, count: 32)
-    private let carol = Data(repeating: 4, count: 32)
     private let walletId = Data(repeating: 3, count: 32)
     private let network = Network.testnet
 
@@ -19,53 +17,33 @@ final class PrivatePaymentTests: XCTestCase {
     private let newerAddress = Data(hexString:
         "936389bea5f4472a82d8c933ce9763f88ce0d8955ebc61b0cbe42914350f1c9b38978c673e4a1247b890ba")!
 
-    private var container: ModelContainer!
-    private var handler: PlatformWalletPersistenceHandler!
+    /// What the wallet says of bob's private address, and how far the requests were
+    /// read in this run of the app.
+    private var said: Result<Data?, Error> = .success(nil)
+    private var reads = ContactRequestReads.State.complete
 
-    override func setUp() async throws {
-        container = try DashModelContainer.createInMemory()
-        let context = ModelContext(container)
-        context.insert(PersistentIdentity(identityId: alice, network: network))
-        try context.save()
-        handler = PlatformWalletPersistenceHandler(modelContainer: container, network: network)
-    }
-
-    /// Stores a request between alice and `contact` as the wallet does.
-    private func store(_ address: Data?, of contact: Data, isOutgoing: Bool = false) throws {
-        handler.beginChangeset(walletId: walletId)
-        var request = PlatformWalletPersistenceHandler.ContactRequestSnapshot(
-            ownerIdentityId: alice, contactIdentityId: contact, isOutgoing: isOutgoing,
-            senderKeyIndex: 0, recipientKeyIndex: 0, accountReference: 0,
-            encryptedPublicKey: Data(), encryptedAccountLabel: nil, autoAcceptProof: nil,
-            coreHeightCreatedAt: 0, createdAtMillis: 1, paymentChannelBroken: false,
-            contactAlias: nil, contactNote: nil, contactHidden: false, contactAccountLabel: nil,
-            contactAcceptedAccounts: [])
-        request.contactShieldedAddress = address
-        try handler.persistContacts(
-            walletId: walletId, upserts: [request], removedSent: [], removedIncoming: [], ignored: [])
-        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
-    }
+    private struct Unread: Error {}
 
     private func text(_ address: Data) throws -> String {
         try XCTUnwrap(DashPayProfile.paymentAddressString(kind: .shielded, bytes: address, network: network))
     }
 
-    private func latest() -> String? {
-        storedPrivateAddress(in: container, of: bob, givenTo: alice, network: network)
+    private func latest() throws -> String? {
+        try confirmedPrivateAddress(reads) { try said.get().map(text) }
     }
 
     // MARK: - What the contact's page offers
 
     func testShouldOfferToPayOnlyAnAddressReadSinceTheAppWasStarted() {
-        let pay = PrivatePaymentOffer(reads: .complete, hasAddress: true)
+        let pay = PrivatePaymentOffer(reads: .complete, address: .success("x"))
         XCTAssertEqual(pay, .pay)
         XCTAssertEqual(
             pay.text,
             "Paid from this wallet's shielded balance to the private address this contact gave you.")
         XCTAssertNil(pay.readControl)
 
-        for hasAddress in [true, false] {
-            let notRead = PrivatePaymentOffer(reads: .notRead, hasAddress: hasAddress)
+        for address in [.success("x"), .success(nil), .failure(Unread())] as [Result<String?, Error>] {
+            let notRead = PrivatePaymentOffer(reads: .notRead, address: address)
             XCTAssertEqual(
                 notRead.text,
                 "Not read yet. This contact's private address is read with the contact requests, and that "
@@ -74,7 +52,7 @@ final class PrivatePaymentTests: XCTestCase {
             for (state, control) in [
                 (.reading, nil), (.incomplete("why"), "Read again"), (.failed("why"), "Read again"),
             ] as [(ContactRequestReads.State, String?)] {
-                let offer = PrivatePaymentOffer(reads: state, hasAddress: hasAddress)
+                let offer = PrivatePaymentOffer(reads: state, address: address)
                 XCTAssertEqual(offer, .unread(state), "the stored address may be an older one")
                 XCTAssertEqual(offer.text, state.text(isListEmpty: true))
                 XCTAssertEqual(offer.readControl, control)
@@ -83,10 +61,18 @@ final class PrivatePaymentTests: XCTestCase {
     }
 
     func testShouldSayThatAContactGaveNoAddressOnlyAfterACompleteRead() {
-        let none = PrivatePaymentOffer(reads: .complete, hasAddress: false)
+        let none = PrivatePaymentOffer(reads: .complete, address: .success(nil))
         XCTAssertEqual(none, .noAddress)
         XCTAssertEqual(none.text, "This contact gave no private address, so it cannot be paid privately.")
         XCTAssertNil(none.readControl)
+    }
+
+    /// That the wallet could not say does not mean that there is none.
+    func testShouldNotSayThatAContactGaveNoAddressWhereTheWalletCouldNotSay() {
+        let unknown = PrivatePaymentOffer(reads: .complete, address: .failure(Unread()))
+        XCTAssertEqual(unknown.text, "This contact's private address is not known right now.")
+        XCTAssertEqual(unknown.readControl, "Read again")
+        XCTAssertEqual(unknown.identifier, "dashpay.detail.payPrivately.readFailed")
     }
 
     /// By which a test finds the texts; KotlinExampleApp uses the same.
@@ -126,23 +112,43 @@ final class PrivatePaymentTests: XCTestCase {
 
     // MARK: - The address
 
-    func testShouldReadTheAddressOfTheContactsLatestRequest() throws {
-        XCTAssertNil(latest())
-        try store(newerAddress, of: bob, isOutgoing: true)
-        try store(newerAddress, of: carol)
-        XCTAssertNil(latest(), "neither this identity's own request nor another contact's")
-        try store(address, of: bob)
-        XCTAssertEqual(latest(), try text(address))
-        try store(newerAddress, of: bob)
-        XCTAssertEqual(latest(), try text(newerAddress))
-        try store(nil, of: bob)
-        XCTAssertNil(latest())
+    private func contact(receivedPrivately: Bool, _ address: Data?) -> PrivateContactInfo {
+        var ffi = PrivateContactFFI()
+        ffi.received_privately = receivedPrivately
+        ffi.sent_privately = true
+        ffi.has_shielded_address = address != nil
+        if let address { withUnsafeMutableBytes(of: &ffi.shielded_address) { $0.copyBytes(from: address) } }
+        return PrivateContactInfo(ffi: ffi)
+    }
+
+    /// The wallet keeps the address of a private request, also of the kind before the
+    /// key exchange, apart from the one of a public request.
+    func testShouldTakeTheAddressOfTheContactsLatestRequest() {
+        for (contact, address) in [
+            (contact(receivedPrivately: true, newerAddress), newerAddress),
+            (contact(receivedPrivately: true, nil), nil),
+            // Theirs came publicly, or neither is private
+            (contact(receivedPrivately: false, nil), self.address),
+            (nil, self.address),
+        ] as [(PrivateContactInfo?, Data?)] {
+            XCTAssertEqual(latestPrivateAddress(contact) { self.address }, address)
+        }
+        XCTAssertNil(latestPrivateAddress(nil) { nil })
+    }
+
+    /// A snapshot of the identity that is gone was not asked.
+    func testShouldTellAWalletThatCouldNotSayFromAContactWithoutAnAddress() throws {
+        let identity = try ManagedIdentity.fromIdentityBytes(Data([0]) + walletId + Data(count: 3))
+        XCTAssertNil(try latestPrivateAddress(of: bob, in: identity))
+        XCTAssertEqual(PlatformWalletResult(managed_identity_destroy(identity.handle)).code, .success)
+        XCTAssertThrowsError(try latestPrivateAddress(of: bob, in: identity))
+        XCTAssertThrowsError(try privateAddress(of: bob, givenTo: walletId, by: nil, network: network))
     }
 
     // MARK: - The form
 
     private func openForm() throws -> SendViewModel {
-        let recipient = FixedShieldedRecipient(name: "bob", address: try XCTUnwrap(latest()), latest: latest)
+        let recipient = FixedShieldedRecipient(name: "bob", address: try XCTUnwrap(latest()), latest: { try self.latest() })
         let form = SendViewModel(
             network: network, walletId: walletId, shieldedTransfers: ShieldedTransfers(), recipient: recipient)
         form.reconcileSource(available: form.availableSources(SendSourceBalances(
@@ -159,7 +165,7 @@ final class PrivatePaymentTests: XCTestCase {
     }
 
     func testShouldPayTheContactFromTheShieldedBalanceAlone() throws {
-        try store(address, of: bob)
+        said = .success(address)
         let form = try openForm()
         XCTAssertEqual(form.recipientAddress, try text(address))
         XCTAssertEqual(form.offeredSources, [.shielded])
@@ -174,38 +180,47 @@ final class PrivatePaymentTests: XCTestCase {
     }
 
     /// The contact rotated while the form was open: neither the old address nor,
-    /// without the user knowing, the new one is paid.
+    /// without the user knowing, the new one is paid. Nor is one that nobody confirms.
     func testShouldPayNothingOnceTheContactGaveANewerAddress() throws {
-        for (newer, refusal) in [
-            (newerAddress,
+        let notKnown = "This contact's private address is not known right now, so nothing was sent. Open the "
+            + "contact and read it again."
+        for (newer, state, refusal, name) in [
+            (.success(newerAddress), .complete,
              "This contact has given a newer private address since this screen was opened, so nothing was "
-                 + "sent. Open it again to pay the new one."),
-            (nil, "Nothing was sent. This contact gave no private address, so it cannot be paid privately."),
-        ] as [(Data?, String)] {
-            try store(address, of: bob)
+                 + "sent. Open it again to pay the new one.", "addressChanged"),
+            (.success(nil), .complete,
+             "Nothing was sent. This contact gave no private address, so it cannot be paid privately.",
+             "addressGone"),
+            (.failure(Unread()), .complete, notKnown, "addressNotKnown"),
+            (.success(address), .failed("x"), notKnown, "addressNotKnown"),
+            (.success(address), .incomplete("x"), notKnown, "addressNotKnown"),
+        ] as [(Result<Data?, Error>, ContactRequestReads.State, String, String)] {
+            (said, reads) = (.success(address), .complete)
             let form = try openForm()
-            try store(newer, of: bob)
-            XCTAssertTrue(form.canSend, "nothing was read since")
-            XCTAssertNil(tap(form))
-            XCTAssertEqual(form.recipientRefusal, refusal)
+            (said, reads) = (newer, state)
+            XCTAssertTrue(form.canSend, "nobody looked since")
+            XCTAssertNil(tap(form), name)
+            XCTAssertEqual(form.recipientRefusal?.text, refusal)
+            XCTAssertEqual(form.recipientRefusal?.identifier, "dashpay.detail.payPrivately.\(name)")
             XCTAssertFalse(form.canSend)
-            try store(address, of: bob)
+            (said, reads) = (.success(address), .complete)
             XCTAssertFalse(form.canSend, "it has to be opened again")
         }
 
-        try store(newerAddress, of: bob)
+        said = .success(newerAddress)
         XCTAssertEqual(try openForm().recipientAddress, try text(newerAddress), "opened again")
     }
 
     /// After an uncertain payment the page was left and opened again. The notes are
     /// spoken for, so there may be no balance left to pay from.
     func testShouldSayOnAFormOpenedAgainThatAPaymentMayHaveGoneThrough() async throws {
-        try store(address, of: bob)
+        said = .success(address)
         let transfers = ShieldedTransfers()
-        _ = try? await transfers.run(from: walletId) {
+        _ = try? await transfers.run("x", from: walletId) {
             throw PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
         }
-        let recipient = FixedShieldedRecipient(name: "bob", address: try text(address), latest: latest)
+        let recipient = FixedShieldedRecipient(
+            name: "bob", address: try text(address), latest: { try self.latest() })
         let form = SendViewModel(
             network: network, walletId: walletId, shieldedTransfers: transfers, recipient: recipient)
         form.amountString = "0.001"
@@ -219,10 +234,19 @@ final class PrivatePaymentTests: XCTestCase {
         XCTAssertTrue(form.canSend)
     }
 
+    /// By which a form for somebody else says later which payment it holds.
+    func testShouldNameAPaymentByItsAmountAndRecipient() throws {
+        said = .success(address)
+        let amount = formatCreditsAsDash(200_000_000)
+        XCTAssertEqual(try openForm().nameOfShieldedTransfer(of: 200_000_000, to: "tdash1x"), "\(amount) to bob")
+        let typed = SendViewModel(network: network, walletId: walletId, shieldedTransfers: ShieldedTransfers())
+        XCTAssertEqual(typed.nameOfShieldedTransfer(of: 200_000_000, to: "tdash1x"), "\(amount) to tdash1x")
+    }
+
     /// Spending what arrives costs the contact the same fee. It is a hint: the
     /// payment goes, and the fee is the one the form shows.
     func testShouldSayWhenTheAmountIsLessThanTheFeeShown() throws {
-        try store(address, of: bob)
+        said = .success(address)
         let form = try openForm()
         form.amountString = "0.00000000001"
         XCTAssertFalse(form.isBelowPrivatePaymentFee, "Rust gave no fee yet")
