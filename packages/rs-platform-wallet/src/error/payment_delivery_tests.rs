@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 196;
+const VARIANT_COUNT: usize = 197;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -221,7 +221,8 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::ShieldedKeysetMismatch { .. } => 192,
         E::PublicContactRequestAlreadyDelivered(_) => 193,
         E::UnfinishedAssetLocks { .. } => 194,
-        E::UnfinishedAssetLockNotNamed(_) => 195,
+        E::EarlierOperationUnattributed { .. } => 195,
+        E::UnfinishedAssetLockNotNamed(_) => 196,
     }
 }
 
@@ -254,6 +255,7 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::PendingOperationStore(s()), NotSent),
         (E::PendingOperationInProgress { operation: s() }, NotSent),
         (E::EarlierOperationExecuted { operation: s() }, NotSent),
+        (E::EarlierOperationUnattributed { operation: s() }, NotSent),
         (
             E::PendingOperationNotAbandoned {
                 operation: s(),
@@ -1239,6 +1241,35 @@ fn should_class_a_request_blocked_by_another_payment_as_not_sent_and_not_retryab
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), None);
+    }
+}
+
+/// An earlier request closed with nothing to show whether it executed: nothing was sent for the
+/// new one, so a payment screen releases its slot, and it is not run again by itself, since the
+/// same request made again is not refused a second time. Raised before dispatch, it keeps its
+/// own message instead of a wrapper's.
+#[test]
+fn should_class_an_unattributed_earlier_request_as_not_sent_and_not_retryable() {
+    let error = PlatformWalletError::EarlierOperationUnattributed {
+        operation: "0a".into(),
+    }
+    .before_dispatch();
+
+    assert_matches!(
+        &error,
+        PlatformWalletError::EarlierOperationUnattributed { operation } if operation == "0a"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!error.is_retryable());
+    assert_eq!(error.held_asset_lock(), None);
+    let message = error.to_string();
+    for part in [
+        "(0a)",
+        "may have executed",
+        "Nothing new was signed or sent",
+        "Check the balance",
+    ] {
+        assert!(message.contains(part), "{message}");
     }
 }
 

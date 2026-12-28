@@ -127,8 +127,13 @@ fn catch_address_top_up_panic(
 /// proved, with one exception: when the input nonces are used up and nothing
 /// shows after 24 hours whether this top-up used them, it is closed with the
 /// outcome unknown and the hold ends. So check the identity's balance before
-/// paying again. The record lasts only as long as the manager unless the
-/// manager was given a pending operation store that keeps it.
+/// paying again. When it is a second top-up of this identity that ends that
+/// wait, that top-up is refused once, before it is signed: `ErrorUnknown`
+/// (99), classed as not sent and not retryable, with a message that says
+/// the earlier top-up may have executed and to check the balance. The same
+/// top-up asked again goes ahead. The record lasts only as long as the
+/// manager unless the manager was given a pending operation store that
+/// keeps it.
 ///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.
