@@ -18,7 +18,7 @@ final class ShieldedTransfersTests: XCTestCase {
 
     /// Runs a transfer as the form does. It throws `error`, or goes through.
     private func send(_ transfers: ShieldedTransfers, throwing error: Error? = nil) async {
-        _ = try? await transfers.run(from: walletId) { if let error { throw error } }
+        _ = try? await transfers.run("1 DASH to bob", from: walletId) { if let error { throw error } }
     }
 
     /// A Send form opened now for `walletId`, filled in for a shielded recipient.
@@ -41,15 +41,17 @@ final class ShieldedTransfersTests: XCTestCase {
             XCTAssertEqual(reopened.detectedFlow, .shieldedToShielded)
             XCTAssertFalse(reopened.canSend)
             XCTAssertEqual(transfers.failure(of: walletId)?.releasableAfterReconciliation, true)
+            XCTAssertEqual(transfers.heldPayment(of: walletId), "1 DASH to bob", "the one to check before a release")
             XCTAssertTrue(openForm(transfers, of: otherWallet).canSend, "only the wallet that paid")
 
             var ran = false
-            let started = try? await transfers.run(from: walletId) { ran = true }
+            let started = try? await transfers.run("1 DASH to bob", from: walletId) { ran = true }
             XCTAssertEqual(started, false)
             XCTAssertFalse(ran, "also where a tap gets past the button")
 
             transfers.release(walletId)
             XCTAssertTrue(reopened.canSend, "only the user's release ends it")
+            XCTAssertNil(transfers.heldPayment(of: walletId))
         }
     }
 
@@ -66,10 +68,10 @@ final class ShieldedTransfersTests: XCTestCase {
 
     func testShouldRunOneTransferOfAWalletAtATime() async {
         let transfers = ShieldedTransfers()
-        let started = try? await transfers.run(from: walletId) {
+        let started = try? await transfers.run("1 DASH to bob", from: walletId) {
             XCTAssertTrue(transfers.isRunning(walletId))
             XCTAssertFalse(openForm(transfers, of: walletId).canSend, "on a form opened meanwhile")
-            let second = try? await transfers.run(from: walletId) { XCTFail("a second one ran") }
+            let second = try? await transfers.run("1 DASH to bob", from: walletId) { XCTFail("a second one ran") }
             XCTAssertEqual(second, false)
         }
         XCTAssertEqual(started, true)

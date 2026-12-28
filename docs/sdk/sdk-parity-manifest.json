@@ -9536,7 +9536,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "The wallet opens a contact request's encryptedShieldedAddress when it builds the contact's account and keeps the address on the established contact. PersistentDashpayContactRequest stores the request's ciphertext and the address the wallet read (incoming row), the restore hands both back, EstablishedContact.getShieldedAddress reads the address and ContactDetailView shows it as \"Their shielded address\". DashPayContactPersistenceTests cover the store and the callback marshalling; no test restarts a wallet, and DP-39 has not been run against a protocol version 15 network. Nothing pays to the address yet."
+          "reason": "The wallet opens a contact request's encryptedShieldedAddress when it builds the contact's account and keeps the address on the established contact. PersistentDashpayContactRequest stores the request's ciphertext and the address the wallet read (incoming row), the restore hands both back, EstablishedContact.getShieldedAddress reads the address and ContactDetailView shows it as \"Their shielded address\". DashPayContactPersistenceTests cover the store and the callback marshalling; no test restarts a wallet, and DP-39 has not been run against a protocol version 15 network. ContactDetailView pays the contact there (Pay privately), at the address the wallet itself gives at that moment and only once the requests were read to the end since the app started, through the Send form, which asks for both again at the tap (PrivatePaymentTests, test plan row DP-66)."
         },
         "kotlin": {
           "sdk": "unsupported",
