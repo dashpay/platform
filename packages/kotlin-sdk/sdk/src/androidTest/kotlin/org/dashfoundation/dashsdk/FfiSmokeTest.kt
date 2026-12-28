@@ -578,9 +578,9 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
         // ML_DSA_65_HASH256, ECDSA_P384 (from its 48-byte scalar),
-        // ML_DSA_65_ECDSA_P384 (from its 80-byte seed and scalar) and
-        // ML_DSA_44.
-        for (keyType in listOf(0, 2, 5, 8, 9, 10, 11, 12)) {
+        // ML_DSA_65_ECDSA_P384 (from its 80-byte seed and scalar), ML_DSA_44
+        // and ML_DSA_65_ECDSA_P384_HASH256 (from the same 80 bytes).
+        for (keyType in listOf(0, 2, 5, 8, 9, 10, 11, 12, 14)) {
             assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
@@ -824,6 +824,9 @@ class FfiSmokeTest {
 
         assertEquals(1, code { IdentityKeyLimitsNative.latestKeyExpiry(1L, ByteArray(31), 2) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.latestKeyExpiry(unknownWallet, id, 2) })
+
+        assertEquals(1, code { TransactionsNative.identityKeyDisableRefusal(1L, ByteArray(31), 2) })
+        assertEquals(1000 + 98, code { TransactionsNative.identityKeyDisableRefusal(unknownWallet, id, 2) })
     }
 
     /**

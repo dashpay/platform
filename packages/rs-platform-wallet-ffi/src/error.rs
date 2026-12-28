@@ -1219,7 +1219,10 @@ pub enum PlatformWalletFFIResultCode {
     /// Swift mirror: `PlatformWalletError.invitationVoucherTooSmall`.
     ErrorInvitationVoucherTooSmall = 109,
 
-    /// The wallet has no durable pending-batch store.
+    /// The wallet has no durable pending-batch store available: its manager has not configured
+    /// shielded support (`platform_wallet_manager_configure_shielded`, which a build without
+    /// the `shielded` feature does not have) and no Rust caller attached one. Once configured,
+    /// every wallet of the manager has the store, with no shielded binding.
     ErrorPendingBatchStoreUnavailable = 110,
     /// No stored batch matches this wallet, identity and intent.
     ErrorPendingBatchNotFound = 111,
@@ -1327,7 +1330,7 @@ pub enum PlatformWalletFFIResultCode {
     /// refuse a key an identity update adds or the limits a key limits update
     /// would leave a key with: a key type that may no longer be added (an
     /// `ECDSA_HASH160` key from protocol version 16, consensus error 10541),
-    /// or a temporary classical key with a total budget or an expiry beyond
+    /// a MASTER key of a type that may not be one (10543), or a temporary classical key with a total budget or an expiry beyond
     /// what such a key may carry (10542, and 40223, which the network charges
     /// for). Refused before anything was signed or sent: not sent, nothing
     /// was charged. Not retryable as it is: the host changes the key or the
@@ -1455,6 +1458,18 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text naming the contact and the reason. It is not a stable format.
     /// Swift mirror: `PlatformWalletError.contactInfoNotFullyReadable`.
     ErrorContactInfoNotFullyReadable = 129,
+    /// Maps `PlatformWalletError::ShieldedBalanceHeld`: the account's free shielded notes do not
+    /// cover the payment, and others are held by a payment that is not settled yet (one in
+    /// progress, or one that may have been sent and is sent again by later syncs). The held
+    /// amount is not gone. Nothing was reserved or sent. Not retryable as it is: a shielded sync
+    /// settles the earlier payment, which then spends its notes or frees them. Never offer to
+    /// give up on that payment or to pay it again from other notes.
+    ///
+    /// The amount held is `reserved_credits` of the account in the shielded balance
+    /// ([`ShieldedBalanceAccountFFI`](crate::shielded_types::ShieldedBalanceAccountFFI)).
+    /// Message: text with the available, required and held credits. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.shieldedBalanceHeld`.
+    ErrorShieldedBalanceHeld = 130,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2636,6 +2651,10 @@ impl PlatformWalletFFIResult {
             // same class the boundary itself rejects with this code, so both
             // sides agree instead of one reporting a not-found or an internal
             // failure for a bad argument.
+            // The caller named a key the wallet does not disable; the text says why.
+            PlatformWalletError::IdentityKeyDisableRefused(_) => {
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            }
             PlatformWalletError::InvalidParameter(..) => {
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
             }
@@ -2880,6 +2899,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::KeyExchangeRequestsUsedUp { .. } => {
                 PlatformWalletFFIResultCode::ErrorKeyExchangeRequestsUsedUp
+            }
+            PlatformWalletError::ShieldedBalanceHeld { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedBalanceHeld
             }
             PlatformWalletError::ContactInfoNotFullyReadable { .. } => {
                 PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable
@@ -3279,6 +3301,7 @@ mod tests {
     use platform_wallet::spv::MasternodeListNotCurrentError::{
         BehindTip, Disabled, NotRunning, Syncing, TipStale,
     };
+    use platform_wallet::wallet::identity::network::KeyDisableRefusal;
     use std::ffi::CStr;
 
     #[test]
@@ -4212,6 +4235,10 @@ mod tests {
             (
                 PlatformWalletError::IdentityKeysUpdateRefused("refused".into()),
                 PlatformWalletFFIResultCode::ErrorIdentityKeysUpdateRefused,
+            ),
+            (
+                KeyDisableRefusal::LastTransferKey { key_id: 3 }.into(),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
             ),
             (
                 PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),
@@ -5995,6 +6022,38 @@ mod identity_balance_error_tests {
         );
         assert_eq!(result.code as u32, 58);
         assert!(!result.message.is_null());
+    }
+}
+
+#[cfg(test)]
+mod shielded_balance_held_tests {
+    use super::*;
+
+    /// Code 130 is ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_a_held_shielded_balance_by_its_own_code() {
+        let result: PlatformWalletFFIResult = PlatformWalletError::ShieldedBalanceHeld {
+            available: 12_168_000,
+            held: 199_777_000_000,
+            required: Some(752_465_900),
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorShieldedBalanceHeld
+        );
+        assert_eq!(result.code as i32, 130);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_str()
+            .unwrap();
+        for amount in ["12168000", "199777000000", "752465900"] {
+            assert!(message.contains(amount), "{message}");
+        }
     }
 }
 

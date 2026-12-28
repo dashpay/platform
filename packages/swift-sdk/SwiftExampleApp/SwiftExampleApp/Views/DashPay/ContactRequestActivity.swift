@@ -38,8 +38,6 @@ final class ContactRequestActivity: ObservableObject {
             case privately
             /// As a `contactRequest` document
             case publicly
-            /// A reply the way the request came: the wallet decides
-            case inKind
         }
 
         let kind: Kind
@@ -135,10 +133,16 @@ final class ContactRequestActivity: ObservableObject {
     /// contact (`keepRefusal`).
     @Published private var refusals: [ContactRequestPair: Told] = [:]
 
-    /// The incoming request whose accept would be paid for, while the user is
-    /// to be asked. It takes half a minute to know that, so Requests may have
-    /// been left: then it asks once it is back.
-    @Published private(set) var question: ContactRequestPair?
+    /// An incoming request whose accept would be paid for.
+    struct Question: Equatable {
+        let pair: ContactRequestPair
+        /// What the user agrees to.
+        let accept: CollisionAccept
+    }
+
+    /// Set while the user is to be asked. It takes half a minute to know that, so
+    /// Requests may have been left: then it asks once it is back.
+    @Published private(set) var question: Question?
 
     func isRunning(_ pair: ContactRequestPair) -> Bool { running[pair] != nil }
 
@@ -162,7 +166,7 @@ final class ContactRequestActivity: ObservableObject {
         guard running[pair] == nil else { return false }
         running[pair] = run
         noteMoment(of: pair)
-        if question == pair { question = nil }
+        if question?.pair == pair { question = nil }
         return true
     }
 
@@ -188,7 +192,9 @@ final class ContactRequestActivity: ObservableObject {
         lastMoments[pair].map { $0 > moment } ?? false
     }
 
-    func ask(about pair: ContactRequestPair) { question = pair }
+    func ask(about pair: ContactRequestPair, _ accept: CollisionAccept) {
+        question = Question(pair: pair, accept: accept)
+    }
 
     func endQuestion() { question = nil }
 

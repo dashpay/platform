@@ -187,6 +187,7 @@ fn proof_of_possession_size(key_type: KeyType) -> usize {
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
         | KeyType::ML_DSA_65_HASH256
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::ML_KEM_768_ECDH_P384 => 0,
     }
 }

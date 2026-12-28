@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs';
 import { expect } from './helpers/chai.ts';
 import {
+  compositeSha256Hex,
   ecdsaP384PublicKeyHex,
   mlDsa44PublicKeyHex,
   mlDsa65Hash256KeyDataHex,
@@ -153,6 +154,7 @@ describe('post-quantum signing stack use', () => {
   const PRIVATE_KEY_NOT_32_BYTES: Record<string, string> = {
     ECDSA_P384: 'Private key wrong size for its key type: expected 48, got 32',
     ML_DSA_65_ECDSA_P384: 'Private key wrong size for its key type: expected 80, got 32',
+    ML_DSA_65_ECDSA_P384_HASH256: 'Private key wrong size for its key type: expected 80, got 32',
   };
 
   // Runs `call`, which must be refused by dpp with `message`: not by the bindings on the way
@@ -205,6 +207,11 @@ describe('post-quantum signing stack use', () => {
     ML_DSA_65_ECDSA_P384: () => ({
       privateKey: new Uint8Array(80).fill(0x2a),
       data: Uint8Array.from([...mlDsa65PublicKey(), ...fromHex(ecdsaP384PublicKeyHex)]),
+    }),
+    // The same private key; the SHA-256 of those 2,001 bytes.
+    ML_DSA_65_ECDSA_P384_HASH256: () => ({
+      privateKey: new Uint8Array(80).fill(0x2a),
+      data: fromHex(compositeSha256Hex),
     }),
   });
 
@@ -266,7 +273,7 @@ describe('post-quantum signing stack use', () => {
       expect(stateTransition.signature.length, keyType).to.be.greaterThan(0);
       signed.push(keyType);
     });
-    expect(signed).to.include.members(['ML_DSA_44', 'ML_DSA_65_HASH256', 'ECDSA_P384', 'ML_DSA_65_ECDSA_P384']);
+    expect(signed).to.include.members(['ML_DSA_44', 'ML_DSA_65_HASH256', 'ECDSA_P384', 'ML_DSA_65_ECDSA_P384', 'ML_DSA_65_ECDSA_P384_HASH256']);
   });
 
   // What dpp's scheme helpers are held to: a function that expands a key or runs a scheme has

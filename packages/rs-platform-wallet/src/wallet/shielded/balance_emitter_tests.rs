@@ -491,6 +491,42 @@ async fn should_emit_when_notes_are_reserved_and_when_each_kind_of_release_lands
     emitter.stop().await;
 }
 
+/// A payment that lands spends notes that were held already: only the held amount changes, and a
+/// host must still hear of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_emit_when_only_the_held_amount_changes() {
+    let coordinator = coordinator(&tree_path());
+    let wallet = [4; 32];
+    let id = SubwalletId::new(wallet, 0);
+    register(&coordinator, wallet, &[0]).await;
+    coordinator.mark_hydrated(wallet, true).await;
+    {
+        let mut store = coordinator.store().write().await;
+        store.save_note(id, &note(1, 100)).unwrap();
+        store.save_note(id, &note(2, 7)).unwrap();
+    }
+    let mut emitter = Emitter::start(&coordinator);
+    let amounts = |update: &ShieldedBalanceUpdate| match &update.state {
+        ShieldedLocalBalanceState::Ready(snapshot) => {
+            let balance = snapshot.ordinary_balance().unwrap();
+            (balance.spendable_credits, balance.reserved_credits)
+        }
+        other => panic!("expected a ready ledger, got {other:?}"),
+    };
+    assert_eq!(amounts(&emitter.next().await), (107, 0));
+
+    let store = coordinator.store();
+    store.write().await.mark_pending(id, &[1; 32]).unwrap();
+    let held = emitter.next().await;
+    assert_eq!(amounts(&held), (7, 100));
+
+    assert!(store.write().await.mark_spent(id, &[1; 32]).unwrap());
+    let landed = emitter.next().await;
+    assert_eq!(amounts(&landed), (7, 0));
+    assert_eq!(landed.revision, held.revision + 1);
+    emitter.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_emit_unbound_when_a_wallet_is_unregistered() {
     let coordinator = coordinator(&tree_path());

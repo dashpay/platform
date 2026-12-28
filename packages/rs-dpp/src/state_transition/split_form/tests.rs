@@ -343,6 +343,15 @@ fn should_require_proofs_in_content_order_only_for_keys_that_need_them() {
     create.public_keys[1].set_type(KeyType::ML_DSA_65_HASH256);
     assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
     assert_refused(&st, &[3, 1, 2, 2], None);
+    let mut hashed_composite = st.clone();
+    let StateTransition::IdentityCreate(IdentityCreateTransition::V0(create)) =
+        &mut hashed_composite
+    else {
+        panic!("expected identity create")
+    };
+    create.public_keys[1].set_type(KeyType::ML_DSA_65_ECDSA_P384_HASH256);
+    assert!(RawStateTransition::split(&hashed_composite, None, &TEST_PLATFORM_V8).is_err());
+    assert_refused(&hashed_composite, &[3, 1, 2, 2], None);
     let asset_lock = [vec![65], vec![1; 65]].concat();
     let wrong_proof = [vec![96], vec![0; 96]].concat();
     assert_refused(&st, &[2, 1, 2], Some([asset_lock, wrong_proof].concat()));

@@ -1190,6 +1190,9 @@ fn spend_result_code(
         // the limit it was given: nothing was signed, proved or sent; the
         // host shows the fee in the JSON detail and shields again with it.
         Err(e @ PlatformWalletError::AddressFeeAboveLimit { .. }) => e.into(),
+        // Notes of the account are held by a payment that is not settled yet:
+        // nothing was reserved or built; a shielded sync settles that payment.
+        Err(e @ PlatformWalletError::ShieldedBalanceHeld { .. }) => e.into(),
         // More notes than one transition spends: nothing was reserved or
         // built; a smaller amount fits.
         Err(e @ PlatformWalletError::ShieldedSpendTooManyNotes { .. }) => e.into(),

@@ -567,6 +567,7 @@ class PlatformWalletManager(
             revision: Long,
             status: Int,
             ordinarySpendableCredits: Long,
+            ordinaryReservedCredits: Long,
             ordinaryBalanceEstablished: Boolean,
             accounts: LongArray,
         ) {
@@ -579,6 +580,7 @@ class PlatformWalletManager(
                     revision,
                     status,
                     ordinarySpendableCredits,
+                    ordinaryReservedCredits,
                     ordinaryBalanceEstablished,
                     accounts,
                 )
@@ -2551,6 +2553,13 @@ class PlatformWalletManager(
      * SQLite handle can't be repointed mid-flight). Must run before any
      * [bindShielded]. Only meaningful on a shielded build ([Sdk.hasShielded]);
      * the native entry point is absent otherwise and this throws.
+     *
+     * The same file keeps the atomic batches the manager's wallets sign. From
+     * this call on `executeBatch`, `listPendingBatches`, `retryPendingBatch` and
+     * `resolvePendingBatch` work for every wallet of the manager, the ones
+     * created or loaded later included, with no [bindShielded] and no seed.
+     * Before it they fail with native code 110
+     * (`DashSdkError.PlatformWallet.PendingBatchStoreUnavailable`).
      */
     suspend fun configureShielded(dbPath: String) = withContext(Dispatchers.IO) {
         require(dbPath.isNotBlank()) { "dbPath must not be blank" }

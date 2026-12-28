@@ -103,9 +103,11 @@ impl StateTransitionWasm {
     }
 
     /// Signs the transition for `publicKey` with the private key's bytes, for every key type a
-    /// private key signs for: the 32 byte seed of an ML_DSA_65, ML_DSA_65_HASH256 or
+    /// private key signs for: the 32 byte seed of an ML_DSA_44, ML_DSA_65, ML_DSA_65_HASH256 or
     /// SLH_DSA_SHA2_128S key, which need not be a valid ECDSA private key as a `PrivateKey`
-    /// must, or the 32 byte private key of an ECDSA key (held compressed or uncompressed). A
+    /// must, or the 32 byte private key of an ECDSA key (held compressed or uncompressed), the
+    /// 48 byte scalar of an ECDSA_P384 key, or the 80 bytes (an ML-DSA-65 seed, then a P-384
+    /// scalar) of an ML_DSA_65_ECDSA_P384 or ML_DSA_65_ECDSA_P384_HASH256 key. A
     /// private key that is not the key's is refused, and so is a BLS key, which these bindings
     /// do not sign. Returns the serialized signed transition, as `sign` does. The copy of the
     /// private key passed in is wiped before this returns; the caller's array stays the

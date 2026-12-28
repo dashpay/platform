@@ -405,7 +405,7 @@ class ReleaseFixture(unittest.TestCase):
     def setUpClass(cls):
         global KEY, SECOND_KEY
         cls.keys = Path(tempfile.mkdtemp(prefix='dmkeys-', dir=Path.home().resolve() if os.getuid() == 0 else '/tmp'))
-        cls.addClassCleanup(shutil.rmtree, cls.keys)
+        cls.addClassCleanup(shutil.rmtree, cls.keys, ignore_errors=True)
         cls.addClassCleanup(subprocess.run, ['gpgconf', '--homedir', str(cls.keys), '--kill', 'all'], capture_output=True)
         project = cls.keys / 'project'
         shutil.copytree(ROOT / 'scripts/release', project / 'scripts/release')

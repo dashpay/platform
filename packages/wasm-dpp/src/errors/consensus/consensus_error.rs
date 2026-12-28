@@ -83,6 +83,7 @@ use dpp::consensus::state::document::referenced_document_requirement_not_met_err
 use dpp::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
 use dpp::consensus::state::document::referenced_document_type_moderated_error::ReferencedDocumentTypeModeratedError;
 use dpp::consensus::state::document::referenced_document_type_index_only_error::ReferencedDocumentTypeIndexOnlyError;
+use dpp::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
 use dpp::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
 use dpp::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use dpp::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
@@ -155,7 +156,8 @@ use dpp::consensus::basic::identity::{
     ClassicalIdentityPublicKeyNotAllowedError, IdentityKeyLimitsUpdateEmptyError,
     IdentityPublicKeyLimitsNotAllowedError,
     IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError,
-    IdentityPublicKeyTypeNotAllowedForPurposeError, InvalidIdentityPublicKeyBudgetError,
+    IdentityPublicKeyTypeNotAllowedForMasterError, IdentityPublicKeyTypeNotAllowedForPurposeError,
+    InvalidIdentityPublicKeyBudgetError,
     TemporaryIdentityPublicKeyBudgetError,
 };
 use dpp::consensus::signature::{
@@ -853,6 +855,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::DecisionProposalEndDateOutOfRangeError(e) => {
             generic_consensus_error!(DecisionProposalEndDateOutOfRangeError, e).into()
+        }
+        StateError::DocumentReferencesTooManyContractsError(e) => {
+            generic_consensus_error!(DocumentReferencesTooManyContractsError, e).into()
         }
         StateError::ReferencedDocumentTypePrivateError(e) => {
             generic_consensus_error!(ReferencedDocumentTypePrivateError, e).into()
@@ -1566,6 +1571,12 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         BasicError::DocumentGeneratedPropertiesTooLargeError(e) => {
             generic_consensus_error!(DocumentGeneratedPropertiesTooLargeError, e).into()
         }
+        BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(e) => generic_consensus_error!(
+            IdentityPublicKeyTypeNotAllowedForMasterError,
+            e,
+            public_key_id -> u32
+        )
+        .into(),
         BasicError::NonIncreasingBatchNonceError(e) => {
             generic_consensus_error!(NonIncreasingBatchNonceError, e, item_index -> u16).into()
         }

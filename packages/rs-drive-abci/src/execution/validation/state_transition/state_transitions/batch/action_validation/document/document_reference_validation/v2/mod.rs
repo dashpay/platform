@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::block::block_info::BlockInfo;
@@ -13,7 +14,7 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::reference_lookup::owner_can_change;
 use dpp::data_contract::document_type::{
-    is_path_listed, names_the_writer, DocumentPropertyReferenceTarget,
+    is_path_listed, names_the_writer, DocumentPropertyReferenceTarget, DocumentPropertyType,
     DocumentReferenceDeclaration, DocumentReferenceKind,
     DocumentReferenceLookup, DocumentTypeRef, LookupKeySource,
     IdentityKeyReferenceRequirements, KeyReferenceIdentityProperty, ListElementReference,
@@ -33,6 +34,7 @@ use dpp::data_contract::DataContract;
 use dpp::document::property_names::{ID, OWNER_ID};
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
+use dpp::errors::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
 use dpp::errors::consensus::state::document::referenced_document_preceded_error::ReferencedDocumentPrecededError;
 use dpp::errors::consensus::state::document::referenced_document_property_mismatch_error::ReferencedDocumentPropertyMismatchError;
 use dpp::errors::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
@@ -53,7 +55,7 @@ use dpp::identity::KeyID;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
 use dpp::platform_value::Error as ValueError;
 use dpp::platform_value::Value;
-use dpp::validation::SimpleConsensusValidationResult;
+use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -99,15 +101,33 @@ use crate::platform_types::platform::PlatformStateRef;
 /// are never read one for the other. Unlike generation 1 it bills an `inList` list, for a
 /// reference or a permission role leaf: each element of the list is billed
 /// `where_list_credits_per_element` on its first collection, before membership is checked, so a
-/// refused lookup pays for the collection too. A role leaf does not hold by a document past its
+/// refused lookup pays for the collection too. The references of one write read at most
+/// `max_referenced_contracts_per_document` different contracts, and the reference that reaches one
+/// more refuses the write before that contract is read. A role leaf does not hold by a document past its
 /// `ttl`, removed by the block-end cleanup or not. A write's ordinary existence check still finds
 /// such a document until it is removed; its other conditions, `chooseFirst` among them, still
 /// apply.
 ///
 /// It is intended to be called via the higher-level `DocumentReferenceValidation` dispatcher
-/// that selects the version; `deletable_document_reference_target_is_gone` stays generation
-/// 0's at every version.
+/// that selects the version.
 pub(crate) trait DocumentReferenceValidationV2 {
+    /// Generation 0's check, reading a foreign contract through `referenced_contracts`, which
+    /// the write's references share: it counts with theirs, and is built once however many
+    /// references are cleared. Each check is billed one read of it, as in generation 0. The
+    /// write is refused when it would be one contract too many.
+    #[allow(clippy::too_many_arguments)]
+    fn deletable_document_reference_target_is_gone_v2(
+        &self,
+        property: &str,
+        referenced_id: Identifier,
+        referenced_contracts: &mut ReferencedContracts,
+        platform: &PlatformStateRef,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<bool>, Error>;
+
     #[allow(clippy::too_many_arguments)]
     fn validate_document_references_v2(
         &self,
@@ -124,6 +144,7 @@ pub(crate) trait DocumentReferenceValidationV2 {
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
         derived_index_values: Option<&mut BTreeMap<String, Value>>,
         referenced_documents: &mut BTreeMap<String, Value>,
+        referenced_contracts: &mut ReferencedContracts,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -131,6 +152,90 @@ pub(crate) trait DocumentReferenceValidationV2 {
 }
 
 impl DocumentReferenceValidationV2 for DocumentBaseTransitionAction {
+    fn deletable_document_reference_target_is_gone_v2(
+        &self,
+        property: &str,
+        referenced_id: Identifier,
+        referenced_contracts: &mut ReferencedContracts,
+        platform: &PlatformStateRef,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<bool>, Error> {
+        let answer = |gone: bool| Ok(ConsensusValidationResult::new_with_data(gone));
+        let contract_fetch_info = self.data_contract_fetch_info();
+        let contract = &contract_fetch_info.contract;
+        let Some(document_type) =
+            contract.document_type_optional_for_name(self.document_type_name())
+        else {
+            return answer(false);
+        };
+        let Some(DocumentPropertyType::IdentifierWithReference(
+            DocumentPropertyReferenceTarget::DeletableDocument {
+                contract_id: referenced_contract_id,
+                document_type_name,
+                ..
+            },
+        )) = document_type
+            .flattened_properties()
+            .get(property)
+            .map(|property| &property.property_type)
+        else {
+            // Not a deletableDocument reference: nothing can be "gone". A typed array of
+            // them never gets here either: the parser refuses one on an immutable property,
+            // the only kind this exception serves
+            return answer(false);
+        };
+
+        let effective_contract_id = referenced_contract_id.unwrap_or(contract.id());
+        let referenced_contract_fetch_info;
+        let referenced_contract = if effective_contract_id == contract.id() {
+            contract
+        } else {
+            let Some(resolved) = resolve_referenced_contract(
+                effective_contract_id,
+                referenced_contracts,
+                platform,
+                block_info,
+                transaction,
+                platform_version,
+            )?
+            else {
+                return Ok(ConsensusValidationResult::new_with_errors(
+                    too_many_contracts(document_type, property, platform_version).errors,
+                ));
+            };
+            // The cost is added even if the referenced contract does not exist, was cached
+            // or was read already for another reference of this write
+            execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+                resolved.fee_of_a_contract_reference(),
+            ));
+            let Some(fetch_info) = resolved.fetch_info.clone() else {
+                return answer(true);
+            };
+            referenced_contract_fetch_info = fetch_info;
+            &referenced_contract_fetch_info.contract
+        };
+        let Some(referenced_document_type) =
+            referenced_contract.document_type_optional_for_name(document_type_name)
+        else {
+            return answer(true);
+        };
+
+        let referenced_document = fetch_document_with_id(
+            platform.drive,
+            referenced_contract,
+            referenced_document_type,
+            referenced_id,
+            &block_info.epoch,
+            execution_context,
+            transaction,
+            platform_version,
+        )?;
+        answer(referenced_document.is_none())
+    }
+
     fn validate_document_references_v2(
         &self,
         document_data: &BTreeMap<String, Value>,
@@ -146,6 +251,7 @@ impl DocumentReferenceValidationV2 for DocumentBaseTransitionAction {
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
         derived_index_values: Option<&mut BTreeMap<String, Value>>,
         referenced_documents: &mut BTreeMap<String, Value>,
+        referenced_contracts: &mut ReferencedContracts,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -177,6 +283,7 @@ impl DocumentReferenceValidationV2 for DocumentBaseTransitionAction {
             consumed_documents,
             derived_index_values,
             referenced_documents,
+            referenced_contracts,
             transaction,
             execution_context,
             platform_version,
@@ -202,8 +309,119 @@ enum WriteKind {
 /// document fetched by id is read and billed once, whichever leaves name it.
 #[derive(Default)]
 pub(crate) struct RoleLeafReads {
-    referenced_contracts: BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
+    referenced_contracts: ReferencedContracts,
     fetched_documents: FetchedDocuments,
+}
+
+/// A foreign contract the references of one write, or the role leaves of one permission
+/// decision, name: read from state and built once, on the first reference naming it, and kept
+/// for the others, so the contract is built once however many references name it.
+///
+/// What a reference is billed does not depend on who read the contract first: a reference to
+/// the contract itself is billed one read each time, and the references to its documents one
+/// read between them, as when each made its own read.
+pub(crate) struct ReferencedContract {
+    /// The contract, `None` where state holds none under the id.
+    fetch_info: Option<Arc<DataContractFetchInfo>>,
+    /// What one read of the contract is billed, found or not.
+    read_fee: FeeResult,
+    /// Whether a reference to one of the contract's documents has been billed the read.
+    billed_to_a_document_reference: bool,
+}
+
+impl ReferencedContract {
+    /// What a reference to the contract itself is billed: one read, for each such reference.
+    fn fee_of_a_contract_reference(&self) -> FeeResult {
+        self.read_fee.clone()
+    }
+
+    /// What a reference to one of the contract's documents is billed: one read for the first
+    /// of them, and nothing for the others.
+    fn fee_of_a_document_reference(&mut self) -> Option<FeeResult> {
+        if self.billed_to_a_document_reference {
+            return None;
+        }
+        self.billed_to_a_document_reference = true;
+        Some(self.read_fee.clone())
+    }
+}
+
+/// The foreign contracts resolved so far, by id.
+pub(crate) type ReferencedContracts = BTreeMap<Identifier, ReferencedContract>;
+
+/// Whether `result` is the refusal of [`too_many_contracts`].
+fn reaches_too_many_contracts(result: &SimpleConsensusValidationResult) -> bool {
+    matches!(
+        result.errors.as_slice(),
+        [ConsensusError::StateError(
+            StateError::DocumentReferencesTooManyContractsError(_)
+        )]
+    )
+}
+
+/// The foreign contract `contract_id`: read from state and built on the first call naming it,
+/// and taken from `referenced_contracts` on the others. `None` when it would be one more
+/// different contract than `max_referenced_contracts_per_document`: it is not read, and the
+/// caller refuses the write. Nothing is billed here; the caller
+/// bills its reference with [`ReferencedContract::fee_of_a_contract_reference`] or
+/// [`ReferencedContract::fee_of_a_document_reference`].
+fn resolve_referenced_contract<'a>(
+    contract_id: Identifier,
+    referenced_contracts: &'a mut ReferencedContracts,
+    platform: &PlatformStateRef,
+    block_info: &BlockInfo,
+    transaction: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<Option<&'a mut ReferencedContract>, Error> {
+    let at_the_limit = platform_version
+        .system_limits
+        .max_referenced_contracts_per_document
+        .is_some_and(|limit| referenced_contracts.len() >= usize::from(limit));
+    match referenced_contracts.entry(contract_id) {
+        Entry::Occupied(resolved) => Ok(Some(resolved.into_mut())),
+        Entry::Vacant(_) if at_the_limit => Ok(None),
+        Entry::Vacant(unresolved) => {
+            let (read_fee, fetch_info) = platform.drive.get_contract_with_fetch_info_and_fee(
+                contract_id.to_buffer(),
+                Some(&block_info.epoch),
+                false,
+                transaction,
+                platform_version,
+            )?;
+            let read_fee =
+                read_fee.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "fee must exist when fetching a referenced contract with an epoch",
+                )))?;
+            Ok(Some(unresolved.insert(ReferencedContract {
+                fetch_info,
+                read_fee,
+                billed_to_a_document_reference: false,
+            })))
+        }
+    }
+}
+
+/// The refusal of a write whose reference at `path` reaches one more different contract than
+/// the references of one write read ([`resolve_referenced_contract`]).
+///
+/// A role leaf never gets it: registration holds the contracts a type's roles name to the same
+/// number. Were one to, the leaf would not be held, and the action refused.
+fn too_many_contracts(
+    document_type: DocumentTypeRef<'_>,
+    path: &str,
+    platform_version: &PlatformVersion,
+) -> SimpleConsensusValidationResult {
+    SimpleConsensusValidationResult::new_with_error(
+        DocumentReferencesTooManyContractsError::new(
+            document_type.name().clone(),
+            path.to_string(),
+            platform_version
+                .system_limits
+                .max_referenced_contracts_per_document
+                .unwrap_or(u16::MAX),
+        )
+        .into(),
+    )
 }
 
 /// Whether `actor_id` holds the role leaf `reference_target`, a reference in the grammar
@@ -276,6 +494,7 @@ fn validate_document_type_references_v2(
     consumed_documents: &mut Vec<ConsumedLookupDocument>,
     derived_index_values: Option<&mut BTreeMap<String, Value>>,
     referenced_documents: &mut BTreeMap<String, Value>,
+    referenced_contracts: &mut ReferencedContracts,
     transaction: TransactionArg,
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
@@ -283,13 +502,12 @@ fn validate_document_type_references_v2(
     // The documents this write's references fetch by id, shared among them
     let mut fetched_documents = FetchedDocuments::default();
 
-    // The foreign contracts this write's references resolved, so each is
-    // fetched, and billed, once whatever number of declarations, elements of a
-    // typed array and leaves of an expression name it. Reached from protocol
-    // version 14 only (document create state validation 2 and replace state
-    // validation 1), where a reference a rule reads through is checked on
-    // every replace
-    let mut referenced_contracts = BTreeMap::new();
+    // `referenced_contracts` holds the foreign contracts this write's
+    // references resolved, so each is read and built once whatever number of
+    // declarations, elements of a typed array and leaves of an expression
+    // name it (`ReferencedContract` says what each reference is billed), and
+    // together they are at most `max_referenced_contracts_per_document`. A
+    // replace hands it over with those it read to clear dead references
 
     // What the type's `propertyConstraints` rules read of the documents its references
     // point at, by reference property (protocol version 14). Every replace judges every
@@ -457,7 +675,7 @@ fn validate_document_type_references_v2(
                     Some(RevealedValue { value, billed_key }),
                     path,
                     None,
-                    &mut referenced_contracts,
+                    referenced_contracts,
                     &mut fetched_documents,
                     platform,
                     block_info,
@@ -569,7 +787,7 @@ fn validate_document_type_references_v2(
                 None,
                 path,
                 kept_value_changed_fields,
-                &mut referenced_contracts,
+                referenced_contracts,
                 &mut fetched_documents,
                 platform,
                 block_info,
@@ -660,7 +878,7 @@ fn validate_document_type_references_v2(
                     None,
                     &element_path,
                     kept_value_changed_fields,
-                    &mut referenced_contracts,
+                    referenced_contracts,
                     &mut fetched_documents,
                     platform,
                     block_info,
@@ -1006,7 +1224,7 @@ fn validate_reference_v2(
     revealed: Option<RevealedValue<'_>>,
     path: &str,
     kept_value_changed_fields: Option<&BTreeSet<String>>,
-    referenced_contracts: &mut BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
+    referenced_contracts: &mut ReferencedContracts,
     fetched_documents: &mut FetchedDocuments,
     platform: &PlatformStateRef,
     block_info: &BlockInfo,
@@ -1081,6 +1299,12 @@ fn validate_reference_v2(
             execution_context,
             platform_version,
         )?;
+        // One contract too many refuses the write, whatever another operand would find: an
+        // `anyOf` does not go on past it
+        if reaches_too_many_contracts(&result) {
+            consumed_documents.truncate(consumed_before);
+            return Ok(result);
+        }
         if !result.is_valid() {
             consumed_documents.truncate(consumed_before_operand);
         }
@@ -1111,10 +1335,11 @@ fn validate_reference_v2(
 /// requirements, a referenced document's type must be deletable or not as
 /// declared, and each `where` entry must hold between
 /// `document_data` (or the writer `owner_id`) and the referenced document.
-/// Every read is billed to `execution_context`; a foreign contract holding a
-/// referenced document type is resolved through `referenced_contracts`,
-/// which the caller shares among the elements of one array and the leaves
-/// of one reference expression.
+/// Every read is billed to `execution_context`; a foreign contract, referenced
+/// itself or holding a referenced document type, is resolved through
+/// `referenced_contracts`, which the caller shares among the references of
+/// one write: the elements of one array and the leaves of one reference
+/// expression among them.
 ///
 /// A lookup with a computed key reveals a commitment: it is judged on a
 /// create only (`write_kind`), and holds on a replace without a read, since
@@ -1143,7 +1368,7 @@ fn validate_reference_target_v2(
     revealed: Option<RevealedValue<'_>>,
     path: &str,
     kept_value_changed_fields: Option<&BTreeSet<String>>,
-    referenced_contracts: &mut BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
+    referenced_contracts: &mut ReferencedContracts,
     fetched_documents: &mut FetchedDocuments,
     platform: &PlatformStateRef,
     block_info: &BlockInfo,
@@ -1168,22 +1393,25 @@ fn validate_reference_target_v2(
         DocumentPropertyReferenceTarget::Contract {
             contract_requirements,
         } => {
-            let (fee, referenced_contract) = platform.drive.get_contract_with_fetch_info_and_fee(
-                referenced_id,
-                Some(&block_info.epoch),
-                false,
+            let Some(referenced_contract) = resolve_referenced_contract(
+                Identifier::from(referenced_id),
+                referenced_contracts,
+                platform,
+                block_info,
                 transaction,
                 platform_version,
-            )?;
+            )?
+            else {
+                return Ok(too_many_contracts(document_type, path, platform_version));
+            };
 
-            let fee = fee.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "fee must exist when fetching a referenced contract with an epoch",
-            )))?;
+            // The cost is added even if the referenced contract does not exist, was cached
+            // or was read already for another reference of this write
+            execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+                referenced_contract.fee_of_a_contract_reference(),
+            ));
 
-            // The cost is added even if the referenced contract does not exist or was cached
-            execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee));
-
-            match referenced_contract {
+            match &referenced_contract.fetch_info {
                 None => false,
                 Some(fetch_info) => {
                     // The declaration's requirements are checked against the contract
@@ -1316,32 +1544,25 @@ fn validate_reference_target_v2(
                 contract
             } else {
                 // Every reference of the write resolves a contract once: the
-                // first fetch is billed and the rest reuse it
-                let fetch_info = match referenced_contracts.get(&effective_contract_id) {
-                    Some(resolved) => resolved.clone(),
-                    None => {
-                        let (fee, fetch_info) =
-                            platform.drive.get_contract_with_fetch_info_and_fee(
-                                effective_contract_id.to_buffer(),
-                                Some(&block_info.epoch),
-                                false,
-                                transaction,
-                                platform_version,
-                            )?;
-
-                        let fee =
-                            fee.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                                "fee must exist when fetching a referenced contract with an epoch",
-                            )))?;
-
-                        // The cost is added even if the referenced contract does not exist or was cached
-                        execution_context
-                            .add_operation(ValidationOperation::PrecalculatedOperation(fee));
-
-                        referenced_contracts.insert(effective_contract_id, fetch_info.clone());
-                        fetch_info
-                    }
+                // first reference to one of its documents is billed the read
+                // and the rest reuse it
+                let Some(resolved) = resolve_referenced_contract(
+                    effective_contract_id,
+                    referenced_contracts,
+                    platform,
+                    block_info,
+                    transaction,
+                    platform_version,
+                )?
+                else {
+                    return Ok(too_many_contracts(document_type, path, platform_version));
                 };
+                // The cost is added even if the referenced contract does not exist or was cached
+                if let Some(fee) = resolved.fee_of_a_document_reference() {
+                    execution_context
+                        .add_operation(ValidationOperation::PrecalculatedOperation(fee));
+                }
+                let fetch_info = resolved.fetch_info.clone();
 
                 let Some(fetch_info) = fetch_info else {
                     // A missing contract and a missing document type resolve to the
@@ -2840,7 +3061,178 @@ pub(super) fn is_changed_field(changed_fields: &BTreeSet<String>, path: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test::helpers::setup::TestPlatformBuilder;
     use dpp::data_contract::document_type::{WhereContainsBound, WhereNotEqualBound};
+    use drive::util::test_helpers::setup_contract;
+
+    /// A contract with no reference of its own, for a reference to name.
+    const REFERENCED_CONTRACT_PATH: &str =
+        "tests/supporting_files/contract/reference-validation/reference-validation-contract-contract-ref.json";
+
+    /// A reference to the contract itself is billed one read each time, and the references to
+    /// its documents one read between them, whichever kind of reference read the contract
+    /// first: what each is billed is what it was billed when each made its own read.
+    #[test]
+    fn should_bill_a_referenced_contract_by_the_kind_of_reference_whichever_read_it_first() {
+        let read_fee = FeeResult {
+            processing_fee: 7,
+            ..Default::default()
+        };
+        let resolved = || ReferencedContract {
+            fetch_info: None,
+            read_fee: read_fee.clone(),
+            billed_to_a_document_reference: false,
+        };
+
+        let mut contract_first = resolved();
+        assert_eq!(contract_first.fee_of_a_contract_reference(), read_fee);
+        assert_eq!(contract_first.fee_of_a_contract_reference(), read_fee);
+        assert_eq!(
+            contract_first.fee_of_a_document_reference(),
+            Some(read_fee.clone())
+        );
+        assert_eq!(contract_first.fee_of_a_document_reference(), None);
+        assert_eq!(contract_first.fee_of_a_contract_reference(), read_fee);
+
+        let mut document_first = resolved();
+        assert_eq!(
+            document_first.fee_of_a_document_reference(),
+            Some(read_fee.clone())
+        );
+        assert_eq!(document_first.fee_of_a_contract_reference(), read_fee);
+        assert_eq!(document_first.fee_of_a_document_reference(), None);
+    }
+
+    /// The contract `contract_id`, resolved through `referenced_contracts` as a reference of
+    /// one write resolves it.
+    fn resolve<'a>(
+        contract_id: Identifier,
+        referenced_contracts: &'a mut ReferencedContracts,
+        platform: &PlatformStateRef,
+    ) -> &'a mut ReferencedContract {
+        resolve_referenced_contract(
+            contract_id,
+            referenced_contracts,
+            platform,
+            &BlockInfo::default(),
+            None,
+            PlatformVersion::latest(),
+        )
+        .expect("expected to resolve the contract")
+        .expect("expected the contract to be within the limit")
+    }
+
+    /// The references of one write naming a contract share the one its first reference
+    /// built, with the fee a read of it is billed. A contract state does not hold is resolved
+    /// once too.
+    #[test]
+    fn should_read_and_build_a_referenced_contract_once_for_one_write() {
+        let platform_version = PlatformVersion::latest();
+        let platform = TestPlatformBuilder::new()
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let contract_id = setup_contract(
+            &platform.drive,
+            REFERENCED_CONTRACT_PATH,
+            Some([0xC5; 32]),
+            None,
+            None::<fn(&mut DataContract)>,
+            None,
+            Some(platform_version),
+        )
+        .id();
+        // Cleared, so that each read through Drive builds the contract
+        platform.drive.cache.data_contracts.clear();
+
+        let block_info = BlockInfo::default();
+        let read = || {
+            let (fee, fetch_info) = platform
+                .drive
+                .get_contract_with_fetch_info_and_fee(
+                    contract_id.to_buffer(),
+                    Some(&block_info.epoch),
+                    false,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to read the contract");
+            (
+                fee.expect("expected a fee"),
+                fetch_info.expect("expected the contract to be in state"),
+            )
+        };
+        // The control: two reads build two contracts
+        let (read_fee, first_read) = read();
+        let (_, second_read) = read();
+        assert!(!Arc::ptr_eq(&first_read, &second_read));
+
+        let platform_state = platform.state.load();
+        let platform_ref = PlatformStateRef {
+            drive: &platform.drive,
+            state: &platform_state,
+            config: &platform.config,
+        };
+        let mut referenced_contracts = ReferencedContracts::new();
+
+        let first = resolve(contract_id, &mut referenced_contracts, &platform_ref);
+        assert_eq!(first.read_fee, read_fee);
+        let built = first.fetch_info.clone().expect("expected the contract");
+        assert_eq!(built.contract, first_read.contract);
+        let second = resolve(contract_id, &mut referenced_contracts, &platform_ref);
+        assert_eq!(second.read_fee, read_fee);
+        assert!(Arc::ptr_eq(
+            &built,
+            second.fetch_info.as_ref().expect("expected the contract")
+        ));
+
+        let missing_id = Identifier::from([0xD7; 32]);
+        let (missing_fee, _) = platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                missing_id.to_buffer(),
+                Some(&block_info.epoch),
+                false,
+                None,
+                platform_version,
+            )
+            .expect("expected to read no contract");
+        let missing_fee = missing_fee.expect("expected a fee");
+        for _ in 0..2 {
+            let missing = resolve(missing_id, &mut referenced_contracts, &platform_ref);
+            assert!(missing.fetch_info.is_none());
+            assert_eq!(missing.read_fee, missing_fee);
+        }
+        assert_eq!(referenced_contracts.len(), 2);
+
+        // What a document reference was billed is kept between resolutions, whichever kind of
+        // reference resolved the contract first
+        for document_first in [true, false] {
+            let mut referenced_contracts = ReferencedContracts::new();
+            if !document_first {
+                assert_eq!(
+                    resolve(contract_id, &mut referenced_contracts, &platform_ref)
+                        .fee_of_a_contract_reference(),
+                    read_fee
+                );
+            }
+            assert_eq!(
+                resolve(contract_id, &mut referenced_contracts, &platform_ref)
+                    .fee_of_a_document_reference(),
+                Some(read_fee.clone())
+            );
+            assert_eq!(
+                resolve(contract_id, &mut referenced_contracts, &platform_ref)
+                    .fee_of_a_document_reference(),
+                None
+            );
+            assert_eq!(
+                resolve(contract_id, &mut referenced_contracts, &platform_ref)
+                    .fee_of_a_contract_reference(),
+                read_fee
+            );
+        }
+    }
 
     /// A gate or a bound naming `$actorId` reads the actor, and one naming `$ownerId` reads the
     /// owner a lookup reads, each from its own value: handed two different identities, neither

@@ -180,6 +180,9 @@ impl PlatformWalletError {
             | Self::SpvProcessRestartRequired(_)
             | Self::ShieldedNoUnspentNotes
             | Self::ShieldedInsufficientBalance { .. }
+            // Another payment holds the notes: the same call meets the same refusal until a
+            // shielded sync settles it.
+            | Self::ShieldedBalanceHeld { .. }
             | Self::ShieldedPlanChanged { .. }
             | Self::ShieldedSpendTooManyNotes { .. }
             | Self::ShieldedWithdrawalAmountOutOfRange { .. }
@@ -190,6 +193,7 @@ impl PlatformWalletError {
             | Self::DocumentTypeClosedToNewDocuments { .. }
             // The same keys or limits meet the same refusal.
             | Self::IdentityKeysUpdateRefused(_)
+            | Self::IdentityKeyDisableRefused(_)
             | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             // The same keys meet the same refusal.

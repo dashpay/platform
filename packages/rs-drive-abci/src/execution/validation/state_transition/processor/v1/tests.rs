@@ -10,6 +10,7 @@
 
 pub(in crate::execution::validation::state_transition) mod archive_settlement;
 
+use super::address_witness_and_proof_tests::master_key_type;
 use super::execute_state_transition;
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
@@ -827,12 +828,16 @@ async fn identity_create_with_lock(
     let mut signer = SimpleSigner::default();
     let mut public_keys = BTreeMap::new();
     for (id, security_level) in [(0, SecurityLevel::MASTER), (1, SecurityLevel::CRITICAL)] {
-        let (key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
+        let (key, private_key) = IdentityPublicKey::random_key_with_private_key_bytes(
             id,
             &mut rng,
             Purpose::AUTHENTICATION,
             security_level,
-            key_type,
+            if security_level == SecurityLevel::MASTER {
+                master_key_type(key_type)
+            } else {
+                key_type
+            },
             None,
             platform_version,
         )

@@ -29,6 +29,7 @@ pub mod operations;
 mod pending_batches;
 pub mod proposals;
 pub mod prover;
+mod rebroadcast_pace;
 #[cfg(test)]
 mod refused_pass_tests;
 #[cfg(test)]

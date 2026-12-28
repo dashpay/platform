@@ -136,7 +136,7 @@ class IdentitySyncWorker extends Worker {
   /**
    * Looks up the identity at `identityIndex` by the hash of its master key (key 0), which the
    * wallet registered as a secp256k1 key, or, on a network at protocol version 16 or later, as an
-   * ML_DSA_65 key derived from the wallet's BIP39 seed. A wallet without a BIP39 seed looks for the
+   * ML_DSA_65_ECDSA_P384 key derived from the wallet's BIP39 seed. A wallet without a BIP39 seed looks for the
    * secp256k1 key only.
    *
    * Both hashes are looked up. When they find two different identities, the slot is in
@@ -150,16 +150,18 @@ class IdentitySyncWorker extends Worker {
     const publicKeyHashes = [privateKey.toPublicKey().hash];
 
     if (this.identities.hasBIP39Seed()) {
-      const mlDsaPrivateKey = await this.identities.getIdentityPrivateKeyByIndex(
+      const compositePrivateKey = await this.identities.getIdentityPrivateKeyByIndex(
         identityIndex,
         0,
-        KeyType.ML_DSA_65,
+        KeyType.ML_DSA_65_ECDSA_P384,
       );
-      const mlDsaMasterKey = new IdentityPublicKey(1);
-      mlDsaMasterKey.setType(KeyType.ML_DSA_65);
-      mlDsaMasterKey.setData(publicKeyDataFromPrivateKey(KeyType.ML_DSA_65, mlDsaPrivateKey));
+      const compositeMasterKey = new IdentityPublicKey(1);
+      compositeMasterKey.setType(KeyType.ML_DSA_65_ECDSA_P384);
+      compositeMasterKey.setData(
+        publicKeyDataFromPrivateKey(KeyType.ML_DSA_65_ECDSA_P384, compositePrivateKey),
+      );
       // A Buffer, as the transport's lookup takes it (`Transport#getIdentityByPublicKeyHash`)
-      publicKeyHashes.push(Buffer.from(mlDsaMasterKey.hash()));
+      publicKeyHashes.push(Buffer.from(compositeMasterKey.hash()));
     }
 
     const found = [];
@@ -189,7 +191,7 @@ class IdentitySyncWorker extends Worker {
     if (first !== second) {
       throw new Error(
         `Identity index ${identityIndex} is in conflict: its secp256k1 master key belongs to `
-        + `identity ${first} and its ML_DSA_65 master key to identity ${second}`,
+        + `identity ${first} and its ML_DSA_65_ECDSA_P384 master key to identity ${second}`,
       );
     }
 

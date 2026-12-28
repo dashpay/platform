@@ -419,7 +419,9 @@ pub(crate) mod test_sdks {
     use {
         dash_sdk::dapi_client::{
             transport::TransportError, DapiClientError, DumpData, ExecutionError,
+            ExecutionResponse, ExecutionResult,
         },
+        dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionResponse,
         dash_sdk::dapi_grpc::tonic::{
             metadata::{MetadataMap, MetadataValue},
             Code, Status,
@@ -514,13 +516,29 @@ pub(crate) mod test_sdks {
             MetadataValue::from_bytes(&bytes),
         );
         let status = Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata);
+        sdk_answering(
+            transition,
+            Err(ExecutionError {
+                inner: DapiClientError::Transport(TransportError::Grpc(status)),
+                possibly_accepted: false,
+                retries: 0,
+                address: None,
+            }),
+        )
+    }
+
+    /// A mock SDK whose node takes `transition`, and answers nothing else.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn sdk_accepting(transition: &StateTransition) -> dash_sdk::Sdk {
+        sdk_answering(transition, Ok(ExecutionResponse::default()))
+    }
+
+    #[cfg(feature = "shielded")]
+    fn sdk_answering(
+        transition: &StateTransition,
+        answer: ExecutionResult<BroadcastStateTransitionResponse, DapiClientError>,
+    ) -> dash_sdk::Sdk {
         let request = transition.broadcast_request_for_state_transition().unwrap();
-        let answer = Err(ExecutionError {
-            inner: DapiClientError::Transport(TransportError::Grpc(status)),
-            possibly_accepted: false,
-            retries: 0,
-            address: None,
-        });
         let dump = DumpData::new(&request, &answer);
         let directory = tempfile::tempdir().unwrap();
         dump.save(&directory.path().join(dump.filename().unwrap()))

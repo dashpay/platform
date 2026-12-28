@@ -31,6 +31,24 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletManager::configure_shielded` succeeds, a wallet that may have
   an unresolved private payment refuses every contact request
   (`PrivateContactPaymentsNotRestored`).
+- **A wallet has a shielded side once a bind of it has begun.** From then on a
+  public or first-version private contact request of an identity whose slot the
+  seed proves carries a shielded address, or is refused before it is sent. Only
+  a network whose contract has no field for the address still takes one without.
+  A request waits for a first bind that runs. A host that binds in steps, or asks for the
+  seed in between, holds `PlatformWallet::shielded_bind_begun` over all of it.
+- **A wallet keeps its signed batches in its manager's shielded store.**
+  `PlatformWalletManager::configure_shielded` gives the store to every wallet
+  of the manager, the ones it holds and the ones created or loaded later, with
+  no `bind_shielded` and no seed. A later bind uses the same store, and a
+  wallet of the manager binds on no other coordinator: configure first, then
+  bind. A wallet handle does not keep the store or its file open by itself.
+  The manager's coordinator owns it, as does a caller that keeps the `Arc`
+  from `PlatformWallet::pending_batch_store`; once the last owner releases
+  it, the wallet has no store (`PendingBatchStoreUnavailable`). Only this
+  automatic store needs the `shielded` feature. In any build a host can
+  attach a durable store of its own (`PlatformWallet::set_pending_batch_store`);
+  from then on the wallet writes its unresolved batches only there.
 - **Read the contact requests through key exchanges before an older one.** Where
   two identities may share a key exchange, a `contactRequest` or
   `privateContactRequest` to the contact, and the route that would name one, are

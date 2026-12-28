@@ -42,7 +42,7 @@ class ContactRequestLooksTest(private val place: Place) {
     enum class Place(val contactIdHex: String?, internal val request: Request) {
         SEND("01", Request(Kind.FIRST, "bob")),
         SCAN(null, Request(Kind.FIRST, "bob", Way.PUBLIC)),
-        ACCEPT("01", Request(Kind.REPLY, "bob", Way.IN_KIND)),
+        ACCEPT("01", Request(Kind.REPLY, "bob", Way.PUBLIC)),
     }
 
     @get:Rule

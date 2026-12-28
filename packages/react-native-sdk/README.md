@@ -600,7 +600,8 @@ if (route === 'keyExchange') {
 ```
 
 - `classical` names the older calls: `sendContactRequest`,
-  `sendPrivateContactRequest`, `acceptContactRequest`. `keyExchangeKeysMissing`
+  `sendPrivateContactRequest`, `acceptContactRequest`, `acceptPublicContactRequest`,
+  `acceptPrivateContactRequest`. `keyExchangeKeysMissing`
   and `classicalKeysMissing` name keys the identity has to add first
   (`prepareKeyExchangeKeys`, `prepareClassicalDashPayKeys`). Pass the prepared
   rows to `updateIdentity` unchanged, one kind at a time: until one update has
@@ -608,6 +609,13 @@ if (route === 'keyExchange') {
 - To accept, call `acceptContactRequestThroughKeyExchange` where the route is
   `keyExchange`. Look at `contactLists` after the sync first: a sender who is
   `established` by then was answered before, and there is nothing to pay.
+- Where the route is `classical`, the answer to a request that came privately is
+  paid from the shielded balance too: `privateContact` says so
+  (`receivedPrivately`). Ask the user, then call `acceptPrivateContactRequest`.
+  Else call `acceptPublicContactRequest`, which never pays from the shielded
+  balance: it rejects with `wallet` code 68 and nothing sent where the wallet finds
+  a private request only then. `acceptContactRequest` picks the reply itself, and
+  pays for a private one.
 - `intent: 'rotation'` gives a contact a new shielded address. Offer it only
   where `latestContactRequests` says `rotation: 'possible'`. `notReadYet` asks for
   a sync first; the other values name why none can follow. Every call can pay, a
@@ -940,7 +948,7 @@ one, was not written, each with `notSent`. `sendKeyExchangeContactRequest`,
 
 | Code | Name | What to do |
 |---|---|---|
-| 120 | `noShieldedFunds` | Wait for pending spends to settle, or shield funds into the account |
+| 120 | `noShieldedFunds` | Shield funds into the account |
 | 121 | `shieldedBalanceNotKnown` | Run the shielded sync, then call again |
 | 122 | `signingKeyMissing` | Add the keys: `prepareKeyExchangeKeys`, then `updateIdentity` |
 | 123 | `recipientUnavailable` | Nothing: the recipient holds no key for key exchanges, or does not exist |
@@ -949,6 +957,13 @@ one, was not written, each with `notSent`. `sendKeyExchangeContactRequest`,
 | 126 | `readNotSettled` | Call again when `retryable` is `true` |
 | 127 | `signingTurnedOff` | Nothing: the network turned ECDSA P-384 off |
 | 128 | `requestsUsedUp` | Nothing: the identity can send this contact no further request. The contact stays as it is |
+
+Every payment from the shielded pool, these calls included, can also give code
+130 (`SHIELDED_BALANCE_HELD_ERROR_CODE`) with `notSent`: the free notes of the
+account do not cover it, and others are held by an earlier payment that is not
+settled yet. The held amount is not gone. `shieldedBalance` gives it as
+`ordinaryReservedCredits`, and per account as `reservedCredits`. A shielded sync
+settles the earlier payment. Never offer to pay that one again.
 
 The three calls also give code 71, which `delivery` tells apart. With `notSent`
 another private request to the contact is being sent, or may already be paid
@@ -998,9 +1013,10 @@ parser's refusal, for one item the two-item minimum, for two or more without
 a pending-batch store wallet code 110, and otherwise `consensusCode` 10412
 (`MaxDocumentsTransitionsExceededError`). The package passes the list on and
 checks neither count. The three batch calls also need the wallet's durable
-pending-batch store, which a wallet takes from its shielded binding: call
-`configureShielded` and `bindShielded` for the wallet first, in every
-process; without it they reject with wallet code 110
+pending-batch store, which every wallet of a manager has once
+`configureShielded` has run on that manager: call it once per manager, in
+every process. No `bindShielded` and no seed is needed. Without the store
+they reject with wallet code 110
 (`PendingBatchStoreUnavailable`; on iOS `executeBatch` reports it with a
 `null` code). The doc comment of `executeBatch` lists every refusal.
 
@@ -1012,7 +1028,8 @@ Where the two SDKs differ, the difference is passed on, not hidden:
 
 - For an identity the wallet does not hold, `getOwnProfile`, `contactLists`,
   `privateContact` and `keyExchangeRequestPending` reject on iOS and resolve
-  `null`, `false` or empty lists on Android. `acceptContactRequest` and
+  `null`, `false` or empty lists on Android. `acceptContactRequest`,
+  `acceptPublicContactRequest` and
   `acceptContactRequestThroughKeyExchange` reject on both, with the SDK's
   `wallet` error on iOS and a `bridge` error on Android.
 - An argument an SDK refuses before it calls Rust is a `wallet` error on iOS
@@ -1037,7 +1054,7 @@ The module itself rejects, as `bridge` errors: an unknown manager id, a second
 `openManager` for a network that already has an open manager, an argument or
 field that is missing, `null` or of the wrong type, a number that is not a
 whole number in range, a value that is not hex of the length its type has or
-not a decimal number, and `acceptContactRequest` when the wallet holds no
+not a decimal number, and the accept calls when the wallet holds no
 incoming request from that sender.
 
 On iOS:
