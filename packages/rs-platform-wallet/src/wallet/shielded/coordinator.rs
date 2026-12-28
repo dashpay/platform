@@ -3,7 +3,7 @@
 use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -35,6 +35,7 @@ use super::anchor_cache::RecordedAnchorCache;
 use super::balance::{
     ShieldedBalanceSource, ShieldedLocalBalanceSnapshot, ShieldedLocalBalanceState,
 };
+use super::dispatch::ShieldedDispatch;
 use super::file_store::{raise_balance_change, BalanceChangeSignal, FileBackedShieldedStore};
 use super::keys::AccountViewingKeys;
 use super::store::{
@@ -165,6 +166,9 @@ pub struct NetworkShieldedCoordinator {
     /// ([`Self::derive_activity_into_changeset`]).
     #[cfg(test)]
     failing_derivations: std::sync::Mutex<BTreeSet<SubwalletId>>,
+    /// The host's dispatch hook, set once by
+    /// [`set_shielded_dispatch`](Self::set_shielded_dispatch).
+    dispatch: OnceLock<Arc<dyn ShieldedDispatch>>,
 }
 
 fn is_token_pool_spend(kind: &super::activity::ShieldedActivityKind) -> bool {
@@ -379,6 +383,7 @@ impl NetworkShieldedCoordinator {
             cancel_before_tree_check: std::sync::Mutex::new(None),
             #[cfg(test)]
             failing_derivations: std::sync::Mutex::new(BTreeSet::new()),
+            dispatch: OnceLock::new(),
         }
     }
 
@@ -448,6 +453,33 @@ impl NetworkShieldedCoordinator {
             .lock()
             .ok()
             .and_then(|g| g.clone())
+    }
+
+    /// Set the host's dispatch hook for this network's shielded note spends
+    /// ([`ShieldedDispatch`]): every note spend started from then on through a
+    /// `PlatformWallet` of this network is shown to it, with its record
+    /// saved, before its first broadcast, and is sent only once it returns
+    /// `Ok`. The free functions of [`operations`](super::operations) never
+    /// call it: a host that sets one spends through the wallet.
+    ///
+    /// The hook is held in memory only: set it after every open, before the
+    /// first wallet is bound and before shielded sync starts. A sync pass
+    /// that runs before it is set re-broadcasts saved spends without asking
+    /// [`ShieldedDispatch::admit`]. It can't be replaced or removed; a second
+    /// call is refused with [`PlatformWalletError::InvalidParameter`] and
+    /// changes nothing. A spend reads it just before it reserves its notes, so
+    /// one already in progress when it is set may or may not be shown to it.
+    pub fn set_shielded_dispatch(&self, hook: Arc<dyn ShieldedDispatch>) -> WalletResult<()> {
+        self.dispatch.set(hook).map_err(|_| {
+            PlatformWalletError::InvalidParameter(
+                "a shielded dispatch hook is already set; it can't be replaced".to_owned(),
+            )
+        })
+    }
+
+    /// The host's dispatch hook, once set.
+    pub(crate) fn shielded_dispatch(&self) -> Option<&dyn ShieldedDispatch> {
+        self.dispatch.get().map(|hook| hook.as_ref())
     }
 
     /// The on-disk SQLite path the coordinator opened. Used by
@@ -1634,6 +1666,7 @@ impl NetworkShieldedCoordinator {
                 super::operations::redrive_pending_spends(
                     &self.sdk,
                     &self.store,
+                    self.shielded_dispatch(),
                     *id,
                     &recorded,
                     recorded_height,
@@ -1887,7 +1920,12 @@ impl NetworkShieldedCoordinator {
         )
         .await;
         cancel
-            .run_until_cancelled(settle_identity_signed_token_spends(&self.sdk, &self.store))
+            .run_until_cancelled(settle_identity_signed_token_spends(
+                &self.sdk,
+                &self.store,
+                self.shielded_dispatch(),
+                cancel,
+            ))
             .await;
         self.release_orphaned_token_reservations(
             epoch,

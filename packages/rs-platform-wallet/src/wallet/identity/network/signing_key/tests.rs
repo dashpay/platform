@@ -426,11 +426,11 @@ fn should_prefer_a_hash160_transfer_key_over_a_lower_id_ml_dsa_one() {
 }
 
 #[test]
-fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() {
+fn should_take_a_hash160_transfer_key_before_a_bls_one_for_a_credit_operation() {
     for ids in [[3, 4], [4, 3]] {
         let identity = transfer_keys_of_types([
-            (ids[0], KeyType::BLS12_381),
-            (ids[1], KeyType::ECDSA_HASH160),
+            (ids[0], KeyType::ECDSA_HASH160),
+            (ids[1], KeyType::BLS12_381),
         ]);
         let chosen = credit_signing_key(
             &identity,
@@ -442,6 +442,41 @@ fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() 
         .unwrap()
         .id();
         assert_eq!(chosen, ids[0]);
+        let only_bls = credit_signing_key(
+            &identity,
+            None,
+            &available(&[ids[1]]),
+            false,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .id();
+        assert_eq!(
+            only_bls, ids[1],
+            "a signer holding only the BLS12_381 key signs with it"
+        );
+    }
+}
+
+#[test]
+fn should_take_a_hash256_transfer_key_before_a_composite_one_for_a_credit_operation() {
+    for ids in [[3, 4], [4, 3]] {
+        let identity = transfer_keys_of_types([
+            (ids[0], KeyType::ML_DSA_65_HASH256),
+            (ids[1], KeyType::ML_DSA_65_ECDSA_P384),
+        ]);
+        for allow_owner in [false, true] {
+            let chosen = credit_signing_key(
+                &identity,
+                None,
+                &available(&[3, 4]),
+                allow_owner,
+                &StoppedKeyTypes::none(),
+            )
+            .unwrap()
+            .id();
+            assert_eq!(chosen, ids[0], "allow_owner: {allow_owner}");
+        }
     }
 }
 
@@ -1034,7 +1069,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .withdraw_identity_credits(&owner, 1_000_000, &core_address(), &signer, None)
+        .withdraw_identity_credits(&owner, 30_000_000, &core_address(), &signer, None)
         .await
         .unwrap_err();
     // A withdrawal is a pending operation: the broadcast the mock does not answer may

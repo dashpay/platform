@@ -931,7 +931,6 @@ async fn should_refuse_fewer_than_two_items_before_anything_is_signed() {
 
 #[tokio::test]
 async fn should_refuse_a_batch_above_the_active_cap_before_any_nonce_read() {
-    // The latest protocol version still holds a batch to one item: refused before signing.
     let sdk = SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
         .build()
@@ -943,9 +942,14 @@ async fn should_refuse_a_batch_above_the_active_cap_before_any_nonce_read() {
         .unwrap();
     let wallet = wallet_on(&sdk).await;
     let store = InMemoryPendingBatchStore::default();
+    let cap = sdk
+        .version()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = (0..=cap).map(|_| mint(OTHER)).collect();
     let error = wallet
         .identity()
-        .submit_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .submit_batch(&OWNER, items, &TestSigner, Default::default(), &store)
         .await
         .unwrap_err();
     assert!(

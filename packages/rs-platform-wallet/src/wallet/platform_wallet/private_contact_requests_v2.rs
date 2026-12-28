@@ -436,6 +436,7 @@ impl PlatformWallet {
                     PrivateDocumentAppend::ToTargets(targets),
                     purpose,
                     &payment_started,
+                    coordinator.shielded_dispatch(),
                     &prover,
                 )
                 .await
