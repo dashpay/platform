@@ -570,10 +570,11 @@ async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
 }
 
 /// From protocol version 16 a new identity's MASTER key is post-quantum (`ML_DSA_65_ECDSA_P384`
-/// in the key set the apps register, or `ML_DSA_65`). A provider backed by the seed derives it,
-/// and the identity's contact requests carry the address of its account as an older identity's
-/// do. A provider of extended keys alone, one of another seed, the key of another slot and the
-/// key held below MASTER give none.
+/// in the key set the apps register). A provider backed by the seed derives it, and the
+/// identity's contact requests carry the address of its account as an older identity's do. So do
+/// those of an identity that registered an `ML_DSA_65` one before Platform stopped taking it. A
+/// provider of extended keys alone, one of another seed, the key of another slot and the key held
+/// below MASTER give none.
 #[tokio::test]
 async fn should_give_a_contact_the_address_of_an_identity_with_a_post_quantum_master_key() {
     for (tag, key_type) in [

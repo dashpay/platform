@@ -185,13 +185,14 @@ mod test {
     use crate::version::LATEST_PLATFORM_VERSION;
     use platform_value::BinaryData;
 
-    // The keys are ML_DSA_65_HASH256 keys, whose data is any 32 bytes and which carry no proof
-    // of possession: from protocol version 16 a lasting key of a classical type may not be
-    // added, and these tests are about the other rules of the structure check.
+    // The keys are of types whose data is any 32 bytes: SLH_DSA_SHA2_128S for the master key and
+    // ML_DSA_65_HASH256 for the others. From protocol version 16 a lasting key of a classical
+    // type may not be added, nor a master key of another post-quantum type of that size, and
+    // these tests are about the other rules of the structure check.
     fn make_master_key(id: u16) -> IdentityPublicKeyInCreation {
         IdentityPublicKeyInCreation::V0(IdentityPublicKeyInCreationV0 {
             id: id.into(),
-            key_type: KeyType::ML_DSA_65_HASH256,
+            key_type: KeyType::SLH_DSA_SHA2_128S,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::MASTER,
             contract_bounds: None,

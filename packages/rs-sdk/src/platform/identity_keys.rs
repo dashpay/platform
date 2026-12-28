@@ -873,6 +873,12 @@ mod derivation {
         )
     }
 
+    /// Whether a seed alone derives the keys of `key_type` and Platform finds the one identity
+    /// that holds such a key by the key's hash.
+    fn is_found_by_a_seed(key_type: KeyType) -> bool {
+        key_type.seed_derivation_tree().is_some() && key_type.is_unique_key_type()
+    }
+
     /// The key types of the MASTER keys an identity a wallet's seed registered is looked up
     /// by, in the order they are asked for and found in:
     ///
@@ -887,17 +893,17 @@ mod derivation {
     ///    (`IdentityPublicKeyInCreation::key_type_may_be_added`, with no expiry), in dpp's
     ///    order. The rule is dpp's, so a key type dpp adds is looked up without a change here.
     ///
-    /// Left out by that rule: `ML_DSA_65_HASH256`, whose keys are not unique (several
-    /// identities may hold the same hash, and the lookup by a unique key's hash does not find
-    /// it), and `ECDSA_P384`, which Platform takes as a MASTER key only with an expiry.
+    /// Left out by that rule: every type Platform takes no new MASTER key of from protocol
+    /// version 16 (`ML_DSA_65`, `ML_DSA_65_HASH256`, `ML_DSA_44`, `ECDSA_P384`). An identity a
+    /// development network registered with one keeps working, and is not looked up by it. A
+    /// wallet that holds such an identity still proves its index ([`master_key_types_of`]).
     pub fn master_key_types() -> Result<Vec<KeyType>, Error> {
         let platform_version = PlatformVersion::latest();
         let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
         let mut key_types = vec![NEW_IDENTITY_MASTER_KEY_TYPE, KeyType::ECDSA_SECP256K1];
         for key_type in KeyType::all_key_types() {
             if !key_types.contains(&key_type)
-                && key_type.seed_derivation_tree().is_some()
-                && key_type.is_unique_key_type()
+                && is_found_by_a_seed(key_type)
                 && IdentityPublicKeyInCreation::key_type_may_be_added(
                     key_type,
                     purpose,
@@ -1015,23 +1021,30 @@ mod derivation {
             .collect()
     }
 
-    /// The [`master_key_types`] that `identity` carries as an AUTHENTICATION key at MASTER, in
-    /// their order: the types a seed can prove the identity's index by, so that a proof makes
-    /// only the key pairs of those types ([`master_key_hash_of_type`]). A type the identity
-    /// holds only in another role, and a type outside [`master_key_types`] (a hash-only key
-    /// among them), is left out, so an identity with no such key gives none.
+    /// The key types a seed can prove the index of `identity` by, so that a proof makes only
+    /// the key pairs of those types ([`master_key_hash_of_type`]): those the identity carries as
+    /// an AUTHENTICATION key at MASTER, the [`master_key_types`] first and in their order, then
+    /// any other type whose keys are unique and which the seed alone derives. The identity is
+    /// known here and only its own keys are derived, so a MASTER key registered before Platform
+    /// stopped taking new ones of its type still proves the index. A type the identity holds
+    /// only in another role, and a hash-only key, is left out, so an identity with no such key
+    /// gives none.
     pub fn master_key_types_of(identity: &Identity) -> Result<Vec<KeyType>, Error> {
         let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
-        Ok(master_key_types()?
-            .into_iter()
-            .filter(|&key_type| {
-                identity.public_keys().values().any(|key| {
-                    key.key_type() == key_type
-                        && key.purpose() == purpose
-                        && key.security_level() == security_level
-                })
+        let mut key_types = master_key_types()?;
+        for key_type in KeyType::all_key_types() {
+            if !key_types.contains(&key_type) && is_found_by_a_seed(key_type) {
+                key_types.push(key_type);
+            }
+        }
+        key_types.retain(|&key_type| {
+            identity.public_keys().values().any(|key| {
+                key.key_type() == key_type
+                    && key.purpose() == purpose
+                    && key.security_level() == security_level
             })
-            .collect())
+        });
+        Ok(key_types)
     }
 
     /// Whether `identity` carries the MASTER key `asked` is the hash of: an AUTHENTICATION
@@ -1112,8 +1125,8 @@ mod derivation {
     /// index is looked up by the MASTER key of each type an identity may carry there
     /// ([`master_key_types`], [`look_up_identity_index`]), so an identity registered with
     /// [`derive_new_identity_keys`] is found, and so are one registered with a MASTER key of
-    /// another post-quantum type and one a wallet registered before protocol version 16 with
-    /// the secp256k1 key of DIP-9's BIP32 path. The search stops after `gap_limit` indices in a
+    /// the other post-quantum type Platform takes and one a wallet registered before protocol
+    /// version 16 with the secp256k1 key of DIP-9's BIP32 path. The search stops after `gap_limit` indices in a
     /// row hold no identity ([`IDENTITY_GAP_LIMIT`] when `None`); a gap limit of 0 is refused.
     ///
     /// An index holds one identity when a wallet registered it. Identities registered at the
@@ -1179,10 +1192,11 @@ mod derivation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::consensus::basic::BasicError;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{KeyType, Purpose, SecurityLevel};
-    use dpp::util::ml_dsa_65;
+    use dpp::util::{ml_dsa_65, slh_dsa_sha2_128s};
 
     fn key(
         id: u32,
@@ -1203,8 +1217,18 @@ mod tests {
         .into()
     }
 
-    /// A secp256k1 master key passes at protocol version 15 and is refused from 16; an
-    /// ML_DSA_65 master key passes at 16.
+    /// A master key of a type Platform takes from protocol version 16.
+    fn slh_dsa_master() -> IdentityPublicKey {
+        key(
+            0,
+            KeyType::SLH_DSA_SHA2_128S,
+            SecurityLevel::MASTER,
+            slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
+        )
+    }
+
+    /// A secp256k1 master key passes at protocol version 15 and is refused from 16. At 16 an
+    /// SLH_DSA_SHA2_128S master key passes and an ML_DSA_65 one is refused.
     #[test]
     fn should_refuse_a_secp256k1_master_key_only_from_protocol_version_16() {
         let secp256k1 = key(
@@ -1223,25 +1247,33 @@ mod tests {
             "{refused:?}"
         );
 
+        assert!(check_identity_create_keys(16, [&slh_dsa_master()]).is_ok());
         let ml_dsa_65 = key(
             0,
             KeyType::ML_DSA_65,
             SecurityLevel::MASTER,
             ml_dsa_65::public_key_from_seed(&[3; 32]),
         );
-        assert!(check_identity_create_keys(16, [&ml_dsa_65]).is_ok());
+        let refused = check_identity_create_keys(16, [&ml_dsa_65]);
+        assert!(
+            matches!(
+                &refused,
+                Err(IdentityCreateKeysError::Refused { network: 16, error }) if matches!(
+                    **error,
+                    ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(_)
+                    )
+                )
+            ),
+            "{refused:?}"
+        );
     }
 
     /// A new identity would register a disabled key as an enabled one, so its keys are refused
     /// before anything is funded.
     #[test]
     fn should_refuse_a_disabled_key() {
-        let master = key(
-            0,
-            KeyType::ML_DSA_65,
-            SecurityLevel::MASTER,
-            ml_dsa_65::public_key_from_seed(&[3; 32]),
-        );
+        let master = slh_dsa_master();
         let mut disabled = key(
             1,
             KeyType::ML_DSA_65,
@@ -1876,21 +1908,60 @@ mod tests {
             );
         }
 
+        /// The four keys the legacy JavaScript SDK (`dash`) registers a new identity with: the
+        /// types of `createIdentityKeys` in packages/js-dash-sdk, at key ids 0 to 3 of an
+        /// identity index. That SDK derives them through wasm-dpp and pins the same hashes
+        /// (`should make the keys the Rust wallet derives`, Client.spec.ts), so one mnemonic
+        /// gives the same keys in both.
+        #[test]
+        fn should_derive_the_keys_the_javascript_sdk_registers() {
+            use dpp::util::hash::hash_single;
+            for (key_id, key_type, public_key_sha256) in [
+                (
+                    0,
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    "e1abb47a4ac434b914214667e8658a1e6c7d8e4ce1a164aa1dd01aba4d8c6828",
+                ),
+                (
+                    1,
+                    KeyType::ML_DSA_65,
+                    "c180c1ab4d29d6d238c1ad778712eb79a17d80cf2faa830d6b488e482484bb75",
+                ),
+                (
+                    2,
+                    KeyType::ML_DSA_65,
+                    "20bb003de00cd2656b638d6271497430db26f2bac337bad14b94d1497ef61483",
+                ),
+                (
+                    3,
+                    KeyType::ML_DSA_65,
+                    "36acf2fb5de411bb8ef863831ca6b9a62a01cc282f7621f7f6fa1e7dee041aae",
+                ),
+            ] {
+                let derived = derive_identity_key(&seed(), Network::Testnet, key_type, 1, key_id)
+                    .expect("derives");
+                assert_eq!(derived.private_key.len(), key_type.private_key_size());
+                assert_eq!(
+                    hex::encode(hash_single(&derived.public_key_data)),
+                    public_key_sha256,
+                    "key {key_id}"
+                );
+            }
+        }
+
         /// An index is looked up by the MASTER key a new identity registers, then by the
         /// secp256k1 key an identity registered before protocol version 16 carries, then by a
-        /// MASTER key of every other post-quantum signature type the seed derives and Platform
-        /// indexes by its hash. Pinned so that a change of dpp's rules that adds or removes a
+        /// MASTER key of every other type the seed derives, Platform indexes by its hash and
+        /// Platform takes a new MASTER key of. Pinned so that a change of dpp's rules that adds or removes a
         /// lookup shows here: each one is a key pair and a query for every index searched.
         #[test]
-        fn should_look_an_index_up_by_every_unique_master_key_type_the_seed_derives() {
+        fn should_look_an_index_up_by_every_master_key_type_platform_takes() {
             assert_eq!(
                 master_key_types().expect("the rule of the latest version"),
                 vec![
                     KeyType::ML_DSA_65_ECDSA_P384,
                     KeyType::ECDSA_SECP256K1,
-                    KeyType::ML_DSA_65,
                     KeyType::SLH_DSA_SHA2_128S,
-                    KeyType::ML_DSA_44,
                 ]
             );
         }
@@ -2165,26 +2236,34 @@ mod tests {
             );
         }
 
-        /// An identity registered with a MASTER key of another type the seed derives is
-        /// found too, and identities registered at one index with MASTER keys of different
-        /// types are both returned, the one of the type a new identity registers first.
+        /// An identity registered with a MASTER key of the other post-quantum type Platform
+        /// takes is found too, and identities registered at one index with MASTER keys of
+        /// different types are both returned, the one of the type a new identity registers
+        /// first. An identity whose MASTER key is of a type Platform takes no more is not asked
+        /// for, so its index counts as empty.
         #[tokio::test]
-        async fn should_find_an_identity_by_a_master_key_of_any_type_the_seed_derives() {
-            let ml_dsa_44 = identity_with_master(0, KeyType::ML_DSA_44, 0x44);
-            let slh_dsa = identity_with_master(1, KeyType::SLH_DSA_SHA2_128S, 0x08);
-            let ml_dsa_65 = identity_with_master(1, KeyType::ML_DSA_65, 0x65);
+        async fn should_find_an_identity_by_a_master_key_of_any_type_platform_takes() {
+            let slh_dsa = identity_with_master(0, KeyType::SLH_DSA_SHA2_128S, 0x08);
+            let composite = identity_with_master(1, KeyType::ML_DSA_65_ECDSA_P384, 0x0b);
+            let second_slh_dsa = identity_with_master(1, KeyType::SLH_DSA_SHA2_128S, 0x09);
+            let ml_dsa_65 = identity_with_master(2, KeyType::ML_DSA_65, 0x65);
             let mut sdk = mock_sdk();
-            expect_lookups(&mut sdk, 0, &[(KeyType::ML_DSA_44, ml_dsa_44.clone())]).await;
+            expect_lookups(
+                &mut sdk,
+                0,
+                &[(KeyType::SLH_DSA_SHA2_128S, slh_dsa.clone())],
+            )
+            .await;
             expect_lookups(
                 &mut sdk,
                 1,
                 &[
-                    (KeyType::SLH_DSA_SHA2_128S, slh_dsa.clone()),
-                    (KeyType::ML_DSA_65, ml_dsa_65.clone()),
+                    (KeyType::SLH_DSA_SHA2_128S, second_slh_dsa.clone()),
+                    (KeyType::ML_DSA_65_ECDSA_P384, composite.clone()),
                 ],
             )
             .await;
-            expect_lookups(&mut sdk, 2, &[]).await;
+            expect_lookups(&mut sdk, 2, &[(KeyType::ML_DSA_65, ml_dsa_65)]).await;
 
             let found = find_identities_from_seed(&sdk, &seed(), 0, Some(1))
                 .await
@@ -2195,7 +2274,11 @@ mod tests {
                 .collect();
             assert_eq!(
                 found,
-                vec![(0, ml_dsa_44.id()), (1, ml_dsa_65.id()), (1, slh_dsa.id())]
+                vec![
+                    (0, slh_dsa.id()),
+                    (1, composite.id()),
+                    (1, second_slh_dsa.id())
+                ]
             );
         }
 
@@ -2269,6 +2352,19 @@ mod tests {
                 &hash_at(KeyType::ML_DSA_65_ECDSA_P384, 3)
             ));
 
+            // Registered on a development network before the type was refused at MASTER: not
+            // searched for, and still proved by its own key.
+            for key_type in [KeyType::ML_DSA_65, KeyType::ML_DSA_44] {
+                let registered = identity_with_master(5, key_type, 0x08);
+                assert!(!master_key_types().expect("the rule").contains(&key_type));
+                assert_eq!(
+                    master_key_types_of(&registered).expect("the rule"),
+                    vec![key_type]
+                );
+                assert!(carries_master_key(&registered, &hash_at(key_type, 5)));
+                assert!(!carries_master_key(&registered, &hash_at(key_type, 6)));
+            }
+
             let secp256k1 = identity_with_master(4, KeyType::ECDSA_SECP256K1, 0x05);
             assert_eq!(
                 master_key_types_of(&secp256k1).expect("the rule"),
@@ -2322,12 +2418,12 @@ mod tests {
         async fn should_not_find_an_identity_that_holds_the_key_in_another_role() {
             let secondary = identity_with_key(
                 0,
-                KeyType::ML_DSA_65,
+                KeyType::SLH_DSA_SHA2_128S,
                 dpp::identity::SecurityLevel::HIGH,
                 0x07,
             );
             let mut sdk = mock_sdk();
-            expect_lookups(&mut sdk, 0, &[(KeyType::ML_DSA_65, secondary)]).await;
+            expect_lookups(&mut sdk, 0, &[(KeyType::SLH_DSA_SHA2_128S, secondary)]).await;
             let hashes = master_key_hashes(&seed(), Network::Testnet, 0).expect("derives");
             let lookup = look_up_identity_index(&sdk, &hashes).await;
             assert!(lookup.found.is_empty());

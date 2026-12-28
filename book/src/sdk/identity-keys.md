@@ -137,10 +137,10 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `SLH_DSA_SHA2_128S` | 8 | 32 bytes | Yes | SLH-DSA-SHA2-128s (FIPS 205), hash-based and secure against a quantum computer. From protocol version 16. |
 | `ML_DSA_65_HASH256` | 9 | 32 bytes | No | SHA-256 of an ML-DSA-65 public key. From protocol version 16. |
 | `ECDSA_P384` | 10 | 49 bytes | Yes | ECDSA on the NIST P-384 curve with SHA-384. Classical. `AUTHENTICATION` only, at `MEDIUM` or with an expiry. From protocol version 16. |
-| `ML_DSA_65_ECDSA_P384` | 11 | 2,001 bytes | Yes | ML-DSA-65 and ECDSA P-384 together (RFC 10073); both signatures must verify. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
+| `ML_DSA_65_ECDSA_P384` | 11 | 2,001 bytes | Yes | ML-DSA-65 and ECDSA P-384 together (RFC 10073); both signatures must verify. Post-quantum. Wherever `ML_DSA_65` is allowed, and at `MASTER`. From protocol version 16. |
 | `ML_DSA_44` | 12 | 1,312 bytes | Yes | ML-DSA-44 (FIPS 204), the smaller parameter set beside `ML_DSA_65`. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
 | `ML_KEM_768_ECDH_P384` | 13 | 1,233 bytes | No | ML-KEM-768 and ECDH on P-384 together (`id-MLKEM768-ECDH-P384-SHA3-256`), to encrypt to. Post-quantum. Signs nothing. From protocol version 16. |
-| `ML_DSA_65_ECDSA_P384_HASH256` | 14 | 32 bytes | No | SHA-256 of an `ML_DSA_65_ECDSA_P384` public key. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
+| `ML_DSA_65_ECDSA_P384_HASH256` | 14 | 32 bytes | No | SHA-256 of an `ML_DSA_65_ECDSA_P384` public key. Post-quantum. Wherever `ML_DSA_65` is allowed, and at `MASTER`. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -150,9 +150,11 @@ deterministic variant of the scheme. A transition that registers one is not acti
 protocol version 16. It signs and cannot encrypt, so it is registered for `AUTHENTICATION` or
 `TRANSFER`; one registered for `ENCRYPTION` or `DECRYPTION` is refused with
 `IdentityPublicKeyTypeNotAllowedForPurposeError` (10540). The evonodes can pause or turn off
-the key type alone with its emergency switch, `KeyTypeMlDsa65`. An identity is only protected
-against a quantum computer once every key that can change its keys or move its funds is an
-`ML_DSA_65` key, the master key included.
+the key type alone with its emergency switch, `KeyTypeMlDsa65`. It may be added at every security
+level but `MASTER` ([Which key types a new master key may
+have](#which-key-types-a-new-master-key-may-have)). An identity is only protected against a
+quantum computer once every key that can change its keys or move its funds is post-quantum, the
+master key included.
 
 `ML_KEM_768` and `ML_KEM_1024` are the keys to encrypt to: the key encapsulation mechanisms
 ML-KEM-768 and ML-KEM-1024 of FIPS 203. The key data is the encapsulation key, and the private
@@ -233,7 +235,8 @@ themselves, in the pure scheme with the empty context string and the determinist
 the same choices `ML_DSA_65` makes.
 It follows the rules of `ML_DSA_65`: active from protocol version 16, registered for
 `AUTHENTICATION` or `TRANSFER` and refused for `ENCRYPTION` and `DECRYPTION` (10540), with
-its own emergency switch, `KeyTypeSlhDsaSha2128s`.
+its own emergency switch, `KeyTypeSlhDsaSha2128s`. Unlike an `ML_DSA_65` key it may be added at
+`MASTER`.
 
 From protocol version 16 an identity transition is at most 65,535 bytes. It has room for
 more signatures of this type than it may add keys. An
@@ -324,9 +327,9 @@ encoding differs from the RFC's only in the P-384 half, where the RFC uses an un
 and a DER signature. A proof of possession that does not verify, in either half, is refused with
 `BasicMLDSAECDSAP384Error` (20022).
 
-It is a post-quantum key and is allowed wherever an `ML_DSA_65` key is: every purpose and
-security level a key that signs may have, a `MASTER` key included, but not `ENCRYPTION` or
-`DECRYPTION`. Like the other keys that sign, it is unique to an identity, is found by
+It is a post-quantum key and is allowed for every purpose and security level a key that signs
+may have, but not for `ENCRYPTION` or `DECRYPTION`. It is one of the two types a new `MASTER` key
+may have, and the one the wallets register. Like the other keys that sign, it is unique to an identity, is found by
 `RIPEMD160(SHA256(pubkey))`, and is added with a proof of possession. Checking one signature
 costs 500,000 credits, the sum of the `ML_DSA_65` and `ECDSA_P384` entries: on the machine that
 measured it a check took about 437 microseconds. The key type has its own emergency switch,
@@ -374,8 +377,8 @@ other, so a seed used for both types does not let a signature move between them.
 derives the two under different branches of the hardened tree in any case (`12'` and `5'`).
 
 It follows the rules of `ML_DSA_65`: active from protocol version 16, allowed for every purpose
-and security level a key that signs may have, a `MASTER` key and a `VOTING` key included, and
-refused for `ENCRYPTION` and `DECRYPTION` (10540). Key data of another size is refused with
+a key that signs may have, a `VOTING` key included, at every security level but `MASTER`
+(10543), and refused for `ENCRYPTION` and `DECRYPTION` (10540). Key data of another size is refused with
 `InvalidIdentityPublicKeyDataError` (10511). Like the other keys that sign, it is unique to an
 identity, is found by `RIPEMD160(SHA256(pubkey))`, and is added with a proof of possession; one
 that does not verify is refused with `BasicMLDSA44Error` (20023). Checking one signature costs
@@ -431,13 +434,41 @@ Three kinds of classical key may still be added:
 - an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
   for their key exchange until a post-quantum one replaces it.
 
-A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S`,
-`ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_65_ECDSA_P384_HASH256` or `ML_DSA_44` key.
-Its transfer keys are post-quantum too, so a withdrawal names its output script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
+The transfer keys of a new identity are therefore post-quantum, so a withdrawal names its output
+script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
 key, which a new identity cannot have. The system writes
 [masternode identity keys](../architecture/masternode-identities.md) from Core's masternode
 list, outside identity creation transitions. From protocol version 16 it writes a masternode
 payout to a script as a `BIP13_SCRIPT_HASH` TRANSFER key.
+
+### Which key types a new master key may have
+
+A master key can replace every key of its identity, itself included, so from protocol version 16
+a key added at `MASTER` is held to more than the others. It must be of a type that holds even if
+the lattice problem ML-DSA rests on is broken:
+
+- `ML_DSA_65_ECDSA_P384`, which falls only when both of its halves do. The wallets and the SDKs
+  register this type;
+- `ML_DSA_65_ECDSA_P384_HASH256`, the hash of such a key;
+- `SLH_DSA_SHA2_128S`, which rests on its hash function alone.
+
+A key of another post-quantum type that signs, `ML_DSA_65`, `ML_DSA_65_HASH256` or `ML_DSA_44`,
+is refused at `MASTER` with `IdentityPublicKeyTypeNotAllowedForMasterError` (10543) and may still
+be added at every other security level. A classical key at `MASTER` keeps its own error (10541),
+and a key to encrypt to is refused for its purpose (10540). The refusal is charged as that of a
+classical key is: not at all in an identity update and in an identity create from the shielded
+pool, and to the asset lock or the input addresses in the other two kinds of identity create.
+
+The rule is about keys being added, in the same four transitions. A master key already on an
+identity keeps working, whatever its type: it signs, and it can sign the update that replaces it
+with one of an allowed type. A development network may hold identities registered with an
+`ML_DSA_65`, `ML_DSA_65_HASH256` or `ML_DSA_44` master key before the rule existed. A search from
+the recovery phrase does not look for those types, so it does not find such an identity. Replacing
+the master key does not change that: the search asks by the key with id 0, and the replacement has
+another id.
+
+A wallet asks `IdentityPublicKeyInCreation::key_type_may_be_added` whether a type may be added at
+a security level, and does not keep a list of its own.
 
 ### Unique vs Non-Unique Keys
 
@@ -748,6 +779,9 @@ When a state transition is signed:
 - No duplicate key data for unique key types
 - Key count must not exceed `max_public_keys_in_creation` (platform config)
 - Each key's purpose/security level combination must be in the allowed set
+- From protocol version 16 the MASTER key is an `ML_DSA_65_ECDSA_P384`, an
+  `ML_DSA_65_ECDSA_P384_HASH256` or an `SLH_DSA_SHA2_128S` key
+  ([Which key types a new master key may have](#which-key-types-a-new-master-key-may-have))
 
 **At key addition (IdentityUpdate):**
 - New key IDs must not conflict with existing keys

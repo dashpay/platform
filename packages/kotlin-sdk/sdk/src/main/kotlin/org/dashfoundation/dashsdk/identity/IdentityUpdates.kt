@@ -77,13 +77,14 @@ enum class KeyType(val ffiValue: Int) {
     /**
      * Post-quantum composite of [ML_DSA_65] and [ECDSA_P384] (RFC 10073), from
      * protocol version 16; a signature is valid only when both halves verify.
-     * Allowed wherever [ML_DSA_65] is: every signing purpose and security
-     * level, MASTER included, never ENCRYPTION or DECRYPTION. Its data is the
+     * Allowed for every signing purpose at the security levels Platform gives
+     * that purpose (TRANSFER at CRITICAL only), never ENCRYPTION or
+     * DECRYPTION; the type of a new identity's MASTER key. Its data is the
      * 2,001-byte public key (the 1,952-byte ML-DSA-65 key, then the 49-byte
      * compressed P-384 point), its private key 80 bytes (the 32-byte ML-DSA-65
      * seed, then the 48-byte P-384 scalar), and each of its signatures is
-     * 3,405 bytes. The wallet derives it from its seed and stores its private
-     * key, but does not sign with this type yet.
+     * 3,405 bytes. The wallet derives it from its seed and signs with the
+     * stored private key, through Rust.
      */
     ML_DSA_65_ECDSA_P384(11),
 
