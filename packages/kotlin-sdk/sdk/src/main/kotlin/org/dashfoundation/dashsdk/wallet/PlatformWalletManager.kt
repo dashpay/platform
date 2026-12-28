@@ -3553,6 +3553,32 @@ class PlatformWalletManager(
         )
     }
 
+    /**
+     * The shielded payments the wallet identity [identityId] of [walletId]
+     * received in its own account, spent ones included, each with the contact
+     * whose address was paid. Port of Swift's
+     * `PlatformWalletManager.receivedShieldedPayments`. Reads local state only.
+     *
+     * The contact is whom the address was given to, not who paid. After an app
+     * start the wallet knows the address of the newest request to each contact,
+     * and those of earlier requests through a key exchange once the contact
+     * requests through key exchanges were read.
+     *
+     * Throws as [shieldedIdentityBalance] does:
+     * [DashSdkError.PlatformWallet.ShieldedBalanceBusy] says to keep what was
+     * read last and read again later, any other error is a failure to show.
+     */
+    suspend fun receivedShieldedPayments(
+        walletId: ByteArray,
+        identityId: ByteArray,
+    ): ReceivedShieldedPayments = teardownGate.op {
+        decodeReceivedShieldedPayments(
+            mapNativeErrors {
+                FundingNative.receivedShieldedPayments(managerHandle, walletId, identityId)
+            },
+        )
+    }
+
     // ── Shielded outgoing spends (types 16/17/19) ──────────────────────
     //
     // Manager-handle FFI calls like the funding submits above; each signs

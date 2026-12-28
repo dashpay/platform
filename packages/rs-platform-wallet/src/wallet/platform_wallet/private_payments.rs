@@ -349,6 +349,7 @@ impl PlatformWallet {
             },
             purpose,
             &started,
+            coordinator.shielded_dispatch(),
             &prover,
         )
         .await
@@ -410,6 +411,7 @@ impl PlatformWallet {
             },
             PrivateDocumentPurpose::Entry,
             &PaymentStarted::default(),
+            coordinator.shielded_dispatch(),
             &prover,
         )
         .await?;
@@ -575,6 +577,7 @@ impl PlatformWallet {
                     PrivateDocumentAppend::ToTargets(vec![key_exchange_target(bucket, entry)]),
                     PrivateDocumentPurpose::Entry,
                     &PaymentStarted::default(),
+                    coordinator.shielded_dispatch(),
                     &prover,
                 )
                 .await

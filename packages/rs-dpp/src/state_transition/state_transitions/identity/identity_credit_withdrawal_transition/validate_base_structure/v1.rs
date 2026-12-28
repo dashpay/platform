@@ -1,32 +1,26 @@
-use dpp::consensus::basic::identity::{
+use crate::consensus::basic::identity::{
     InvalidCreditWithdrawalTransitionCoreFeeError,
     InvalidCreditWithdrawalTransitionOutputScriptError,
     InvalidIdentityCreditWithdrawalTransitionAmountError,
     NotImplementedCreditWithdrawalTransitionPoolingError,
 };
-use dpp::consensus::ConsensusError;
+use crate::consensus::ConsensusError;
 
-use crate::error::Error;
-use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
-use dpp::state_transition::identity_credit_withdrawal_transition::{
+use crate::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use crate::state_transition::identity_credit_withdrawal_transition::{
     IdentityCreditWithdrawalTransition, MIN_CORE_FEE_PER_BYTE,
 };
-use dpp::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
-use dpp::validation::SimpleConsensusValidationResult;
-use dpp::version::PlatformVersion;
-use dpp::withdrawal::{max_withdrawal_amount_with_core_fee, Pooling};
+use crate::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::version::PlatformVersion;
+use crate::withdrawal::{max_withdrawal_amount_with_core_fee, Pooling};
+use crate::ProtocolError;
 
-pub(in crate::execution::validation::state_transition::state_transitions::identity_credit_withdrawal) trait IdentityCreditWithdrawalStateTransitionStructureValidationV1 {
-    fn validate_basic_structure_v1(&self, platform_version: &PlatformVersion) -> Result<SimpleConsensusValidationResult, Error>;
-}
-
-impl IdentityCreditWithdrawalStateTransitionStructureValidationV1
-    for IdentityCreditWithdrawalTransition
-{
-    fn validate_basic_structure_v1(
+impl IdentityCreditWithdrawalTransition {
+    pub(super) fn validate_base_structure_v1(
         &self,
         platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error> {
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let mut result = SimpleConsensusValidationResult::default();
 
         // In-place change to a shipped generation, inert: the maximum is read through
@@ -93,15 +87,15 @@ impl IdentityCreditWithdrawalStateTransitionStructureValidationV1
 mod tests {
     use super::*;
 
+    use crate::consensus::basic::BasicError;
+    use crate::identity::core_script::CoreScript;
+    use crate::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
     use assert_matches::assert_matches;
-    use dpp::consensus::basic::BasicError;
-    use dpp::dashcore::ScriptBuf;
-    use dpp::identity::core_script::CoreScript;
-    use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+    use dashcore::ScriptBuf;
     use platform_version::version::v1::PLATFORM_V1;
     use rand::SeedableRng;
 
-    mod validate_basic_structure_v1 {
+    mod validate_base_structure_v1 {
         use super::*;
         use rand::prelude::StdRng;
 
@@ -125,7 +119,7 @@ mod tests {
             let platform_version = &PLATFORM_V1;
 
             let result = transition
-                .validate_basic_structure_v1(platform_version)
+                .validate_base_structure_v1(platform_version)
                 .expect("failed to validate basic structure");
 
             assert_matches!(
@@ -162,7 +156,7 @@ mod tests {
             let platform_version = &PLATFORM_V1;
 
             let result = transition
-                .validate_basic_structure_v1(platform_version)
+                .validate_base_structure_v1(platform_version)
                 .expect("failed to validate basic structure");
 
             assert_matches!(
@@ -197,7 +191,7 @@ mod tests {
             let platform_version = &PLATFORM_V1;
 
             let result = transition
-                .validate_basic_structure_v1(platform_version)
+                .validate_base_structure_v1(platform_version)
                 .expect("failed to validate basic structure");
 
             assert_matches!(
@@ -226,7 +220,7 @@ mod tests {
             let platform_version = &PLATFORM_V1;
 
             let result = transition
-                .validate_basic_structure_v1(platform_version)
+                .validate_base_structure_v1(platform_version)
                 .expect("failed to validate basic structure");
 
             assert_matches!(
@@ -257,7 +251,7 @@ mod tests {
             let platform_version = &PLATFORM_V1;
 
             let result = transition
-                .validate_basic_structure_v1(platform_version)
+                .validate_base_structure_v1(platform_version)
                 .expect("failed to validate basic structure");
 
             assert_matches!(
@@ -270,7 +264,7 @@ mod tests {
 
         #[test]
         fn should_return_valid_result_if_output_script_is_p2pkh() {
-            let rng = &mut StdRng::from_entropy();
+            let rng = &mut StdRng::seed_from_u64(0);
 
             let transition =
                 IdentityCreditWithdrawalTransition::V1(IdentityCreditWithdrawalTransitionV1 {
@@ -288,7 +282,7 @@ mod tests {
             let platform_version = &PLATFORM_V1;
 
             let result = transition
-                .validate_basic_structure_v1(platform_version)
+                .validate_base_structure_v1(platform_version)
                 .expect("failed to validate basic structure");
 
             assert!(result.is_valid());
@@ -296,7 +290,7 @@ mod tests {
 
         #[test]
         fn should_return_valid_result_if_output_script_is_p2sh() {
-            let rng = &mut StdRng::from_entropy();
+            let rng = &mut StdRng::seed_from_u64(0);
 
             let transition =
                 IdentityCreditWithdrawalTransition::V1(IdentityCreditWithdrawalTransitionV1 {
@@ -314,7 +308,7 @@ mod tests {
             let platform_version = &PLATFORM_V1;
 
             let result = transition
-                .validate_basic_structure_v1(platform_version)
+                .validate_base_structure_v1(platform_version)
                 .expect("failed to validate basic structure");
 
             assert!(result.is_valid());
@@ -338,7 +332,7 @@ mod tests {
             let platform_version = &PLATFORM_V1;
 
             let result = transition
-                .validate_basic_structure_v1(platform_version)
+                .validate_base_structure_v1(platform_version)
                 .expect("failed to validate basic structure");
 
             assert!(result.is_valid());
