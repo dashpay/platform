@@ -153,7 +153,7 @@ pub(crate) fn restarts(actions: &[Action<Gen>]) -> usize {
         .count()
 }
 
-/// Answer the store of `generation`'s first write.
+/// Answer the store of `generation`'s pending write.
 pub(crate) fn answer(
     machine: &mut Machine<Gen>,
     generation: Gen,
@@ -167,7 +167,6 @@ pub(crate) fn answer(
             seq,
             durable,
             absent: Vec::new(),
-            own: Vec::new(),
         },
         now,
     )

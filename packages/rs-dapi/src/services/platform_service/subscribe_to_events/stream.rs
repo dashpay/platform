@@ -15,7 +15,9 @@ use dapi_grpc::platform::v0::subscribe_to_events_response::{SubscribeToEventsRes
 use dapi_grpc::platform::v0::tenderdash_block_proof::Header;
 use dapi_grpc::platform::v0::{SubscribeToEventsResponse, TenderdashBlockProof};
 use dapi_grpc::tonic::Status;
-use dash_platform_queries::subscriptions::{FilterMatch, MAX_START_ABOVE_TIP, ResolvedFilters};
+use dash_platform_queries::subscriptions::{
+    DEFAULT_REPLAY_BLOCKS, FilterMatch, MAX_START_ABOVE_TIP, ResolvedFilters,
+};
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::block_proof::{
     BlockProofError, check_block_facts, check_checkpoint, proof_parts,
@@ -107,7 +109,7 @@ impl Default for SubscriptionLimits {
         Self {
             max_subscriptions: 256,
             max_subscriptions_per_source: 16,
-            max_replay_blocks: 50_000,
+            max_replay_blocks: DEFAULT_REPLAY_BLOCKS,
             max_blocks_ahead: MAX_START_ABOVE_TIP,
         }
     }

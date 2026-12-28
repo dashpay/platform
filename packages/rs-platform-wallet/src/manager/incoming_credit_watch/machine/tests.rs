@@ -98,9 +98,9 @@ fn transfer_at(hash: u8, height: u64) -> Event<Gen> {
 fn should_write_a_repeated_transfer_once() {
     let now = Instant::now();
     let mut machine = streaming(10, now);
-    machine.on(transfer_at(4, 40), now);
-    machine.on(transfer_at(4, 40), now);
-    assert_eq!(machine.queued(&G1).len(), 1);
+    assert_eq!(stores(&machine.on(transfer_at(4, 40), now)).len(), 1);
+    assert!(stores(&machine.on(transfer_at(4, 40), now)).is_empty());
+    assert!(machine.pending(&G1).is_some());
     answer(&mut machine, G1, true, now);
     assert!(stores(&machine.on(transfer_at(4, 40), now)).is_empty());
 
@@ -150,49 +150,370 @@ fn should_write_a_transfer_served_inside_a_gap() {
     assert!(stores(&machine.on(transfer_at(4, 40), now)).is_empty());
 }
 
-/// A row the store left out as the wallets' own was not written: sent again it is asked about
-/// again, and it does not count as a row for the raise interval.
+/// A row whose store failed is dropped and its generation left out of the stream: no
+/// checkpoint raises it, the others go on, and once its backoff ran out it is streamed again
+/// from its durable height, where the same row is written again.
 #[test]
-fn should_not_remember_a_row_left_out_as_the_wallets_own() {
+fn should_drop_a_failed_row_and_write_it_again_after_the_backoff() {
     let now = Instant::now();
-    let mut machine = streaming(10, now);
-    machine.on(Event::Checkpoint(20), now);
-    answer(&mut machine, G1, true, now);
-    for height in [21, 22] {
-        let row = stores(&machine.on(transfer_at(4, 40), now));
-        assert_eq!(row.len(), 1);
-        let seq = machine.head_seq(&G1).expect("the row");
-        machine.on(
-            Event::Stored {
-                generation: G1,
-                seq,
-                durable: true,
-                absent: Vec::new(),
-                own: vec![row[0].1.entries[0].key()],
-            },
-            now,
-        );
-        assert!(stores(&machine.on(Event::Checkpoint(height), now)).is_empty());
-    }
-}
-/// A row delivered again while it still waits to be stored is queued once; another row is
-/// queued behind it.
-#[test]
-fn should_queue_a_row_delivered_again_once() {
-    let now = Instant::now();
-    let mut machine = streaming(10, now);
-    let first = || Event::Match(Box::new(event(credit_transfer(id(1), id(7)))));
-    machine.on(first(), now);
-    machine.on(first(), now);
-    assert_eq!(machine.queued(&G1).len(), 1);
+    let mut machine = Machine::new(host(&[(1, 7, 10), (2, 8, 10)]));
+    machine.on(start(&[(7, &[G1]), (8, &[G2])]), now);
     machine.on(
-        Event::Match(Box::new(StateTransitionEvent {
-            state_transition_hash: [5; 32],
-            ..event(credit_transfer(id(2), id(7)))
-        })),
+        Event::Opened {
+            from: Some(10),
+            result: Ok(()),
+        },
         now,
     );
-    assert_eq!(machine.queued(&G1).len(), 2);
+    let row = || Event::Match(Box::new(event(credit_transfer(id(1), id(7)))));
+    assert_eq!(stores(&machine.on(row(), now)).len(), 1);
+    let failed = answer(&mut machine, G1, false, now);
+    assert_eq!(restarts(&failed), 1, "{failed:?}");
+    assert_eq!(machine.pending(&G1), None);
+    assert_eq!(machine.next_due(), Some(now + FIRST_BACKOFF));
+
+    // Before the restart, and after the restart left it out, nothing raises G1.
+    let raised: Vec<Gen> = stores(&machine.on(Event::Checkpoint(50), now))
+        .into_iter()
+        .map(|(generation, _)| generation)
+        .collect();
+    assert_eq!(raised, [G2]);
+    answer(&mut machine, G2, true, now);
+    let reopened = machine.on(Event::Restart, now);
+    assert_eq!(
+        reopened.last(),
+        Some(&Action::Open {
+            from: Some(51),
+            identities: vec![id(8)],
+        })
+    );
+    machine.on(
+        Event::Opened {
+            from: Some(51),
+            result: Ok(()),
+        },
+        now,
+    );
+
+    let later = now + FIRST_BACKOFF;
+    let due = machine.on(Event::Due, later);
+    assert_eq!(restarts(&due), 1, "G1 streams again");
+    assert!(
+        stores(&machine.on(Event::Checkpoint(60), later)).is_empty(),
+        "still not raised before its own open"
+    );
+    let rejoined = machine.on(Event::Restart, later);
+    assert_eq!(
+        rejoined.last(),
+        Some(&Action::Open {
+            from: Some(10),
+            identities: vec![id(7), id(8)],
+        })
+    );
+    machine.on(
+        Event::Opened {
+            from: Some(10),
+            result: Ok(()),
+        },
+        later,
+    );
+    let again = stores(&machine.on(row(), later));
+    assert_eq!(again.len(), 1, "the dropped row is written again");
+    assert_eq!(again[0].0, G1);
+}
+
+/// A generation sharing an identity with one whose store fails keeps its durable state: it
+/// is never moved, and the replay from the other's lower height writes it nothing again.
+#[test]
+fn should_leave_a_durable_generation_alone_when_one_sharing_its_identity_fails() {
+    let now = Instant::now();
+    let mut machine = Machine::new(host(&[(1, 7, 10), (2, 7, 10)]));
+    machine.on(start(&[(7, &[G1, G2])]), now);
+    machine.on(
+        Event::Opened {
+            from: Some(10),
+            result: Ok(()),
+        },
+        now,
+    );
+    let row = || Event::Match(Box::new(event(credit_transfer(id(1), id(7)))));
+    assert_eq!(stores(&machine.on(row(), now)).len(), 2);
+    answer(&mut machine, G1, true, now);
+    answer(&mut machine, G2, false, now);
+    let raised = stores(&machine.on(Event::Checkpoint(50), now));
+    assert_eq!(raised.len(), 1);
+    assert_eq!(raised[0].0, G1);
+    answer(&mut machine, G1, true, now);
+    assert_eq!(machine.held(&G1, &id(7)), Some(51));
+
+    let later = now + FIRST_BACKOFF;
+    machine.on(Event::Due, later);
+    let rejoined = machine.on(Event::Restart, later);
+    assert_eq!(
+        rejoined.last(),
+        Some(&Action::Open {
+            from: Some(10),
+            identities: vec![id(7)],
+        })
+    );
+    machine.on(
+        Event::Opened {
+            from: Some(10),
+            result: Ok(()),
+        },
+        later,
+    );
+    let again = stores(&machine.on(row(), later));
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].0, G2, "G1 has the row already");
+    assert_eq!(machine.held(&G1, &id(7)), Some(51));
+}
+
+/// A dropped row takes back what the scanned checkpoint said about its block: after the
+/// generation rejoins, no raise passes the row before a checkpoint at or above it comes again
+/// with nothing pending, even when an earlier stream had scanned past it.
+#[test]
+fn should_raise_no_height_past_a_dropped_row() {
+    let now = Instant::now();
+    let mut machine = streaming(201, now);
+    assert_eq!(stores(&machine.on(Event::Checkpoint(210), now)).len(), 1);
+    answer(&mut machine, G1, true, now);
+    assert_eq!(machine.held(&G1, &id(7)), Some(211));
+    // Scanned through 300 within the raise interval: no raise yet.
+    assert!(stores(&machine.on(Event::Checkpoint(300), now)).is_empty());
+    // Another stream serves a transfer at 250, which its node had left out; its store fails.
+    assert_eq!(stores(&machine.on(transfer_at(4, 250), now)).len(), 1);
+    answer(&mut machine, G1, false, now);
+
+    let later = now + RAISE_INTERVAL;
+    machine.on(Event::Due, later);
+    machine.on(Event::Restart, later);
+    machine.on(
+        Event::Opened {
+            from: Some(211),
+            result: Ok(()),
+        },
+        later,
+    );
+    let raise = stores(&machine.on(Event::Checkpoint(220), later));
+    assert_eq!(
+        raise[0].1.resume_heights,
+        BTreeMap::from([(id(7), 250)]),
+        "not past the dropped row at 250"
+    );
+}
+
+/// G1 streaming identity 7 from 201, scanned through 300 with its height at 211, and a
+/// transfer at 250 whose row store failed: the row is owed.
+fn owing_250(now: Instant) -> Machine<Gen> {
+    let mut machine = streaming(201, now);
+    machine.on(Event::Checkpoint(210), now);
+    answer(&mut machine, G1, true, now);
+    machine.on(Event::Checkpoint(300), now);
+    machine.on(transfer_at(4, 250), now);
+    answer(&mut machine, G1, false, now);
+    machine
+}
+
+fn rejoin(machine: &mut Machine<Gen>, from: u64, at: Instant) {
+    machine.on(Event::Due, at);
+    machine.on(Event::Restart, at);
+    machine.on(
+        Event::Opened {
+            from: Some(from),
+            result: Ok(()),
+        },
+        at,
+    );
+}
+
+fn raised_to(actions: &[Action<Gen>]) -> Option<u64> {
+    stores(actions)
+        .first()
+        .and_then(|(_, changeset)| changeset.resume_heights.get(&id(7)).copied())
+}
+
+/// A node that leaves the owed row out when the generation rejoins does not carry a raise
+/// past it; once the row is served and durable, the raise goes on.
+#[test]
+fn should_hold_raises_below_an_owed_row_until_it_is_durable() {
+    let now = Instant::now();
+    let mut machine = owing_250(now);
+    let later = now + RAISE_INTERVAL;
+    rejoin(&mut machine, 211, later);
+    let held = machine.on(Event::Checkpoint(300), later);
+    assert_eq!(raised_to(&held), Some(250), "{held:?}");
+    answer(&mut machine, G1, true, later);
+
+    let much_later = later + RAISE_INTERVAL;
+    assert_eq!(
+        stores(&machine.on(transfer_at(4, 250), much_later)).len(),
+        1
+    );
+    answer(&mut machine, G1, true, much_later);
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(300), much_later)),
+        Some(301)
+    );
+}
+
+/// Turning recording off and on keeps what is owed: the row seen proved is not passed.
+#[test]
+fn should_keep_an_owed_row_when_turned_off_and_on() {
+    let now = Instant::now();
+    let mut machine = streaming(201, now);
+    machine.on(Event::Checkpoint(210), now);
+    answer(&mut machine, G1, true, now);
+    machine.on(Event::Checkpoint(300), now);
+    assert_eq!(stores(&machine.on(transfer_at(4, 250), now)).len(), 1);
+    // Turned off while the row is pending, then on again.
+    machine.on(Event::Disabled, now);
+    machine.on(start(&[(7, &[G1])]), now);
+    let later = now + RAISE_INTERVAL;
+    machine.on(
+        Event::Opened {
+            from: Some(211),
+            result: Ok(()),
+        },
+        later,
+    );
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(300), later)),
+        Some(250)
+    );
+}
+
+/// With two rows owed, the lower one becoming durable still holds raises below the other.
+#[test]
+fn should_hold_raises_below_each_owed_row() {
+    let now = Instant::now();
+    let mut machine = owing_250(now);
+    let later = now + FIRST_BACKOFF;
+    rejoin(&mut machine, 211, later);
+    machine.on(transfer_at(5, 270), later);
+    answer(&mut machine, G1, false, later);
+    let again = later + FIRST_BACKOFF * 2;
+    rejoin(&mut machine, 211, again);
+    machine.on(transfer_at(4, 250), again);
+    answer(&mut machine, G1, true, again);
+    let raise = machine.on(Event::Checkpoint(300), again + RAISE_INTERVAL);
+    assert_eq!(raised_to(&raise), Some(270), "{raise:?}");
+}
+
+/// An owed row whose start falls behind every window is passed only with a gap over it, and
+/// once that placement is durable it is no longer owed.
+#[test]
+fn should_cover_an_owed_row_with_the_placements_gap() {
+    let now = Instant::now();
+    let mut machine = owing_250(now);
+    let later = now + FIRST_BACKOFF;
+    rejoin(&mut machine, 211, later);
+    machine.on(ended(211, Failure::BehindWindow), later);
+    let placed = stores(&machine.on(Event::Tip(Some(100_001)), later));
+    let gap = &placed[0].1.gaps[0];
+    assert!(
+        gap.from_height.unwrap_or(0) <= 250 && 250 < gap.to_height,
+        "{gap:?}"
+    );
+    answer(&mut machine, G1, true, later);
+    let window = 100_001 - REPLAY_BLOCKS;
+    assert_eq!(machine.held(&G1, &id(7)), Some(window));
+    machine.on(Event::Restart, later);
+    machine.on(
+        Event::Opened {
+            from: Some(window),
+            result: Ok(()),
+        },
+        later,
+    );
+    let raise = machine.on(Event::Checkpoint(window + 10), later + RAISE_INTERVAL);
+    assert_eq!(raised_to(&raise), Some(window + 11));
+}
+
+/// An identity forgotten while it owes a row owes nothing once held again: it is new.
+#[test]
+fn should_forget_what_a_forgotten_identity_owed() {
+    let now = Instant::now();
+    let mut machine = owing_250(now);
+    machine.on(forget(7), now);
+    let later = now + FIRST_BACKOFF;
+    machine.on(Event::Due, later);
+    machine.on(start(&[(7, &[G1])]), later);
+    let placed = stores(&machine.on(Event::Tip(Some(100_001)), later));
+    answer(&mut machine, G1, true, later);
+    let window = 100_001 - REPLAY_BLOCKS;
+    assert_eq!(
+        placed[0].1.resume_heights,
+        BTreeMap::from([(id(7), window)])
+    );
+    machine.on(Event::Restart, later);
+    machine.on(
+        Event::Opened {
+            from: Some(window),
+            result: Ok(()),
+        },
+        later,
+    );
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(window + 10), later + RAISE_INTERVAL)),
+        Some(window + 11)
+    );
+}
+
+/// A raise whose store failed owes nothing: the rows through its checkpoint are durable.
+#[test]
+fn should_owe_nothing_for_a_failed_raise() {
+    let now = Instant::now();
+    let mut machine = streaming(201, now);
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(300), now)),
+        Some(301)
+    );
+    answer(&mut machine, G1, false, now);
+    let later = now + FIRST_BACKOFF;
+    rejoin(&mut machine, 201, later);
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(250), later)),
+        Some(301)
+    );
+}
+
+/// A row below its identity's durable height that is dropped is not owed: raises go on.
+#[test]
+fn should_not_owe_a_row_below_the_durable_height() {
+    let now = Instant::now();
+    let mut machine = streaming(201, now);
+    assert_eq!(stores(&machine.on(transfer_at(4, 150), now)).len(), 1);
+    answer(&mut machine, G1, false, now);
+    let later = now + FIRST_BACKOFF;
+    rejoin(&mut machine, 201, later);
+    assert_eq!(
+        raised_to(&machine.on(Event::Checkpoint(300), later)),
+        Some(301)
+    );
+}
+
+/// A raise whose store failed is tried again at the first checkpoint of the next open, not
+/// a raise interval later.
+#[test]
+fn should_raise_again_at_the_next_open_after_a_failed_raise() {
+    let now = Instant::now();
+    let mut machine = streaming(10, now);
+    assert_eq!(stores(&machine.on(Event::Checkpoint(20), now)).len(), 1);
+    assert_eq!(restarts(&answer(&mut machine, G1, false, now)), 1);
+    let later = now + FIRST_BACKOFF;
+    machine.on(Event::Due, later);
+    machine.on(Event::Restart, later);
+    machine.on(
+        Event::Opened {
+            from: Some(10),
+            result: Ok(()),
+        },
+        later,
+    );
+    assert_eq!(stores(&machine.on(Event::Checkpoint(20), later)).len(), 1);
+    answer(&mut machine, G1, true, later);
+    assert_eq!(machine.held(&G1, &id(7)), Some(21));
 }
 
 /// The opening checkpoint, below the start, does not reset the wait.
@@ -249,43 +570,10 @@ fn should_ignore_answers_for_a_start_that_is_not_open() {
         .is_empty());
 }
 
-/// A row whose store is not durable waits in its generation's queue; the stream stays open,
-/// nothing is a strike, and only that generation's raises wait.
+/// A placement whose store failed is kept and retried as it was made, not computed again
+/// against a newer tip; it leaves only its generation out.
 #[test]
-fn should_keep_streaming_while_a_generation_retries_its_rows() {
-    let now = Instant::now();
-    let mut machine = Machine::new(host(&[(1, 7, 10), (2, 8, 10)]));
-    machine.on(start(&[(7, &[G1]), (8, &[G2])]), now);
-    machine.on(
-        Event::Opened {
-            from: Some(10),
-            result: Ok(()),
-        },
-        now,
-    );
-    let rows = machine.on(
-        Event::Match(Box::new(event(credit_transfer(id(1), id(7))))),
-        now,
-    );
-    assert_eq!(stores(&rows).len(), 1);
-    let failed = answer(&mut machine, G1, false, now);
-    assert!(failed.is_empty(), "no close, no strike: {failed:?}");
-    assert_eq!(machine.next_due(), Some(now + FIRST_BACKOFF));
-
-    let checkpoint = machine.on(Event::Checkpoint(50), now);
-    let raised: Vec<Gen> = stores(&checkpoint).into_iter().map(|(g, _)| g).collect();
-    assert_eq!(raised, [G2], "G1 has a row waiting");
-
-    let retry = stores(&machine.on(Event::Due, now + FIRST_BACKOFF));
-    assert_eq!(retry.len(), 1);
-    assert_eq!((retry[0].0, retry[0].1.entries.len()), (G1, 1));
-}
-
-/// A generation's writes are stored in the order they were made, the first retried until it
-/// is durable; a waiting placement leaves only that generation out, and its retry is the
-/// placement as it was made.
-#[test]
-fn should_store_a_generations_writes_in_order() {
+fn should_retry_a_failed_placement_as_it_was_made() {
     let now = Instant::now();
     let mut machine = Machine::new(host(&[]));
     let started = machine.on(start(&[(7, &[G1]), (8, &[G2])]), now);
@@ -307,8 +595,8 @@ fn should_store_a_generations_writes_in_order() {
         })
     );
     assert_eq!(
-        machine.queued(&G2),
-        vec![Write::Placement(placements[1].1.clone())]
+        machine.pending(&G2),
+        Some(Write::Placement(placements[1].1.clone()))
     );
     let retry = stores(&machine.on(Event::Due, now + FIRST_BACKOFF));
     assert_eq!(retry, vec![(G2, placements[1].1.clone())], "as it was made");
@@ -337,16 +625,16 @@ fn should_restart_once_when_several_generations_can_stream_again() {
     assert_eq!(restarts(&actions), 1);
 }
 
-/// Turning the watch off drops every queue, the strikes and the last placement.
+/// Turning the watch off drops every pending write, the strikes and the last placement.
 #[test]
-fn should_drop_every_queue_when_turned_off() {
+fn should_drop_every_pending_write_when_turned_off() {
     let now = Instant::now();
     let mut machine = Machine::new(host(&[]));
     machine.on(start(&[(7, &[G1])]), now);
     machine.on(Event::Tip(Some(100_001)), now);
-    assert_eq!(machine.queued(&G1).len(), 1);
+    assert!(machine.pending(&G1).is_some());
     machine.on(Event::Disabled, now);
-    assert!(machine.queued(&G1).is_empty());
+    assert_eq!(machine.pending(&G1), None);
     assert_eq!(machine.next_due(), None);
     // On again: the placement is made afresh.
     let again = machine.on(start(&[(7, &[G1])]), now);
@@ -399,9 +687,7 @@ fn should_stamp_raises_and_skip_empty_ones() {
     let now = Instant::now();
     let mut machine = streaming(10, now);
     assert_eq!(stores(&machine.on(Event::Checkpoint(20), now)).len(), 1);
-    answer(&mut machine, G1, false, now);
-    machine.on(Event::Due, now + FIRST_BACKOFF);
-    answer(&mut machine, G1, true, now + FIRST_BACKOFF);
+    answer(&mut machine, G1, true, now);
     assert_eq!(machine.held(&G1, &id(7)), Some(21));
     let soon = now + Duration::from_secs(10);
     assert!(stores(&machine.on(Event::Checkpoint(30), soon)).is_empty());
@@ -422,11 +708,13 @@ fn should_start_a_gap_past_the_scanned_checkpoint() {
     let mut machine = streaming(100, now);
     machine.on(Event::Checkpoint(200), now);
     answer(&mut machine, G1, false, now);
-    machine.on(ended(100, Failure::BehindWindow), now);
-    machine.on(Event::Tip(Some(100_001)), now);
-    let queued = machine.queued(&G1);
-    let Some(Write::Placement(placement)) = queued.last() else {
-        panic!("a placement behind the raise: {queued:?}");
+    let later = now + FIRST_BACKOFF;
+    machine.on(Event::Due, later);
+    reopen_and_end(&mut machine, 100, Failure::BehindWindow, later);
+    machine.on(Event::Tip(Some(100_001)), later);
+    let pending = machine.pending(&G1);
+    let Some(Write::Placement(placement)) = &pending else {
+        panic!("a placement: {pending:?}");
     };
     assert_eq!(
         placement.gaps,
@@ -458,43 +746,45 @@ fn should_start_new_identities_at_the_window_without_a_gap_on_a_young_chain() {
     assert!(young[0].1.gaps.is_empty());
 }
 
-/// A generation with too many writes waiting is left out of the subscription.
+/// A placement store the driver dropped (a wait that ended, a start over) is armed again as
+/// it was made: a pending write always has a store on its way or a retry time.
 #[test]
-fn should_leave_out_a_generation_whose_queue_is_full() {
+fn should_arm_again_a_placement_the_driver_dropped() {
     let now = Instant::now();
-    let mut machine = streaming(10, now);
-    let mut restart = 0;
-    for n in 0..=MAX_QUEUED_WRITES {
-        let mut row = event(credit_transfer(id(1), id(7)));
-        row.state_transition_hash[..8].copy_from_slice(&(n as u64).to_be_bytes());
-        restart += restarts(&machine.on(Event::Match(Box::new(row)), now));
-    }
-    assert_eq!(restart, 1);
-    let actions = machine.on(Event::Restart, now);
-    assert_eq!(waits(&actions).len(), 1, "nothing left to stream");
-}
-
-/// A store the driver dropped (a wait that ended, a start over) is armed again: the first
-/// write of a queue always has a store on its way or a retry time.
-#[test]
-fn should_arm_again_a_store_the_driver_dropped() {
-    let now = Instant::now();
-    let mut machine = streaming(10, now);
-    let row = machine.on(
-        Event::Match(Box::new(event(credit_transfer(id(1), id(7))))),
-        now,
-    );
-    assert_eq!(stores(&row).len(), 1);
+    let mut machine = Machine::new(host(&[]));
+    machine.on(start(&[(7, &[G1])]), now);
+    let placed = stores(&machine.on(Event::Tip(Some(100_001)), now));
+    assert_eq!(placed.len(), 1);
     // Dropped unanswered; the next read of the wallets arms it again.
     let again = machine.on(start(&[(7, &[G1])]), now);
-    assert_eq!(stores(&again).len(), 1);
-    assert_eq!(stores(&again)[0].1.entries, stores(&row)[0].1.entries);
+    assert_eq!(stores(&again), placed);
     answer(&mut machine, G1, true, now);
-    assert!(machine.queued(&G1).is_empty());
+    assert_eq!(machine.pending(&G1), None);
+}
+
+/// A row store the driver dropped is not armed again: the start over streams the row again,
+/// and it is written then.
+#[test]
+fn should_write_again_a_row_the_driver_dropped() {
+    let now = Instant::now();
+    let mut machine = streaming(10, now);
+    let row = || Event::Match(Box::new(event(credit_transfer(id(1), id(7)))));
+    assert_eq!(stores(&machine.on(row(), now)).len(), 1);
+    let again = machine.on(start(&[(7, &[G1])]), now);
+    assert!(stores(&again).is_empty(), "{again:?}");
+    assert_eq!(machine.pending(&G1), None);
+    machine.on(
+        Event::Opened {
+            from: Some(10),
+            result: Ok(()),
+        },
+        now,
+    );
+    assert_eq!(stores(&machine.on(row(), now)).len(), 1);
 }
 
 /// An identity its generation no longer holds is forgotten with its heights, scanned
-/// checkpoint and queued writes; held again, it is new.
+/// checkpoint and pending write; held again, it is new.
 #[test]
 fn should_forget_an_identity_its_generation_no_longer_holds() {
     let now = Instant::now();
@@ -512,21 +802,11 @@ fn should_forget_an_identity_its_generation_no_longer_holds() {
         now,
     );
     assert_eq!(stores(&row).len(), 1);
-    answer(&mut machine, G1, false, now);
 
     machine.on(start(&[(7, &[G1])]), now);
     assert_eq!(machine.held(&G1, &id(8)), None);
     assert_eq!(machine.held(&G1, &id(7)), Some(100));
-    let queued = machine.queued(&G1);
-    let rows_left: usize = queued
-        .iter()
-        .map(|write| match write {
-            Write::Rows(changeset) | Write::Raise(changeset) | Write::Placement(changeset) => {
-                changeset.entries.len()
-            }
-        })
-        .sum();
-    assert_eq!(rows_left, 0, "{queued:?}");
+    assert_eq!(machine.pending(&G1), None);
 
     let again = machine.on(start(&[(7, &[G1]), (8, &[G1])]), now);
     assert!(
@@ -563,7 +843,6 @@ fn found_absent(generation: Gen, identity: u8) -> Event<Gen> {
         seq: u64::MAX,
         durable: false,
         absent: vec![id(identity)],
-        own: Vec::new(),
     }
 }
 
@@ -587,10 +866,7 @@ fn should_forget_an_identity_a_store_found_absent_whatever_the_watch_is_doing() 
     assert_eq!(stores(&row).len(), 1);
     let forgot = machine.on(forget(7), now);
     assert_eq!(restarts(&forgot), 1, "7 leaves the subscription");
-    assert!(
-        machine.queued(&G1).is_empty(),
-        "the emptied first write went"
-    );
+    assert_eq!(machine.pending(&G1), None, "the emptied write went");
     assert_eq!(machine.held(&G1, &id(7)), None);
     machine.on(
         Event::Stored {
@@ -598,7 +874,6 @@ fn should_forget_an_identity_a_store_found_absent_whatever_the_watch_is_doing() 
             seq,
             durable: true,
             absent: Vec::new(),
-            own: Vec::new(),
         },
         now,
     );
@@ -617,7 +892,7 @@ fn should_forget_an_identity_a_store_found_absent_whatever_the_watch_is_doing() 
 
 /// A read of the wallets that finds an identity under another incarnation (removed and added
 /// again, by any path, while streaming, waiting or turned off) drops its heights, scanned
-/// checkpoint and queued parts: it starts at the window with a gap, as a new one does.
+/// checkpoint and pending parts: it starts at the window with a gap, as a new one does.
 #[test]
 fn should_take_an_identity_held_under_another_incarnation_as_new() {
     let now = Instant::now();
@@ -627,7 +902,7 @@ fn should_take_an_identity_held_under_another_incarnation_as_new() {
             Event::Match(Box::new(event(credit_transfer(id(1), id(7))))),
             now,
         );
-        assert!(!machine.queued(&G1).is_empty());
+        assert!(machine.pending(&G1).is_some());
         if turned_off {
             machine.on(Event::Disabled, now);
         } else {
@@ -635,7 +910,7 @@ fn should_take_an_identity_held_under_another_incarnation_as_new() {
         }
         let again = machine.on(start_incarnated(&[(7, &[G1])], &[(7, 1)]), now);
         assert_eq!(machine.held(&G1, &id(7)), None, "turned off: {turned_off}");
-        assert!(machine.queued(&G1).is_empty(), "turned off: {turned_off}");
+        assert_eq!(machine.pending(&G1), None, "turned off: {turned_off}");
         assert!(again.contains(&Action::ReadTip), "7 needs a start");
         assert_eq!(machine.incarnations(&G1).get(&id(7)), Some(&1));
         let placed = machine.on(Event::Tip(Some(100_001)), now);
@@ -661,26 +936,17 @@ fn should_take_the_hosts_heights_only_for_identities_at_their_first_incarnation(
     assert!(started.contains(&Action::ReadTip), "8 needs a start");
 }
 
-/// A raise that a forgotten identity empties is dropped like any other write.
+/// A placement that a forgotten identity empties is dropped with its retry.
 #[test]
 fn should_drop_a_write_a_forgotten_identity_empties() {
     let now = Instant::now();
-    let mut machine = Machine::new(host(&[(1, 7, 10), (1, 8, 10)]));
+    let mut machine = Machine::new(host(&[(1, 7, 10)]));
     machine.on(start(&[(7, &[G1]), (8, &[G1])]), now);
-    machine.on(
-        Event::Opened {
-            from: Some(10),
-            result: Ok(()),
-        },
-        now,
-    );
-    machine.on(
-        Event::Match(Box::new(event(credit_transfer(id(1), id(8))))),
-        now,
-    );
+    assert_eq!(stores(&machine.on(Event::Tip(Some(100_001)), now)).len(), 1);
     answer(&mut machine, G1, false, now);
+    assert!(machine.next_due().is_some());
     machine.on(forget(8), now);
-    assert!(machine.queued(&G1).is_empty());
+    assert_eq!(machine.pending(&G1), None);
     assert_eq!(machine.next_due(), None, "its retry went with it");
 }
 
@@ -696,7 +962,7 @@ fn should_restart_a_placement_round_whose_placement_a_forgotten_identity_emptied
     assert_eq!(restarts(&answer(&mut machine, G1, true, now)), 0);
 
     let forgot = machine.on(found_absent(G2, 8), now);
-    assert!(machine.queued(&G2).is_empty());
+    assert_eq!(machine.pending(&G2), None);
     assert_eq!(restarts(&forgot), 1, "the round does not wait for it");
 }
 
@@ -716,7 +982,7 @@ fn should_restart_once_a_forgotten_identity_lets_its_generation_stream_again() {
     assert_eq!(waits(&waited).len(), 1, "nothing streamable");
 
     let forgot = machine.on(forget(8), now);
-    assert!(machine.queued(&G1).is_empty());
+    assert_eq!(machine.pending(&G1), None);
     assert_eq!(restarts(&forgot), 1, "7 streams again");
 }
 
@@ -739,12 +1005,11 @@ fn should_forget_what_a_store_found_absent_and_keep_the_rest() {
             seq,
             durable: true,
             absent: vec![id(7)],
-            own: Vec::new(),
         },
         now,
     );
     assert_eq!(machine.held(&G1, &id(7)), None);
-    assert!(machine.queued(&G1).is_empty());
+    assert_eq!(machine.pending(&G1), None);
     assert_eq!(machine.head_write(&G1, seq), None, "the write went");
     assert_eq!(restarts(&answered), 1, "7 leaves the subscription");
 }
@@ -799,7 +1064,7 @@ fn refused(
 #[test]
 fn should_move_nothing_when_a_start_inside_the_window_is_refused_as_behind_it() {
     let mut at = Instant::now();
-    let inside = TIP_NEXT - 1 - NODE_REPLAY_BLOCKS;
+    let inside = TIP_NEXT - 1 - DEFAULT_REPLAY_BLOCKS;
     for from in [inside, 90_000, TIP_NEXT] {
         let mut machine = streaming(from, at);
         for _ in 0..8 {
@@ -818,7 +1083,7 @@ fn should_move_nothing_when_a_start_inside_the_window_is_refused_as_behind_it() 
 fn should_move_only_the_identities_behind_every_window_to_the_window() {
     let now = Instant::now();
     let window = TIP_NEXT - REPLAY_BLOCKS;
-    let behind = TIP_NEXT - 2 - NODE_REPLAY_BLOCKS;
+    let behind = TIP_NEXT - 2 - DEFAULT_REPLAY_BLOCKS;
     for failure in [Failure::BehindWindow, Failure::HeightsUnavailable] {
         let mut machine = Machine::new(host(&[(1, 7, behind), (1, 8, 90_000)]));
         machine.on(start(&[(7, &[G1]), (8, &[G1])]), now);

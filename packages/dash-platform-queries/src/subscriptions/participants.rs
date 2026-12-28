@@ -172,7 +172,7 @@ pub enum IdentityCreditKind {
 }
 
 impl IdentityCredit {
-    /// The credits a transfer added to the identity's balance, exactly as Drive credits them
+    /// The credits transferred to the identity, exactly as Drive credits them
     /// under `platform_version`, the version of the block that executed it. `None` for a
     /// Drive method version this build does not know, and for a top-up, whose credited amount
     /// is not read here: never an estimate.
