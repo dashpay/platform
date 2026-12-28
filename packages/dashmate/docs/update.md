@@ -403,8 +403,10 @@ dashmate 5.2.0-dev.1 and 5.2.0-dev.2 pinned `16` instead. A node of such a netwo
 ```bash
 $ dashmate config set platform.drive.tenderdash.initialProtocolVersion 15 --config local_1
 $ dashmate reset --platform --force --config local_1
-$ dashmate start --config local_1
+$ dashmate start --platform --config local_1
 ```
+
+The reset leaves Core running, so only Platform is started. If Core is stopped, run `dashmate start --config local_1` instead.
 
 On a devnet, use the version its operators started it with. Where `genesis.app_state` is set, it decides instead of `initialProtocolVersion`. If the whole network has been started again from genesis since it was upgraded, keep `16`.
 
