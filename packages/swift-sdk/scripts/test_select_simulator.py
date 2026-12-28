@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from select_simulator import select_simulator
+from select_simulator import device_type_and_runtime, select_simulator
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -19,10 +19,17 @@ NEW_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
 OLD_ID = "CDD3885F-8364-4DFB-AF77-AC5426856EFC"
 NEW_ID = "9F88E007-4C07-4D61-A6D3-D19E3747A0F8"
 OTHER_ID = "00000000-0000-4000-8000-000000000001"
+CREATED_ID = "00000000-0000-4000-8000-00000000000C"
+DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType."
 
 
 def inventory():
-    return json.loads(FIXTURE.read_text())
+    data = json.loads(FIXTURE.read_text())
+    for devices in data["devices"].values():
+        for item in devices:
+            # Not in the fixture: modeled on what simctl reports for a stock device.
+            item["deviceTypeIdentifier"] = DEVICE_TYPE + item["name"].replace(" ", "-")
+    return data
 
 
 def device(name="iPhone 16 Pro", udid=OLD_ID, available=True):
@@ -111,6 +118,15 @@ class SimulatorSelectionTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 select_simulator(data)
 
+    def test_should_name_the_type_and_runtime_of_the_selected_device(self):
+        data = inventory()
+        self.assertEqual(device_type_and_runtime(data, OLD_ID), (DEVICE_TYPE + "iPhone-16-Pro", OLD_RUNTIME))
+        self.assertEqual(device_type_and_runtime(data, NEW_ID), (DEVICE_TYPE + "iPhone-17", NEW_RUNTIME))
+        for device_type in (None, "", 7, "iPhone 17", DEVICE_TYPE + "iPhone 17"):
+            broken = {"devices": {OLD_RUNTIME: [dict(device(), deviceTypeIdentifier=device_type)]}}
+            with self.subTest(device_type=device_type), self.assertRaisesRegex(ValueError, "device type"):
+                device_type_and_runtime(broken, OLD_ID)
+
 
 FAKE_COMMAND = r'''#!/usr/bin/env python3
 import json
@@ -122,16 +138,25 @@ command = Path(sys.argv[0]).name
 args = sys.argv[1:]
 with open(os.environ["SIM_TEST_CALLS"], "a") as log:
     log.write(json.dumps([command, *args]) + "\n")
-if command == "xcrun":
+if command == "xcrun" and args[:2] == ["simctl", "list"]:
     assert args == ["simctl", "list", "devices", "available", "--json"]
     print(Path(os.environ["SIM_TEST_INVENTORY"]).read_text())
     sys.exit(int(os.environ.get("SIM_TEST_XCRUN_STATUS", "0")))
-assert command in ("build-step", "swift", "xcodebuild"), command
+if command == "xcrun":
+    assert args[0] == "simctl" and args[1] in ("create", "bootstatus", "delete"), args
+    if args[1] == "create":
+        print(os.environ["SIM_TEST_CREATED_ID"])
+    if args[1] == "delete" and args[2] != os.environ["SIM_TEST_CREATED_ID"]:
+        sys.exit("Invalid device: " + args[2])  # Nothing left by an earlier run.
+else:
+    assert command in ("build-step", "swift", "xcodebuild"), command
+if (args[1] if command == "xcrun" else command) == os.environ["SIM_TEST_FAIL"]:
+    sys.exit(37)
 '''
 
 
 class SimulatorEntrypointTests(unittest.TestCase):
-    def run_entrypoint(self, data=None, *, raw=None, name="", udid="", xcrun_status=0):
+    def run_entrypoint(self, data=None, *, raw=None, name="", udid="", xcrun_status=0, fail=""):
         with tempfile.TemporaryDirectory(prefix="swift simulator test ") as temp:
             root = Path(temp)
             bin_dir = root / "bin"
@@ -157,15 +182,19 @@ class SimulatorEntrypointTests(unittest.TestCase):
                 "SIM_NAME": name, "SIM_UDID": udid,
                 "SIM_TEST_INVENTORY": str(fixture), "SIM_TEST_CALLS": str(calls_path),
                 "SIM_TEST_XCRUN_STATUS": str(xcrun_status),
+                "SIM_TEST_CREATED_ID": CREATED_ID, "SIM_TEST_FAIL": fail,
+                "RUNNER_NAME": "runner 1",
             })
             result = subprocess.run(["bash", str(root / "run_tests.sh")],
                                     env=env, capture_output=True, text=True, timeout=30)
             return result, [json.loads(line) for line in calls_path.read_text().splitlines()]
 
-    def test_should_pass_exact_id_destination_for_default_name_and_udid(self):
-        for overrides, selected in (({}, NEW_ID), ({"name": "iPhone 16 Pro"}, OLD_ID),
-                                     ({"udid": OLD_ID.lower()}, OLD_ID),
-                                     ({"name": "iPhone 16 Pro", "udid": OLD_ID}, OLD_ID)):
+    def test_should_test_on_a_booted_simulator_like_the_selected_one(self):
+        old = [DEVICE_TYPE + "iPhone-16-Pro", OLD_RUNTIME]
+        for overrides, selected in (({}, [DEVICE_TYPE + "iPhone-17", NEW_RUNTIME]),
+                                     ({"name": "iPhone 16 Pro"}, old),
+                                     ({"udid": OLD_ID.lower()}, old),
+                                     ({"name": "iPhone 16 Pro", "udid": OLD_ID}, old)):
             with self.subTest(overrides=overrides):
                 result, calls = self.run_entrypoint(**overrides)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -173,10 +202,27 @@ class SimulatorEntrypointTests(unittest.TestCase):
                     ["xcrun", "simctl", "list", "devices", "available", "--json"],
                     ["build-step", "--target", "tests", "--profile", "dev"],
                     ["swift", "test"],
+                    ["xcrun", "simctl", "delete", "SwiftExampleAppTests runner 1"],
+                    ["xcrun", "simctl", "create", "SwiftExampleAppTests runner 1", *selected],
+                    ["xcrun", "simctl", "bootstatus", CREATED_ID, "-b"],
                     ["xcodebuild", "test", "-project", "SwiftExampleApp/SwiftExampleApp.xcodeproj",
                      "-scheme", "SwiftExampleApp", "-skip-testing:SwiftExampleAppUITests",
-                     "-destination", "platform=iOS Simulator,id=" + selected],
+                     "-parallel-testing-enabled", "NO",
+                     "-destination", "platform=iOS Simulator,id=" + CREATED_ID],
+                    ["xcrun", "simctl", "delete", CREATED_ID],
                 ])
+
+    def test_should_delete_its_simulator_without_masking_a_failure(self):
+        delete = ["xcrun", "simctl", "delete", CREATED_ID]
+        for fail, status, created, tested in (("create", 37, False, False),
+                                              ("bootstatus", 37, True, False),
+                                              ("xcodebuild", 37, True, True),
+                                              ("delete", 0, True, True)):
+            with self.subTest(fail=fail):
+                result, calls = self.run_entrypoint(fail=fail)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(calls[-1] == delete, created)
+                self.assertEqual("xcodebuild" in [call[0] for call in calls], tested)
 
     def test_should_stop_before_builds_on_bad_inventory_overrides_or_simctl_failure(self):
         unavailable = {"devices": {OLD_RUNTIME: [device(available=False)]}}

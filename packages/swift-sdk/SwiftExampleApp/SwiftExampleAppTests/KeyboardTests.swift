@@ -24,11 +24,8 @@ final class KeyboardTests: XCTestCase {
         XCTAssertEqual(Keyboard.scrollViews(around: editor), [form])
     }
 
-    func testShouldTakeTheFocusFromTheFieldThatHasIt() throws {
-        let scene = try XCTUnwrap(
-            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        )
-        let window = UIWindow(windowScene: scene)
+    func testShouldTakeTheFocusFromTheFieldThatHasIt() async throws {
+        let window = UIWindow(windowScene: try await HostAppScene.connected())
         let field = UITextField()
         window.addSubview(field)
         window.makeKeyAndVisible()
