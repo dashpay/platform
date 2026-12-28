@@ -24,6 +24,7 @@ EXPECTED_DEPENDENTS = {
     "platform-wallet-admission-tests",
     "rs-unified-sdk-ffi",
     "rs-unified-sdk-jni",
+    "shielded-wallet-ffi",
 }
 
 
