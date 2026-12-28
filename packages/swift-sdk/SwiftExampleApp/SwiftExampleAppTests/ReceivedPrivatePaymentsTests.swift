@@ -78,16 +78,20 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
     }
 
     func testShouldNameWhoseAddressAReceivedRowWasPaidToAndNothingForAnotherRow() async throws {
-        let origins = try await privatePaymentOrigins(of: [alice, carol]) { identity in
+        var asked: [[Data]] = []
+        let origins = try await privatePaymentOrigins(of: [alice: "alice", carol: "carol"], read: { identity in
             guard identity == self.alice else { throw PlatformWalletError.identityNotFound("not held") }
             return self.received([
-                self.payment(11, .ofContact(self.bob)), self.payment(13, .ofUnknownContact),
-                self.payment(14, .other),
+                self.payment(11, .ofContact(self.bob)), self.payment(12, .ofContact(self.bob)),
+                self.payment(13, .ofUnknownContact), self.payment(14, .other),
             ])
-        }
+        }, contactName: {
+            asked.append([$0, $1])
+            return "Bob"
+        })
+        XCTAssertEqual(asked, [[alice, bob]], "once for a contact, and whose contact it is")
         func text(_ kind: Int, _ notes: UInt8...) -> String? {
-            origins.origin(kindTag: kind, noteCmxs: notes.reduce(Data()) { $0 + note($1) })?
-                .text(identityName: "alice") { $0 == self.bob ? "Bob" : "?" }
+            origins.origin(kindTag: kind, noteCmxs: notes.reduce(Data()) { $0 + note($1) })?.text
         }
         XCTAssertEqual(text(2, 11), "At the private address alice gave Bob")
         XCTAssertEqual(text(2, 99, 11), "At the private address alice gave Bob", "a row of several receipts")
@@ -102,9 +106,9 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
 
     func testShouldMakeTheWholeReadAgainWhenTheWalletIsBusy() async {
         do {
-            _ = try await privatePaymentOrigins(of: [alice]) { _ in
-                throw PlatformWalletError.shieldedBalanceBusy("busy")
-            }
+            _ = try await privatePaymentOrigins(
+                of: [alice: "alice"], read: { _ in throw PlatformWalletError.shieldedBalanceBusy("busy") },
+                contactName: { _, _ in "Bob" })
             XCTFail("a busy read gave an answer")
         } catch {}
     }
@@ -171,6 +175,9 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
             await second.confirm(next)
             XCTAssertEqual(ran, !isHeld, "a second move goes only where the first sent nothing")
             if isHeld { XCTAssertEqual(second.phase, .failed(PrivateBalanceMove.notStarted)) }
+            XCTAssertEqual(
+                transfers.heldPayment(of: walletId),
+                isHeld ? "\(formatCreditsAsDash(planned.plan.amount)) to this wallet's own shielded balance" : nil)
         }
     }
 }

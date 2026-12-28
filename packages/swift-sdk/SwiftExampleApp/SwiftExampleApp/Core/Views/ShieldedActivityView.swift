@@ -182,7 +182,6 @@ struct ShieldedActivityListView: View {
     @State private var selected: PersistentShieldedActivity?
     @StateObject private var recovery = ShieldedIdentityDebitRecoveryModel()
     @StateObject private var contactMeta = DashPayContactMetaStore()
-    @Query private var contactRequests: [PersistentDashpayContactRequest]
     /// Whose address each received private payment was paid to. The rows do not
     /// hold it: the wallet tells it from the contact requests it knows now.
     @State private var origins: [Data: PrivatePaymentOrigin] = [:]
@@ -288,7 +287,10 @@ struct ShieldedActivityListView: View {
         .navigationTitle("Shielded Activity")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $selected) { ShieldedActivityDetailView(entry: $0, originText: originText(of: $0)) }
-        .task(id: OriginInputs(identities: walletIdentities.map(\.identityId), rows: entries.count, reads: originReads)) {
+        .task(id: OriginInputs(
+            isWalletLoaded: walletManager.wallet(for: walletId) != nil, names: walletIdentities.map(\.displayName),
+            rows: entries.count, reads: originReads)
+        ) {
             await loadOrigins()
         }
         // Keyed by manager and wallet: a replaced manager resets the list.
@@ -326,18 +328,31 @@ struct ShieldedActivityListView: View {
     }
 
     private struct OriginInputs: Equatable {
-        let identities: [Data]
+        let isWalletLoaded: Bool
+        let names: [String]
         let rows: Int
         let reads: Int
     }
 
     /// Reads the origins, and again after a pause while the wallet is busy.
+    ///
+    /// The wallet says which identities it has and what their contacts are called, and
+    /// no stored row of a contact: a wallet belongs to one network, and the app keeps
+    /// one row for an identity, which the wallets of two networks can both write.
     private func loadOrigins() async {
         let (manager, walletId) = (walletManager, walletId)
+        guard let wallet = manager.wallet(for: walletId), let held = try? wallet.inMemoryIdentityIds() else {
+            origins = [:]
+            return
+        }
+        let rows = walletIdentities
+        let names = Dictionary(uniqueKeysWithValues: Set(held).map { identityId in
+            (identityId, rows.first { $0.identityId == identityId }?.displayName ?? shortIdentityId(identityId))
+        })
         while !Task.isCancelled {
-            if let read = try? await privatePaymentOrigins(of: walletIdentities.map(\.identityId), read: {
+            if let read = try? await privatePaymentOrigins(of: names, read: {
                 try await manager.receivedShieldedPayments(walletId: walletId, identityId: $0)
-            }) {
+            }, contactName: { contactName($1, of: $0, by: wallet) }) {
                 if !Task.isCancelled { origins = read }
                 return
             }
@@ -347,25 +362,20 @@ struct ShieldedActivityListView: View {
 
     /// Whose address the payment of `entry` was paid to, nil for any other row.
     private func originText(of entry: PersistentShieldedActivity) -> String? {
-        guard let origin = origins.origin(kindTag: entry.kindTag, noteCmxs: entry.noteCmxs),
-              let identity = walletIdentities.first(where: { $0.identityId == origin.identityId })
-        else { return nil }
-        return origin.text(identityName: identity.displayName) { contactName($0, of: identity) }
+        origins.origin(kindTag: entry.kindTag, noteCmxs: entry.noteCmxs)?.text
     }
 
-    private func contactName(_ contactId: Data, of identity: PersistentIdentity) -> String {
-        let alias = contactRequests.first {
-            $0.ownerIdentityId == identity.identityId && $0.contactIdentityId == contactId
-                && $0.contactAlias != nil
-        }?.contactAlias
-        let profile = walletManager.wallet(for: walletId).flatMap {
-            dashPayCachedProfile(wallet: $0, ownerIdentityId: identity.identityId, contactId: contactId)
-        }
+    private func contactName(_ contactId: Data, of identityId: Data, by wallet: ManagedPlatformWallet) -> String {
+        let contact = try? wallet.managedIdentity(identityId: identityId).getEstablishedContact(contactId: contactId)
+        // The names kept on this device are by network, which this wallet's row has
+        let network = walletIdentities.first { $0.identityId == identityId }?.wallet?.network
         return dashPayKnownContactName(
-            alias: alias, profileDisplayName: profile?.displayName,
-            dpnsLabel: contactMeta.dpnsHint(
-                network: identity.network, owner: identity.identityId, contact: contactId))
-            ?? shortIdentityId(contactId)
+            alias: (try? contact?.getAlias()) ?? nil,
+            profileDisplayName: dashPayCachedProfile(
+                wallet: wallet, ownerIdentityId: identityId, contactId: contactId)?.displayName,
+            dpnsLabel: network.flatMap {
+                contactMeta.dpnsHint(network: $0, owner: identityId, contact: contactId)
+            }) ?? shortIdentityId(contactId)
     }
 
     /// The app's existing manual shielded sync; it syncs every bound wallet.

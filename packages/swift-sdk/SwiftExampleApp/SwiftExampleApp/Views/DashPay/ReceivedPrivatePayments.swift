@@ -147,16 +147,18 @@ enum PrivatePaymentTexts {
 
 /// Where a received private payment arrived, for a row of Shielded Activity.
 struct PrivatePaymentOrigin: Equatable {
-    /// The identity that received it.
-    let identityId: Data
     let paidTo: PaidShieldedAddress
+    /// The identity that received it.
+    let identityName: String
+    /// The contact, empty where `paidTo` names none.
+    let contactName: String
 
     /// It says whose address was paid. That is not who paid: anyone who knows the
-    /// address can. `contactName` names the contact where `paidTo` has one.
-    func text(identityName: String, contactName: (Data) -> String) -> String {
+    /// address can.
+    var text: String {
         switch paidTo {
-        case .ofContact(let contact):
-            return "At the private address \(identityName) gave \(contactName(contact))"
+        case .ofContact:
+            return "At the private address \(identityName) gave \(contactName)"
         case .ofUnknownContact:
             return "At a private address \(identityName) gave a contact. The contact requests read so far do "
                 + "not say which."
@@ -166,19 +168,26 @@ struct PrivatePaymentOrigin: Equatable {
     }
 }
 
-/// The origin of each private payment that `identities` received, by its note
-/// commitment. An identity that cannot be read is left out. A busy wallet fails
-/// the whole read, to be made again.
+/// The origin of each private payment that `identities` (id to name) received, by
+/// its note commitment. An identity that cannot be read is left out. A busy wallet
+/// fails the whole read, to be made again.
 @MainActor
 func privatePaymentOrigins(
-    of identities: [Data], read: @MainActor (Data) async throws -> ReceivedShieldedPayments
+    of identities: [Data: String], read: @MainActor (Data) async throws -> ReceivedShieldedPayments,
+    contactName: @MainActor (_ identityId: Data, _ contactId: Data) -> String
 ) async throws -> [Data: PrivatePaymentOrigin] {
     var origins: [Data: PrivatePaymentOrigin] = [:]
-    for identityId in identities {
+    for (identityId, identityName) in identities {
         do {
+            var names: [Data: String] = [:]
             for payment in try await read(identityId).payments {
+                var name = ""
+                if case .ofContact(let contactId) = payment.paidTo {
+                    name = names[contactId] ?? contactName(identityId, contactId)
+                    names[contactId] = name
+                }
                 origins[payment.noteCommitment] = PrivatePaymentOrigin(
-                    identityId: identityId, paidTo: payment.paidTo)
+                    paidTo: payment.paidTo, identityName: identityName, contactName: name)
             }
         } catch {
             if case .shieldedBalanceBusy? = error as? PlatformWalletError { throw error }
