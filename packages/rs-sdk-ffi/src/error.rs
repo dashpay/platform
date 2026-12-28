@@ -50,6 +50,9 @@ pub enum DashSDKErrorCode {
     /// Change the keys (or update the SDK) and register again. No sent transition gives this
     /// code.
     IdentityCreateKeysRefused = 12,
+    /// Platform did not write the random values drawn for a document (`sys.random`), and never
+    /// will: the document stays without them. Asking again does not help.
+    RandomValuesNotWritten = 13,
     /// Internal error
     InternalError = 99,
 }
@@ -352,6 +355,9 @@ fn sdk_error_code_and_message(sdk_err: &dash_sdk::Error) -> (DashSDKErrorCode, S
         // "dapi", "timeout" or "connection", so it is classified by its
         // variant before the substring fallbacks below.
         (DashSDKErrorCode::NotFound, error_str)
+    } else if matches!(sdk_err, dash_sdk::Error::RandomValuesNotWritten(_)) {
+        // Names the document by its id, which can hold any of the words below
+        (DashSDKErrorCode::RandomValuesNotWritten, error_str)
     } else if let dash_sdk::Error::InvalidRequest(reason) = sdk_err {
         // The caller's request has to change: no node answers it as the
         // requested result type, whatever words its message holds.
@@ -1230,6 +1236,13 @@ mod tests {
             "fetch protocol version upgrade state".to_string(),
         );
         assert_eq!(classify(err), DashSDKErrorCode::Timeout);
+    }
+
+    #[test]
+    fn should_give_random_values_that_were_not_written_a_code_of_their_own() {
+        let err = dash_sdk::Error::RandomValuesNotWritten([7; 32].into());
+        assert_eq!(classify(err), DashSDKErrorCode::RandomValuesNotWritten);
+        assert_eq!(DashSDKErrorCode::RandomValuesNotWritten as u32, 13);
     }
 
     #[test]

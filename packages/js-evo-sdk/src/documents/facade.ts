@@ -100,10 +100,20 @@ export class DocumentsFacade {
    * Fetch a document with the values Platform draws for it at random
    * (`generatedFrom: sys.random`), as soon as they can be known. That is
    * before the next block writes them: the values are computed here from the
-   * seed the quorum signed, and both are verified. Call it once the document
-   * was created. Rejects when they cannot be read within `timeoutMs`, and when
-   * they are not written yet and the network runs a protocol version newer than
-   * this SDK knows.
+   * seed the quorum signed, and both are verified. Call it as soon as the
+   * document was created: asked later about one that lost its values, it can
+   * only tell if the document says when it was created (`$createdAt` or
+   * `$createdAtBlockHeight`).
+   *
+   * Values given early hold once the next block is committed, which writes the
+   * same ones into the document, or none at all where it cannot. Do not show
+   * them as final before that: fetch the document again (`get`) once that block
+   * is there and compare it.
+   *
+   * Rejects when they cannot be read within `timeoutMs`, when the document lost
+   * them (an error of the name `RandomValuesNotWritten`), and when they are not
+   * written yet and the network runs a protocol version newer than this SDK
+   * knows.
    */
   async waitForRandomValues(
     contractId: wasm.IdentifierLike,

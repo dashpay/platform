@@ -891,6 +891,7 @@ extension SDK {
     /// Returns the FFI's JSON object: `document`, `NSNull` if it does not
     /// exist, and `pending`, an array of names. The document lacks these
     /// properties until the block after the one that created it writes them;
+    /// one that lacks them later has lost them.
     /// `documentWaitForRandomValues` gives them earlier.
     public nonisolated func documentGetPendingRandomValues(
         dataContractId: String,
@@ -917,10 +918,18 @@ extension SDK {
     /// (`sys.random`, protocol version 17), as soon as they can be known,
     /// which is before the next block writes them.
     ///
-    /// Call it once the state transition that creates the document was
-    /// executed. Throws `SDKError.timeout` when the values cannot be read
+    /// Values given early hold once the next block is committed, which writes
+    /// the same ones into the document, or none at all where it cannot. Do not
+    /// show them as final before that: get the document again once that block
+    /// is there and compare it.
+    ///
+    /// Call it as soon as the state transition that creates the document was
+    /// executed: asked later about one that lost its values, it can only tell
+    /// if the document says when it was created (`$createdAt` or
+    /// `$createdAtBlockHeight`). Throws `SDKError.timeout` when the values cannot be read
     /// within `timeoutMs` milliseconds, for example because the document does
-    /// not exist. Throws as well when they are not written yet and the
+    /// not exist, and `SDKError.randomValuesNotWritten` when the document lost
+    /// them. Throws as well when they are not written yet and the
     /// network runs a protocol version newer than this SDK knows.
     ///
     /// The wait blocks a thread of the shared Platform query queue, and
