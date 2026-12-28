@@ -90,8 +90,14 @@ pub struct OrderCosts {
     pub reference: u32,
     /// Each other contract that a transition may have to load.
     pub contract_loaded: u32,
-    /// Each kilobyte of any contract that it may have to load, its own included.
+    /// Each kilobyte of any contract that it has to load, its own included.
     pub contract_loaded_kilobyte: u32,
+    /// Each property of its types, if it is stored as definitions.
+    pub contract_property_built: u32,
+    /// Each property of its types, if it has schemas and that is more than its bytes.
+    pub contract_property_parsed: u32,
+    /// How long the contracts of a transition may take to load that surely have a place in the cache.
+    pub contracts_kept: u32,
     /// Each document that a reference may have to be compared with to find the first one.
     pub candidate_compared: u32,
     /// A thousand steps of checking strings against the patterns of their type. Each byte of them

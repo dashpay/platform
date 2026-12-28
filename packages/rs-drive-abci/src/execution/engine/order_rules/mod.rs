@@ -1,6 +1,7 @@
 mod bill;
 mod content;
 mod run_cost;
+mod slow_runs;
 mod v0;
 
 use crate::error::execution::ExecutionError;
@@ -20,6 +21,7 @@ use drive::grovedb::TransactionArg;
 pub use bill::Bill;
 pub(crate) use bill::Bills;
 pub(crate) use run_cost::{DroppedTrees, Entry, Expiry, ReadCost, RunRoom};
+pub(crate) use slow_runs::SlowRuns;
 pub(crate) use v0::static_cost;
 
 /// The order of a block that nobody ran yet.
@@ -361,7 +363,7 @@ fn unknown_version(method: &str, version: Option<u16>) -> Error {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::run_cost::Expiry;
-    pub(crate) use super::run_cost::RunCost;
+    pub(crate) use super::run_cost::{load_of, RunCost};
     use super::*;
     use crate::abci::check_tx;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;

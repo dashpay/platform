@@ -112,7 +112,7 @@ pub(crate) use validate::{equal_json, is_unique};
 #[cfg(feature = "legacy-schema-validation")]
 pub(crate) use validate::{format_admits, is_multiple_of, num_gt, num_lt, Num};
 #[cfg(feature = "validation")]
-pub use validate::{steps_of_contest_pattern, PatternSteps};
+pub use validate::{steps_of_contest_pattern, steps_to_compile_contest_pattern, PatternSteps};
 pub use validate::{DocumentSchemaValidator, EnumViolationListing};
 
 /// A JSON Schema simple type, or the name of the integer type a value is stored as, which a

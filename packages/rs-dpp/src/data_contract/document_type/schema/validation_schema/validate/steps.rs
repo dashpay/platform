@@ -43,6 +43,16 @@ pub fn steps_of_contest_pattern(pattern: &str) -> u64 {
     steps(regex_syntax::parse(pattern).ok())
 }
 
+/// To compile such a one, which is done whenever its contract is loaded.
+pub fn steps_to_compile_contest_pattern(pattern: &str) -> u64 {
+    to_compile(steps_of_contest_pattern(pattern))
+}
+
+fn to_compile(steps: u64) -> u64 {
+    let steps = steps.saturating_mul(BYTES_TO_COMPILE);
+    steps.min(MOST_STEPS_TO_COMPILE)
+}
+
 /// The most there is for what does not parse, which no contract's pattern does.
 fn steps(hir: Option<Hir>) -> u64 {
     hir.map_or(u64::MAX, |hir| {
@@ -103,10 +113,7 @@ impl DocumentSchemaValidator {
                 let of_all = steps.values().copied().fold(0, u64::saturating_add);
                 of_a_byte = of_all.saturating_mul(1 + self.schema.references.len() as u64);
             }
-            let to_compile = steps.values().map(|steps| {
-                let steps = steps.saturating_mul(BYTES_TO_COMPILE);
-                steps.min(MOST_STEPS_TO_COMPILE)
-            });
+            let to_compile = steps.values().copied().map(to_compile);
             PatternSteps {
                 of_a_byte,
                 to_compile: to_compile.fold(0, u64::saturating_add),

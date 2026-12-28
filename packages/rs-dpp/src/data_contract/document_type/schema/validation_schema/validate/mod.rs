@@ -21,7 +21,7 @@ use pattern::PatternCell;
 #[cfg(feature = "validation")]
 use steps::StepsCell;
 #[cfg(feature = "validation")]
-pub use steps::{steps_of_contest_pattern, PatternSteps};
+pub use steps::{steps_of_contest_pattern, steps_to_compile_contest_pattern, PatternSteps};
 
 /// Registration's native schema checks compare values and read list uniqueness as
 /// generation 0 does.

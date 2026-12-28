@@ -347,7 +347,13 @@ impl<C: CoreRPCLike> Platform<C> {
                 encoded = next_size;
                 has_sidecar = next_sidecar;
             }
-            state_transition_execution_histogram(start.elapsed(), &name, code);
+            #[cfg(test)]
+            test_fault_injection::maybe_delay();
+            let took = start.elapsed();
+            state_transition_execution_histogram(took, &name, code);
+            if let Some((room, _)) = &room {
+                self.slow_runs.note(&name, room.last(), took);
+            }
             results.add(result)?;
             if batch_trial && !proposing && !kept {
                 break;

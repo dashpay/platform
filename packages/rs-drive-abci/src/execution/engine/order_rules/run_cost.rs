@@ -11,7 +11,7 @@ use super::v0::{costs, decode, static_cost, MOST_MODERATORS};
 use super::RanOrder;
 use crate::error::Error;
 use crate::execution::validation::state_transition::check_tx_verification::{
-    named_by_document_type, named_by_role, role_leaves,
+    named_by_deletion, named_by_document_type, named_by_role, role_leaves,
 };
 use crate::platform_types::platform::Platform;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -31,7 +31,9 @@ use dpp::data_contract::document_type::class_methods::compile_role;
 use dpp::data_contract::document_type::definition::expanded_definitions_size;
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
-use dpp::data_contract::document_type::schema::validation_schema::steps_of_contest_pattern;
+use dpp::data_contract::document_type::schema::validation_schema::{
+    steps_of_contest_pattern, steps_to_compile_contest_pattern,
+};
 use dpp::data_contract::document_type::{
     ContestedIndexFieldMatch, DocumentPropertyReferenceTarget, DocumentPropertyType,
     DocumentTypeRef, ReferenceHolder,
@@ -39,6 +41,9 @@ use dpp::data_contract::document_type::{
 use dpp::data_contract::group::accessors::v0::GroupV0Getters;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;
+use dpp::identity::contract_bounds::ContractBounds;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::KeyID;
 use dpp::moderation_charter::{
     ADDED_MODERATOR_DOCUMENT_TYPE_NAME, MODERATION_CHARTERS_CONTRACT_ID,
     REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
@@ -66,6 +71,8 @@ use dpp::state_transition::contract_user_moderation_transition::accessors::Contr
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
 use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
+use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
+use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
@@ -81,6 +88,7 @@ use dpp::voting::votes::Vote;
 use drive::drive::contract::DataContractFetchInfo;
 use drive::drive::document::index_levels::{consumed_by, values_of, IndexLevels};
 use drive::drive::document::time_range_ttl::WindowWrites;
+use drive::drive::identity::key::fetch::{IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap};
 use drive::grovedb::TransactionArg;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -158,6 +166,9 @@ pub(crate) struct ReadCost {
     pub(crate) most_drops: u64,
 }
 
+/// A type takes as long to build as so many properties.
+const PROPERTIES_OF_A_TYPE: usize = 3;
+
 /// The index levels of the document that records a transfer, a purchase or a price, where the type asks
 /// for that. A purchase has the most.
 const LEVELS_OF_A_RECORD: u64 = 11;
@@ -188,6 +199,8 @@ pub(crate) struct RunRoom {
     costs: OrderCosts,
     cost: u64,
     has_long: bool,
+    /// All that the last one counts which runs.
+    last: u64,
 }
 
 impl RunRoom {
@@ -196,6 +209,7 @@ impl RunRoom {
             costs,
             cost: 0,
             has_long: false,
+            last: 0,
         }
     }
 
@@ -203,6 +217,11 @@ impl RunRoom {
     fn add_ran(&mut self, one: &RunCost) {
         self.cost = self.cost.saturating_add(one.room(&self.costs));
         self.has_long |= one.is_long(&self.costs);
+    }
+
+    /// All that the last transition counts which runs.
+    pub(crate) fn last(&self) -> u64 {
+        self.last
     }
 
     /// What becomes of a transition that seems to cost so much. `read` tells what the contracts add,
@@ -235,6 +254,10 @@ impl RunRoom {
             most_drops: read.most_drops,
         };
         let needs = one.room(&self.costs);
+        self.last = match one.is_long(&self.costs) {
+            true => one.most(),
+            false => one.total().saturating_add(one.drops),
+        };
         let (entry, counted) = match one.is_long(&self.costs) {
             true if !self.has_long && !one.is_too_long(&self.costs) => {
                 self.has_long = true;
@@ -264,6 +287,8 @@ struct Reads<'a, C> {
     most: u64,
     /// What it writes to time ranges that expire.
     writes: WindowWrites,
+    /// What it takes to load the contracts once that it has looked at.
+    contract_loads: u64,
     /// The contracts that it has looked at. Whether they are in the cache depends on the node.
     contracts: BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
 }
@@ -283,12 +308,63 @@ impl<C> Reads<'_, C> {
         self.add(levels.removed, self.costs.index_level_removed);
     }
 
-    /// The contract that a transition belongs to. It stays in the cache for the run.
+    /// A contract that a transition needs, and what it takes to load it. The count puts it into the
+    /// cache, where the run finds it. That holds nearly all that an order has time for. Only many large
+    /// ones may have no place there: a document loads each up to three times.
     fn own(&mut self, id: Identifier) -> Result<Option<Arc<DataContractFetchInfo>>, Error> {
+        let is_known = self.contracts.contains_key(&id);
         let contract = self.contract(id)?;
-        let kilobytes = contract.as_ref().map_or(0, |one| one.loaded_kilobytes());
-        self.add_load(kilobytes, self.costs.contract_loaded_kilobyte);
+        if let Some(contract) = &contract {
+            let kept = u64::from(self.costs.contracts_kept);
+            let beyond = |all: u64| all.saturating_sub(kept);
+            let load = load_of(contract, self.costs);
+            let loads = match is_known {
+                true => beyond(load),
+                false => {
+                    let before = self.contract_loads;
+                    self.contract_loads = before.saturating_add(load);
+                    let again = beyond(self.contract_loads) - beyond(before);
+                    load.saturating_add(again.saturating_mul(2))
+                }
+            };
+            self.add_load(loads, 1);
+        }
         Ok(contract)
+    }
+
+    /// The contracts that keys are bound to. A key loads its contract up to five times: when it is
+    /// checked, and twice each when its fee is estimated and when it is written.
+    fn of_keys<'k>(
+        &mut self,
+        bounds: impl Iterator<Item = &'k ContractBounds>,
+    ) -> Result<(), Error> {
+        for bounds in bounds {
+            if self.is_enough() {
+                break;
+            }
+            self.add_load(1, self.costs.contract_loaded);
+            if let Some(contract) = self.own(*bounds.identifier())? {
+                let load = load_of(&contract, self.costs);
+                let again = load.saturating_sub(self.costs.contracts_kept.into());
+                self.add_load(again.saturating_mul(4), 1);
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for keys that an identity has already.
+    fn of_known_keys(&mut self, identity: Identifier, ids: &[KeyID]) -> Result<(), Error> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let request =
+            IdentityKeysRequest::new_specific_keys_query(identity.as_bytes(), ids.to_vec());
+        let keys: KeyIDIdentityPublicKeyPairBTreeMap = self.platform.drive.fetch_identity_keys(
+            request,
+            self.transaction,
+            self.platform_version,
+        )?;
+        self.of_keys(keys.values().filter_map(|key| key.contract_bounds()))
     }
 
     fn contract(&mut self, id: Identifier) -> Result<Option<Arc<DataContractFetchInfo>>, Error> {
@@ -443,7 +519,20 @@ impl<C> Reads<'_, C> {
             }
         };
         self.add(role_leaves(document_type), self.costs.reference);
-        let mut others = named_by_document_type(document_type);
+        let is_deletion = matches!(
+            transition,
+            DocumentTransition::Delete(_)
+                | DocumentTransition::IndexOnlyDelete(_)
+                | DocumentTransition::Erase(_)
+        );
+        // Nobody checks the references of a document that goes.
+        let mut others = match is_deletion {
+            true => named_by_deletion(document_type),
+            false => named_by_document_type(document_type),
+        };
+        if !matches!(transition, DocumentTransition::Create(_)) {
+            self.derived(contract, document_type, 1)?;
+        }
         // A change to a team of moderators reads the contract that they moderate, and may pay all of
         // them what they have earned.
         if contract.id() == MODERATION_CHARTERS_CONTRACT_ID {
@@ -584,6 +673,15 @@ impl<C> Reads<'_, C> {
                         None => values.saturating_mul(times),
                     };
                     self.target(contract, one.contract_id, one.document_type_name, times)?;
+                    if is_create && one.lookup.is_some_and(|lookup| lookup.consume) {
+                        let other = one.contract_id.filter(|id| *id != contract.id());
+                        let other = other.map(|id| self.contract(id)).transpose()?.flatten();
+                        let of = other.as_ref().map_or(contract, |other| &other.contract);
+                        let goes = of.document_type_optional_for_name(one.document_type_name);
+                        if let Some(goes) = goes {
+                            self.derived(of, goes, values)?;
+                        }
+                    }
                 }
                 if let DocumentPropertyReferenceTarget::DynamicDocument(one) = leaf {
                     let at = |path: &str| data.get_optional_at_path(path).ok().flatten();
@@ -594,6 +692,25 @@ impl<C> Reads<'_, C> {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// An index can have a value of a document that this one refers to. The block reads that one again to
+    /// find an entry that changes or goes.
+    fn derived(
+        &mut self,
+        contract: &DataContract,
+        document_type: DocumentTypeRef<'_>,
+        times: u64,
+    ) -> Result<(), Error> {
+        let derived = document_type.derived_index_properties().values();
+        let targets: BTreeMap<_, _> = derived
+            .map(|one| (&one.reference_property, &one.referenced_document_type_name))
+            .collect();
+        for name in targets.into_values() {
+            self.add(times, self.costs.reference);
+            self.target(contract, None, name, times)?;
         }
         Ok(())
     }
@@ -699,9 +816,10 @@ impl<C> Reads<'_, C> {
             let epochs = token.map_or(0, |token| claimed_epochs(token, least));
             self.add(epochs, self.costs.claimed_epoch);
         }
-        // It stores the whole contract again.
+        // It stores the whole contract again, and writes its types out to see how large it is.
         if let TokenTransition::ConfigUpdate(_) = transition {
             self.add(contract.loaded_kilobytes(), self.costs.contract_kilobyte);
+            self.add(load_of(&contract, self.costs), 2);
             self.add(1, self.costs.contract);
         }
         Ok(())
@@ -726,8 +844,9 @@ impl<C> Platform<C> {
         let later = part(self.dropped_trees.after(ran.height), costs.expired_tree);
         let transitions = order.transactions.iter().enumerate();
         let transitions = transitions.filter_map(|(place, transaction)| {
-            let witness = order.witnesses.get(place).map_or(0, Vec::len);
-            let transition = decode(transaction, None, platform_version)?;
+            let witness = order.witnesses.get(place).map(Vec::as_slice);
+            let transition = decode(transaction, witness, platform_version)?;
+            let witness = witness.map_or(0, <[u8]>::len);
             Some((place, transition, transaction.len() + witness))
         });
         let transitions: Vec<_> = transitions.collect();
@@ -822,6 +941,7 @@ impl<C> Platform<C> {
             cost: 0,
             loaded: 0,
             contents: 0,
+            contract_loads: 0,
             most,
             writes: WindowWrites::default(),
             contracts: BTreeMap::new(),
@@ -857,6 +977,18 @@ impl<C> Platform<C> {
                         platform_version,
                     );
                     reads.add_content(content, passes.into());
+                    // It is one document, so the type that takes most counts for all.
+                    let before = (reads.cost, reads.contents);
+                    let mut most = before;
+                    for document_type in types_of_moderation(contract, moderation.action()) {
+                        reads.derived(contract, document_type, 1)?;
+                        let now = (reads.cost, reads.contents);
+                        if now.0.saturating_add(now.1) > most.0.saturating_add(most.1) {
+                            most = now;
+                        }
+                        (reads.cost, reads.contents) = before;
+                    }
+                    (reads.cost, reads.contents) = most;
                     // The last approval of a team looks at all of them, and counts for each.
                     if let ContractUserModerationAction::ApproveTeamAction { .. } =
                         moderation.action()
@@ -889,11 +1021,17 @@ impl<C> Platform<C> {
             }
             StateTransition::IdentityCreate(_)
             | StateTransition::IdentityCreateFromAddresses(_)
-            | StateTransition::IdentityCreateFromShieldedPool(_)
-            | StateTransition::IdentityUpdate(_) => {
-                let bounds = new_keys(state_transition).iter();
-                let bounds = bounds.filter_map(|key| key.contract_bounds());
-                reads.others(bounds.map(|bounds| *bounds.identifier()).collect())?;
+            | StateTransition::IdentityCreateFromShieldedPool(_) => {
+                let keys = new_keys(state_transition).iter();
+                reads.of_keys(keys.filter_map(|key| key.contract_bounds()))?;
+            }
+            StateTransition::IdentityUpdate(update) => {
+                let keys = new_keys(state_transition).iter();
+                reads.of_keys(keys.filter_map(|key| key.contract_bounds()))?;
+                reads.of_known_keys(update.identity_id(), update.public_key_ids_to_disable())?;
+            }
+            StateTransition::IdentityKeyLimitsUpdate(update) => {
+                reads.of_known_keys(update.identity_id(), &[update.key_id()])?;
             }
             StateTransition::TokenShieldedTransferWithShieldedFee(one) => {
                 reads.own(one.data_contract_id())?;
@@ -914,6 +1052,8 @@ impl<C> Platform<C> {
             }
             StateTransition::DataContractUpdate(update) => {
                 reads.add_unpacked(update.data_contract());
+                // The one that it changes, to compare both.
+                reads.own(update.data_contract().id())?;
                 reads.others(named_by_contract(update.data_contract(), platform_version))?;
             }
             // These have nothing to do with a contract.
@@ -931,8 +1071,7 @@ impl<C> Platform<C> {
             | StateTransition::ShieldFromAssetLock(_)
             | StateTransition::ShieldedWithdrawal(_)
             | StateTransition::ShieldFromIdentity(_)
-            | StateTransition::IdentityTopUpFromShieldedPool(_)
-            | StateTransition::IdentityKeyLimitsUpdate(_) => {}
+            | StateTransition::IdentityTopUpFromShieldedPool(_) => {}
         }
         reads.cost = reads.cost.saturating_add(reads.contents);
         let left = usual_limit(costs).saturating_sub(reads.cost);
@@ -974,6 +1113,31 @@ impl DroppedTrees {
         let later = blocks.range(height.saturating_add(1)..);
         later.map(|(_, trees)| *trees).sum()
     }
+}
+
+/// What it takes to load a contract once. It is stored in one of three forms: as the schemas that were
+/// sent, with its types beside them, or as definitions. In the first and the last a load builds all types,
+/// however little is stored, and a contract that has schemas does not tell which of the two it had.
+pub(crate) fn load_of(contract: &DataContractFetchInfo, costs: &OrderCosts) -> u64 {
+    load_of_so_many(&contract.contract, contract.loaded_kilobytes(), costs)
+}
+
+fn load_of_so_many(contract: &DataContract, kilobytes: u64, costs: &OrderCosts) -> u64 {
+    let of_bytes = part(kilobytes, costs.contract_loaded_kilobyte);
+    let types = contract.document_types().values();
+    let (mut properties, mut steps) = (0_u64, 0_u64);
+    for one in types {
+        properties += (one.flattened_properties().len() + PROPERTIES_OF_A_TYPE) as u64;
+        let of_contests = steps_of_contests(one.as_ref(), steps_to_compile_contest_pattern);
+        steps = steps.saturating_add(of_contests);
+    }
+    // A load compiles the patterns that tell which documents are contested.
+    let of_patterns = part(steps.div_ceil(1_000), costs.pattern_steps);
+    let of_types = match contract.is_held_as_definitions() {
+        true => of_bytes.saturating_add(part(properties, costs.contract_property_built)),
+        false => of_bytes.max(part(properties, costs.contract_property_parsed)),
+    };
+    of_types.saturating_add(of_patterns)
 }
 
 pub(super) fn part(count: u64, cost: u32) -> u64 {
@@ -1047,6 +1211,39 @@ fn levels_of_moderation(
         | ContractUserModerationAction::Unsuspend { .. }
         | ContractUserModerationAction::Warn { .. }
         | ContractUserModerationAction::ClearWarnings { .. } => IndexLevels::default(),
+    }
+}
+
+/// The types of which an entry in an index may change or go. The last approval of a team deletes a
+/// document of any.
+fn types_of_moderation<'a>(
+    contract: &'a DataContract,
+    action: &ContractUserModerationAction,
+) -> Vec<DocumentTypeRef<'a>> {
+    let of_type = |name: &str| contract.document_type_optional_for_name(name);
+    match action {
+        ContractUserModerationAction::DeleteDocument {
+            document_type_name, ..
+        }
+        | ContractUserModerationAction::DeleteSettledDocument {
+            document_type_name, ..
+        }
+        | ContractUserModerationAction::ChangeDocumentFields {
+            document_type_name, ..
+        }
+        | ContractUserModerationAction::RestoreDocument {
+            document_type_name, ..
+        } => of_type(document_type_name).into_iter().collect(),
+        ContractUserModerationAction::ApproveTeamAction { .. } => {
+            let types = contract.document_types().values();
+            types.map(|one| one.as_ref()).collect()
+        }
+        ContractUserModerationAction::Ban { .. }
+        | ContractUserModerationAction::Unban { .. }
+        | ContractUserModerationAction::Suspend { .. }
+        | ContractUserModerationAction::Unsuspend { .. }
+        | ContractUserModerationAction::Warn { .. }
+        | ContractUserModerationAction::ClearWarnings { .. } => Vec::new(),
     }
 }
 
@@ -1172,11 +1369,15 @@ fn lookups_of(
 
 /// What the patterns take that decide whether a new document is contested.
 fn steps_of_a_contest(document_type: DocumentTypeRef<'_>) -> u64 {
+    steps_of_contests(document_type, steps_of_contest_pattern)
+}
+
+fn steps_of_contests(document_type: DocumentTypeRef<'_>, steps: fn(&str) -> u64) -> u64 {
     let contested = document_type.indexes().values();
     let contested = contested.filter_map(|index| index.contested_index.as_ref());
     let matches = contested.flat_map(|index| index.field_matches.values());
     let steps = matches.map(|one| match one {
-        ContestedIndexFieldMatch::Regex(regex) => steps_of_contest_pattern(regex.as_str()),
+        ContestedIndexFieldMatch::Regex(regex) => steps(regex.as_str()),
         ContestedIndexFieldMatch::PositiveIntegerMatch(_) => 0,
     });
     steps.fold(0, u64::saturating_add)
@@ -1325,6 +1526,7 @@ fn named_by_values(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drive::config::DEFAULT_DATA_CONTRACTS_CACHE_MEMORY_BYTES;
     use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
     use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters;
     use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::DistributionFunction;
@@ -1621,6 +1823,33 @@ mod tests {
         assert_eq!(of_type("preorder"), 0);
         let pattern = "^[a-zA-Z01-]{3,19}$";
         assert_eq!(of_type("domain"), steps_of_contest_pattern(pattern));
+        // Each load compiles it.
+        let load = |contract: &DataContract| load_of_so_many(contract, 0, &costs());
+        let mut without = names.clone();
+        let types = without.document_types_mut();
+        types.remove("domain").unwrap();
+        let domain = names.document_type_for_name("domain").unwrap();
+        let properties = (domain.flattened_properties().len() + PROPERTIES_OF_A_TYPE) as u64;
+        let compiled = part(
+            steps_to_compile_contest_pattern(pattern).div_ceil(1_000),
+            costs().pattern_steps,
+        );
+        assert!(compiled > 0);
+        assert!(names.is_held_as_definitions());
+        let types = part(properties, costs().contract_property_built);
+        assert_eq!(load(&names) - load(&without), types + compiled);
+    }
+
+    /// One load of each contract is enough only as long as the cache holds all that an order loads. By its
+    /// estimate the heaviest ones are those of types with one property: 21.5 kB for each type, which
+    /// takes 9 microseconds to load.
+    #[test]
+    fn should_load_no_more_in_an_order_than_the_cache_holds() {
+        let costs = costs();
+        let kept = u64::from(costs.contracts_kept);
+        let each = u64::from(costs.transition + costs.kilobyte) + kept;
+        let loads = u64::from(costs.limit) / each * kept;
+        assert!(loads / 9 * 21_500 <= DEFAULT_DATA_CONTRACTS_CACHE_MEMORY_BYTES);
     }
 
     #[test]

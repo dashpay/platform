@@ -8,14 +8,17 @@ use crate::abci::app::ConsensusAbciApplication;
 use crate::abci::AbciResponseInfoGetter;
 use crate::execution::engine::order_rules::tests::{
     asked, check as check_transaction, choices_from, choose, choose_for, choose_from, cost,
-    cost_limit, decoded, first_of, order_and_run, pick, picks, refusal, run_cost, standing, Few,
+    cost_limit, decoded, first_of, load_of, order_and_run, pick, picks, refusal, run_cost,
+    standing, Few,
 };
 use crate::execution::engine::order_rules::{
     Bill, BlockOrder, EarlierOrders, OrderChoice, Party, RanOrder, Standing,
 };
+use crate::execution::platform_events::state_transition_processing::test_fault_injection;
 use crate::execution::validation::state_transition::check_tx_verification::cost_of_a_contract;
 use crate::execution::validation::state_transition::processor::v1::tests::{withdrawal, Sender};
 use crate::execution::validation::state_transition::state_transitions::tests::create_token_contract_with_owner_identity;
+use crate::execution::validation::state_transition::state_transitions::tests::setup_add_key_to_identity;
 use crate::platform_types::block_proposal::{NextTransaction, OrderedRun, OrderedRunEnd};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
@@ -32,6 +35,7 @@ use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::group::v0::GroupV0;
 use dpp::data_contract::group::Group;
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0, DocumentV0Setters};
 use dpp::fee::Credits;
@@ -63,10 +67,15 @@ use dpp::state_transition::data_contract_create_transition::methods::DataContrac
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
+use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
 use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
+use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
@@ -74,10 +83,13 @@ use dpp::state_transition::private_document_create_from_shielded_pool_transition
     PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
 };
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::tests::fixtures::{get_dashpay_contract_fixture, instant_asset_lock_proof_fixture};
 use dpp::util::hash::hash_single;
+use dpp::util::ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE;
 use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
 use dpp::voting::vote_polls::VotePoll;
@@ -85,6 +97,7 @@ use dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dpp::voting::votes::resource_vote::ResourceVote;
 use dpp::voting::votes::Vote;
 use drive::cache::DataContractCache;
+use drive::drive::contract::DataContractFetchInfo;
 use drive::drive::document::expiration::pricing::document_type_weighted_index_levels;
 use drive::util::object_size_info::{DocumentAndContractInfo, DocumentInfo, OwnedDocumentInfo};
 use rand::rngs::StdRng;
@@ -95,6 +108,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
 use tenderdash_abci::proto::abci::tx_record::TxAction;
 use tenderdash_abci::proto::abci::{
@@ -1080,9 +1094,10 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
     );
     insert(&contract);
     let document_type = contract.document_type_for_name("dear").unwrap();
-    let document = |texts: usize| {
+    let document = |texts: usize, names: usize| {
         let word = |word: String| Value::Text(word);
-        let named = named.iter().map(|id| Value::Identifier(id.to_buffer()));
+        let named = named.iter().take(names);
+        let named = named.map(|id| Value::Identifier(id.to_buffer()));
         let named = [("contracts".to_string(), Value::Array(named.collect()))];
         let words = (0..9).map(|number| (format!("word{number}"), word("a".to_string())));
         let texts = (0..texts).map(|number| (format!("text{number}"), word("a".repeat(5_100))));
@@ -1095,7 +1110,7 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
             ..Default::default()
         })
     };
-    let mut stored = document(0);
+    let mut stored = document(0, named.len());
     stored.set_revision(Some(1));
     let stored = DocumentAndContractInfo {
         owned_document_info: OwnedDocumentInfo {
@@ -1112,8 +1127,8 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
     let costs = version.consensus.ordering.unwrap().costs;
     let bytes = |one: StateTransition| one.serialize_to_bytes().unwrap();
     let (key, signer) = (&who.critical_key, &who.signer);
-    let replace = async |texts| {
-        let new = document(texts);
+    let replace = async |texts, names| {
+        let new = document(texts, names);
         let replace = BatchTransition::new_document_replacement_transition_from_document(
             new,
             document_type,
@@ -1127,7 +1142,7 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
         );
         bytes(replace.await.unwrap())
     };
-    let too_long = replace(11).await;
+    let too_long = replace(11, named.len()).await;
     let own = run_cost(&p, &too_long);
     let most = own.most();
     assert!(most > costs.longest.into(), "{own:?}");
@@ -1137,7 +1152,7 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
     let info = said.response_info_with_item_index(None, version).unwrap();
     assert_eq!(refusal(&p, &too_long), (said.code(), info));
 
-    let one = document(0);
+    let one = document(0, named.len());
     let transfer = BatchTransition::new_document_transfer_transition_from_document(
         one.clone(),
         document_type,
@@ -1197,7 +1212,8 @@ async fn should_leave_ways_out_for_a_document_that_takes_too_long_with_long_stri
     };
     let moderation = ContractUserModerationTransition::V0(moderation);
     let ways_out = [
-        ("shorter strings", replace(4).await),
+        ("fewer names", replace(5, 20).await),
+        ("no strings", replace(0, 60).await),
         ("transfer", bytes(transfer.await.unwrap())),
         ("price", bytes(price.await.unwrap())),
         ("purchase", bytes(purchase.await.unwrap())),
@@ -1519,8 +1535,7 @@ async fn should_wait_with_a_key_that_is_bound_to_a_contract_that_changes() {
     assert_eq!(picks(&p, &bound, &[], &[]), [true]);
     assert_eq!(picks(&p, &bound, &update, &[]), [false]);
     let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
-    let kilobytes = kilobytes_of(&p, 7) * u64::from(costs.contract_loaded_kilobyte);
-    let loaded = u64::from(costs.contract_loaded) + kilobytes;
+    let loaded = u64::from(costs.contract_loaded) + loads_of(&p, 7);
     assert_eq!(run_cost(&p, &bound[0]).read, loaded);
 }
 
@@ -1865,7 +1880,7 @@ async fn should_order_no_more_withdrawals_than_a_block_takes() {
     }
 }
 
-/// Some 60 kilobytes, as contracts are stored now.
+/// Some 60 kilobytes, as contracts were stored before protocol version 16.
 fn many_types() -> serde_json::Value {
     let schemas: serde_json::Map<_, _> = (0..40)
         .map(|index| {
@@ -1938,9 +1953,9 @@ async fn should_order_first_only_a_contract_whose_signer_can_pay_for_all_it_refe
         DataContract::from_json(content, false, VERSION).unwrap()
     };
     let cases = [
-        (100, 20, many_types(), 1_000_000),
+        (100, 5, many_types(), 1_000_000),
         // More of these would take so long that it has to be sure who pays.
-        (200, 1, one_definition_in_many_places(5), 30_000_000),
+        (200, 1, one_definition_in_many_places(2), 12_000_000),
     ];
     for (first, count, content, least) in cases {
         let mut references = serde_json::Map::new();
@@ -2241,7 +2256,7 @@ async fn should_count_what_goes_and_what_comes_in_the_indexes_of_a_document() {
     // The first index has one level and the last one two, the others three to ten. The first is the
     // only one with a single entry.
     let levels = 1 + 4 * (2 + (3..=10).sum::<u32>());
-    let own = kilobytes_of(&p, 1) * u64::from(costs.contract_loaded_kilobyte);
+    let own = loads_of(&p, 1);
     let beyond = |cost: u32| own + u64::from(levels * cost - costs.batch_member);
     let (written, removed) = (costs.index_level_written, costs.index_level_removed);
     let passes = [
@@ -2284,7 +2299,7 @@ fn should_count_the_indexes_of_a_document_that_moderators_delete() {
         read(id, delete)
     };
     let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
-    let own = kilobytes_of(&p, 1) * u64::from(costs.contract_loaded_kilobyte);
+    let own = loads_of(&p, 1);
     let levels =
         document_type_weighted_index_levels(contract.document_type_for_name("note").unwrap());
     assert_eq!(
@@ -2569,7 +2584,7 @@ fn should_count_the_roles_and_the_prices_of_a_document() {
     };
     let batch = StateTransition::from(BatchTransition::V1(batch));
     let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
-    let own = kilobytes_of(&p, 9) * u64::from(costs.contract_loaded_kilobyte);
+    let own = loads_of(&p, 9);
     // Two roles, whose contracts do not exist, and neither does the one of the token.
     let read = own + u64::from(2 * costs.reference + 3 * costs.contract_loaded);
     let found = run_cost(&p, &batch.serialize_to_bytes().unwrap()).read;
@@ -2758,6 +2773,31 @@ async fn should_order_others_beside_a_document_that_takes_long() {
     assert_eq!(crowded_out(&p, &these, &all), [] as [usize; 0]);
 }
 
+/// How long a node needs for a transition is in its log and in nothing else.
+#[tokio::test]
+async fn should_choose_and_run_the_same_on_a_node_that_is_slow() {
+    let run = async |delay: u64| {
+        let mut p = platform();
+        let to = sender(&mut p, 45, dash_to_credits!(1.0)).identity.id();
+        let who = sender(&mut p, 60, dash_to_credits!(1.0));
+        let payments = payments_of(&who, to, 1..6).await;
+        let order = order_of(&mut p, &payments);
+        let app = ConsensusAbciApplication::new(&p.platform);
+        test_fault_injection::DELAY.set(Duration::from_millis(delay));
+        let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+        let checked = check(&app, &only(&order, &kept(&built)));
+        test_fault_injection::DELAY.set(Duration::ZERO);
+        assert_eq!(checked, (ProposalStatus::Accept, built.app_hash.to_vec()));
+        let offers: Vec<_> = payments.iter().map(|one| (one.as_slice(), false)).collect();
+        let chosen = choose_from(&p, 5, ENDLESS, &offers, EarlierOrders::default());
+        let has_line = p.slow_runs.has_written();
+        ((kept(&built), checked, chosen), has_line)
+    };
+    let (usual, _) = run(0).await;
+    assert_eq!(usual.0, [0, 1, 2, 3, 4]);
+    assert_eq!(run(60).await, (usual, true));
+}
+
 /// What a block leaves out follows from the state, and not from what the node still has in memory of its
 /// contracts: nothing, one large contract at a time, or all.
 #[tokio::test]
@@ -2784,7 +2824,7 @@ async fn should_leave_out_the_same_with_any_cache_for_contracts() {
                 .unwrap();
             contract
         };
-        let large = [100, 101].map(|id| insert(id, one_definition_in_many_places(4)).id());
+        let large = [100, 101].map(|id| insert(id, one_definition_in_many_places(1)).id());
         let note = |target: &str| {
             json!({ "note": {
                 "type": "object",
@@ -2863,7 +2903,7 @@ async fn should_leave_out_the_same_with_any_cache_for_contracts() {
     let all = run(u64::MAX, true).await;
     assert_eq!(all.0, [0, 1, 2, 3, 4, 5]);
     // None, one of the large ones, and what a node has by default.
-    for megabytes in [0, 32, 256] {
+    for megabytes in [0, 20, 256] {
         for is_warm in [false, true] {
             let one = run(megabytes * 1024 * 1024, is_warm).await;
             assert_eq!(one, all, "{megabytes}, {is_warm}");
@@ -2936,6 +2976,10 @@ async fn should_count_the_large_documents_that_a_block_goes_through() {
             more,
         )
     };
+    let filed = with(
+        referring(json!({ "type": "permanentDocument", "documentType": "large" })),
+        json!({ "indices": [{ "name": "by", "properties": [{ "of.$ownerId": "asc" }] }] }),
+    );
     let content = json!({
         "$formatVersion": "1",
         "id": Identifier::from([1; 32]),
@@ -2951,6 +2995,8 @@ async fn should_count_the_large_documents_that_a_block_goes_through() {
             })),
             "nothing": referring(json!({ "type": "identity" })),
             "one": referring(json!({ "type": "permanentDocument", "documentType": "large" })),
+            "filed": filed.clone(),
+            "filedtoo": filed,
             "several": object(several.as_object().unwrap().clone()),
             "found": referring(found(json!({}))),
             "consuming": referring(found(json!({ "consume": true }))),
@@ -3031,18 +3077,47 @@ async fn should_count_the_large_documents_that_a_block_goes_through() {
     near(refer("nothing", 0).await, 0);
     near(refer("one", 0).await, pass(1));
     // Eight look-ups and the contract itself are more than what is stated for each document.
-    let own = kilobytes_of(&p, 1) * u64::from(costs.contract_loaded_kilobyte);
+    let own = loads_of(&p, 1);
     let beyond = 8 * u64::from(costs.reference) + own - u64::from(costs.batch_member);
     near(refer("several", 8).await, pass(8) + beyond);
     near(refer("found", 0).await, pass(1));
     // The document that goes has one index entry.
-    let beyond = u64::from(costs.reference + costs.index_level_removed) + own
-        - u64::from(costs.batch_member);
+    let beyond = u64::from(costs.reference + costs.index_level_removed) + own;
+    let beyond = beyond.saturating_sub(costs.batch_member.into());
     near(
         refer("consuming", 0).await,
         pass(1 + costs.passes_of_a_deletion) + beyond,
     );
     near(refer("listed", 0).await, pass(1));
+    // Its entry in the index is found by the owner of the document that it refers to.
+    let (filed, document_type) =
+        document("filed", BTreeMap::from([("of".to_string(), value.clone())]));
+    let delete = BatchTransition::new_document_deletion_transition_from_document(
+        filed,
+        document_type,
+        key,
+        1,
+        0,
+        None,
+        signer,
+        version,
+        None,
+    );
+    near(read(delete.await.unwrap()), pass(1) + beyond);
+    // The last approval of a team deletes one document, of whatever type.
+    let approve = ContractUserModerationTransitionV0 {
+        data_contract_id: contract.id(),
+        action: ContractUserModerationAction::ApproveTeamAction {
+            action_id: Identifier::default(),
+        },
+        ..Default::default()
+    };
+    let approved = read(ContractUserModerationTransition::V0(approve).into());
+    let counted = own
+        + 31 * u64::from(costs.address)
+        + u64::from(costs.reference + costs.index_level_removed)
+        + pass(costs.passes_of_a_deletion + 1);
+    assert!((counted..counted + 200).contains(&approved), "{approved}");
 
     let lists = (0..20).map(|list| (format!("list{list}"), Value::Array(vec![Value::U8(1); 100])));
     let few = lists.collect::<BTreeMap<_, _>>();
@@ -3177,22 +3252,139 @@ async fn should_count_the_contracts_of_tokens_that_properties_tell_about() {
             version,
             None,
         );
-        let own = p
-            .drive
-            .get_contract_with_fetch_info(id.to_buffer(), true, None, version);
-        let own = own.unwrap().unwrap().loaded_kilobytes();
         let create = create.await.unwrap().serialize_to_bytes().unwrap();
-        run_cost(&p, &create).read - own * u64::from(costs.contract_loaded_kilobyte)
+        run_cost(&p, &create).read - load_of(&contract_of(&p, *id.as_bytes()), &costs)
     };
-    let kilobytes = p
-        .drive
-        .get_contract_with_fetch_info(token_contract.id().to_buffer(), true, None, version)
-        .unwrap()
-        .unwrap()
-        .loaded_kilobytes();
-    let each = u64::from(costs.reference + costs.contract_loaded)
-        + kilobytes * u64::from(costs.contract_loaded_kilobyte);
+    // It stays in the cache.
+    let each = u64::from(costs.reference + costs.contract_loaded);
     assert_eq!(read(20).await - read(10).await, 10 * each);
+}
+
+/// A contract is stored with each definition once, and each load writes them all out. A key that is bound
+/// to one loads it whenever somebody adds the key, disables it or changes its limits.
+#[tokio::test]
+async fn should_count_what_a_contract_unpacks_to_for_each_key_that_is_bound_to_it() {
+    let version = PlatformVersion::latest();
+    let costs = version.consensus.ordering.unwrap().costs;
+    let mut p = platform_with_lock();
+    let place = json!({ "place": { "$ref": "#/$defs/shared", "position": 0 } });
+    let one = object(place.as_object().unwrap().clone());
+    let schemas = (0..60).map(|index| (format!("type{index}"), one.clone()));
+    let contract = json!({
+        "$formatVersion": "1",
+        "id": Identifier::from([7; 32]),
+        "ownerId": Identifier::from([1; 32]),
+        "version": 1,
+        "schemaDefs": { "shared": {
+            "type": "object",
+            "properties": strings(100, None),
+            "additionalProperties": false,
+        } },
+        "documentSchemas": schemas.collect::<serde_json::Map<_, _>>(),
+    });
+    let contract = DataContract::from_json(contract, false, version).unwrap();
+    // As a transition brings it.
+    let sent = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &contract, version,
+    );
+    let contract =
+        DataContract::try_from_platform_versioned(sent.unwrap(), true, &mut vec![], version)
+            .unwrap();
+    p.drive
+        .insert_contract(&contract, BlockInfo::default(), true, None, version)
+        .unwrap();
+    assert!(kilobytes_of(&p, 7) < 10);
+    let load = load_of(&contract_of(&p, [7; 32]), &costs);
+    assert!(load > 60 * 100 * u64::from(costs.contract_property_built));
+    let again = load - u64::from(costs.contracts_kept);
+    let bounds = Some(ContractBounds::SingleContract {
+        id: Identifier::from([7; 32]),
+    });
+    let mut who = sender(&mut p, 45, dash_to_credits!(1.0));
+    for id in [10, 11] {
+        setup_add_key_to_identity(
+            &mut p,
+            &mut who.identity,
+            &mut who.signer,
+            u64::from(id),
+            id,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::HIGH,
+            KeyType::ECDSA_SECP256K1,
+            bounds.clone(),
+        );
+    }
+    let new = |id: u32| {
+        IdentityPublicKeyInCreation::V0(IdentityPublicKeyInCreationV0 {
+            id,
+            contract_bounds: bounds.clone(),
+            ..Default::default()
+        })
+    };
+    let update = |new: Vec<IdentityPublicKeyInCreation>, disable: &[u32]| {
+        IdentityUpdateTransition::V0(IdentityUpdateTransitionV0 {
+            identity_id: who.identity.id(),
+            add_public_keys: new,
+            disable_public_keys: disable.to_vec(),
+            ..Default::default()
+        })
+    };
+    let limits = IdentityKeyLimitsUpdateTransition::V0(IdentityKeyLimitsUpdateTransitionV0 {
+        identity_id: who.identity.id(),
+        key_id: 10,
+        ..Default::default()
+    });
+    let cases: [(u64, StateTransition); 5] = [
+        (1, update(vec![new(20)], &[]).into()),
+        (2, update(vec![new(20), new(21)], &[]).into()),
+        (2, update(vec![], &[10, 11]).into()),
+        (0, update(vec![], &[0, 99]).into()),
+        (1, limits.into()),
+    ];
+    for (keys, transition) in cases {
+        let read = run_cost(&p, &transition.serialize_to_bytes().unwrap()).read;
+        // The first loads it for all, and as often as each can need it beside that.
+        let first = keys.min(1) * (load + 2 * again) + keys.saturating_sub(1) * again;
+        let each = u64::from(costs.contract_loaded) + 4 * again;
+        assert_eq!(read, first + keys * each, "{keys}");
+    }
+}
+
+/// Who had no room is found by the same count as in the block, which knows the signatures.
+#[test]
+fn should_count_signatures_beside_the_transactions_to_find_who_had_no_room() {
+    let version = PlatformVersion::latest();
+    let costs = version.consensus.ordering.unwrap().costs;
+    let p = platform();
+    let split = (0..60).map(|nonce| {
+        let transfer = IdentityCreditTransferTransitionV0 {
+            nonce,
+            signature: vec![1; SIGNATURE_SIZE].into(),
+            ..Default::default()
+        };
+        let transfer = IdentityCreditTransferTransition::V0(transfer).into();
+        let split = RawStateTransition::split(&transfer, None, version).unwrap();
+        (split.transaction, split.witness.unwrap())
+    });
+    let (transactions, witnesses): (Vec<_>, Vec<_>) = split.unzip();
+    let size = transactions[0].len() + witnesses[0].len();
+    let kilobytes = size.div_ceil(1_024) as u64 * u64::from(costs.kilobyte);
+    let each = u64::from(costs.transition) + kilobytes + u64::from(costs.curve_signature);
+    let fit = (cost_limit() / each) as usize;
+    assert!(fit < 50);
+    let kept: Vec<_> = (0..60).map(|place| place < fit).collect();
+    p.dropped_trees.note(3, 0);
+    let ran = RanOrder {
+        order: BlockOrder {
+            witnesses: &witnesses,
+            ..order(&transactions)
+        },
+        height: 3,
+        time_ms: 1_006_000,
+        kept: &kept,
+    };
+    let crowded: Vec<_> = (fit..60).collect();
+    assert_eq!(p.crowded_out(ran).unwrap(), crowded);
 }
 
 /// A contract sends a definition once, and a block writes it out in each type that refers to it.
@@ -3218,9 +3410,9 @@ async fn should_count_what_a_contract_unpacks_to() {
             } },
             "documentSchemas": schemas.collect::<serde_json::Map<_, _>>(),
         });
-        let contract = DataContract::from_json(contract, false, version).unwrap();
+        let mut contract = DataContract::from_json(contract, false, version).unwrap();
         let create = DataContractCreateTransition::new_from_data_contract(
-            contract,
+            contract.clone(),
             1,
             &owner.identity.clone().into_partial_identity_info(),
             owner.critical_key.id(),
@@ -3230,7 +3422,33 @@ async fn should_count_what_a_contract_unpacks_to() {
         )
         .await;
         let create = create.unwrap().serialize_to_bytes().unwrap();
-        (create.len(), run_cost(&p, &create).read)
+        // The largest is refused, as its types take too much room.
+        let old = p
+            .drive
+            .insert_contract(&contract, BlockInfo::default(), true, None, version);
+        assert_eq!(old.is_ok(), types < 100);
+        p.drive.cache.data_contracts.clear();
+        contract.increment_version();
+        let update = DataContractUpdateTransition::new_from_data_contract(
+            contract,
+            &owner.identity.clone().into_partial_identity_info(),
+            owner.critical_key.id(),
+            1,
+            0,
+            &owner.signer,
+            version,
+            None,
+        )
+        .await;
+        let update = update.unwrap().serialize_to_bytes().unwrap();
+        let read = run_cost(&p, &create).read;
+        let changed = run_cost(&p, &update).read;
+        assert_eq!(
+            changed,
+            read + loads_of(&p, 1),
+            "a block loads the old one too"
+        );
+        (create.len(), read)
     };
     let kilobyte = u64::from(costs.contract_unpacked_kilobyte);
     let (_, once) = count(1, 100).await;
@@ -3250,10 +3468,22 @@ async fn should_count_what_a_contract_unpacks_to() {
 
 /// How much has to be loaded for a contract with this ID.
 fn kilobytes_of(p: &Platform, id: u8) -> u64 {
+    contract_of(p, [id; 32]).loaded_kilobytes()
+}
+
+fn contract_of(p: &Platform, id: [u8; 32]) -> Arc<DataContractFetchInfo> {
+    let version = PlatformVersion::latest();
     let contract = p
         .drive
-        .get_contract_with_fetch_info([id; 32], true, None, VERSION);
-    contract.unwrap().unwrap().loaded_kilobytes()
+        .get_contract_with_fetch_info(id, true, None, version);
+    contract.unwrap().unwrap()
+}
+
+/// What a contract counts that a transition needs, and no other beside it.
+fn loads_of(p: &Platform, id: u8) -> u64 {
+    let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
+    let load = load_of(&contract_of(p, [id; 32]), &costs);
+    load + 2 * load.saturating_sub(costs.contracts_kept.into())
 }
 
 /// The writer of a document can name the contracts itself.
@@ -3280,7 +3510,7 @@ async fn should_order_first_only_a_document_whose_writer_can_pay_for_all_it_name
     let mut references = serde_json::Map::new();
     let mut named = BTreeMap::new();
     for number in 0..COUNT {
-        let large = insert(100 + number, one_definition_in_many_places(5));
+        let large = insert(100 + number, one_definition_in_many_places(2));
         let reference = json!({
             "type": "array",
             "byteArray": true,
@@ -3333,8 +3563,7 @@ async fn should_order_first_only_a_document_whose_writer_can_pay_for_all_it_name
     assert!(cost > asked);
     let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
     let loaded = u64::from(COUNT) * u64::from(costs.reference + costs.contract_loaded);
-    let kilobytes = u64::from(COUNT) * kilobytes_of(&p, 100);
-    let kilobytes = kilobytes * u64::from(costs.contract_loaded_kilobyte);
+    let kilobytes = u64::from(COUNT) * loads_of(&p, 100);
     let read = run_cost(&p, &one).read + u64::from(costs.batch_member);
     assert!(
         (loaded + kilobytes..loaded + kilobytes + 1_000).contains(&read),

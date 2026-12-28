@@ -48,10 +48,12 @@ pub(crate) mod test_fault_injection {
     use dpp::fee::Credits;
     use dpp::ProtocolError;
     use std::cell::Cell;
+    use std::time::Duration;
 
     thread_local! {
         pub static FAIL_NEXT_SUCCESSFUL_EXECUTION: Cell<bool> = const { Cell::new(false) };
         static METERED_OVERRUN: Cell<Option<(Credits, Credits)>> = const { Cell::new(None) };
+        pub static DELAY: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     }
 
     /// Arm one actual charge within a synchronous execution. Clear it even if
@@ -81,6 +83,11 @@ pub(crate) mod test_fault_injection {
             fee.checked_add_assign(FeeResult::default_with_fees(storage, processing))?;
         }
         Ok(())
+    }
+
+    /// Make each state transition take so much longer while this is armed.
+    pub(crate) fn maybe_delay() {
+        std::thread::sleep(DELAY.get());
     }
 
     /// If armed, consume the flag and replace a successful execution with the

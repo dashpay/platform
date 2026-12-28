@@ -108,6 +108,16 @@ pub(in crate::execution) fn named_by_document_type(
     named
 }
 
+/// The same for a deletion, which has nothing to do with what the document refers to.
+pub(in crate::execution) fn named_by_deletion(
+    document_type: DocumentTypeRef<'_>,
+) -> BTreeSet<Identifier> {
+    let mut named = named_by_roles(document_type);
+    let tokens = document_type.all_external_token_costs_contract_tokens();
+    named.extend(tokens.into_keys());
+    named
+}
+
 /// How many look-ups it may take to tell which roles somebody has for a document of this type.
 pub(in crate::execution) fn role_leaves(document_type: DocumentTypeRef<'_>) -> u64 {
     let permissions = document_type.permissions().into_iter();
@@ -118,11 +128,15 @@ pub(in crate::execution) fn role_leaves(document_type: DocumentTypeRef<'_>) -> u
 }
 
 fn named_by_type(document_type: DocumentTypeRef<'_>) -> BTreeSet<Identifier> {
-    let mut named: BTreeSet<_> = named_by_references(document_type).collect();
-    if let Some(permissions) = document_type.permissions() {
-        named.extend(permissions.roles.values().flat_map(named_by_role));
-    }
+    let mut named = named_by_roles(document_type);
+    named.extend(named_by_references(document_type));
     named
+}
+
+fn named_by_roles(document_type: DocumentTypeRef<'_>) -> BTreeSet<Identifier> {
+    let permissions = document_type.permissions().into_iter();
+    let roles = permissions.flat_map(|permissions| permissions.roles.values());
+    roles.flat_map(named_by_role).collect()
 }
 
 /// How many contracts a block reads for a document of a type in a contract.
