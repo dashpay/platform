@@ -4,6 +4,7 @@
 //! named as held only for a refusal that proves nothing reached Platform,
 //! while the lock is resumable.
 
+mod invitation_link;
 mod invitation_reclaim;
 
 use crate::test_support::prelude::*;
@@ -1547,68 +1548,6 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
         };
         assert_names_no_lock(&locks.resume_error(wrapped, &out_point).await);
     }
-}
-
-/// A persister that refuses to store an invitation record and accepts
-/// everything else.
-struct InvitationRecordRefused;
-
-impl PlatformWalletPersistence for InvitationRecordRefused {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        if changeset.invitations.is_some() {
-            return Err(PersistenceError::backend(
-                "simulated invitation store failure",
-            ));
-        }
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
-#[tokio::test]
-async fn should_name_no_voucher_lock_when_its_invitation_row_is_not_saved() {
-    use crate::wallet::identity::network::SeedCryptoProvider;
-
-    let (manager, wallet_id) =
-        crate::test_support::test_platform_wallet_manager_with(Arc::new(InvitationRecordRefused))
-            .await;
-    let wallet = manager.registered_wallet(&wallet_id).await;
-    let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
-    let (out_point, path) = track_chain_locked_lock_at(
-        &wallet,
-        &signer,
-        AssetLockFundingType::IdentityInvitation,
-        0,
-    )
-    .await;
-
-    let error = wallet
-        .identity()
-        .funded_invitation_uri(
-            &path,
-            out_point,
-            1_000_000,
-            1,
-            1,
-            None,
-            0,
-            &SeedCryptoProvider::from_seed([0; 64], Network::Testnet),
-        )
-        .await
-        .unwrap_err();
-
-    assert_matches!(
-        error.dispatched_source(),
-        PlatformWalletError::AssetLockTransaction(_)
-    );
-    assert_names_no_lock(&error);
 }
 
 #[tokio::test]

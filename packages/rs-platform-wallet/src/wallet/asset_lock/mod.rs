@@ -29,8 +29,8 @@ mod top_up_floor;
 pub mod tracked;
 pub(crate) mod unfinished;
 
-pub(crate) use build::HeldLifecycleGate;
 pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};
+pub(crate) use build::{HeldLifecycleGate, InvitationTerms};
 pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
 pub use registration_slot::UNKNOWN_REGISTRATION_SLOT;

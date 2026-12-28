@@ -458,8 +458,9 @@ pub enum PlatformWalletError {
 
     /// The caller supplied an outpoint that this wallet does not own/track.
     /// Kept distinct from proof-wait failures so FFI hosts can classify a
-    /// stale or foreign recovery request without parsing text.
-    #[error("Asset lock {0} is not tracked by this wallet")]
+    /// stale or foreign recovery request without parsing text. A store may
+    /// drop a used lock, so after a restart this can also mean "already used".
+    #[error("Asset lock {0} is not tracked by this wallet (one already used may no longer be)")]
     AssetLockNotTracked(dashcore::OutPoint),
 
     /// A one-shot asset lock outpoint cannot be reused. This can come from a local `Consumed`
@@ -1156,7 +1157,8 @@ pub enum PlatformWalletError {
 
     /// The asset lock cannot be used yet: its transaction has not reached the queried node, or it
     /// is not chain-locked and the operation needs a ChainLock proof. `after_broadcast` is `false`
-    /// only where no node could have answered (retry once the lock is usable), `true` when the
+    /// only where nothing was submitted: no node could have answered, or the link of an invitation
+    /// was asked for before its lock has a proof (retry once the lock is usable). It is `true` when the
     /// claim was submitted with its islock proof and refused (a stale islock, the input cap, or a
     /// size verdict that may be a node's): it may have been sent, so check the invitation's
     /// identity before claiming again.

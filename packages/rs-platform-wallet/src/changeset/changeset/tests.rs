@@ -1277,3 +1277,30 @@ fn should_keep_the_later_balance_of_each_account_on_merge() {
         ])
     );
 }
+
+fn invitation(created_at_secs: u32) -> InvitationEntry {
+    InvitationEntry {
+        out_point: OutPoint::new(Txid::from_byte_array([7; 32]), 0),
+        funding_index: 0,
+        amount_duffs: 1_000_000,
+        expiry_unix: 1,
+        created_at_secs,
+        has_inviter: false,
+        status: InvitationStatus::Created,
+    }
+}
+
+/// Backends apply an invitation changeset's records before its removals, so only the last word on
+/// an invitation may be left in a merged one.
+#[test]
+fn should_keep_only_the_last_word_on_an_invitation_when_merging() {
+    let (first, again) = (invitation(1), invitation(2));
+    let out_point = first.out_point;
+
+    let mut merged = InvitationChangeSet::record(first);
+    merged.merge(InvitationChangeSet::remove(out_point));
+    assert_eq!(merged, InvitationChangeSet::remove(out_point));
+
+    merged.merge(InvitationChangeSet::record(again.clone()));
+    assert_eq!(merged, InvitationChangeSet::record(again));
+}
