@@ -24,6 +24,11 @@ use key_wallet::AddressInfo;
 use parking_lot::Mutex;
 use std::str::FromStr;
 
+use crate::incoming_credit_persistence::{
+    load_incoming_credit_resume_heights, store_incoming_credits, FreeIncomingCreditResumeHeightsFn,
+    IncomingCreditGapFFI, IncomingCreditResumeHeightFFI, IncomingCreditRowFFI,
+    LoadIncomingCreditResumeHeightsFn, PersistIncomingCreditsFn,
+};
 use crate::types::{FFINetwork, Network};
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
@@ -1214,6 +1219,50 @@ pub struct PersistenceCallbacksExtension {
             out_recipients_len: *mut usize,
         ) -> i32,
     >,
+    /// The round's incoming credits for one wallet (see
+    /// [`PersistIncomingCreditsFn`]), after `on_persist_identities_fn` in the
+    /// round, so a host applies `identities.removed` before these rows. The
+    /// host upserts a row by `(wallet, identity, state transition hash)` and
+    /// never puts a known amount back to unknown, moves a resume height only
+    /// up, and keeps the lowest start of a gap; the whole contract is in
+    /// `changeset/incoming_credits.rs`. Wired together with the load + free
+    /// pair below, the changeset begin/end pair, the identities callback and the
+    /// wallet-list load pair: with any of them missing the host is not handed
+    /// incoming credits.
+    pub on_persist_incoming_credits_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            rows: *const IncomingCreditRowFFI,
+            rows_count: usize,
+            resume_heights: *const IncomingCreditResumeHeightFFI,
+            resume_heights_count: usize,
+            gaps: *const IncomingCreditGapFFI,
+            gaps_count: usize,
+        ) -> i32,
+    >,
+    /// The stored resume heights of one wallet (see
+    /// [`LoadIncomingCreditResumeHeightsFn`]), asked for every restored wallet
+    /// on every load. An unreadable store returns non-zero, which fails the
+    /// load: an empty answer would skip history. Never report a height higher
+    /// than what is durable.
+    pub on_load_incoming_credit_resume_heights_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            out_heights: *mut *const IncomingCreditResumeHeightFFI,
+            out_count: *mut usize,
+        ) -> i32,
+    >,
+    /// Releases the non-null array the load above returned. Wire both or
+    /// neither: one without the other fails the load.
+    pub on_load_incoming_credit_resume_heights_free_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            heights: *const IncomingCreditResumeHeightFFI,
+            count: usize,
+        ),
+    >,
 }
 
 impl Default for PersistenceCallbacksExtension {
@@ -1257,6 +1306,9 @@ impl Default for PersistenceCallbacksExtension {
             on_persist_core_history_accounted_fn: None,
             on_persist_asset_lock_platform_address_recipients_fn: None,
             on_load_asset_lock_platform_address_recipients_fn: None,
+            on_persist_incoming_credits_fn: None,
+            on_load_incoming_credit_resume_heights_fn: None,
+            on_load_incoming_credit_resume_heights_free_fn: None,
         }
     }
 }
@@ -1303,6 +1355,9 @@ pub struct PersistenceExtensionCallbacks {
         Option<PersistAssetLockPlatformAddressRecipientsFn>,
     pub load_asset_lock_platform_address_recipients:
         Option<LoadAssetLockPlatformAddressRecipientsFn>,
+    pub persist_incoming_credits: Option<PersistIncomingCreditsFn>,
+    pub load_incoming_credit_resume_heights: Option<LoadIncomingCreditResumeHeightsFn>,
+    pub load_incoming_credit_resume_heights_free: Option<FreeIncomingCreditResumeHeightsFn>,
 }
 
 /// Return value by which a persistence callback reports a **retryable**
@@ -1348,7 +1403,7 @@ fn persist_rc_kind(rc: i32) -> PersistenceErrorKind {
 /// load, a standalone persist), carrying the host's classification of
 /// `rc`. Round callbacks instead accumulate into [`RoundOutcome`], which
 /// classifies once for the whole round.
-fn persist_callback_error(rc: i32, message: impl Into<String>) -> PersistenceError {
+pub(crate) fn persist_callback_error(rc: i32, message: impl Into<String>) -> PersistenceError {
     PersistenceError::backend_with_kind(persist_rc_kind(rc), message.into())
 }
 
@@ -3358,6 +3413,21 @@ impl PlatformWalletPersistence for FFIPersister {
         Ok(out)
     }
 
+    fn stores_incoming_credits(&self) -> bool {
+        let extensions = &self.tracked_masternodes_callbacks;
+        extensions.persist_incoming_credits.is_some()
+            && extensions.load_incoming_credit_resume_heights.is_some()
+            && extensions
+                .load_incoming_credit_resume_heights_free
+                .is_some()
+            && self.callbacks.on_changeset_begin_fn.is_some()
+            && self.callbacks.on_changeset_end_fn.is_some()
+            && self.callbacks.on_persist_identities_fn.is_some()
+            // Without the wallet list `load` returns before it asks for the heights.
+            && self.callbacks.on_load_wallet_list_fn.is_some()
+            && self.callbacks.on_load_wallet_list_free_fn.is_some()
+    }
+
     fn stores_dashpay_backfill(&self) -> bool {
         // The record reaches the host only through its extension slot; a
         // host without it cannot store one, nor replace one it holds. And
@@ -4190,6 +4260,28 @@ impl PlatformWalletPersistence for FFIPersister {
                 };
                 if rc != 0 {
                     outcome.record(rc);
+                }
+            }
+        }
+
+        // Incoming credits, after the identities callback: the host applies
+        // `identities.removed` before these rows, which may be of an identity
+        // added again.
+        if let Some(credits) = changeset
+            .incoming_credits
+            .as_ref()
+            .filter(|credits| !platform_wallet::Merge::is_empty(*credits))
+        {
+            if let Some(cb) = self.tracked_masternodes_callbacks.persist_incoming_credits {
+                let result = unsafe {
+                    store_incoming_credits(cb, self.callbacks.context, &wallet_id, credits)
+                };
+                if result != 0 {
+                    eprintln!(
+                        "Incoming credit persistence callback returned error code {}",
+                        result
+                    );
+                    outcome.record(result);
                 }
             }
         }
@@ -5251,6 +5343,21 @@ impl PlatformWalletPersistence for FFIPersister {
         // Likewise before any row is restored: a declared recipient store
         // without its loader would hand recorded payments back as owned.
         self.check_platform_address_recipients_declaration()?;
+        let incoming_credit_heights_pair = match (
+            self.tracked_masternodes_callbacks
+                .load_incoming_credit_resume_heights,
+            self.tracked_masternodes_callbacks
+                .load_incoming_credit_resume_heights_free,
+        ) {
+            (Some(load), Some(free)) => Some((load, free)),
+            (None, None) => None,
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(PersistenceError::backend(
+                    "on_load_incoming_credit_resume_heights_fn and \
+                     on_load_incoming_credit_resume_heights_free_fn must be provided together",
+                ));
+            }
+        };
         // If Swift hasn't wired up `on_load_wallet_list_fn` there's
         // nothing to restore — treat as a fresh client.
         let Some(load_cb) = self.callbacks.on_load_wallet_list_fn else {
@@ -5445,6 +5552,20 @@ impl PlatformWalletPersistence for FFIPersister {
                         }
                         managed.last_updated_balance_block_time = found.then(|| stamp.into());
                     }
+                }
+            }
+            if let Some((load, free)) = incoming_credit_heights_pair {
+                let heights = unsafe {
+                    load_incoming_credit_resume_heights(
+                        load,
+                        free,
+                        self.callbacks.context,
+                        &entry.wallet_id,
+                    )?
+                };
+                if !heights.is_empty() {
+                    out.incoming_credit_resume_heights
+                        .insert(entry.wallet_id, heights);
                 }
             }
             out.wallets.insert(entry.wallet_id, wallet_state);
@@ -15512,6 +15633,36 @@ mod tests {
                 PersistenceCallbacksExtension,
                 on_load_asset_lock_platform_address_recipients_fn
             ) + std::mem::size_of::<Option<LoadAssetLockPlatformAddressRecipientsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_incoming_credits_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_incoming_credits_fn
+            ) + std::mem::size_of::<Option<PersistIncomingCreditsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_incoming_credit_resume_heights_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_incoming_credit_resume_heights_fn
+            ) + std::mem::size_of::<Option<LoadIncomingCreditResumeHeightsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_incoming_credit_resume_heights_free_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_load_incoming_credit_resume_heights_free_fn
+            ) + std::mem::size_of::<Option<FreeIncomingCreditResumeHeightsFn>>(),
             std::mem::size_of::<PersistenceCallbacksExtension>()
         );
         assert_eq!(
