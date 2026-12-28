@@ -39,6 +39,7 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
 use super::accessors::is_watch_only_contact;
+use super::incoming_credit_watch;
 use super::{run_blocking_load, PlatformWalletManager};
 
 const RESEND_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(90);
@@ -91,8 +92,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(feature = "shielded")]
             shielded,
             retained_private_contact_scan_states,
-            // Taken by the incoming credit watch, which comes with the next part.
-            incoming_credit_resume_heights: _,
+            mut incoming_credit_resume_heights,
         } = start_state;
         #[cfg(feature = "shielded")]
         let bound_shielded: BTreeSet<WalletId> = shielded
@@ -183,6 +183,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
 
             let wallet_id = wallet.compute_wallet_id();
+            // The host's incoming credit heights, for the identities read with them.
+            let incoming_credit_heights = incoming_credit_watch::heights_at_start(
+                incoming_credit_resume_heights
+                    .remove(&wallet_id)
+                    .unwrap_or_default(),
+                Some(&identity_manager),
+            );
 
             for pool in extend_funding_pools_past_paid(
                 &wallet,
@@ -311,7 +318,23 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 if !reread && durable_cursors.contains_key(&wallet_id) {
                     let persister = Arc::clone(&self.persister);
                     let current = match run_blocking_load(move || persister.load()).await {
-                        Ok(mut state) => state.wallets.remove(&expected_wallet_id),
+                        Ok(mut state) => {
+                            // The same-id predecessor's incoming credit heights too. It is
+                            // removed, so it stores nothing more.
+                            match state
+                                .incoming_credit_resume_heights
+                                .remove(&expected_wallet_id)
+                            {
+                                Some(heights) => {
+                                    incoming_credit_resume_heights
+                                        .insert(expected_wallet_id, heights);
+                                }
+                                None => {
+                                    incoming_credit_resume_heights.remove(&expected_wallet_id);
+                                }
+                            }
+                            state.wallets.remove(&expected_wallet_id)
+                        }
                         Err(e) => {
                             load_error = Some(PlatformWalletError::from_load_failure(e));
                             break 'load;
@@ -434,6 +457,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
 
             let platform_wallet = Arc::new(platform_wallet);
+            // Its generation's incoming credit heights, before any read of the map can see it.
+            self.incoming_credit_watch
+                .seed_generation(&platform_wallet, incoming_credit_heights);
             self.wallets.rcu(|wallets| {
                 let mut wallets = std::collections::BTreeMap::clone(wallets);
                 wallets.insert(wallet_id, Arc::clone(&platform_wallet));
@@ -475,6 +501,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 });
             }
             let rolled_back = rolled_back.into_inner();
+            for (id, generation) in &inserted_in_wallets {
+                self.incoming_credit_watch
+                    .forget_generation(*id, generation);
+            }
             let still_mapped = self.wallets.load();
             if !inserted_in_manager.is_empty() {
                 let mut wm = self.wallet_manager.write().await;

@@ -34,6 +34,19 @@ async fn should_remove_a_managed_identity_and_report_an_unmanaged_one() {
         .unwrap());
 }
 
+/// A wallet that does not hold the identity counts the removal too: found there later, it is
+/// new, whatever height the host kept for it.
+#[tokio::test]
+async fn should_count_a_removal_in_a_wallet_that_does_not_hold_the_identity() {
+    let (manager, wallet_id) = test_platform_wallet_manager().await;
+    let id = identifier(9u8);
+
+    assert!(!manager.remove_identity_from_device(&id).await.unwrap());
+
+    let wm = manager.wallet_manager.read().await;
+    assert_eq!(wm.info(&wallet_id).identity_manager.removals_of(&id), 1);
+}
+
 #[tokio::test]
 async fn should_drop_only_the_name_rows_of_the_removed_identity() {
     let (manager, wallet_id) = test_platform_wallet_manager().await;

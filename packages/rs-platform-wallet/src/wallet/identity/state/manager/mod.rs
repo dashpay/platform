@@ -52,6 +52,12 @@ pub struct IdentityManager {
     identity_scan_states: BTreeMap<WalletId, IdentityScanStateEntry>,
 
     retained_private_payment_markers: BTreeSet<Identifier>,
+
+    /// How many times each identity was removed from this manager, by either removal path
+    /// ([`Self::remove_identity`], and [`Self::remove_for_apply`], which counts an identity
+    /// not held too). An identity added again has a
+    /// higher count than before its removal, so state kept for it can tell it is new.
+    removals: BTreeMap<Identifier, u64>,
 }
 
 impl From<IdentityManagerStartState> for IdentityManager {
@@ -84,6 +90,7 @@ impl From<IdentityManagerStartState> for IdentityManager {
             location_index,
             identity_scan_states: scan_states,
             retained_private_payment_markers: BTreeSet::new(),
+            removals: BTreeMap::new(),
         }
     }
 }
@@ -103,7 +110,16 @@ impl IdentityManager {
 
     #[inline]
     pub(super) fn location_index_remove(&mut self, id: &Identifier) -> Option<IdentityLocation> {
-        self.location_index.remove(id)
+        let location = self.location_index.remove(id);
+        if location.is_some() {
+            *self.removals.entry(*id).or_default() += 1;
+        }
+        location
+    }
+
+    /// How many times `identity_id` was removed from this manager; see the field.
+    pub(crate) fn removals_of(&self, identity_id: &Identifier) -> u64 {
+        self.removals.get(identity_id).copied().unwrap_or_default()
     }
 
     pub(crate) fn locate_mut(&mut self, identity_id: &Identifier) -> Option<&mut ManagedIdentity> {
@@ -120,6 +136,9 @@ impl IdentityManager {
     }
 
     pub(crate) fn remove_for_apply(&mut self, identity_id: &Identifier) -> bool {
+        // Counted even for an identity not held: the host deletes what it keeps for a removed
+        // identity, so a height kept for one found later is stale.
+        *self.removals.entry(*identity_id).or_default() += 1;
         let Some(location) = self.location_index.remove(identity_id) else {
             return false;
         };

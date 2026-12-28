@@ -26,6 +26,7 @@ use crate::wallet::platform_addresses::P2pqkhAddressBook;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::PlatformWallet;
 
+use super::incoming_credit_watch;
 use super::PlatformWalletManager;
 
 fn already_registered(wallet_id: WalletId) -> PlatformWalletError {
@@ -289,6 +290,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
+        // The host's incoming credit heights for this wallet, read with the persisted state below.
+        let mut registration_credit_heights;
         let load_persister: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
         let (mut persisted_platform_addresses, mut host_wallets, retained_markers) =
             match super::run_blocking_load(move || load_persister.load()).await {
@@ -296,8 +299,21 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     platform_addresses,
                     wallets,
                     retained_private_contact_scan_states,
+                    mut incoming_credit_resume_heights,
                     ..
                 }) => {
+                    // The heights the host keeps for this wallet, which may be one it
+                    // had before, for the generation this registration makes: without
+                    // them its identities would replay the window again behind a gap the
+                    // rows already cover. Seeded below, before the wallet is published.
+                    registration_credit_heights = incoming_credit_watch::heights_at_start(
+                        incoming_credit_resume_heights
+                            .remove(&registration_wallet_id)
+                            .unwrap_or_default(),
+                        wallets
+                            .get(&registration_wallet_id)
+                            .map(|state| &state.identity_manager),
+                    );
                     let retained_markers = retained_private_payment_markers(
                         registration_wallet_id,
                         &wallets,
@@ -366,6 +382,29 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 .is_some()
             {
                 return Err(already_registered(registration_wallet_id));
+            }
+            // A same-id wallet published in this process may have stored incoming credit
+            // heights after the read above; read them again, before anything is changed. It
+            // is removed, so it stores nothing more.
+            if self.persister.stores_incoming_credits()
+                && durable_cursors.contains_key(&registration_wallet_id)
+            {
+                let persister: Arc<dyn PlatformWalletPersistence> =
+                    Arc::clone(&self.persister) as _;
+                registration_credit_heights =
+                    match super::run_blocking_load(move || persister.load()).await {
+                        Ok(mut state) => incoming_credit_watch::heights_at_start(
+                            state
+                                .incoming_credit_resume_heights
+                                .remove(&registration_wallet_id)
+                                .unwrap_or_default(),
+                            state
+                                .wallets
+                                .get(&registration_wallet_id)
+                                .map(|state| &state.identity_manager),
+                        ),
+                        Err(e) => return Err(PlatformWalletError::from_load_failure(e)),
+                    };
             }
             let host_backfill = self.settle_published_backfill(
                 &mut durable_cursors,
@@ -533,6 +572,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         self.hold_or_restore_private_payments(&platform_wallet)
             .await;
 
+        // Its generation's incoming credit heights, before any read of the map can see it.
+        self.incoming_credit_watch
+            .seed_generation(&platform_wallet, registration_credit_heights);
         self.wallets.rcu(|wallets| {
             let mut wallets = std::collections::BTreeMap::clone(wallets);
             wallets.insert(wallet_id, Arc::clone(&platform_wallet));
@@ -733,6 +775,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 );
             }
         }
+
+        self.incoming_credit_watch
+            .forget_generation(*wallet_id, &generation);
 
         tear_down(&removed);
 

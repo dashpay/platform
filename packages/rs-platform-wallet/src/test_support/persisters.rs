@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use dashcore::{Network, Txid};
 use dpp::prelude::Identifier;
@@ -52,6 +53,7 @@ pub struct RecordingPersister {
     store: Arc<RecordingStore>,
     capabilities: PersistenceCapabilities,
     read_only: bool,
+    keeps_incoming_credits: bool,
     start_state: Option<StartStateFactory>,
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
     next_store_failure: Mutex<Option<PersistenceErrorKind>>,
@@ -77,6 +79,7 @@ impl RecordingPersister {
             store,
             capabilities: PersistenceCapabilities::NONE,
             read_only: false,
+            keeps_incoming_credits: true,
             start_state: None,
             stored: Mutex::default(),
             next_store_failure: Mutex::default(),
@@ -95,6 +98,12 @@ impl RecordingPersister {
     /// persister still records what it is handed, so a test sees a write that was tried anyway.
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
+        self
+    }
+
+    /// Say this backend keeps no incoming credits.
+    pub fn without_incoming_credits(mut self) -> Self {
+        self.keeps_incoming_credits = false;
         self
     }
 
@@ -154,6 +163,10 @@ impl RecordingPersister {
 }
 
 impl PlatformWalletPersistence for RecordingPersister {
+    fn stores_incoming_credits(&self) -> bool {
+        self.keeps_incoming_credits
+    }
+
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.capabilities
     }
@@ -218,16 +231,21 @@ impl Gate {
         self.state.1.notify_all();
     }
 
-    /// Block until `count` writes are held at the gate.
+    /// Block until `count` writes are held at the gate; panics after 30 s, so a write that
+    /// never arrives fails its test rather than hanging it.
     pub fn wait_for_held(&self, count: usize) {
-        let mut state = locked(&self.state.0);
-        while state.waiting < count {
-            state = self
-                .state
-                .1
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+        let (state, waited) = self
+            .state
+            .1
+            .wait_timeout_while(locked(&self.state.0), Duration::from_secs(30), |state| {
+                state.waiting < count
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            !waited.timed_out(),
+            "{} of {count} writes reached the gate",
+            state.waiting
+        );
     }
 
     fn pass(&self) {
@@ -282,6 +300,10 @@ impl<P: PlatformWalletPersistence> PlatformWalletPersistence for GatedPersister<
 
     fn stores_dashpay_backfill(&self) -> bool {
         self.inner.stores_dashpay_backfill()
+    }
+
+    fn stores_incoming_credits(&self) -> bool {
+        self.inner.stores_incoming_credits()
     }
 
     fn persists_durably(&self) -> bool {

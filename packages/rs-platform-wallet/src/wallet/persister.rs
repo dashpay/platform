@@ -445,6 +445,10 @@ impl WalletPersister {
         crate::changeset::persists_backfill_coverage(self.commits.backend())
     }
 
+    pub(crate) fn stores_incoming_credits(&self) -> bool {
+        self.commits.backend().stores_incoming_credits()
+    }
+
     pub(crate) fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.commits.backend().persistence_capabilities()
     }

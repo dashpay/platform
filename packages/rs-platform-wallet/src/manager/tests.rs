@@ -143,6 +143,10 @@ async fn shutdown_joins_started_coordinators_and_is_idempotent() {
     Arc::clone(&mgr.dpns_sync_manager).start();
     #[cfg(feature = "shielded")]
     Arc::clone(&mgr.shielded_sync_manager).start();
+    // No wallet holds an identity, so the watch only waits.
+    mgr.incoming_credit_watch
+        .set_record_incoming_credits(true)
+        .expect("inside a runtime");
 
     let report = mgr.shutdown().await;
     assert!(report.all_clean(), "clean shutdown: {report:?}");
@@ -154,6 +158,7 @@ async fn shutdown_joins_started_coordinators_and_is_idempotent() {
         #[cfg(feature = "shielded")]
         WalletWorker::ShieldedSync,
         WalletWorker::StateTransitionWatch,
+        WalletWorker::IncomingCreditWatch,
     ] {
         assert_eq!(report.per_worker.get(&worker), Some(&WorkerStatus::Ok));
     }
