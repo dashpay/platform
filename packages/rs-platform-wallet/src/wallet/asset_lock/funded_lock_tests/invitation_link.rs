@@ -6,9 +6,9 @@ use crate::test_support::RecordingPersister;
 use crate::wallet::identity::crypto::{
     parse_invitation_uri, voucher_credit_output, InviterInfo, ParsedInvitation,
 };
-use crate::wallet::identity::network::{InvitationLink, SeedCryptoProvider};
+use crate::wallet::identity::network::{InvitationLink, SeedCryptoProvider, MAX_INVITATION_DUFFS};
 use dash_sdk::dpp::dashcore::transaction::special_transaction::TransactionPayload;
-use dashcore::{InstantLock, Transaction};
+use dashcore::{InstantLock, Transaction, TxOut};
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
@@ -90,6 +90,39 @@ impl Voucher {
                 .get_mut(&self.out_point)
                 .unwrap(),
         );
+    }
+
+    /// The same voucher as the second credit output of its transaction, whose first one pays
+    /// another invitation key of this wallet.
+    async fn behind_another_voucher(mut self) -> Self {
+        let mut wallets = self.wallet.wallet_manager().write().await;
+        let info = wallets.info_mut(&self.wallet.wallet_id());
+        let mut row = info.tracked_asset_locks.remove(&self.out_point).unwrap();
+        let account = info.core_wallet.accounts.identity_invitation.as_ref();
+        let another_key = account.unwrap().managed_account_type().address_pools()[0]
+            .address_at_index(3)
+            .unwrap();
+        let Some(TransactionPayload::AssetLockPayloadType(payload)) =
+            &mut row.transaction.special_transaction_payload
+        else {
+            panic!("an asset lock");
+        };
+        payload.credit_outputs.insert(
+            0,
+            TxOut {
+                value: 2 * AMOUNT,
+                script_pubkey: another_key.script_pubkey(),
+            },
+        );
+        self.out_point = OutPoint::new(row.transaction.txid(), 1);
+        row.out_point = self.out_point;
+        row.proof = Some(AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 42,
+            out_point: self.out_point,
+        }));
+        info.tracked_asset_locks.insert(self.out_point, row);
+        drop(wallets);
+        self
     }
 
     /// The wallet sees the voucher's funding transaction in `context`.
@@ -268,6 +301,56 @@ async fn should_make_a_link_from_a_chain_lock_proof() {
         assert!(parsed.islock_hex.is_none());
         voucher.assert_hands_over(&parsed).await;
     }
+}
+
+/// A wallet rebuilt from the chain tracks every output that pays it, so the voucher need not be
+/// the first: its link must not carry the key of another one.
+#[tokio::test]
+async fn should_make_the_link_of_a_voucher_that_is_not_the_first_output() {
+    let mut voucher = Voucher::new(AssetLockStatus::RecoveredFromChain)
+        .await
+        .behind_another_voucher()
+        .await;
+    voucher
+        .platform_proves(StoredAssetLockInfo::NotPresent)
+        .await;
+
+    let link = voucher.link().await.unwrap();
+
+    voucher
+        .assert_hands_over(&parse_invitation_uri(&link.uri).unwrap())
+        .await;
+}
+
+/// A lower-level call builds a voucher of any amount, but a link hands all of it to whoever holds
+/// the link.
+#[tokio::test]
+async fn should_make_no_link_of_a_voucher_above_the_cap() {
+    let voucher = Voucher::new(AssetLockStatus::ChainLocked).await;
+    voucher
+        .change_row(|row| row.amount = MAX_INVITATION_DUFFS)
+        .await;
+    voucher.link().await.unwrap();
+
+    voucher
+        .change_row(|row| {
+            row.amount = MAX_INVITATION_DUFFS + 1;
+            row.status = AssetLockStatus::Built;
+            row.proof = None;
+        })
+        .await;
+    let error = voucher.link().await.unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::InvalidIdentityData(message) if message.contains("exceeds the cap")
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        voucher.row().await.status,
+        AssetLockStatus::Built,
+        "the voucher is not sent either"
+    );
 }
 
 /// The creation makes no link from a ChainLock proof, but the voucher is listed, and the error

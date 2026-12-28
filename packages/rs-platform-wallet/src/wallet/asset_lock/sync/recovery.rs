@@ -975,11 +975,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ));
             }
         };
-        let credit_output = asset_lock_payload.credit_outputs.first().ok_or_else(|| {
-            PlatformWalletError::AssetLockTransaction(
-                "AssetLockPayload has no credit outputs".to_string(),
-            )
-        })?;
+        // A lock rebuilt from the chain need not be the first output of its transaction.
+        let credit_output = asset_lock_payload
+            .credit_outputs
+            .get(lock.out_point.vout as usize)
+            .ok_or_else(|| {
+                PlatformWalletError::AssetLockTransaction(format!(
+                    "AssetLockPayload has no credit output for {}",
+                    lock.out_point
+                ))
+            })?;
 
         let address = DashAddress::from_script(&credit_output.script_pubkey, self.core.sdk.network)
             .map_err(|e| {

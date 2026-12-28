@@ -109,6 +109,18 @@ fn refuse_unless_voucher(out_point: &OutPoint, lock: &TrackedResumeMetadata) -> 
     Ok(())
 }
 
+/// Refuses, before anything is sent, a voucher above [`MAX_INVITATION_DUFFS`]: whoever gets hold
+/// of a link can take all of its voucher.
+fn refuse_over_cap(amount_duffs: u64) -> WalletResult<()> {
+    if amount_duffs <= MAX_INVITATION_DUFFS {
+        return Ok(());
+    }
+    Err(PlatformWalletError::InvalidIdentityData(format!(
+        "invitation amount {amount_duffs} exceeds the cap {MAX_INVITATION_DUFFS} duffs"
+    ))
+    .before_dispatch())
+}
+
 /// The smallest amount, in duffs, a new invitation voucher may hold when the network runs
 /// protocol version `network_version`.
 ///
@@ -199,11 +211,14 @@ impl IdentityWallet {
     /// removed, or loaded again, while the network is asked is refused as
     /// [`PlatformWalletError::WalletRemovedBeforeSend`] before anything is funded.
     ///
-    /// The invitation's entry is stored with its lock's row before the lock is broadcast, and
-    /// removed with it only when the lock provably never went out. So a call that ends any other
-    /// way, killed included, leaves a listed invitation that can be reclaimed or whose link
-    /// [`Self::invitation_link`] makes. An error after the broadcast that names the lock
-    /// ([`PlatformWalletError::held_asset_lock`]) says just that.
+    /// The invitation's entry is stored with its lock's row before the lock is broadcast, so an
+    /// invitation that was paid for is listed, even when the call was killed: it can be reclaimed,
+    /// or [`Self::invitation_link`] makes its link. What an error leaves is told by its
+    /// [`PlatformWalletError::payment_delivery`]:
+    /// - `NotSent`: no invitation is stored and nothing was sent;
+    /// - `MaybeSent`: look for the invitation among the listed ones before creating another, as it
+    ///   may be there;
+    /// - `LockHeld`: it is listed, and the error names its lock.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_invitation<AS, CP>(
         &self,
@@ -219,12 +234,7 @@ impl IdentityWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         CP: ContactCryptoProvider + Send + Sync,
     {
-        if amount_duffs > MAX_INVITATION_DUFFS {
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "invitation amount {amount_duffs} exceeds the cap {MAX_INVITATION_DUFFS} duffs"
-            ))
-            .before_dispatch());
-        }
+        refuse_over_cap(amount_duffs)?;
         if expiry_unix == 0 {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "invitation expiry_unix must be set (non-zero)".to_string(),
@@ -385,6 +395,8 @@ impl IdentityWallet {
     /// - [`PlatformWalletError::AssetLockNotTracked`]: the wallet never had the lock, or it was
     ///   used and the store no longer keeps it;
     /// - [`PlatformWalletError::AssetLockFundingMismatch`]: the lock funds something else;
+    /// - [`PlatformWalletError::InvalidIdentityData`]: the voucher is above
+    ///   [`MAX_INVITATION_DUFFS`], which only a lower-level call builds; it can be reclaimed;
     /// - [`PlatformWalletError::AssetLockAlreadyConsumed`]: the voucher was claimed or reclaimed;
     /// - [`PlatformWalletError::AssetLockNotChainLocked`]: a lock rebuilt from the chain has no
     ///   proof until its transaction is ChainLocked.
@@ -429,6 +441,7 @@ impl IdentityWallet {
                 .get(out_point)
                 .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
             refuse_unless_voucher(out_point, &TrackedResumeMetadata::of(lock))?;
+            refuse_over_cap(lock.amount)?;
             (lock.status.clone(), lock.proof.is_some())
         };
         let not_chain_locked = || PlatformWalletError::AssetLockNotChainLocked {

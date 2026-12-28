@@ -443,9 +443,10 @@ unsafe fn hand_back_link(
 /// voucher that was claimed or reclaimed, `ErrorAssetLockNotTracked` for a lock the wallet does
 /// not track (a used one may no longer be), `ErrorAssetLockFundingMismatch` for a lock that is no
 /// voucher, `ErrorAssetLockNotChainLocked` for a voucher rebuilt from the chain whose funding
-/// transaction is not ChainLocked yet (ask again later), and `ErrorUnknown`, naming the missing
-/// capabilities, on a host whose persistence lacks what [`platform_wallet_create_invitation`]
-/// requires: it could hand out the same voucher key twice.
+/// transaction is not ChainLocked yet (ask again later), and `ErrorUnknown` where
+/// [`platform_wallet_create_invitation`] would refuse too: a voucher above
+/// [`platform_wallet_invitation_max_duffs`], or a host whose persistence lacks what it requires
+/// (the message names it), which could hand out the same voucher key twice.
 ///
 /// # Safety
 /// - `out_point` must point to a readable `OutPointFFI`; the caller retains ownership.
