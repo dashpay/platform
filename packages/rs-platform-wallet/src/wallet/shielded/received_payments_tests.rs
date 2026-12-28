@@ -565,6 +565,32 @@ async fn should_bind_nothing_for_a_found_identity_of_a_wallet_never_bound() {
     assert!(!wallet.is_shielded_bound().await);
 }
 
+/// A host binds in steps, and can ask its user for the seed between them. A search made meanwhile
+/// ends without waiting for that, and the bind takes in what it found.
+#[tokio::test]
+async fn should_leave_a_found_identity_to_a_bind_that_has_begun() {
+    let (wallet, seed, _, _persistence) = unbound_fixture(16).await;
+    let coordinator = coordinator_over(&[]).await;
+    let _running = wallet.shielded_bind_begun();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        wallet.bind_found_identities(&seed),
+    )
+    .await
+    .expect("the search waits for the bind")
+    .unwrap();
+    assert!(!wallet.is_shielded_bound().await);
+
+    wallet
+        .bind_shielded(&seed[..], &[0], &coordinator)
+        .await
+        .unwrap();
+    assert_eq!(
+        wallet.shielded_account_indices().await,
+        vec![0, account_of(SLOT)]
+    );
+}
+
 fn wire_note(action: &SerializedAction) -> ShieldedEncryptedNote {
     ShieldedEncryptedNote {
         cmx: action.cmx.to_vec(),

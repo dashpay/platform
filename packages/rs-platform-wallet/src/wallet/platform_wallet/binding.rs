@@ -156,24 +156,22 @@ impl PlatformWallet {
     /// Bind the shielded accounts of the identities found since the last bind beside those bound, so
     /// that the scan finds what was paid to them. `seed` must be the wallet's own.
     ///
-    /// Nothing where every identity's account is bound, and where the wallet is not bound: a bind
-    /// that runs is waited for, and a later one binds them all. The locks are those of
-    /// [`Self::bind_identity_account`], and a caller must hold none of them.
+    /// Nothing where every identity's account is bound, and where the wallet is not bound yet: each
+    /// bind reads the wallet's identities under the locks taken here, so one that has begun binds
+    /// them. It is not waited for, as its host can be asking its user for the seed
+    /// ([`Self::shielded_bind_begun`]). The locks are those of [`Self::bind_identity_account`], and a
+    /// caller must hold none of them.
     pub(crate) async fn bind_found_identities(&self, seed: &[u8]) -> WalletResult<()> {
         if !self.shielded().binds.has_begun() || self.new_identity_accounts().await?.is_empty() {
             return Ok(());
         }
-        if !self.is_shielded_bound().await {
-            self.shielded().binds.none_running().await;
-        }
-        let Some(coordinator) = self.settled_coordinator().await else {
-            return Ok(());
-        };
         let _binding = self.begin_shielded_bind().await?;
         let _config = self.shielded().config.lock().await;
-        self.ensure_shielded_bound_on(&coordinator)?;
+        let Some(coordinator) = self.bound_coordinator() else {
+            return Ok(());
+        };
         // Another bind can have bound them since
-        if self.new_identity_accounts().await?.is_empty() {
+        if !self.is_shielded_bound().await || self.new_identity_accounts().await?.is_empty() {
             return Ok(());
         }
         let bound = self.shielded_account_indices().await;

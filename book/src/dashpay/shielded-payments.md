@@ -180,7 +180,9 @@ to show it on its own:
 - **The payments.** `receivedShieldedPayments(walletId, identityId)` lists each payment with its
   credits, its note commitment, whether it was spent, and whom the address it was paid to was
   given to: a contact, a contact the wallet cannot name, or nobody in particular, as the profile's
-  address. It reads local state only.
+  address. It reads local state only. Until `prepareShieldedIdentityAddress` has proved the
+  account in this session (`isAccountProved`) it has the payments to a known contact's address
+  only, so an empty list does not mean that nothing was received.
 
 What the list does not say:
 
@@ -208,7 +210,9 @@ the same identity received.
 
 An identity a restored wallet finds after its shielded side was bound is watched from then on:
 the search that finds it adds its account, and the next shielded sync finds what it was paid
-before.
+before. For that the search needs the wallet's seed (its seed variants take one). Without a seed,
+or when adding the account fails, the search still finds the identity, and the next bind adds the
+account.
 
 The Rust wallet publishes one of its own shielded addresses only from the identity's
 dedicated account, after it has proved with the seed that the identity is the wallet's. This

@@ -172,8 +172,10 @@ impl ReceivedShieldedPaymentsFFI {
 ///
 /// `out_payments` is emptied on entry and written only on success. Waits at
 /// most 100 ms for the wallet, as
-/// `platform_wallet_manager_shielded_identity_balance` does, with the same
-/// result codes and the same meaning: `ErrorShieldedBalanceBusy` (87) says to
+/// `platform_wallet_manager_shielded_identity_balance` does, and like it first
+/// for a `platform_wallet_manager_configure_shielded` that runs, however long
+/// that takes: make the call off the UI thread. The result codes and their
+/// meaning are the same too: `ErrorShieldedBalanceBusy` (87) says to
 /// keep what was read last and read again later, `ErrorIdentityNotFound` that
 /// the wallet holds no such identity, and every other one is a failure to show.
 ///
