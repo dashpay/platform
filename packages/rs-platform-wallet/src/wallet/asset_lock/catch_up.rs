@@ -6,8 +6,8 @@
 //! ([`AssetLockCatchUpManager`]) sends such a transaction again and waits for its proof, on every
 //! host, without a request from the user. What the lock pays for stays the user's to resume.
 //!
-//! A transport that keeps announcing a transaction gets each lock once a run; until the lock has
-//! its proof, later attempts only wait for it. A send that says nothing new would hold the
+//! A transport that keeps announcing a transaction gets each lock once a run, and again once it
+//! has stopped announcing it; until then, later attempts only wait for the proof. A send that says nothing new would hold the
 //! wallet's lifecycle gate and the SPV client for a minute, each time.
 //!
 //! Only the locks the wallet was loaded with are caught up ([`InterruptedLocks`]). A lock built
@@ -26,6 +26,7 @@ use std::time::Duration;
 use dashcore::OutPoint;
 use futures::StreamExt;
 use tokio::sync::OnceCell;
+use tokio::time::Instant;
 
 use super::manager::AssetLockManager;
 use super::sync::recovery::{needs_a_proof, BROADCAST_TRANSPORT_READY_WAIT};
@@ -41,6 +42,33 @@ const LOCKS_AT_ONCE: usize = 4;
 /// How long one attempt may take. Always finite: a lock whose proof never comes would keep its
 /// place, and a pass that never ends would never reach a wallet loaded meanwhile.
 const ATTEMPT_LIMIT: Duration = Duration::from_secs(300);
+
+/// How long a send is taken to be announced. dash-spv drops a transaction after a day; the hour
+/// more makes sure it has, since a send it still announces would do nothing and count as new.
+const ANNOUNCED_FOR: Duration = Duration::from_secs(25 * 60 * 60);
+
+/// The send of a lock's transaction over a transport that keeps announcing it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Sent {
+    /// The run of the transport that took it ([`TransactionBroadcaster::sending_run`]).
+    run: u64,
+    at: Instant,
+}
+
+impl Sent {
+    /// A send that `run` has just taken.
+    pub(super) fn in_run(run: u64) -> Self {
+        Self {
+            run,
+            at: Instant::now(),
+        }
+    }
+
+    /// Whether the transport, now in `run`, still announces the transaction.
+    pub(super) fn is_announced_in(&self, run: Option<u64>) -> bool {
+        run == Some(self.run) && self.at.elapsed() < ANNOUNCED_FOR
+    }
+}
 
 /// Why an asset lock an earlier process left unfinished still has no proof, as the last attempt
 /// of the catch-up loop found it.
@@ -106,9 +134,8 @@ struct Pace {
     failures: u32,
     /// When the next attempt is due, in seconds since the Unix epoch.
     due_at: u64,
-    /// The run of the transport that has the transaction
-    /// ([`TransactionBroadcaster::sending_run`]).
-    sent_in: Option<u64>,
+    /// The last send, over a transport that keeps announcing it.
+    sent: Option<Sent>,
 }
 
 impl InterruptedLocks {
@@ -136,8 +163,8 @@ impl InterruptedLocks {
             .collect()
     }
 
-    fn sent_in(&self, out_point: &OutPoint) -> Option<u64> {
-        self.ledger().open.get(out_point)?.sent_in
+    fn sent(&self, out_point: &OutPoint) -> Option<Sent> {
+        self.ledger().open.get(out_point)?.sent
     }
 
     fn reason(&self, out_point: &OutPoint) -> Option<AssetLockStuckReason> {
@@ -161,13 +188,12 @@ impl InterruptedLocks {
             .retain(|_, reason| *reason != AssetLockStuckReason::NotConnected);
     }
 
-    /// Note how an attempt that ended at `now` left the lock, whose transaction the run `sent_in`
-    /// of the transport has.
+    /// Note how an attempt that ended at `now` left the lock, whose last send was `sent`.
     fn attempted(
         &self,
         out_point: OutPoint,
         attempt: &CatchUpAttempt,
-        sent_in: Option<u64>,
+        sent: Option<Sent>,
         policy: &ResumePolicy,
         now: u64,
     ) {
@@ -189,7 +215,7 @@ impl InterruptedLocks {
         let Some(pace) = ledger.open.get_mut(&out_point) else {
             return;
         };
-        pace.sent_in = sent_in;
+        pace.sent = sent;
         if matches!(attempt, CatchUpAttempt::Failed(_)) {
             pace.due_at = now.saturating_add(policy.check_delay(pace.failures));
             pace.failures = pace.failures.saturating_add(1);
@@ -284,9 +310,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let (connected, clock) = (&connected, &clock);
         futures::stream::iter(locks.due(clock()))
             .for_each_concurrent(LOCKS_AT_ONCE, |out_point| async move {
-                let mut sent_in = locks.sent_in(&out_point);
+                let mut sent = locks.sent(&out_point);
                 let attempt = self
-                    .catch_up_asset_lock(&out_point, ATTEMPT_LIMIT, &mut sent_in, connected)
+                    .catch_up_asset_lock(&out_point, ATTEMPT_LIMIT, &mut sent, connected)
                     .await;
                 match &attempt {
                     CatchUpAttempt::Settled => tracing::info!(
@@ -303,7 +329,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         "catch-up: the interrupted asset lock still has no proof"
                     ),
                 }
-                locks.attempted(out_point, &attempt, sent_in, policy, clock());
+                locks.attempted(out_point, &attempt, sent, policy, clock());
             })
             .await;
     }

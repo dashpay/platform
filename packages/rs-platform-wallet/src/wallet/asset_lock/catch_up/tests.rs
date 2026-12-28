@@ -279,6 +279,25 @@ async fn should_send_a_lock_once_a_run_of_a_transport_that_keeps_announcing_it()
     assert_eq!(wallet.status(out_point).await, InstantSendLocked);
 }
 
+/// The transport forgets a transaction it announced for a day, in the same run.
+#[tokio::test(start_paused = true)]
+async fn should_send_a_lock_again_once_the_transport_stopped_announcing_it() {
+    let wallet = Restarted::wallet().await;
+    let out_point = wallet.interrupted(Built, 1).await;
+    wallet.pass_at(START).await;
+
+    tokio::time::advance(Duration::from_secs(24 * 60 * 60)).await;
+    wallet.pass_at(START).await;
+    assert_eq!(wallet.network.sent(), [out_point.txid], "still announced");
+
+    tokio::time::advance(Duration::from_secs(60 * 60)).await;
+    wallet.pass_at(START).await;
+    assert_eq!(wallet.network.sent(), [out_point.txid; 2]);
+
+    wallet.pass_at(START).await;
+    assert_eq!(wallet.network.sent(), [out_point.txid; 2], "once a day");
+}
+
 #[tokio::test(start_paused = true)]
 async fn should_send_a_lock_in_every_pass_over_a_transport_that_forgets_it() {
     let wallet = Restarted::wallet().await;
@@ -444,8 +463,8 @@ async fn should_wait_for_the_proof_of_a_sent_lock_without_asking_what_platform_c
     let out_point = wallet.track(AssetLockAddressTopUp, Broadcast, 1).await;
     wallet.manager.catch_up_on(BTreeSet::from([out_point]));
     let locks = &wallet.manager.operations.interrupted_locks;
-    let sent_in = wallet.network.sending_run();
-    locks.ledger().open.get_mut(&out_point).unwrap().sent_in = sent_in;
+    let sent = wallet.network.sending_run().map(Sent::in_run);
+    locks.ledger().open.get_mut(&out_point).unwrap().sent = sent;
 
     tokio::join!(wallet.pass_at(START), async {
         seconds(20).await;

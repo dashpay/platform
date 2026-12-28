@@ -279,7 +279,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let Some(row) = self.tracked_resume_metadata(out_point).await else {
             return Ok(CatchUpSend::Allowed);
         };
-        let credits = TrackedLockCredits::of(row);
+        let credits = TrackedLockCredits::of(row, self.persister.persists_p2pqkh_addresses());
         if matches!(credits, TrackedLockCredits::NoAddress) {
             return Ok(CatchUpSend::Allowed);
         }
@@ -307,9 +307,10 @@ enum TrackedLockCredits {
     NoAddress,
     /// Each of these: the recipients an external platform-address funding recorded.
     Recorded(PlatformAddressRecipients),
-    /// Addresses the resume will name. The row of an owned platform-address funding records none,
-    /// so the resume can name an address of the wallet of any type such a funding pays.
-    NamedByTheResume,
+    /// An address of one of these types (one address of each), which the resume will name: the
+    /// row of an owned platform-address funding records none, so any type the wallet can hold and
+    /// such a funding pays will do.
+    NamedByTheResume(Vec<PlatformAddress>),
     /// An address of any type: a shielded funding's surplus output, which neither the row
     /// records nor its flow restricts. Every type must exist and be accepted, which no
     /// protocol version this build knows satisfies (before 16 the post-quantum types do not
@@ -320,15 +321,28 @@ enum TrackedLockCredits {
 }
 
 impl TrackedLockCredits {
-    fn of(row: TrackedResumeMetadata) -> Self {
+    /// `stores_p2pqkh`: whether the wallet's backend stores `P2pqkh` addresses. The wallet holds
+    /// none otherwise, and an owned funding pays only addresses it holds.
+    fn of(row: TrackedResumeMetadata, stores_p2pqkh: bool) -> Self {
         match row.funding_type {
             AssetLockFundingType::IdentityRegistration
             | AssetLockFundingType::IdentityTopUp
             | AssetLockFundingType::IdentityTopUpNotBound
             | AssetLockFundingType::IdentityInvitation => Self::NoAddress,
-            AssetLockFundingType::AssetLockAddressTopUp => row
-                .platform_address_recipients
-                .map_or(Self::NamedByTheResume, Self::Recorded),
+            AssetLockFundingType::AssetLockAddressTopUp => {
+                row.platform_address_recipients.map_or_else(
+                    || {
+                        let types = PlatformAddress::one_of_each_type().into_iter();
+                        Self::NamedByTheResume(
+                            types
+                                .filter(funds_address_type)
+                                .filter(|address| stores_p2pqkh || address.is_p2pkh())
+                                .collect(),
+                        )
+                    },
+                    Self::Recorded,
+                )
+            }
             AssetLockFundingType::AssetLockShieldedAddressTopUp => Self::AnyType,
         }
     }
@@ -347,14 +361,11 @@ impl TrackedLockCredits {
                 StateTransitionType::AddressFundingFromAssetLock,
                 platform_version,
             ),
-            Self::NamedByTheResume => {
+            Self::NamedByTheResume(each) => {
                 let mut answer = SimpleConsensusValidationResult::new();
-                for address in PlatformAddress::one_of_each_type() {
-                    if !funds_address_type(&address) {
-                        continue;
-                    }
+                for address in each {
                     answer = credited_addresses_at(
-                        &[&address],
+                        &[address],
                         StateTransitionType::AddressFundingFromAssetLock,
                         platform_version,
                     );

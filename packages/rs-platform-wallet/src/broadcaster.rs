@@ -73,7 +73,8 @@ pub trait TransactionBroadcaster: Send + Sync + 'static {
 
     /// The run of a transport that keeps announcing a transaction once it was given one. A second
     /// [`broadcast`](Self::broadcast) in the same run sends nothing new, and waits for a verdict
-    /// that does not come. `None` for a transport that forgets what it sent.
+    /// that does not come, until the transport stops announcing it after about a day. `None` for a
+    /// transport that forgets what it sent.
     fn sending_run(&self) -> Option<u64> {
         None
     }

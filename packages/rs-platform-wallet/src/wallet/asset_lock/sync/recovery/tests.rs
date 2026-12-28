@@ -1825,8 +1825,19 @@ async fn tracked_lock_with(
     funding_type: AssetLockFundingType,
     status: AssetLockStatus,
 ) -> TrackedLockFixture {
+    let persister = RecordingPersister::default();
+    tracked_lock_stored_by(persister, sdk, broadcaster, funding_type, status).await
+}
+
+async fn tracked_lock_stored_by(
+    persister: RecordingPersister,
+    sdk: dash_sdk::Sdk,
+    broadcaster: Arc<dyn TransactionBroadcaster>,
+    funding_type: AssetLockFundingType,
+    status: AssetLockStatus,
+) -> TrackedLockFixture {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
-    let persister = Arc::new(RecordingPersister::default());
+    let persister = Arc::new(persister);
     let manager = AssetLockManager::new(
         Arc::new(sdk),
         Arc::clone(&wallet_manager),
@@ -1880,27 +1891,42 @@ async fn catch_up_lock_with(
     status: AssetLockStatus,
     locally_final: bool,
 ) -> CaughtUp {
-    catch_up_lock_paying(sdk, funding_type, status, locally_final, None).await
-}
-
-/// [`catch_up_lock_with`] for a lock whose row records `recipients`.
-async fn catch_up_lock_paying(
-    sdk: dash_sdk::Sdk,
-    funding_type: AssetLockFundingType,
-    status: AssetLockStatus,
-    locally_final: bool,
-    recipients: Option<PlatformAddressRecipients>,
-) -> CaughtUp {
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let fixture = tracked_lock_with(sdk, broadcaster.clone(), funding_type, status).await;
+    catch_up_fixture(fixture, &broadcaster, locally_final).await
+}
+
+/// Catch up a platform-address lock on a network at protocol version `network`, of a wallet
+/// whose backend attests `capabilities`. Its row records `recipients`.
+async fn catch_up_address_lock(
+    network: u32,
+    status: AssetLockStatus,
+    recipients: Option<PlatformAddressRecipients>,
+    capabilities: PersistenceCapabilities,
+) -> CaughtUp {
+    let broadcaster = Arc::new(RecordingBroadcaster::default());
+    let fixture = tracked_lock_stored_by(
+        RecordingPersister::default().attesting(capabilities),
+        cold_mock_sdk_on_network_at(network),
+        broadcaster.clone(),
+        AssetLockFundingType::AssetLockAddressTopUp,
+        status,
+    )
+    .await;
     {
         let mut wm = fixture.wallet_manager.write().await;
         let locks = &mut wm.info_mut(&fixture.wallet_id).tracked_asset_locks;
-        locks
-            .get_mut(&fixture.out_point)
-            .unwrap()
-            .platform_address_recipients = recipients;
+        let lock = locks.get_mut(&fixture.out_point).unwrap();
+        lock.platform_address_recipients = recipients;
     }
+    catch_up_fixture(fixture, &broadcaster, false).await
+}
+
+async fn catch_up_fixture(
+    fixture: TrackedLockFixture,
+    broadcaster: &RecordingBroadcaster,
+    locally_final: bool,
+) -> CaughtUp {
     if locally_final {
         let mut wm = fixture.wallet_manager.write().await;
         let info = wm.info_mut(&fixture.wallet_id);
@@ -1994,12 +2020,11 @@ async fn should_send_an_external_platform_address_lock_on_catch_up_only_while_th
     ] {
         for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
             let context = format!("{status:?} on {network} to {recipients:?}");
-            let caught_up = catch_up_lock_paying(
-                cold_mock_sdk_on_network_at(network),
-                AssetLockFundingType::AssetLockAddressTopUp,
+            let caught_up = catch_up_address_lock(
+                network,
                 status.clone(),
-                false,
                 Some(recipients.clone()),
+                PersistenceCapabilities::NONE,
             )
             .await;
             if credited {
@@ -2012,19 +2037,26 @@ async fn should_send_an_external_platform_address_lock_on_catch_up_only_while_th
     }
 }
 
-/// Its row names no address: the resume pays one of the wallet, of a type the network credits.
+/// Its row names no address: the resume pays one the wallet holds, of a type the network credits.
 #[tokio::test]
-async fn should_send_an_owned_platform_address_lock_on_catch_up_before_and_after_the_address_types_change(
+async fn should_send_an_owned_platform_address_lock_on_catch_up_only_while_the_wallet_can_hold_an_address_the_network_credits(
 ) {
-    for network in [15, 16] {
-        let caught_up = catch_up_lock_with(
-            cold_mock_sdk_on_network_at(network),
-            AssetLockFundingType::AssetLockAddressTopUp,
-            AssetLockStatus::Built,
-            false,
-        )
-        .await;
-        assert_sent(&caught_up, &format!("on {network}"));
+    let stores_p2pqkh = PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES;
+    for (network, capabilities, credited) in [
+        (15, PersistenceCapabilities::NONE, true),
+        (15, stores_p2pqkh, true),
+        (16, PersistenceCapabilities::NONE, false),
+        (16, stores_p2pqkh, true),
+    ] {
+        let context = format!("on {network} with {capabilities:?}");
+        let caught_up =
+            catch_up_address_lock(network, AssetLockStatus::Built, None, capabilities).await;
+        if credited {
+            assert_sent(&caught_up, &context);
+        } else {
+            assert_matches!(caught_up.attempt, CatchUpAttempt::NotCredited, "{context}");
+            assert_left(&caught_up, AssetLockStatus::Built, &context);
+        }
     }
 }
 

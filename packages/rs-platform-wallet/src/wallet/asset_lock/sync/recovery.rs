@@ -22,7 +22,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::{asset_lock::shielded_fee::shield_from_asset_lock_num_actions, PlatformWallet};
 
-use super::super::catch_up::CatchUpAttempt;
+use super::super::catch_up::{CatchUpAttempt, Sent};
 use super::super::input_cap_violation;
 use super::super::manager::AssetLockManager;
 use super::super::orchestration::{CatchUpSend, UNCONFIRMED_BROADCAST_PROOF_TIMEOUT};
@@ -52,7 +52,7 @@ struct ResumeSend {
     already_out: bool,
     /// The transport was not ready in time.
     transport_missed: bool,
-    /// The transaction may have reached the network.
+    /// This resume sent the transaction, and it may have reached the network.
     handed_over: bool,
 }
 
@@ -657,8 +657,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// - without a connection to send over it sends nothing, and defers no retry of its own: the
     ///   loop that calls it comes back;
     /// - it does not send twice in one run of a transport that keeps announcing what it was given
-    ///   ([`TransactionBroadcaster::sending_run`]). `sent_in` is the run that took the transaction
-    ///   from an earlier attempt, and is set to the one that takes it from this attempt.
+    ///   ([`TransactionBroadcaster::sending_run`]), as long as it does. `sent` is the send of an
+    ///   earlier attempt, and is set to the one of this attempt.
     ///
     /// A lock the wallet's own record already proves final needs no send, and gets its proof from
     /// the record. `connected` answers whether there is a connection to send over, and may wait
@@ -667,7 +667,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         limit: Duration,
-        sent_in: &mut Option<u64>,
+        sent: &mut Option<Sent>,
         connected: impl FnOnce() -> Fut,
     ) -> CatchUpAttempt
     where
@@ -683,11 +683,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if !already_final && !connected().await {
             return CatchUpAttempt::NotConnected;
         }
-        // Read before the send: a run that begins meanwhile is then not taken for the one that has
-        // the transaction.
-        let run = self.core.broadcaster.sending_run();
-        let already_out = run.is_some() && *sent_in == run;
-        if !already_final && !already_out {
+        let sending_run = || self.core.broadcaster.sending_run();
+        let announced_in = |run| sent.is_some_and(|sent| sent.is_announced_in(run));
+        if !already_final && !announced_in(sending_run()) {
             match self.catch_up_send(out_point).await {
                 Ok(CatchUpSend::Allowed) => {}
                 Ok(CatchUpSend::NotCredited(refusal)) => {
@@ -702,15 +700,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 Err(error) => return CatchUpAttempt::Failed(error),
             }
         }
+        // Read before the send: a run that begins meanwhile is then not taken for the one that has
+        // the transaction.
+        let run = sending_run();
         let mut send = ResumeSend {
-            already_out,
+            already_out: announced_in(run),
             ..Default::default()
         };
         let result = self
             .resume_asset_lock_with(out_point, Some(limit), &mut send, &|_| Ok(()))
             .await;
         if send.handed_over {
-            *sent_in = run;
+            *sent = run.map(Sent::in_run);
         }
         match result {
             Ok(_) => CatchUpAttempt::Settled,
@@ -787,10 +788,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 claim.preserve_on_drop();
             }
             let delivery = self.core.broadcaster.broadcast(&transaction).await;
+            send.handed_over = !matches!(delivery, Err(BroadcastError::Rejected { .. }));
             (timeout, ready, delivery)
         };
         let rejected = matches!(delivery, Err(BroadcastError::Rejected { .. }));
-        send.handed_over = !rejected;
         if let Err(rejection @ BroadcastError::Rejected { .. }) = &delivery {
             claim.release_on_drop();
             if let Some(proof) = self
