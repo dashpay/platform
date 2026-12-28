@@ -1,6 +1,8 @@
 use super::*;
-use crate::changeset::{CoreChangeSet, PersistenceErrorKind};
+use crate::changeset::{CoreChangeSet, IdentityChangeSet, IdentityEntry, PersistenceErrorKind};
+use crate::test_support::prelude::*;
 use crate::test_support::{GatedPersister, RecordedWrite, RecordingPersister};
+use crate::wallet::identity::{ManagedIdentity, PaymentEntry, PaymentStatus};
 
 const WALLET: WalletId = [1; 32];
 const OTHER: WalletId = [2; 32];
@@ -125,6 +127,75 @@ fn should_keep_a_fork_that_waits_behind_an_older_write() {
         })
         .collect();
     assert_eq!(order, [(false, 12), (true, 10), (false, 11)]);
+}
+
+/// A round with the wallet's one sent payment as confirmed, in an identity snapshot and on its own.
+fn confirmed(txid: Txid) -> PlatformWalletChangeSet {
+    let owner = Identifier::from([0xA1; 32]);
+    let mut payment = PaymentEntry::new_sent(Identifier::from([0xB1; 32]), 1, None);
+    payment.status = PaymentStatus::Confirmed;
+    let payments = BTreeMap::from([(txid.to_string(), payment)]);
+    let mut identity = ManagedIdentity::new(fixtures::identity(owner, BTreeMap::new()), 0);
+    *identity.dashpay_payments_mut() = payments.clone();
+    let mut identities = IdentityChangeSet::default();
+    identities
+        .identities
+        .insert(owner, IdentityEntry::from_managed(&identity));
+    PlatformWalletChangeSet {
+        identities: Some(identities),
+        dashpay_payments_overlay: Some(BTreeMap::from([(owner, payments)])),
+        ..Default::default()
+    }
+}
+
+/// An identity is stored whole, payments included, by writers that know nothing of the fork. One
+/// that took its snapshot before the fork must not store the payment as confirmed after it, and
+/// neither must one that itself makes the store take the fork.
+#[test]
+fn should_store_no_confirmation_a_fork_took_until_the_wallet_follows() {
+    let txid = Txid::from_byte_array([7; 32]);
+    let fork = ChainTruncation {
+        height: 10,
+        ..Default::default()
+    };
+    for refused_first in [false, true] {
+        let backend = Arc::new(RecordingPersister::new().following_forks(vec![txid]));
+        let queue = CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+        let commits = on(&queue, WALLET);
+        if refused_first {
+            backend.refuse_stores(Some(PersistenceErrorKind::Transient));
+            commits.commit_or_owe_truncation(fork.clone()).unwrap_err();
+            commits.commit_or_owe(confirmed(txid)).unwrap_err();
+            backend.refuse_stores(None);
+        } else {
+            commits.commit_or_owe_truncation(fork.clone()).unwrap();
+            commits.commit_or_owe(confirmed(txid)).unwrap();
+        }
+        commits.commit(confirmed(txid)).unwrap();
+        commits.forget_unmined(&BTreeSet::from([txid]));
+        commits.commit(confirmed(txid)).unwrap();
+
+        let stored: Vec<_> = backend
+            .committed(&WALLET)
+            .into_iter()
+            .map(|round| {
+                let snapshot = round.identities.unwrap().identities;
+                let snapshot = snapshot.values().next().unwrap().dashpay_payments.clone();
+                let overlay = round.dashpay_payments_overlay.unwrap();
+                assert_eq!(overlay.values().next(), Some(&snapshot));
+                snapshot[&txid.to_string()].status
+            })
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                PaymentStatus::Pending,
+                PaymentStatus::Pending,
+                PaymentStatus::Confirmed
+            ],
+            "refused first: {refused_first}"
+        );
+    }
 }
 
 #[test]

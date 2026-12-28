@@ -39,6 +39,7 @@ use platform_wallet::{
         platform_wallet::{PlatformWalletInfo, WalletId},
     },
 };
+use platform_wallet_storage::sqlite::schema::blob;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use proptest::prelude::*;
 use tokio::sync::{mpsc, RwLock};
@@ -665,9 +666,25 @@ fn reported_truncation(events: Vec<WalletEvent>) -> ChainTruncation {
 
 /// Store an identity of `wallet_id` that sent each of `payments`, all confirmed.
 fn store_confirmed_payments(store: &Store, wallet_id: WalletId, payments: &[Txid]) {
-    let id = Identifier::from([0xA1; 32]);
-    let entry = IdentityEntry {
-        id,
+    let entry = payer(0xA1, wallet_id, payments);
+    store
+        .persister()
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                identities: Some(IdentityChangeSet {
+                    identities: [(entry.id, entry)].into_iter().collect(),
+                    removed: Default::default(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+fn payer(id: u8, wallet_id: WalletId, payments: &[Txid]) -> IdentityEntry {
+    IdentityEntry {
+        id: Identifier::from([id; 32]),
         balance: 0,
         revision: 1,
         identity_index: Some(0),
@@ -688,20 +705,7 @@ fn store_confirmed_payments(store: &Store, wallet_id: WalletId, payments: &[Txid
             .collect(),
         contact_profiles: Default::default(),
         ignored_senders: Default::default(),
-    };
-    store
-        .persister()
-        .store(
-            wallet_id,
-            PlatformWalletChangeSet {
-                identities: Some(IdentityChangeSet {
-                    identities: [(id, entry)].into_iter().collect(),
-                    removed: Default::default(),
-                }),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    }
 }
 
 fn stored_payment(store: &Store, wallet_id: WalletId, txid: &Txid) -> PaymentStatus {
@@ -1006,18 +1010,24 @@ async fn should_never_mine_a_transaction_twice() {
 /// released, heights lowered. One that fails part-way must leave none behind.
 #[tokio::test]
 async fn should_leave_the_store_untouched_when_a_truncation_cannot_be_applied() {
-    let another = "(SELECT record_blob FROM core_transactions WHERE height = 100)";
-    for record in ["X'00'", another] {
-        leave_the_store_untouched_over(record).await;
+    let another_record = "(SELECT record_blob FROM core_transactions WHERE height = 100)";
+    for (column, damage) in [
+        ("core_transactions SET record_blob", "X'00'"),
+        ("core_transactions SET record_blob", another_record),
+        ("core_instant_locks SET islock_blob", "?2"),
+        ("identities SET entry_blob", "?2"),
+    ] {
+        leave_the_store_untouched_over(column, damage).await;
     }
 }
 
-async fn leave_the_store_untouched_over(record: &str) {
+async fn leave_the_store_untouched_over(column: &str, damage: &str) {
     let mut session = Session::open(Rounds::PerStep).await;
     let wallet_id = session.chain.wallet_id;
     let funding = session.chain.funding;
     let kept = session.chain.spend(funding, FUNDING);
     let removed = session.chain.receive(250_000);
+    session.chain.relay(&kept, None).await;
     session.chain.relay(&kept, Some(instant_lock(&kept))).await;
     session
         .chain
@@ -1025,16 +1035,28 @@ async fn leave_the_store_untouched_over(record: &str) {
         .await;
     session.chain.sync().await;
     session.step().await;
-    // The kept transaction's record can no longer be rewritten as unconfirmed.
-    session
+    store_confirmed_payments(&session.store, wallet_id, &[removed.txid()]);
+    // A row the truncation has to read no longer holds what its key says.
+    let misfiled = if column.starts_with("identities") {
+        blob::encode(&payer(0xA2, wallet_id, &[removed.txid()])).unwrap()
+    } else {
+        blob::encode(&instant_lock(&removed)).unwrap()
+    };
+    let of_the_row = if column.starts_with("identities") {
+        "?1 IS NOT NULL"
+    } else {
+        "txid = ?1"
+    };
+    let damaged = session
         .store
         .persister()
         .lock_conn_for_test()
         .execute(
-            &format!("UPDATE core_transactions SET record_blob = {record} WHERE txid = ?1"),
-            [kept.txid().as_byte_array().as_slice()],
+            &format!("UPDATE {column} = COALESCE({damage}, ?2) WHERE {of_the_row}"),
+            rusqlite::params![kept.txid().as_byte_array().as_slice(), misfiled],
         )
         .unwrap();
+    assert_eq!(damaged, 1, "{column}");
 
     session.chain.fork_at(BASE).await;
     let truncation = reported_truncation(session.chain.drain());

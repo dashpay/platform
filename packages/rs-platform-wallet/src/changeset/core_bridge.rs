@@ -34,7 +34,9 @@ use crate::wallet::asset_lock::sync::reconstruction;
 use crate::wallet::core::account_balance::own_account_balances;
 use crate::wallet::core::balance_handler::event_balance;
 use crate::wallet::identity::network::sent_payment_status_for_record;
-use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
+use crate::wallet::identity::types::dashpay::payment::{
+    PaymentDirection, PaymentEntry, PaymentStatus,
+};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 const ADAPTER_STORE_BATCH_LIMIT: usize = 512;
@@ -143,6 +145,15 @@ pub(crate) trait RoundStore {
 
     fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> ForkRound;
 
+    /// Transactions a fork removed from the store that the wallet has not followed yet, also by a
+    /// fork the store took after refusing it.
+    fn unmined(&self) -> Vec<(WalletId, BTreeSet<Txid>)> {
+        Vec::new()
+    }
+
+    /// The wallet has followed `txids`. Called with the wallet manager held.
+    fn forget_unmined(&self, _wallet_id: &WalletId, _txids: &BTreeSet<Txid>) {}
+
     fn capabilities(&self) -> PersistenceCapabilities;
 }
 
@@ -192,6 +203,16 @@ impl RoundStore for CommitQueue {
         match commits.commit_or_owe_truncation(truncation) {
             Err(_) if commits.is_retired() => ForkRound::WalletRemoved,
             answer => answer.into(),
+        }
+    }
+
+    fn unmined(&self) -> Vec<(WalletId, BTreeSet<Txid>)> {
+        self.unmined()
+    }
+
+    fn forget_unmined(&self, wallet_id: &WalletId, txids: &BTreeSet<Txid>) {
+        if let Some(commits) = self.registered(wallet_id) {
+            commits.forget_unmined(txids);
         }
     }
 
@@ -613,8 +634,9 @@ async fn run_wallet_event_adapter<P>(
         // Registering a wallet takes this lock too, so what is projected for a wallet removed
         // meanwhile is not committed to one registered again under its id.
         let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
+        let mut unmined = Vec::new();
         if let Some((wallet_id, truncation)) = chain_truncation(&event) {
-            let unmined = commit_truncation(
+            let removed = commit_truncation(
                 &persister_for_commit,
                 wallet_id,
                 truncation,
@@ -624,8 +646,10 @@ async fn run_wallet_event_adapter<P>(
                 &mut cursors,
             )
             .await;
-            unconfirm_sent_payments(&wallet_manager, &wallet_id, &unmined).await;
+            unmined.push((wallet_id, removed));
         }
+        unmined.extend(persister_for_commit.unmined());
+        unconfirm_sent_payments(&wallet_manager, &*persister_for_commit, unmined).await;
         let mut batch: BTreeMap<WalletId, WalletBatch> = BTreeMap::new();
         let mut closed = false;
         project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch).await;
@@ -783,31 +807,32 @@ fn lower_durable_cursor(
     }
 }
 
-/// Follow in memory what the store did, or will do, to the wallet's sent payments when it gave up
-/// the blocks of `unmined`.
-async fn unconfirm_sent_payments(
+/// Follow in memory what the store did to sent payments when it removed `unmined` with a fork.
+/// Never before the store did: until then it still holds the blocks that confirmed them.
+async fn unconfirm_sent_payments<P: RoundStore + ?Sized>(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    wallet_id: &WalletId,
-    unmined: &[Txid],
+    store: &P,
+    unmined: Vec<(WalletId, BTreeSet<Txid>)>,
 ) {
-    if unmined.is_empty() {
+    if unmined.iter().all(|(_, txids)| txids.is_empty()) {
         return;
     }
     let mut wm = wallet_manager.write().await;
-    let Some(info) = wm.get_wallet_info_mut(wallet_id) else {
-        return;
-    };
-    for owner in info.identity_manager.identity_ids() {
-        let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
-            continue;
-        };
-        for txid in unmined {
-            if let Some(payment) = managed.dashpay_payments_mut().get_mut(&txid.to_string()) {
-                if payment.unconfirm() {
-                    tracing::info!(%owner, %txid, "a chain fork dropped a sent DashPay payment's block");
+    for (wallet_id, txids) in unmined {
+        if let Some(info) = wm.get_wallet_info_mut(&wallet_id) {
+            for owner in info.identity_manager.identity_ids() {
+                let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
+                    continue;
+                };
+                for txid in &txids {
+                    let payment = managed.dashpay_payments_mut().get_mut(&txid.to_string());
+                    if payment.is_some_and(PaymentEntry::unconfirm) {
+                        tracing::info!(%owner, %txid, "a fork dropped a sent payment's block");
+                    }
                 }
             }
         }
+        store.forget_unmined(&wallet_id, &txids);
     }
 }
 
@@ -816,8 +841,7 @@ async fn unconfirm_sent_payments(
 /// A refusal is treated as for a round of changes: the wallet's sync height is held back, and the
 /// commit queue writes a truncation that may still land before anything later of the wallet.
 ///
-/// Returns the transactions whose blocks the store has given up, or will once it takes what it is
-/// owed. None from a store that keeps the replaced blocks.
+/// Returns the transactions the store removed.
 async fn commit_truncation<P>(
     persister: &Arc<P>,
     wallet_id: WalletId,
@@ -826,12 +850,11 @@ async fn commit_truncation<P>(
     sync_fault: &AtomicBool,
     freeze_logged: &AtomicBool,
     cursors: &mut BTreeMap<WalletId, DurableCursor>,
-) -> Vec<Txid>
+) -> BTreeSet<Txid>
 where
     P: RoundStore + Send + Sync + 'static,
 {
     let height = truncation.height;
-    let mut unmined = truncation.txids.clone();
     tracing::info!(
         wallet_id = %hex::encode(wallet_id),
         height,
@@ -847,8 +870,7 @@ where
         {
             Ok(ForkRound::Stored(removed)) => {
                 lower_durable_cursor(cursors, wallet_id, height);
-                unmined.extend(removed);
-                return unmined;
+                return removed.into_iter().collect();
             }
             Ok(ForkRound::Unsupported) => {
                 tracing::warn!(
@@ -857,23 +879,18 @@ where
                     "the store cannot follow a chain fork; it keeps the replaced blocks until a \
                      rescan"
                 );
-                return Vec::new();
+                return BTreeSet::new();
             }
-            Ok(ForkRound::WalletRemoved) => return Vec::new(),
+            Ok(ForkRound::WalletRemoved) => return BTreeSet::new(),
             Ok(ForkRound::Refused(error)) => {
                 if error.is_reissuable() {
                     // It is written before anything later of the wallet, so this is what the store
                     // holds by the time anyone builds on the cursor.
                     lower_durable_cursor(cursors, wallet_id, height);
-                } else {
-                    unmined.clear();
                 }
                 error.to_string()
             }
-            Err(panic) => {
-                unmined.clear();
-                panic.to_string()
-            }
+            Err(panic) => panic.to_string(),
         };
     fault
         .lock()
@@ -895,7 +912,7 @@ where
         error = %failure,
         "the store did not follow a chain fork"
     );
-    unmined
+    BTreeSet::new()
 }
 
 #[cfg_attr(not(test), allow(dead_code))]

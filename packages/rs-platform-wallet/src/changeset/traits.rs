@@ -390,8 +390,8 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// belongs to the replaced blocks and what is stored after it to the new ones. Applying the
     /// same truncation twice in a row changes nothing more.
     ///
-    /// `Ok(Some(removed))` means the store follows the fork, and names the transactions it removed:
-    /// after a restart the wallet cannot name them itself. `Ok(None)` means this backend cannot
+    /// `Ok(Some(removed))` means the store follows the fork, and names every transaction it
+    /// removed, the wallet's own list included: after a restart the wallet cannot name them. `Ok(None)` means this backend cannot
     /// follow forks and keeps the replaced blocks until a rescan, which is the default. Otherwise
     /// the contract of [`store`](Self::store) holds: for `Err` and its kinds, for the order of a
     /// wallet's writes and for reentrancy.

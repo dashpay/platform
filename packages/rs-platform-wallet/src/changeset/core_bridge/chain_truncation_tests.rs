@@ -184,20 +184,61 @@ async fn should_return_a_payment_to_pending_when_a_fork_drops_its_block() {
     let payment = sent_transaction().txid();
     let follower = |removed| RecordingPersister::new().following_forks(removed);
 
-    for (named, removed) in [
-        (vec![payment], vec![]),
-        // After a restart only the store knows what was in the replaced blocks.
-        (vec![], vec![payment]),
-    ] {
-        assert_eq!(
-            payment_after_a_fork(PaymentStatus::Confirmed, follower(removed), named).await,
-            PaymentStatus::Pending
-        );
+    // After a restart only the store knows what was in the replaced blocks.
+    for named in [vec![payment], vec![]] {
+        for (before, after) in [
+            (PaymentStatus::Confirmed, PaymentStatus::Pending),
+            (PaymentStatus::Failed, PaymentStatus::Failed),
+        ] {
+            assert_eq!(
+                payment_after_a_fork(before, follower(vec![payment]), named.clone()).await,
+                after
+            );
+        }
     }
+}
+
+/// The store takes a refused fork behind the wallet's back, with whatever is written next. The
+/// payment follows then, and not before.
+#[tokio::test]
+async fn should_return_a_payment_to_pending_once_the_store_takes_a_refused_fork() {
+    let payment = sent_transaction().txid();
+    let (wallet_manager, wallet_id, txid) =
+        wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Confirmed).await;
+    let store = Arc::new(RecordingPersister::new().following_forks(vec![payment]));
+    let queue = Arc::new(CommitQueue::new(
+        Arc::clone(&store) as Arc<dyn PlatformWalletPersistence>
+    ));
+    let commits = queue.register(wallet_id);
+    let cursors = DurableCursors::default();
+
+    store.refuse_stores(Some(PersistenceErrorKind::Transient));
+    adapt(
+        &wallet_manager,
+        &queue,
+        &cursors,
+        vec![fork(wallet_id, vec![])],
+    )
+    .await;
     assert_eq!(
-        payment_after_a_fork(PaymentStatus::Failed, follower(vec![]), vec![payment]).await,
-        PaymentStatus::Failed
+        stored_status(&wallet_manager, &wallet_id, &txid).await,
+        PaymentStatus::Confirmed
     );
+
+    store.refuse_stores(None);
+    commits.settle().unwrap();
+    adapt(
+        &wallet_manager,
+        &queue,
+        &cursors,
+        vec![block(wallet_id, FORK + 1)],
+    )
+    .await;
+    assert_eq!(
+        stored_status(&wallet_manager, &wallet_id, &txid).await,
+        PaymentStatus::Pending
+    );
+    assert!(queue.unmined().is_empty());
 }
 
 /// The store still holds the payment's block, and the next pass over its records would confirm the

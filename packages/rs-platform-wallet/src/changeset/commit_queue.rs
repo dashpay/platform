@@ -1,6 +1,6 @@
 //! The one way a wallet's changes reach its backend, in the order they were made.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
@@ -54,6 +54,11 @@ pub(crate) struct WalletCommits {
     /// The identity slot a resume took for a registration lock, once it is stored
     /// ([`Self::commit_registration_slot`]). Read and written with the turn held.
     registration_slots: Mutex<BTreeMap<OutPoint, u32>>,
+    /// Transactions the backend removed with a fork, until the wallet follows in memory
+    /// ([`Self::forget_unmined`]). A snapshot of an identity carries its payments, and one from
+    /// before then would store a payment as confirmed again, so every change is stored without
+    /// those confirmations.
+    unmined: Mutex<BTreeSet<Txid>>,
 }
 
 /// A write a wallet owes its backend.
@@ -61,21 +66,6 @@ enum Owed {
     Changes(Box<PlatformWalletChangeSet>),
     /// Kept apart from the changes, which could not be merged across it.
     Truncation(ChainTruncation),
-}
-
-impl Owed {
-    fn write(
-        &self,
-        backend: &dyn PlatformWalletPersistence,
-        wallet_id: WalletId,
-    ) -> Result<(), PersistenceError> {
-        match self {
-            Self::Changes(changeset) => backend.store(wallet_id, (**changeset).clone()),
-            Self::Truncation(truncation) => backend
-                .store_chain_truncation(wallet_id, truncation)
-                .map(|_| ()),
-        }
-    }
 }
 
 /// What became of the changes a wallet owed. Ordered from best to worst.
@@ -132,7 +122,17 @@ impl CommitQueue {
             owed: Mutex::default(),
             lost: AtomicBool::new(false),
             registration_slots: Mutex::default(),
+            unmined: Mutex::default(),
         }
+    }
+
+    /// The wallets on whose backend a fork removed transactions they have not followed yet.
+    pub(crate) fn unmined(&self) -> Vec<(WalletId, BTreeSet<Txid>)> {
+        locked(&self.wallets)
+            .iter()
+            .map(|(wallet_id, commits)| (*wallet_id, commits.unmined()))
+            .filter(|(_, unmined)| !unmined.is_empty())
+            .collect()
     }
 
     /// [`WalletCommits::try_settle`] every wallet, and answer with the worst outcome. A store of a
@@ -181,8 +181,61 @@ impl WalletCommits {
     ) -> Result<(), PersistenceError> {
         self.in_order(|backend| {
             self.keep_registration_slots(&mut changeset);
+            self.unconfirm_unmined(&mut changeset);
             backend.store(self.wallet_id, changeset)
         })
+    }
+
+    /// The transactions the backend removed with a fork and the wallet has not followed yet.
+    pub(crate) fn unmined(&self) -> BTreeSet<Txid> {
+        locked(&self.unmined).clone()
+    }
+
+    /// `txids` are unconfirmed in memory now. Called with the wallet manager held, as every
+    /// snapshot is taken and committed, so none from before is still on its way.
+    pub(crate) fn forget_unmined(&self, txids: &BTreeSet<Txid>) {
+        locked(&self.unmined).retain(|txid| !txids.contains(txid));
+    }
+
+    fn unconfirm_unmined(&self, changeset: &mut PlatformWalletChangeSet) {
+        let unmined = locked(&self.unmined);
+        if unmined.is_empty() {
+            return;
+        }
+        let snapshots = changeset
+            .identities
+            .iter_mut()
+            .flat_map(|identities| identities.identities.values_mut())
+            .map(|identity| &mut identity.dashpay_payments);
+        let overlays = changeset
+            .dashpay_payments_overlay
+            .iter_mut()
+            .flat_map(BTreeMap::values_mut);
+        for payments in snapshots.chain(overlays) {
+            for txid in unmined.iter() {
+                if let Some(payment) = payments.get_mut(&txid.to_string()) {
+                    payment.unconfirm();
+                }
+            }
+        }
+    }
+
+    fn write(&self, write: &mut Owed) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        match write {
+            Owed::Changes(changeset) => {
+                self.unconfirm_unmined(changeset);
+                self.backend
+                    .store(self.wallet_id, (**changeset).clone())
+                    .map(|()| None)
+            }
+            Owed::Truncation(truncation) => {
+                let removed = self
+                    .backend
+                    .store_chain_truncation(self.wallet_id, truncation)?;
+                locked(&self.unmined).extend(removed.iter().flatten());
+                Ok(removed)
+            }
+        }
     }
 
     /// [`Self::commit`] `lock`, a registration lock with the identity slot a resume takes for it.
@@ -241,6 +294,7 @@ impl WalletCommits {
         self.keep_registration_slots(&mut changeset);
         let mut owed = locked(&self.owed);
         let refused = self.write_after_owed(&mut owed, |backend| {
+            self.unconfirm_unmined(&mut changeset);
             backend.store(self.wallet_id, changeset.clone())
         });
         if refused.as_ref().is_err_and(PersistenceError::is_reissuable) {
@@ -260,11 +314,10 @@ impl WalletCommits {
     ) -> Result<Option<Vec<Txid>>, PersistenceError> {
         let _turn = locked(&self.turn);
         let mut owed = locked(&self.owed);
-        let answer = self.write_after_owed(&mut owed, |backend| {
-            backend.store_chain_truncation(self.wallet_id, &truncation)
-        });
+        let mut fork = Owed::Truncation(truncation);
+        let answer = self.write_after_owed(&mut owed, |_| self.write(&mut fork));
         if answer.as_ref().is_err_and(PersistenceError::is_reissuable) {
-            owed.push_back(Owed::Truncation(truncation));
+            owed.push_back(fork);
         }
         answer
     }
@@ -359,13 +412,13 @@ impl WalletCommits {
 
     fn write_owed(&self, owed: &mut VecDeque<Owed>) -> Result<(), PersistenceError> {
         // Taken out while it is written, so one whose store panics is not tried again.
-        while let Some(write) = owed.pop_front() {
+        while let Some(mut write) = owed.pop_front() {
             if let Err(retired) = self.refuse_once_retired() {
                 owed.clear();
                 return Err(retired);
             }
-            match write.write(self.backend.as_ref(), self.wallet_id) {
-                Ok(()) => {}
+            match self.write(&mut write) {
+                Ok(_) => {}
                 Err(error) if error.is_reissuable() => {
                     owed.push_front(write);
                     return Err(error);

@@ -128,7 +128,7 @@ pub fn unconfirm_payments(
     let mut moved: BTreeMap<Identifier, BTreeMap<String, PaymentEntry>> = BTreeMap::new();
     {
         let mut stmt = tx.prepare_cached(
-            "SELECT length(entry_blob), entry_blob, entry_format FROM identities \
+            "SELECT length(entry_blob), entry_blob, entry_format, identity_id FROM identities \
              WHERE wallet_id IS ?1",
         )?;
         let mut rows = stmt.query(params![super::wallet_id_to_param(wallet_id)])?;
@@ -136,6 +136,10 @@ pub fn unconfirm_payments(
             blob::check_size(row.get(0)?)?;
             let payload: Vec<u8> = row.get(1)?;
             let entry: IdentityEntry = decode_identity(&payload, row.get(2)?)?;
+            // The entry's own id says below where its payments are written.
+            if entry.id.as_slice() != row.get::<_, Vec<u8>>(3)? {
+                return Err(WalletStorageError::IdentityEntryIdMismatch);
+            }
             for txid in unmined {
                 let txid = txid.to_string();
                 let Some(mut payment) = entry.dashpay_payments.get(&txid).cloned() else {

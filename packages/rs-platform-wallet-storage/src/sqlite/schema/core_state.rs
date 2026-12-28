@@ -551,6 +551,29 @@ pub fn apply_truncation(
     Ok(removed.into_iter().collect())
 }
 
+fn stored_instant_lock(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    txid: &dashcore::Txid,
+) -> Result<Option<dashcore::InstantLock>, WalletStorageError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT length(islock_blob), islock_blob FROM core_instant_locks \
+         WHERE wallet_id = ?1 AND txid = ?2",
+    )?;
+    let mut rows = stmt.query(params![wallet_id.as_slice(), AsRef::<[u8]>::as_ref(txid)])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    blob::check_size(row.get(0)?)?;
+    let lock: dashcore::InstantLock = blob::decode(&row.get::<_, Vec<u8>>(1)?)?;
+    if lock.txid != *txid {
+        return Err(WalletStorageError::blob_decode(
+            "core_instant_locks.txid disagrees with the stored lock's txid",
+        ));
+    }
+    Ok(Some(lock))
+}
+
 /// Store a transaction whose block is gone as unconfirmed, with the InstantSend lock the store
 /// holds of it: a record that says it is locked is what settles a payment and keeps its inputs
 /// claimed.
@@ -573,19 +596,8 @@ fn unconfirm_transaction(
                     "core_transactions.txid disagrees with the kept record's txid",
                 ));
             }
-            let lock: Option<(i64, Vec<u8>)> = tx
-                .query_row(
-                    "SELECT length(islock_blob), islock_blob FROM core_instant_locks \
-                     WHERE wallet_id = ?1 AND txid = ?2",
-                    params![wallet_id.as_slice(), key],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            record.update_context(match lock {
-                Some((len, lock)) => {
-                    blob::check_size(len)?;
-                    TransactionContext::InstantSend(blob::decode(&lock)?)
-                }
+            record.update_context(match stored_instant_lock(tx, wallet_id, txid)? {
+                Some(lock) => TransactionContext::InstantSend(lock),
                 None => TransactionContext::Mempool,
             });
             Some(blob::encode(&record)?)
