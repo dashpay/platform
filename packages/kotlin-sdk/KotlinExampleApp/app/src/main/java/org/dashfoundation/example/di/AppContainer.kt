@@ -151,6 +151,13 @@ class AppContainer(private val context: Context) {
         )
 
     /**
+     * The shielded transfers of the Send form, and each one that may have been
+     * sent until the user releases it, held past the form that started them.
+     */
+    val shieldedTransferCoordinator =
+        org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator(applicationScope)
+
+    /**
      * The contact requests being sent, replies and rotations included. Some are
      * paid for, and none may be lost, so each is held past the screen that
      * started it.
