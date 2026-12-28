@@ -25,7 +25,7 @@ fn tag(raw: &RawStateTransition) -> Option<Bytes32> {
 }
 
 #[test]
-fn should_tag_an_identity_create_by_what_its_asset_lock_key_signs() {
+fn should_tag_an_identity_create_by_its_signable_bytes_or_its_signed_part() {
     let st = fixture("IdentityCreate V0");
     let [legacy, split] = legacy_and_split(&st);
     let of_legacy = Bytes32::new(hash_double(st.signable_bytes().unwrap()));

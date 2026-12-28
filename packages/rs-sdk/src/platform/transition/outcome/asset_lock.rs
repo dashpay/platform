@@ -12,17 +12,19 @@ use dpp::version::PlatformVersion;
 /// `platform_version` the one it was built for. `lock` is the state of its asset lock from a read
 /// whose proof the SDK verified ([`Fetch`](crate::platform::Fetch) of [`StoredAssetLockInfo`]).
 ///
-/// `true` proves that a block refused an identity create with this content and charged its asset
-/// lock, and that Platform refuses the same content from then on, without a fee. The lock keeps
-/// the rest of its value, which only an identity create with other content, such as a higher user
-/// fee increase or other keys, can spend.
+/// `true` proves that a block refused an identity create with this content, in this wire form, and
+/// charged its asset lock, and that Platform refuses the same from then on, without a fee. The
+/// same registration in the other wire form is not refused for this. The lock keeps the rest of
+/// its value for another transition: an identity create with other content, such as a higher user
+/// fee increase or other keys, or anything else an asset lock can fund.
 ///
 /// `false` proves nothing. The transition may still execute, may have executed, or may have
 /// failed and paid: a lock charged too many times is used up, and its record of the attempts is
 /// gone. The state of another asset lock also gives `false`, never a wrong `true`, since the
 /// content names the lock.
 ///
-/// Any other transition is refused with [`Error::InvalidRequest`].
+/// Any other transition is refused with [`Error::InvalidRequest`]. A transaction that cannot be
+/// decoded is an [`Error::Protocol`].
 pub fn asset_lock_records_paid_failure(
     raw: &RawStateTransition,
     lock: &StoredAssetLockInfo,
@@ -118,5 +120,18 @@ mod tests {
             matches!(result, Err(Error::InvalidRequest(_))),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn should_give_a_protocol_error_for_a_transaction_it_cannot_decode() {
+        for mut raw in [legacy(&identity_create(0)), split(&identity_create(0))] {
+            raw.transaction.pop();
+            let result = asset_lock_records_paid_failure(
+                &raw,
+                &StoredAssetLockInfo::NotPresent,
+                PlatformVersion::latest(),
+            );
+            assert!(matches!(result, Err(Error::Protocol(_))), "{result:?}");
+        }
     }
 }

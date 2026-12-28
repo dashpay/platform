@@ -11,10 +11,12 @@ impl RawStateTransition {
     /// (`AssetLockValueGettersV0::used_tags_ref`) when a block refuses it and charges the lock,
     /// or `None` for any other transition.
     ///
-    /// The tag is the double SHA-256 of what the asset lock's key signs: the signable bytes of a
-    /// legacy transaction, the signed part of a split one. It differs between the two forms of
-    /// one registration, so compute it from the bytes that were broadcast. It covers no
-    /// signature, so a pruned transaction has the tag of the complete one.
+    /// The tag is the double SHA-256 of the signable bytes of a legacy transaction, or of the
+    /// signed part of a split one. The message the asset lock's key signs in the split form also
+    /// has the slot index ([`slot_message`](super::slot_message)); the tag does not cover
+    /// it. The tag differs between the two forms of one registration, so compute it from the bytes
+    /// that were broadcast. It covers no signature, so a pruned transaction has the tag of the
+    /// complete one.
     ///
     /// The node computes its tags on its own and does not call this, so `rs-drive-abci` tests
     /// compare the two:
@@ -36,9 +38,8 @@ impl RawStateTransition {
             {
                 hash_double(split.signed_part)
             }
-            DecodedStateTransition::Legacy(_) | DecodedStateTransition::Split(_) => {
-                return Ok(None)
-            }
+            DecodedStateTransition::Legacy(_)
+            | DecodedStateTransition::Split(SplitStateTransition::V0(_)) => return Ok(None),
         };
         Ok(Some(Bytes32::new(tag)))
     }
