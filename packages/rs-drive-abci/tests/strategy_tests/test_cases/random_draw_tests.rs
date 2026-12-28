@@ -94,10 +94,55 @@ mod tests {
     /// The contract of [`card_schemas`]. The strategy's random documents leave the rarity out,
     /// as a client does.
     fn card_contract() -> CreatedDataContract {
+        contract_of(card_schemas())
+    }
+
+    fn contract_of(schemas: Value) -> CreatedDataContract {
         DataContractFactory::new(PlatformVersion::latest().protocol_version)
             .expect("expected a contract factory")
-            .create_with_value_config(Identifier::default(), 1, card_schemas(), None, None)
+            .create_with_value_config(Identifier::default(), 1, schemas, None, None)
             .expect("expected the card contract")
+    }
+
+    /// Cards with three indexes over the same windows, which expire: two of them leave a card out
+    /// while its rarity is missing, and all share the level of the rarity.
+    fn windowed_card_schemas() -> Value {
+        let mut schemas = card_schemas();
+        let card = schemas.get_mut("card").expect("a map").expect("the card");
+        let window = || platform_value!({ "on": "$createdAt", "range": 20, "step": 10, "ttl": 20 });
+        card.insert(
+            "indices".to_string(),
+            platform_value!([
+                {
+                    "name": "byRarity",
+                    "properties": [{ "$createdAt": "asc" }, { "rarity": "asc" }],
+                    "timeRange": window(),
+                    "skipIfAbsent": true
+                },
+                {
+                    "name": "byRarityAndName",
+                    "properties": [
+                        { "$createdAt": "asc" }, { "rarity": "asc" }, { "name": "asc" }
+                    ],
+                    "timeRange": window()
+                },
+                {
+                    "name": "byRarityAndOwner",
+                    "properties": [
+                        { "$createdAt": "asc" }, { "rarity": "asc" }, { "$ownerId": "asc" }
+                    ],
+                    "timeRange": window(),
+                    "skipIfAbsent": true
+                }
+            ]),
+        )
+        .expect("a map");
+        card.insert(
+            "required".to_string(),
+            platform_value!(["name", "$createdAt"]),
+        )
+        .expect("a map");
+        schemas
     }
 
     fn card_op(contract: &DataContract, action: DocumentAction, frequency: Frequency) -> Operation {
@@ -117,7 +162,10 @@ mod tests {
     /// Up to four creates a block, and, when `mixed`, replaces, transfers and deletes of stored
     /// cards beside them.
     fn strategy(mixed: bool) -> NetworkStrategy {
-        let created_contract = card_contract();
+        strategy_with(card_contract(), mixed)
+    }
+
+    fn strategy_with(created_contract: CreatedDataContract, mixed: bool) -> NetworkStrategy {
         let contract = created_contract.data_contract();
         let sometimes = |chance: f64| Frequency {
             times_per_block_range: 1..2,
@@ -333,6 +381,26 @@ mod tests {
             creating.iter().all(|height| !handing_over.contains(height)),
             "a block that hands the chain over asks for nothing: {creating:?} {handing_over:?}"
         );
+        assert_all_but_the_last_blocks_cards_are_drawn(&outcome);
+    }
+
+    /// Indexes that share a window see each other's operations when a card is drawn, replaced and
+    /// deleted, and the windows expire while the chain goes on.
+    #[tokio::test]
+    async fn should_draw_cards_of_indexes_that_share_expiring_windows() {
+        let config = config();
+        let mut platform = platform(&config);
+        let outcome = run_chain_for_strategy(
+            &mut platform,
+            40,
+            strategy_with(contract_of(windowed_card_schemas()), true),
+            config,
+            15,
+            &mut None,
+            &mut None,
+        )
+        .await;
+        assert!(heights_creating_cards(&outcome).len() >= 10);
         assert_all_but_the_last_blocks_cards_are_drawn(&outcome);
     }
 

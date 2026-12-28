@@ -14,6 +14,7 @@ use crate::drive::document::{
 };
 use crate::util::estimated_layers::EstimatedLayers;
 
+use super::expiring_indexes_see_each_other;
 use crate::drive::document::derived_index_values::set_derived_index_values;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -358,6 +359,7 @@ impl Drive {
             != storage_flags.and_then(|flags| flags.owner_id());
 
         let mut batch_insertion_cache: HashSet<Vec<Vec<u8>>> = HashSet::new();
+        let indexes_see_each_other = expiring_indexes_see_each_other(platform_version)?;
         // Pre-built tree of every index path in the doctype. Walking
         // this in parallel with each `index.properties` chain below
         // is how we pick the right aggregate `TreeType` at each
@@ -506,10 +508,11 @@ impl Drive {
                 let mut ephemeral_local_operations: Vec<LowLevelDriveOperation> = vec![];
                 // A leaving index only prunes, so its operations go straight
                 // into this replace's batch (retagged below): its prune has to
-                // see the writes every other index queued there.
-                let leaving_operations_start = batch_operations.len();
+                // see the writes every other index queued there. So do those of
+                // every index where they see each other.
+                let index_operations_start = batch_operations.len();
                 let index_batch_operations: &mut Vec<LowLevelDriveOperation> =
-                    if index_is_ephemeral && !leaving {
+                    if index_is_ephemeral && !leaving && !indexes_see_each_other {
                         &mut ephemeral_local_operations
                     } else {
                         &mut batch_operations
@@ -540,9 +543,12 @@ impl Drive {
                     platform_version,
                 )?;
                 if index_is_ephemeral {
-                    let index_operations = if leaving {
-                        batch_operations.drain(leaving_operations_start..).collect()
+                    let mut index_operations = if leaving || indexes_see_each_other {
+                        batch_operations.drain(index_operations_start..).collect()
                     } else {
+                        ephemeral_local_operations
+                    };
+                    if !leaving {
                         // From protocol version 16 the windows this change creates join the
                         // queue the block end removes expired windows from, and the change
                         // prepays the removal of every tree it creates under the level.
@@ -558,7 +564,7 @@ impl Drive {
                                 &index_path,
                                 current_index_level,
                                 transform,
-                                &mut ephemeral_local_operations,
+                                &mut index_operations,
                                 previous_batch_operations,
                                 &mut None,
                                 transaction,
@@ -566,8 +572,7 @@ impl Drive {
                                 platform_version,
                             )?;
                         }
-                        ephemeral_local_operations
-                    };
+                    }
                     batch_operations.extend(
                         index_operations
                             .into_iter()

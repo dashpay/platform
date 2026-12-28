@@ -231,6 +231,9 @@ struct Done {
     compared: u32,
     /// Windows with a time to live that the draw made
     windows_made: u32,
+    /// Types with several indexes over the same windows with a time to live, one of which leaves
+    /// documents out.
+    sharing_windows: u32,
     /// The keywords and the properties of the valid types' indexes.
     indexed: BTreeSet<String>,
 }
@@ -239,7 +242,7 @@ struct Done {
 fn should_draw_whatever_a_block_did_to_the_documents_it_created() {
     let platform_version = PlatformVersion::latest();
     let mut done = Done::default();
-    for seed in 0..20 {
+    for seed in 0..40 {
         run_random_block(seed, platform_version, &mut done);
     }
     assert!(
@@ -251,8 +254,9 @@ fn should_draw_whatever_a_block_did_to_the_documents_it_created() {
             && done.deleted > 10
             && done.drawn > 50
             && done.found > 20
-            && done.compared == 40
-            && done.windows_made > 0,
+            && done.compared == 80
+            && done.windows_made > 0
+            && done.sharing_windows > 5,
         "{done:?}"
     );
     for name in [
@@ -303,15 +307,99 @@ fn set_schema() -> Value {
     })
 }
 
-/// The first of a run of random types that is valid.
+/// The first of a run of random types that is valid, more often than not with indexes that share
+/// their windows.
 fn valid_schema(rng: &mut StdRng, platform_version: &PlatformVersion) -> Value {
-    std::iter::repeat_with(|| random_schema(rng))
+    let is_valid = |schema: &Value| {
+        let schemas = platform_value!({ "only": schema.clone(), "set": set_schema() });
+        contract_of(schemas, 1, platform_version).is_ok()
+    };
+    let mut schema = std::iter::repeat_with(|| random_schema(rng))
         .take(100)
-        .find(|schema| {
-            let schemas = platform_value!({ "only": schema.clone(), "set": set_schema() });
-            contract_of(schemas, 1, platform_version).is_ok()
+        .find(is_valid)
+        .expect("one in a hundred types is valid");
+    if rng.gen_bool(0.6) {
+        for index in indexes_sharing_windows(rng) {
+            let mut with_index = schema.clone();
+            let mut indices = match schema.get("indices").expect("a map") {
+                Some(indices) => indices.as_array().expect("a list").clone(),
+                None => vec![],
+            };
+            indices.push(index);
+            set(&mut with_index, "indices", Value::Array(indices));
+            if is_valid(&with_index) {
+                schema = with_index;
+            }
+        }
+    }
+    schema
+}
+
+/// Indexes over the same windows whose next properties are the same too, each with keywords of
+/// its own. Not every one is valid, by itself or beside the others.
+fn indexes_sharing_windows(rng: &mut StdRng) -> Vec<Value> {
+    let on = *["$createdAt", "$updatedAt"]
+        .choose(rng)
+        .expect("there are choices");
+    let range = 100 * rng.gen_range(1..=2u32);
+    let mut window = platform_value!({ "on": on, "range": range, "step": 100 });
+    if rng.gen_bool(0.75) {
+        set(&mut window, "ttl", Value::U32(range));
+    }
+    let mut chain = [
+        "name",
+        "kind",
+        "rarity",
+        "power",
+        "stats.luck",
+        "tags",
+        "$ownerId",
+    ];
+    chain.shuffle(rng);
+    let shared = rng.gen_range(1..=2);
+    (0..rng.gen_range(3..=6))
+        .map(|number| {
+            let mut rest = chain[shared..].to_vec();
+            rest.shuffle(rng);
+            let own = rng.gen_range(0..=2);
+            let properties: Vec<&str> = [on]
+                .into_iter()
+                .chain(chain[..shared].iter().copied())
+                .chain(rest.into_iter().take(own))
+                .collect();
+            let listed: Vec<Value> = properties
+                .iter()
+                .map(|property| platform_value!({ *property: "asc" }))
+                .collect();
+            let mut index = platform_value!({
+                "name": format!("shared{number}"),
+                "properties": listed,
+                "timeRange": window.clone()
+            });
+            match rng.gen_range(0..5) {
+                0 | 1 => set(&mut index, "skipIfAbsent", Value::Bool(true)),
+                2 => {
+                    let property = *properties[1..].choose(rng).expect("there are properties");
+                    set(&mut index, "skipIfAbsent", text_list(&[property]));
+                }
+                _ => {}
+            }
+            if rng.gen_bool(0.4) {
+                set(
+                    &mut index,
+                    "countable",
+                    Value::Text("countable".to_string()),
+                );
+                if rng.gen_bool(0.7) {
+                    set(&mut index, "rangeCountable", Value::Bool(true));
+                    if rng.gen_bool(0.6) {
+                        set(&mut index, "rankedCountable", Value::Bool(true));
+                    }
+                }
+            }
+            index
         })
-        .expect("one in a hundred types is valid")
+        .collect()
 }
 
 /// The storage flags of what `owner` writes in the block.
@@ -586,7 +674,15 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 done.priced += 1;
             }
         } else if document_type.documents_mutable() {
-            document.set("name", Value::Text(format!("name{}", rng.gen_range(0..4))));
+            if document_type.flattened_properties()["name"].required || rng.gen_bool(0.7) {
+                document.set("name", Value::Text(format!("name{}", rng.gen_range(0..4))));
+            } else {
+                document.properties_mut().remove("name");
+            }
+            if rng.gen_bool(0.5) {
+                let tags = ["a", "b"][..rng.gen_range(0..3)].to_vec();
+                document.set("tags", text_list(&tags));
+            }
             if document_type.flattened_properties()["kind"].required || rng.gen_bool(0.5) {
                 document.set("kind", Value::U8(rng.gen_range(0..4)));
             } else {
@@ -798,8 +894,16 @@ fn expiring_windows(
 /// that lack a value.
 fn note_indexes(schema: &Value, done: &mut Done) -> bool {
     let mut hides = false;
+    let mut over: BTreeMap<String, (u32, bool)> = BTreeMap::new();
     let indices = schema.get("indices").expect("a map");
     for index in indices.and_then(Value::as_array).into_iter().flatten() {
+        if let Some(window) = index.get("timeRange").expect("a map") {
+            if window.get("ttl").expect("a map").is_some() {
+                let (indexes, skips) = over.entry(window.to_string()).or_default();
+                *indexes += 1;
+                *skips |= index.get("skipIfAbsent").expect("a map").is_some();
+            }
+        }
         for (keyword, value) in index.as_map().expect("a map") {
             let keyword = keyword.as_text().expect("a name");
             hides |= keyword == "nullSearchable";
@@ -813,6 +917,8 @@ fn note_indexes(schema: &Value, done: &mut Done) -> bool {
             }
         }
     }
+    let shares = |(indexes, skips): &(u32, bool)| *indexes > 1 && *skips;
+    done.sharing_windows += over.values().filter(|one| shares(one)).count() as u32;
     hides
 }
 
