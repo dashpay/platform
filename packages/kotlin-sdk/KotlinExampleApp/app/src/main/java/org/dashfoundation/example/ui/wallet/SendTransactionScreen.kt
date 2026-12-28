@@ -193,7 +193,8 @@ private const val PLATFORM_SHIELD_ACCOUNT = 0
  *
  * A shielded transfer belongs to `ShieldedTransferCoordinator` and not to this
  * form: it goes on when the form is left or made anew, and one that may have
- * been sent holds each Send form of the wallet until the user releases it.
+ * been sent holds each Send form of the wallet until the user releases it, also
+ * after the app was started again.
  *
  * With [contact], from the contact's page, the form pays that contact at the
  * private address its latest request carries, from the shielded balance.
@@ -359,7 +360,8 @@ fun SendTransactionScreen(
     // sent holds each Send form of the wallet, whoever opened it.
     val transferCoordinator = container.shieldedTransferCoordinator
     val transfers by transferCoordinator.states.collectAsStateWithLifecycle()
-    val transfer = transfers[walletKeyHex]
+    val transfersReadFailure by transferCoordinator.readFailure.collectAsStateWithLifecycle()
+    val transfer = transfers?.get(walletKeyHex)
     val isBusy = isSending || identityShieldRunning || transfer is ShieldedTransferCoordinator.State.InFlight
 
     // ── Address detection + flow routing (← SendViewModel.detectAddressType /
@@ -568,7 +570,7 @@ fun SendTransactionScreen(
     val canSend = sendPermittedAfter(paymentFailure) && sourceOffered && when (flow) {
         SendFlow.CORE_TO_CORE -> coreRecipients != null
         SendFlow.SHIELDED_TO_SHIELDED ->
-            shieldedTransferPermitted(transfer) && (amountCredits ?: 0) > 0 && !memoOverLimit
+            shieldedTransferPermitted(transfers, walletKeyHex) && (amountCredits ?: 0) > 0 && !memoOverLimit
         SendFlow.PLATFORM_TO_SHIELDED -> (amountCredits ?: 0) > 0 &&
             shieldQuote is PlatformShieldQuote.Known && shieldQuote?.refusal(amountCredits) == null
         SendFlow.SHIELDED_TO_PLATFORM, SendFlow.SHIELDED_TO_CORE -> (amountCredits ?: 0) > 0
@@ -607,6 +609,7 @@ fun SendTransactionScreen(
         ) {
             // First, so that it is seen without scrolling.
             ShieldedTransferHold(transfer, onRelease = { transferCoordinator.release(walletKeyHex) })
+            ShieldedTransfersNotRead(transfersReadFailure, onRead = { transferCoordinator.read() })
 
             if (contact != null) {
                 ContactRecipientSection(contact, contactAddress, isRead = isContactAddressRead)
@@ -1064,7 +1067,12 @@ fun SendTransactionScreen(
                                 // coordinator, not to this form.
                                 val started = transferCoordinator.start(
                                     walletKeyHex,
-                                    ShieldedTransferCoordinator.Transfer(contact?.name ?: trimmedRecipient, credits),
+                                    ShieldedTransferCoordinator.Transfer(
+                                        name = contact?.name,
+                                        address = trimmedRecipient,
+                                        amount = credits,
+                                        startedAtMillis = System.currentTimeMillis(),
+                                    ),
                                 ) {
                                     activeManager.shieldedTransfer(
                                         walletId = walletId,
