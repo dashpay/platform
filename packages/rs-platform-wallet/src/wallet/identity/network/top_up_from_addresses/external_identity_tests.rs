@@ -2027,24 +2027,34 @@ async fn should_refuse_a_second_top_up_while_it_is_not_known_whether_the_first_e
 }
 
 /// The same reads a day after the top-up was recorded: the wallet stops asking. The stored
-/// bytes can never execute now, so the record is closed, as unattributed, and a new top-up may
-/// be made.
+/// bytes can never execute now, so the record is closed, as unattributed. The top-up may have
+/// executed all the same, so the same top-up asked again is refused once, with nothing signed
+/// or recorded for it, and its caller told to check the balance. Asked once more it is a new
+/// request: it is signed and sent.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_close_as_unattributed_once_the_wait_for_an_attribution_is_over() {
+async fn should_stop_the_same_request_once_when_the_earlier_one_closes_unattributed() {
     let mut fixture = Fixture::new(true).await;
     let sent = fixture.unconfirmed_top_up().await;
     let record = fixture.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs());
+    let before = fixture.submissions().await;
     fixture.expect_balance_on_platform(BALANCE).await;
 
-    fixture
+    let refused = fixture
         .settle_before_a_second_top_up(&ScriptedReads::answering(
             TransitionOutcome::ExecutedOrSuperseded {
                 consumed_by_height: 0,
             },
         ))
         .await
-        .expect("free");
+        .expect_err("refused once");
 
+    assert!(
+        matches!(&refused, PlatformWalletError::EarlierOperationUnattributed { operation }
+            if *operation == record.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!refused.is_retryable());
     assert_eq!(
         fixture.wallet.stored_operation(record).state,
         OperationState::Unattributed {
@@ -2052,6 +2062,48 @@ async fn should_close_as_unattributed_once_the_wait_for_an_attribution_is_over()
         }
     );
     assert!(!fixture.address_is_held());
+    // Nothing was signed or sent for the refused request, and no record was made for it.
+    assert_eq!(fixture.submissions().await, before);
+    assert!(fixture.wallet.open_operations().is_empty());
+
+    // Asked again, the request is a new one: nothing holds it back.
+    let again = fixture.unconfirmed_top_up().await;
+
+    assert_ne!(again.id, record);
+    assert_eq!(fixture.submissions().await.2, before.2 + 1);
+}
+
+/// A record closed as unattributed stops only the request it is. Another top-up or spend from
+/// the address the record held is another operation: it goes through, with the address free.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_let_another_request_through_when_a_record_sharing_its_gate_closes_unattributed() {
+    let another_top_up = top_up_intent_key(&Identifier::from(OWN_IDENTITY));
+    for intent in [Some(&another_top_up), None] {
+        let mut fixture = Fixture::new(true).await;
+        let sent = fixture.unconfirmed_top_up().await;
+        let record = fixture.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs());
+        fixture.expect_balance_on_platform(BALANCE).await;
+
+        fixture
+            .wallet
+            .settle_earlier_operations_from(
+                &ScriptedReads::answering(TransitionOutcome::ExecutedOrSuperseded {
+                    consumed_by_height: 0,
+                }),
+                intent,
+                &[Gate::PlatformAddress(ADDRESS)],
+            )
+            .await
+            .expect("another operation");
+
+        assert_eq!(
+            fixture.wallet.stored_operation(record).state,
+            OperationState::Unattributed {
+                consumed_by_height: 0
+            }
+        );
+        assert!(!fixture.address_is_held());
+    }
 }
 
 /// A balance read from a node behind the block that used the nonces up decides nothing, risen

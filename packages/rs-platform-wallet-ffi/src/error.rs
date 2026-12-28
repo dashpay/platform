@@ -2832,6 +2832,11 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::AddressSync(..)
             | PlatformWalletError::AddressOperation(..)
             | PlatformWalletError::AddressNotFound(..)
+            // Pending operations. An earlier request closed with nothing to
+            // show whether it executed: the class (not sent, not retryable)
+            // and the message, which says what the user checks before asking
+            // again, carry it.
+            | PlatformWalletError::EarlierOperationUnattributed { .. }
             // Tokens and shielded pools.
             | PlatformWalletError::TokenError(..)
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
@@ -4045,6 +4050,36 @@ mod tests {
             assert_eq!(detail, serde_json::json!({ "operationId": id }));
             unsafe { platform_wallet_ffi_result_free(&mut result) };
         }
+    }
+
+    /// An earlier request that was closed with nothing to show whether it executed has no
+    /// code of its own: it crosses under the general code with the wallet's message as it is,
+    /// not a JSON detail, as not sent and not retryable.
+    #[test]
+    fn should_carry_an_unattributed_earlier_operation_under_the_general_code_with_its_message() {
+        let id = "000102030405060708090a0b0c0d0e0f".to_string();
+        let error = PlatformWalletError::EarlierOperationUnattributed {
+            operation: id.clone(),
+        };
+        let expected = error.to_string();
+
+        let mut result: PlatformWalletFFIResult = error.into();
+
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorUnknown);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        assert_eq!(message, expected);
+        for part in [id.as_str(), "may have executed", "Check the balance"] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert!(serde_json::from_str::<serde_json::Value>(&message).is_err());
     }
 
     /// A store of pending operations that cannot be used, and an operation that was not

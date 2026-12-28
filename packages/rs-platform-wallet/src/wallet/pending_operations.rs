@@ -50,6 +50,21 @@ impl PlatformWallet {
     /// outcome cannot be read now (no node reachable) is still open: the
     /// refusal comes from the stored record, not from the failed read.
     ///
+    /// One that is the same request and is closed here as
+    /// [`OperationState::Unattributed`] (its inputs are used up, and nothing
+    /// shows whether it executed) refuses the request, once
+    /// ([`PlatformWalletError::EarlierOperationUnattributed`]): it may have
+    /// executed, and the caller is told so before the same payment is signed
+    /// again. Its record is closed by then, so the same request made again
+    /// meets nothing and goes ahead. What this does not stop:
+    ///
+    /// - another request that only shares a gate with the record: it is
+    ///   another operation, and the gate is free once the record is closed;
+    /// - the same request when the record was closed as unattributed before
+    ///   this call (by the resume loop, or by another request that shared a
+    ///   gate with it): a closed record is not among the open ones read
+    ///   here.
+    ///
     /// Nothing is signed or sent for the new request here. Called outside
     /// the lifecycle gate, which resolving takes itself.
     pub(crate) async fn settle_earlier_operations(
@@ -84,6 +99,13 @@ impl PlatformWallet {
             {
                 Settled::Closed(OperationState::Landed { .. }) if same_request => {
                     return Err(PlatformWalletError::EarlierOperationExecuted {
+                        operation: record.id.to_string(),
+                    });
+                }
+                // It may have executed, and its record is closed now: the caller is told
+                // once, and the same request made again is a new one.
+                Settled::Closed(OperationState::Unattributed { .. }) if same_request => {
+                    return Err(PlatformWalletError::EarlierOperationUnattributed {
                         operation: record.id.to_string(),
                     });
                 }

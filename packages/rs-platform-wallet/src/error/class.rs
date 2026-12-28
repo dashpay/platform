@@ -206,6 +206,9 @@ impl PlatformWalletError {
             // pay twice.
             | Self::PendingOperationInProgress { .. }
             | Self::EarlierOperationExecuted { .. }
+            // The earlier payment may have executed: the same request made again is not refused,
+            // so the user checks the balance first, and a host does not run it again by itself.
+            | Self::EarlierOperationUnattributed { .. }
             // The host's own refusal: the host knows whether it would refuse the call again.
             | Self::ShieldedDispatchRefused { .. }
             // Giving up on an operation is asked for once, by the user.
