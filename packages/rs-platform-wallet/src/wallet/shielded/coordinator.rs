@@ -1624,6 +1624,7 @@ impl NetworkShieldedCoordinator {
                     &self.store,
                     *id,
                     &recorded,
+                    recorded_height,
                     cancel,
                 )
                 .await;
