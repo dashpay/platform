@@ -528,6 +528,35 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
+    /// How long `onQueueBetweenRounds` waits for an open round to close.
+    /// Internal so a test can shorten it.
+    var betweenRoundsTimeout: TimeInterval = 10
+
+    /// `onQueue`, once no changeset round is open. A round's callbacks arrive
+    /// one at a time, so the queue is free between them, and a caller that
+    /// saves or rolls back there would commit or drop what the round staged.
+    /// Throws, without running `body`, when the round is still open after
+    /// `betweenRoundsTimeout`: the caller may be the main actor.
+    private func onQueueBetweenRounds<T>(_ body: () throws -> T) throws -> T {
+        let deadline = DispatchTime.now() + betweenRoundsTimeout
+        while true {
+            let result: T? = try onQueue { () -> T? in
+                if inChangeset { return nil }
+                return try body()
+            }
+            if let result { return result }
+            guard DispatchTime.now() < deadline else {
+                SDKLogger.event(
+                    "persistence_between_rounds_timeout",
+                    category: .persistence,
+                    severity: .error)
+                throw PlatformWalletError.walletOperation(
+                    "the wallet data is still being saved; try again")
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+    }
+
     /// Best-effort save used by callback helpers that may also be invoked
     /// outside a Rust changeset. The legacy behavior remains non-throwing,
     /// but failures are no longer invisible in exported diagnostics, and a
@@ -3866,6 +3895,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         extensionCallbacks.on_load_core_history_for_accounting_free_fn =
             loadCoreHistoryForAccountingFreeCallback
         extensionCallbacks.on_persist_core_history_accounted_fn = persistCoreHistoryAccountedCallback
+        // Credits received by the wallets' identities: the round's rows, resume
+        // heights and gaps, and the heights read back at load. Rust hands out
+        // none unless all three are wired.
+        extensionCallbacks.on_persist_incoming_credits_fn = persistIncomingCreditsCallback
+        extensionCallbacks.on_load_incoming_credit_resume_heights_fn =
+            loadIncomingCreditResumeHeightsCallback
+        extensionCallbacks.on_load_incoming_credit_resume_heights_free_fn =
+            loadIncomingCreditResumeHeightsFreeCallback
         return extensionCallbacks
     }
 
@@ -4339,6 +4376,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // carried them.
             let ownerWalletId: Data? =
                 entry.walletId ?? (entry.identityIndex != nil ? walletId : nil)
+            let linkedWalletId = row.wallet?.walletId
             if let ownerWallet = fetchWalletForLink(walletId: ownerWalletId) {
                 row.wallet = ownerWallet
                 // Things from the wallet are always local — promote.
@@ -4366,9 +4404,31 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // relationship must survive.
                 row.wallet = nil
             }
+
+            // Recorded from `identity_index_is_some`. Rust sets `wallet_id` and
+            // `identity_index` together, so its snapshot carries both (`true`)
+            // or neither (an observed identity), which leaves the fact as it
+            // is, unknown included, unless it removes the link, and the fact
+            // with it. `false` is defensive: a snapshot declaring the linked
+            // wallet without an index, which keeps one already recorded.
+            if entry.identityIndex != nil {
+                row.identityIndexPresent = true
+            } else if let ownerWalletId, row.wallet?.walletId == ownerWalletId {
+                if row.identityIndexPresent != true || linkedWalletId != ownerWalletId {
+                    row.identityIndexPresent = false
+                }
+            } else if row.wallet?.walletId != linkedWalletId {
+                row.identityIndexPresent = nil
+            }
         }
 
         for identityId in removed {
+            // In the round, ahead of the round's incoming credits (which may be
+            // of the identity added again) and not with the deferred row delete.
+            try IncomingCreditStore.delete(
+                .identity(identityId, wallet: walletId),
+                in: backgroundContext, fetcher: modelFetcher)
+
             let descriptor = FetchDescriptor<PersistentIdentity>(
                 predicate: #Predicate { $0.identityId == identityId }
             )
@@ -6322,6 +6382,99 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             predicate: #Predicate { $0.networkRaw == networkRaw && $0.walletId == walletId }))
     }
 
+    // MARK: - Incoming credits (additive persistence extension)
+
+    /// Stage one round's incoming credits of `walletId`; `false` fails the round.
+    @discardableResult
+    func persistIncomingCredits(
+        walletId: Data,
+        credits: [IncomingCredit],
+        heights: [IncomingCreditStore.Height],
+        gaps: [IncomingCreditStore.Gap]
+    ) -> Bool {
+        onQueue {
+            do {
+                guard inChangeset else {
+                    throw PlatformWalletError.walletOperation("Incoming credits require a changeset")
+                }
+                try IncomingCreditStore.apply(
+                    walletId: walletId, credits: credits, heights: heights, gaps: gaps,
+                    in: backgroundContext, fetcher: modelFetcher)
+                return true
+            } catch {
+                SDKLogger.event(
+                    "persistence_incoming_credits_failed", category: .persistence, severity: .error,
+                    fields: ["wallet_reference": .reference(walletId)], error: error)
+                return false
+            }
+        }
+    }
+
+    /// The committed resume heights of `walletId`; `nil` when they cannot be read,
+    /// which must fail the load rather than read as "no heights".
+    func loadIncomingCreditResumeHeights(walletId: Data) -> [IncomingCreditStore.Height]? {
+        onQueue {
+            do {
+                // A context of its own: an open round's staged heights are not durable.
+                return try IncomingCreditStore.resumeHeights(
+                    walletId: walletId, in: ModelContext(modelContainer), fetcher: modelFetcher)
+            } catch {
+                SDKLogger.event(
+                    "persistence_incoming_credit_heights_load_failed", category: .persistence,
+                    severity: .error, fields: ["wallet_reference": .reference(walletId)],
+                    error: error)
+                return nil
+            }
+        }
+    }
+
+    /// Delete `identityId`'s incoming credit rows, resume heights and gaps in every
+    /// wallet of this handler's network, stored or not: a removal by its manager says
+    /// nothing about another network's wallets. Call only with recording off and after the identity was removed, as
+    /// `PlatformWalletManager.removeIdentityFromLiveWallets(identityId:)` does.
+    func deleteIncomingCreditRecords(identityId: Data) throws {
+        try onQueue {
+            let context = ModelContext(modelContainer)
+            var otherNetworks: [Data] = []
+            if let networkRaw = network?.rawValue {
+                otherNetworks = try modelFetcher.fetch(
+                    FetchDescriptor<PersistentWallet>(), in: context
+                ).filter { $0.networkRaw != nil && $0.networkRaw != networkRaw }.map(\.walletId)
+            }
+            try IncomingCreditStore.delete(
+                .identityInEveryWallet(identityId, except: otherNetworks),
+                in: context, fetcher: modelFetcher)
+            try context.save()
+        }
+    }
+
+    /// The stored credits received by `identityId` as `walletId` recorded them,
+    /// newest first, without the transfers from the user's own identities (any
+    /// wallet of the same network). A sender discovered later hides its rows from
+    /// the next read on. For display: an identity whose ownership is not recorded
+    /// counts as owned.
+    ///
+    /// Only committed rows are read. Throws when the store cannot be read or holds
+    /// no wallet `walletId` with a known network, never answering with an
+    /// unfiltered or silently empty list.
+    public func incomingCredits(walletId: Data, identityId: Data) throws -> [IncomingCredit] {
+        try onQueue {
+            let context = ModelContext(modelContainer)
+            let wallet = try modelFetcher.fetch(
+                FetchDescriptor<PersistentWallet>(
+                    predicate: walletRecordPredicate(walletId: walletId)),
+                in: context
+            ).first
+            guard let networkRaw = wallet?.networkRaw else {
+                throw PlatformWalletError.walletOperation(
+                    "No stored wallet with a known network to read incoming credits for")
+            }
+            return try IncomingCreditStore.credits(
+                walletId: walletId, identityId: identityId, networkRaw: networkRaw,
+                in: context, fetcher: modelFetcher)
+        }
+    }
+
     // MARK: - Identity snapshot structs
 
     /// Swift-side snapshot of the Rust `IdentityEntryFFI` with C
@@ -7942,7 +8095,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             category: .persistence,
             fields: ["wallet_reference": .reference(walletId)]
         )
-        try onQueue {
+        try onQueueBetweenRounds {
             do {
                 // Run before the first saved deletion, including retries where
                 // the wallet row is already absent. Stay on the handler queue.
@@ -8239,6 +8392,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 for row in try backgroundContext.fetch(masternodeDescriptor) {
                     backgroundContext.delete(row)
                 }
+
+                // Incoming credits, keyed by raw `walletId` as well. Heights,
+                // rows and gaps go in one save, so no height outlives its rows.
+                try IncomingCreditStore.delete(
+                    .wallet(walletId), in: backgroundContext, fetcher: modelFetcher)
 
                 if let walletRow = walletRow {
                     backgroundContext.delete(walletRow)

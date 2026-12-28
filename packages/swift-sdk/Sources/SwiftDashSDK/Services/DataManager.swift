@@ -96,6 +96,11 @@ public final class DataManager: ObservableObject {
         // so deleting identities does not cascade to them.
         try modelContext.delete(model: PersistentDashpayPaymentAddresses.self)
 
+        // Incoming credit records are keyed by wallet and identity ids too.
+        try modelContext.delete(model: PersistentIncomingCredit.self)
+        try modelContext.delete(model: PersistentIncomingCreditResumeHeight.self)
+        try modelContext.delete(model: PersistentIncomingCreditGap.self)
+
         try modelContext.save()
     }
 

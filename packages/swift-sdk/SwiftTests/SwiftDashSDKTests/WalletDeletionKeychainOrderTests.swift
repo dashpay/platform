@@ -144,4 +144,38 @@ final class WalletDeletionKeychainOrderTests: XCTestCase {
         }
         XCTAssertNotNil(keychain.retrieveIdentityPrivateKey(publicKeyHex: stored.toHexString()))
     }
+
+    /// A failure after Rust removed the wallet says what is gone and what is
+    /// left, and the deletion can be run again.
+    func testShouldSayWhatIsLeftWhenTheStoredDataCannotBeDeleted() throws {
+        let handler = PlatformWalletPersistenceHandler(
+            modelContainer: try DashModelContainer.createInMemory(),
+            network: .testnet
+        )
+        let manager = PlatformWalletManager.makeForTesting(
+            handle: 0x7FFF_FD03,
+            calls: Self.okTeardownCalls(),
+            persistenceHandler: handler
+        )
+        manager.walletDeletionKeychain = KeychainManager(
+            serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        manager.nativeRemoveWalletCall = { _, _ in
+            PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+        handler.betweenRoundsTimeout = 0.05
+        handler.beginChangeset(walletId: walletId)
+
+        XCTAssertThrowsError(try manager.deleteWallet(walletId: walletId)) { error in
+            guard let incomplete = error as? WalletDeletionIncomplete else {
+                return XCTFail("expected WalletDeletionIncomplete, got \(error)")
+            }
+            XCTAssertEqual(incomplete.step, .storedData)
+            XCTAssertTrue(
+                incomplete.localizedDescription.contains("delete it again"),
+                incomplete.localizedDescription)
+        }
+
+        XCTAssertFalse(handler.endChangeset(walletId: walletId, success: false))
+        try manager.deleteWallet(walletId: walletId)
+    }
 }

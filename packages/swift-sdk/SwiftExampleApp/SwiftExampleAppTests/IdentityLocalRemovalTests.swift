@@ -93,7 +93,7 @@ final class IdentityLocalRemovalTests: XCTestCase {
             return rows?.count ?? -1
         }
 
-        let keysLeft = try IdentitiesContentView.removeIdentityLocally(
+        let left = try IdentitiesContentView.removeIdentityLocally(
             doomed,
             modelContext: context,
             removeFromLiveWallets: { _ in false },
@@ -114,7 +114,7 @@ final class IdentityLocalRemovalTests: XCTestCase {
             }
         )
 
-        XCTAssertEqual(keysLeft, [])
+        XCTAssertEqual(left.keys, [])
         XCTAssertEqual(sweeps.map { $0.0 }, [doomedId])
         XCTAssertEqual(sweeps.map { Set($0.1) }, [Set(expectedPublicKeys)])
         XCTAssertEqual(specialKeyDeletes, [.voting, .owner, .payout])
@@ -133,7 +133,7 @@ final class IdentityLocalRemovalTests: XCTestCase {
         doomed.votingPrivateKeyIdentifier = "specialkey_voting"
         try context.save()
 
-        let keysLeft = try IdentitiesContentView.removeIdentityLocally(
+        let left = try IdentitiesContentView.removeIdentityLocally(
             doomed,
             modelContext: context,
             removeFromLiveWallets: { _ in false },
@@ -145,7 +145,7 @@ final class IdentityLocalRemovalTests: XCTestCase {
         )
 
         // The refused voting slot and its row identifier are one key, named once.
-        XCTAssertEqual(keysLeft, ["voting key", "key 1"])
+        XCTAssertEqual(left.keys, ["voting key", "key 1"])
         try assertNoRows(in: container)
     }
 
@@ -156,7 +156,7 @@ final class IdentityLocalRemovalTests: XCTestCase {
         let doomed = makeIdentity(doomedId, label: "doomed", keySeed: 0x30, in: context)
         try context.save()
 
-        let keysLeft = try IdentitiesContentView.removeIdentityLocally(
+        let left = try IdentitiesContentView.removeIdentityLocally(
             doomed,
             modelContext: context,
             removeFromLiveWallets: { _ in false },
@@ -167,8 +167,75 @@ final class IdentityLocalRemovalTests: XCTestCase {
 
         // Keys the row no longer references are still reported when the
         // sweep is refused, and the rows are gone either way.
-        XCTAssertEqual(keysLeft, ["other private keys"])
+        XCTAssertEqual(left.keys, ["other private keys"])
         try assertNoRows(in: container)
+    }
+
+    /// The wallets removed the identity and only its incoming credit records
+    /// were left: the rows and keys still go, and the failure is returned.
+    func testRemoveIdentityLocallyCleansUpWhenOnlyTheIncomingCreditDeletionFailed() throws {
+        struct Failed: Error {}
+        let container = try DashModelContainer.createInMemory()
+        let context = ModelContext(container)
+        let doomed = makeIdentity(doomedId, label: "doomed", keySeed: 0x30, in: context)
+        try context.save()
+
+        var identifierDeletes: [String] = []
+        var specialKeyDeletes = 0
+        var sweeps = 0
+        let left = try IdentitiesContentView.removeIdentityLocally(
+            doomed,
+            modelContext: context,
+            removeFromLiveWallets: { _ in throw IncomingCreditDeletionFailed(underlying: Failed()) },
+            deleteSpecialKey: { _, _ in specialKeyDeletes += 1; return true },
+            deleteKeyData: { identifierDeletes.append($0); return true },
+            deleteAllForIdentity: { _, _ in sweeps += 1 }
+        )
+
+        XCTAssertTrue(left.incomingCreditRecords?.underlying is Failed)
+        XCTAssertEqual(left.keys, [])
+        XCTAssertEqual(identifierDeletes, ["privkey_key_0", "privkey_key_1"])
+        XCTAssertEqual(specialKeyDeletes, 3)
+        XCTAssertEqual(sweeps, 1)
+        try assertNoRows(in: container)
+    }
+
+    /// Rows that cannot be deleted must not hide that the incoming credit
+    /// records were left too.
+    func testRemoveIdentityLocallyKeepsTheRecordsFailureWhenTheRowsFailToo() throws {
+        struct Failed: Error {}
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("removal.store")
+        let writable = try DashModelContainer.create(url: url)
+        let writer = ModelContext(writable)
+        makeIdentity(doomedId, label: "doomed", keySeed: 0x30, in: writer)
+        try writer.save()
+        // A store that refuses every save.
+        let readOnly = try ModelContainer(
+            for: writable.schema,
+            configurations: ModelConfiguration(schema: writable.schema, url: url, allowsSave: false))
+        let context = ModelContext(readOnly)
+        let doomed = try XCTUnwrap(PersistentIdentity.fetch(in: context, identityId: doomedId))
+
+        var keychainCalls = 0
+        XCTAssertThrowsError(
+            try IdentitiesContentView.removeIdentityLocally(
+                doomed,
+                modelContext: context,
+                removeFromLiveWallets: { _ in throw IncomingCreditDeletionFailed(underlying: Failed()) },
+                deleteSpecialKey: { _, _ in keychainCalls += 1; return true },
+                deleteKeyData: { _ in keychainCalls += 1; return true },
+                deleteAllForIdentity: { _, _ in keychainCalls += 1 }
+            )
+        ) { error in
+            XCTAssertTrue(
+                (error as? IdentityRowRemovalFailed)?.incomingCreditRecords.underlying is Failed,
+                "\(error)")
+        }
+        XCTAssertEqual(keychainCalls, 0)
     }
 
     func testRemoveIdentityLocallyDeletesNothingWhenTheLiveWalletsRefuse() throws {
@@ -219,7 +286,7 @@ final class IdentityLocalRemovalTests: XCTestCase {
         var order: [String] = []
         var identifierDeletes: [String] = []
         var sweeps: [(Data, [Data])] = []
-        let keysLeft = try IdentitiesContentView.removeIdentityLocally(
+        let left = try IdentitiesContentView.removeIdentityLocally(
             doomed,
             modelContext: context,
             removeFromLiveWallets: { identityId in
@@ -237,7 +304,7 @@ final class IdentityLocalRemovalTests: XCTestCase {
             deleteAllForIdentity: { identityId, publicKeys in sweeps.append((identityId, publicKeys)) }
         )
 
-        XCTAssertEqual(keysLeft, [])
+        XCTAssertEqual(left.keys, [])
         XCTAssertEqual(order, ["wallets", "keychain", "keychain", "keychain"])
         XCTAssertEqual(identifierDeletes, ["privkey_key_0", "privkey_key_1", "specialkey_voting"])
         XCTAssertEqual(sweeps.map { $0.0 }, [doomedId])

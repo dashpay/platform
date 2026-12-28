@@ -275,6 +275,8 @@
     "dash_sdk_subscription_resume_height": "packages/rs-sdk-ffi/src/subscription/mod.rs",
     "dash_sdk_subscription_destroy": "packages/rs-sdk-ffi/src/subscription/mod.rs",
     "dash_sdk_subscription_event_free": "packages/rs-sdk-ffi/src/subscription/event.rs",
+    "platform_wallet_manager_incoming_credit_watch_records_incoming_credits": "packages/rs-platform-wallet-ffi/src/incoming_credit_watch.rs",
+    "platform_wallet_manager_incoming_credit_watch_set_record_incoming_credits": "packages/rs-platform-wallet-ffi/src/incoming_credit_watch.rs",
     "platform_wallet_manager_state_transition_watch_is_running": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
     "platform_wallet_manager_state_transition_watch_is_streaming": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
     "platform_wallet_manager_state_transition_watch_set_stream_platform_addresses": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
@@ -11604,6 +11606,48 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeyExchangeWrappingKeysTest.kt",
           "id": "should give back the key it kept, for its wallet only",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeWrappingKeysTest'",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identity.incoming_credits",
+      "title": "Record the credit transfers to the wallets' identities and read them (protocol version 16)",
+      "area": "sdk",
+      "shared_apis": [
+        "platform_wallet_manager_incoming_credit_watch_set_record_incoming_credits",
+        "platform_wallet_manager_incoming_credit_watch_records_incoming_credits"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.setRecordIncomingCredits and recordsIncomingCredits bridge the two exports; PlatformWalletPersistenceHandler stores rows, resume heights and gaps, loads the heights and reads rows with the user's own senders hidden (incomingCredits). removeIdentityFromLiveWallets and wallet deletion delete the records. SwiftExampleApp has no switch or list: only the Storage Explorer shows the tables. Not run against a protocol version 16 network."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "The persistence extension slots are not wired, so Rust records nothing for this host."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/IncomingCreditPersistenceTests.swift",
+          "id": "testShouldLoadTheStoredHeightsAfterARestart",
+          "command": "swift test --package-path packages/swift-sdk --filter IncomingCreditPersistenceTests",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/IncomingCreditPersistenceTests.swift",
+          "id": "testShouldDeleteRecordsOnRemovalAndLeaveRecordingAsItWas",
+          "command": "swift test --package-path packages/swift-sdk --filter IncomingCreditPersistenceTests",
           "covers_restart": false
         }
       ]

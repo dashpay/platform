@@ -102,7 +102,10 @@ public enum DashModelContainer {
             PersistentPlatformP2pqkhAddress.self,
             PersistentPendingOperation.self,
             PersistentPendingOperationGate.self,
-            PersistentTransactionAccounting.self
+            PersistentTransactionAccounting.self,
+            PersistentIncomingCredit.self,
+            PersistentIncomingCreditResumeHeight.self,
+            PersistentIncomingCreditGap.self
         ]
     }
 
@@ -449,7 +452,10 @@ public enum DashSchemaV6: VersionedSchema {
 /// unique per wallet and address, where V6 has one row per address. Each new
 /// key contains the published one, so no two migrated rows can collide. The
 /// wallet of a Core address is a new column, filled when the store is opened
-/// (`AddressRowUpgrade`).
+/// (`AddressRowUpgrade`). The credits received by identities have three
+/// tables (`PersistentIncomingCredit`, `PersistentIncomingCreditResumeHeight`,
+/// `PersistentIncomingCreditGap`), and an identity records whether Rust's
+/// snapshot of it carried an identity index (`identityIndexPresent`).
 public enum DashSchemaV7: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(7, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }

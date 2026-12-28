@@ -182,6 +182,10 @@ struct IdentityStorageDetailView: View {
                     label: "Identity Index",
                     value: record.wallet != nil ? "\(record.identityIndex)" : "—"
                 )
+                FieldRow(
+                    label: "Index In Snapshot",
+                    value: record.identityIndexPresent.map { $0 ? "Yes" : "No" } ?? "Not recorded"
+                )
             }
             Section("Names") {
                 FieldRow(label: "Alias", value: record.alias ?? "None")
@@ -2374,6 +2378,71 @@ struct TransactionAccountingStorageDetailView: View {
             }
         }
         .navigationTitle("Transaction Accounting")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentIncomingCredit
+
+struct IncomingCreditStorageDetailView: View {
+    let record: PersistentIncomingCredit
+
+    var body: some View {
+        Form {
+            Section("Keys") {
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+                FieldRow(label: "Identity", value: record.identityId.toBase58String())
+            }
+            Section("Record") {
+                FieldRow(label: "Sender", value: record.senderId.toBase58String())
+                FieldRow(label: "Transition Hash", value: hexString(record.stateTransitionHash))
+                FieldRow(label: "Amount", value: record.amount.map { "\($0) credits" } ?? "unknown")
+                FieldRow(label: "Block Height", value: "\(record.blockHeight)")
+                FieldRow(label: "Block Time (ms)", value: "\(record.blockTimeMs)")
+            }
+        }
+        .navigationTitle("Incoming Credit")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentIncomingCreditResumeHeight
+
+struct IncomingCreditResumeHeightStorageDetailView: View {
+    let record: PersistentIncomingCreditResumeHeight
+
+    var body: some View {
+        Form {
+            Section("Keys") {
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+                FieldRow(label: "Identity", value: record.identityId.toBase58String())
+            }
+            Section("Record") {
+                FieldRow(label: "Resume Height", value: "\(record.height)")
+            }
+        }
+        .navigationTitle("Incoming Credit Height")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentIncomingCreditGap
+
+struct IncomingCreditGapStorageDetailView: View {
+    let record: PersistentIncomingCreditGap
+
+    var body: some View {
+        Form {
+            Section("Keys") {
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+                FieldRow(label: "Identity", value: record.identityId.toBase58String())
+            }
+            Section("Record") {
+                FieldRow(label: "From Height", value: record.fromHeight.map { "\($0)" } ?? "start of chain")
+                FieldRow(label: "To Height", value: "\(record.toHeight)")
+            }
+        }
+        .navigationTitle("Incoming Credit Gap")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

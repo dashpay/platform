@@ -135,6 +135,15 @@ public final class PersistentIdentity {
     /// otherwise. Used to stable-sort identities within a wallet
     /// (e.g. when grouping public keys by identity).
     public var identityIndex: UInt32 = 0
+    /// Whether Rust's snapshot of this identity carried an identity index, which with the
+    /// wallet link is what makes it one of the user's own. `identityIndex` cannot say: it
+    /// is `0` without one. `nil` when unrecorded, which the incoming credit reader counts as
+    /// owned: a row no snapshot wrote, one stored before this was recorded, one only
+    /// observed (snapshots without a wallet or an index), and one whose wallet link a
+    /// snapshot removed. Rust sets the wallet and the index together, so `false` is only
+    /// defensive. Deleting the wallet row removes the link and leaves the value, which
+    /// nothing reads without a link.
+    public var identityIndexPresent: Bool? = nil
 
     // MARK: - Relationships
     @Relationship(deleteRule: .cascade, inverse: \PersistentDocument.ownerIdentity) public var documents: [PersistentDocument]
