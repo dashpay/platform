@@ -403,7 +403,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             key_source: KeySource,
         }
 
-        let (contact_digests, truncations): (Vec<(Identifier, Identifier, Option<[u8; 32]>)>, u64) = {
+        let truncations;
+        let contact_digests: Vec<(Identifier, Identifier, Option<[u8; 32]>)> = {
             let info = match self.core.ledger().read().await {
                 Ok(info) => info,
                 Err(_) => return Ok(0),
@@ -422,7 +423,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     .copied();
                 out.push((owner, contact, stored));
             }
-            (out, info.rewind_barrier.truncations())
+            truncations = info.rewind_barrier.truncations();
+            out
         };
         if contact_digests.is_empty() {
             return Ok(0);
