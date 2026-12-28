@@ -167,13 +167,14 @@ async fn test_epoch_fetch_future() {
 ///
 /// `fetch_current` issues two proved queries with request-derived ranges: a
 /// genesis-epoch probe (whose response metadata hints the current epoch index)
-/// and a two-epoch ascending fetch with an explicit start at that hint. Both
+/// and an ascending fetch of that epoch and the one above it, with an explicit
+/// start at the hint. Both
 /// pass the proof verifier's guard against descending queries without an
 /// explicit start (resolving "the last epoch" during verification would require
 /// trusting unsigned metadata, letting a malicious node pass off a stale epoch
-/// as current), and the second one *proves* the hint is the newest started
-/// epoch: it returns one epoch only because the epoch above it is an empty,
-/// not-yet-started tree.
+/// as current), and the second one *proves* that the epoch right above the hint
+/// has not started: it returns one epoch only because the epoch above it is an
+/// empty, not-yet-started tree.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_epoch_fetch_current() {
     setup_logs();
