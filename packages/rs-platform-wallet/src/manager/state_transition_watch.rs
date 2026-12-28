@@ -765,8 +765,9 @@ impl StateTransitionWatch {
         // The block profile changes have been delivered from without a gap, across streams that
         // each took over at the resume height of the one before.
         let mut profiles_from: Option<u64> = None;
-        // Whether blocks went by that no stream delivered, since one last worked.
-        let mut missed_blocks = false;
+        // Whether the next stream follows blocks that none delivered. The first one does: what
+        // ran before this watch, if anything did, is not known here.
+        let mut missed_blocks = true;
         // Matches of transitions this client sent itself, waiting for their sender.
         let mut held: Vec<HeldMatch> = Vec::new();
         loop {
@@ -782,6 +783,7 @@ impl StateTransitionWatch {
                 self.stop_streaming();
                 resume_from = None;
                 profiles_from = None;
+                missed_blocks = true;
                 if self.waited_out(cancel, RECHECK_INTERVAL).await {
                     return;
                 }
@@ -826,7 +828,7 @@ impl StateTransitionWatch {
                     self.stop_streaming();
                     profiles_from = None;
                     // The next one starts live, not at the height this one was to go on from.
-                    missed_blocks |= from.is_some();
+                    missed_blocks = true;
                     if self.waited_out(cancel, delay).await {
                         return;
                     }

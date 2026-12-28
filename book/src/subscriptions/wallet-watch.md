@@ -52,7 +52,8 @@ client can no longer verify) would end one resumed there too.
 The syncs' own reads cover what happened in between, except for the keys of the wallets' own
 identities: the timed read takes them only when the identity's revision moved, and a change of
 a key's limits does not move it. So once the new subscription is open, the watch asks for each
-of those identities to be read whole.
+of those identities to be read whole. It does the same for its first subscription, as it does
+not know what happened before it started.
 
 Below protocol version 16 the subscribe is refused, so the syncs simply keep polling as they
 did before.

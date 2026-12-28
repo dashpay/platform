@@ -1,8 +1,10 @@
-//! What one node says it saw of a state transition, unproved: `getRecentStateTransitionStatus`.
+//! What one node says of a state transition known by its hash, unproved.
 //!
 //! [`Sdk::recent_state_transition_status`] asks a node whether a transition is in its chain, in
-//! its mempool, or unknown to it, and returns at once, where `waitForStateTransitionResult`
-//! would block until a timeout. It re-broadcasts nothing and needs only the transition's hash.
+//! its mempool, or unknown to it (`getRecentStateTransitionStatus`), and returns at once.
+//! [`Sdk::wait_for_node_reported_result`] waits until the node has seen the transition executed
+//! or refused (`waitForStateTransitionResult`, without a proof). Neither re-broadcasts anything,
+//! and both need only the transition's hash.
 //!
 //! The answer is a hint. Mempools differ between nodes, anyone who saw the signed transition can
 //! broadcast it again, and a node can answer anything, so "unknown" from one node does not mean
@@ -24,11 +26,20 @@ use dapi_grpc::platform::v0::get_recent_state_transition_status_request::{
 };
 use dapi_grpc::platform::v0::get_recent_state_transition_status_response::get_recent_state_transition_status_response_v0::Status;
 use dapi_grpc::platform::v0::get_recent_state_transition_status_response::Version as ResponseVersion;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
+    Version as WaitRequestVersion, WaitForStateTransitionResultRequestV0,
+};
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+    wait_for_state_transition_result_response_v0::Result as WaitResult,
+    Version as WaitResponseVersion,
+};
 use dapi_grpc::platform::v0::{
     GetRecentStateTransitionStatusRequest, GetRecentStateTransitionStatusResponse,
     StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
+    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
 };
 use dpp::consensus::ConsensusError;
+use dpp::fee::Credits;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
 use rs_dapi_client::{DapiRequest, IntoInner, RequestSettings};
@@ -61,7 +72,24 @@ pub enum NodeTransitionStatus {
     Unknown,
 }
 
-/// The error a node reports for a committed transition whose result code is not 0, unproved.
+/// What one node says became of a state transition it was asked to wait for.
+///
+/// Unproved: what [`NodeTransitionStatus`] says of funds and privacy holds here too. For a
+/// verified result, wait with the whole transition
+/// ([`BroadcastStateTransition`](super::broadcast::BroadcastStateTransition)).
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodeReportedResult {
+    /// The node says it executed.
+    Executed {
+        /// The credit balance of the transition's owner after it, when the node reports one. It
+        /// is asked for only by an SDK that does not verify proofs.
+        owner_balance: Option<Credits>,
+    },
+    /// The node says it failed, or answers the wait with an error.
+    Failed(NodeReportedError),
+}
+
+/// The error a node reports for a transition, unproved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeReportedError {
     /// The result code.
@@ -126,6 +154,58 @@ impl Sdk {
         let hash = transition.transaction_id()?;
         self.recent_state_transition_status(hash, settings).await
     }
+
+    /// Wait until a node has seen the state transition with this hash executed or refused, and
+    /// give what it says. Unproved; see [`NodeReportedResult`].
+    ///
+    /// It asks for no proof: the hash alone does not say what one would have to show, and a node
+    /// refuses a version 0 wait that asks for the proof of a batch of several items, which reads
+    /// like the refusal of a batch that executed. Nodes of every protocol version serve it.
+    pub async fn wait_for_node_reported_result(
+        &self,
+        state_transition_hash: [u8; 32],
+        settings: Option<RequestSettings>,
+    ) -> Result<NodeReportedResult, Error> {
+        let request = WaitForStateTransitionResultRequest {
+            version: Some(WaitRequestVersion::V0(
+                WaitForStateTransitionResultRequestV0 {
+                    state_transition_hash: state_transition_hash.to_vec(),
+                    prove: false,
+                    // An SDK that verifies proofs is not given a balance no proof backs.
+                    request_user_balance: !self.prove(),
+                    prove_state_before_block: false,
+                },
+            )),
+        };
+        let response = request
+            .execute(self, settings.unwrap_or_default())
+            .await
+            .into_inner()
+            .map_err(Error::from)?;
+        node_result_from_response(response)
+    }
+}
+
+/// Read a node's answer to an unproved version 0 wait.
+fn node_result_from_response(
+    response: WaitForStateTransitionResultResponse,
+) -> Result<NodeReportedResult, Error> {
+    let Some(WaitResponseVersion::V0(v0)) = response.version else {
+        return Err(Error::Generic(
+            "the answer to a version 0 wait_for_state_transition_result is not version 0"
+                .to_string(),
+        ));
+    };
+    Ok(match v0.result {
+        Some(WaitResult::Error(error)) => NodeReportedResult::Failed(node_reported_error(error)),
+        Some(WaitResult::SuccessWithOwnerBalance(success)) => NodeReportedResult::Executed {
+            owner_balance: Some(success.owner_balance),
+        },
+        // An unproved wait answers success with no result.
+        Some(WaitResult::Proof(_)) | None => NodeReportedResult::Executed {
+            owner_balance: None,
+        },
+    })
 }
 
 /// Read a node's answer.
@@ -259,6 +339,101 @@ mod tests {
         assert!(node_view_from_response(answer(None, Some(1))).is_err());
         assert!(
             node_view_from_response(GetRecentStateTransitionStatusResponse::default()).is_err()
+        );
+    }
+}
+
+/// The wait by hash against a mock node.
+#[cfg(all(test, feature = "mocks"))]
+mod wait_tests {
+    use super::*;
+    use crate::SdkBuilder;
+    use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+        SuccessWithOwnerBalance, WaitForStateTransitionResultResponseV0,
+    };
+    use rs_dapi_client::ExecutionResponse;
+
+    const HASH: [u8; 32] = [7; 32];
+
+    /// What the wait gives when the node answers `result` to the one request it may send: no
+    /// proof, and the owner's balance only when the SDK does not verify proofs.
+    async fn waited(proofs: bool, result: Option<WaitResult>) -> NodeReportedResult {
+        let sdk = SdkBuilder::new_mock()
+            .with_proofs(proofs)
+            .build()
+            .expect("build a mock SDK");
+        let request = WaitForStateTransitionResultRequest {
+            version: Some(WaitRequestVersion::V0(
+                WaitForStateTransitionResultRequestV0 {
+                    state_transition_hash: HASH.to_vec(),
+                    prove: false,
+                    request_user_balance: !proofs,
+                    prove_state_before_block: false,
+                },
+            )),
+        };
+        let response = WaitForStateTransitionResultResponse {
+            version: Some(WaitResponseVersion::V0(
+                WaitForStateTransitionResultResponseV0 {
+                    result,
+                    ..Default::default()
+                },
+            )),
+        };
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(
+                &request,
+                &Ok(ExecutionResponse {
+                    inner: response,
+                    address: "http://127.0.0.1:9000".parse().expect("mock node address"),
+                    retries: 0,
+                }),
+            )
+            .expect("register the wait's answer");
+        sdk.wait_for_node_reported_result(HASH, None)
+            .await
+            .expect("the node answers")
+    }
+
+    #[tokio::test]
+    async fn should_report_what_the_node_says_of_a_waited_hash_without_a_proof() {
+        for proofs in [false, true] {
+            assert_eq!(
+                waited(proofs, None).await,
+                NodeReportedResult::Executed {
+                    owner_balance: None
+                }
+            );
+        }
+        let with_balance =
+            WaitResult::SuccessWithOwnerBalance(SuccessWithOwnerBalance { owner_balance: 5 });
+        assert_eq!(
+            waited(false, Some(with_balance)).await,
+            NodeReportedResult::Executed {
+                owner_balance: Some(5)
+            }
+        );
+        let refusal = WaitResult::Error(StateTransitionBroadcastErrorProto {
+            code: 40100,
+            message: "refused".to_string(),
+            data: vec![],
+        });
+        assert_eq!(
+            waited(true, Some(refusal)).await,
+            NodeReportedResult::Failed(NodeReportedError {
+                code: 40100,
+                message: "refused".to_string(),
+                cause: None,
+            })
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_wait_answer_without_a_version() {
+        assert!(
+            node_result_from_response(WaitForStateTransitionResultResponse::default()).is_err()
         );
     }
 }

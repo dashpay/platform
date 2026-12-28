@@ -1431,6 +1431,19 @@ impl Script {
 }
 
 impl ContactWatch {
+    /// Have the watch's first stream work, up to `checkpoint`, and take what it asks for then:
+    /// a whole DashPay pass, and our identity read whole at the block before the stream's start.
+    async fn open(&self, checkpoint: u64) {
+        self.script.checkpoint(checkpoint).await;
+        let asked = self.asked();
+        assert_eq!(
+            asked.identities,
+            BTreeMap::from([(identifier(OWNER), (true, LIVE_START - 1))])
+        );
+        assert_eq!(asked.dashpay, Some(true));
+        self.manager.dashpay_sync().forget_identities_marked_due();
+    }
+
     /// What the coordinators were asked for and have not been given yet: the identities
     /// marked as due at the DashPay coordinator, each with whether its keys are, and the wake
     /// waiting at each coordinator (`Some(true)`: a whole pass).
@@ -1484,8 +1497,7 @@ async fn should_read_what_another_client_did_with_our_identity() {
     fixture
         .following(async {
             let script = &fixture.script;
-            script.checkpoint(CACHED_AT).await;
-            assert_eq!(fixture.dashpay_wake(), Some(true));
+            fixture.open(CACHED_AT).await;
 
             let sent = credit_transfer(me, identifier(STRANGER));
             script.deliver(LIVE_START + 1, sent.clone()).await;
@@ -1537,7 +1549,7 @@ async fn should_read_our_identity_whole_after_blocks_no_stream_delivered() {
     fixture
         .following(async {
             let script = &fixture.script;
-            script.checkpoint(LIVE_START + 9).await;
+            fixture.open(LIVE_START + 9).await;
             fixture.watch().set_stream_platform_addresses(true);
             assert_eq!(script.asked(2).await, Some(LIVE_START + 10));
             script.checkpoint(LIVE_START + 10).await;
@@ -1574,6 +1586,42 @@ async fn should_read_our_identity_whole_after_blocks_no_stream_delivered() {
         .await;
 }
 
+/// A watch that starts does not know what happened before it: one stopped while it waited to
+/// subscribe again, or a client that was offline when it first subscribed, leaves blocks no
+/// stream delivered. The first stream that opens has our identity read whole.
+#[tokio::test(start_paused = true)]
+async fn should_read_our_identity_whole_when_a_new_watch_first_gets_a_stream() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let me = identifier(OWNER);
+    let ended = || dash_sdk::Error::Generic("ended".to_string());
+    let script = &fixture.script;
+    fixture
+        .following(async {
+            fixture.open(LIVE_START + 9).await;
+            script.push(Err(ended())).await;
+            tokio::time::sleep(FIRST_RESUBSCRIBE_DELAY - SECOND).await;
+        })
+        .await;
+    assert_eq!(
+        fixture.asked().identities,
+        BTreeMap::new(),
+        "it was stopped"
+    );
+
+    script.refuse_next(ended());
+    script.start_live_at(LIVE_START + 60);
+    fixture
+        .following(async {
+            assert_eq!(script.asked(3).await, None);
+            script.checkpoint(LIVE_START + 60).await;
+            assert_eq!(
+                fixture.asked().identities,
+                BTreeMap::from([(me, (true, LIVE_START + 59))])
+            );
+        })
+        .await;
+}
+
 /// A transition this wallet sent itself and was given the result of is not read again: once
 /// its sender has stored the balance the result proved, nothing is left to read, though the
 /// transition was a DashPay document.
@@ -1586,8 +1634,7 @@ async fn should_not_read_again_what_this_wallet_sent_and_applied() {
     fixture
         .following(async {
             let script = &fixture.script;
-            script.checkpoint(CACHED_AT).await;
-            assert_eq!(fixture.dashpay_wake(), Some(true));
+            fixture.open(CACHED_AT).await;
 
             let sending = sdk.mock_own_submission(id);
             script
@@ -1635,8 +1682,7 @@ async fn should_wait_for_the_sender_to_store_a_result_it_already_has() {
     fixture
         .following(async {
             let script = &fixture.script;
-            script.checkpoint(CACHED_AT).await;
-            assert_eq!(fixture.dashpay_wake(), Some(true));
+            fixture.open(CACHED_AT).await;
             let sent = credit_transfer(me, identifier(STRANGER));
             script.deliver_with_id(LIVE_START + 4, id, sent).await;
             assert_eq!(fixture.asked(), Asked::default());
@@ -1661,8 +1707,7 @@ async fn should_read_everything_when_the_sender_never_learned_the_outcome() {
     fixture
         .following(async {
             let script = &fixture.script;
-            script.checkpoint(CACHED_AT).await;
-            assert_eq!(fixture.dashpay_wake(), Some(true));
+            fixture.open(CACHED_AT).await;
 
             let waiting = sdk.mock_own_submission(id);
             script
@@ -1695,8 +1740,7 @@ async fn should_not_wait_for_a_sender_longer_than_the_grace_or_past_the_stream()
     fixture
         .following(async {
             let script = &fixture.script;
-            script.checkpoint(CACHED_AT).await;
-            assert_eq!(fixture.dashpay_wake(), Some(true));
+            fixture.open(CACHED_AT).await;
             let whole = Asked {
                 identities: BTreeMap::from([(me, (false, LIVE_START + 4))]),
                 dashpay: Some(true),

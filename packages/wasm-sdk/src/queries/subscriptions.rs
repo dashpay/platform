@@ -197,8 +197,8 @@ export interface CheckpointSubscriptionEvent {
  * Every source reached `interruptedAfterFailures`. Keep calling `next()` to reconnect
  * and poll the watched state until `resumed`. A lagging node can still deliver matches
  * at or below the last checkpoint while the subscription is interrupted. When it stays
- * interrupted because the quorum key of an old block is gone for good, `next()` throws after
- * about 5 minutes: read the current state with a proof and subscribe from the height after
+ * interrupted because the quorum key of an old block is not available, `next()` throws after
+ * a little over 5 minutes: read the current state with a proof and subscribe from the height after
  * that read's.
  */
 export interface InterruptedSubscriptionEvent {
