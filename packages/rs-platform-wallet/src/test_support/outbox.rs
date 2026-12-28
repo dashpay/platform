@@ -1,6 +1,9 @@
 //! Scripted proved reads and record lookups for tests of pending operations.
 
+use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionResponse, ExecutionResult};
+use dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionResponse;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
+use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::transition::outcome::TransitionOutcome;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
@@ -93,6 +96,28 @@ pub(crate) fn consumed_by(height: u64) -> TransitionOutcome {
     TransitionOutcome::ExecutedOrSuperseded {
         consumed_by_height: height,
     }
+}
+
+/// From here on the node of the mock `sdk` admits the bytes of the latest attempt of `record`
+/// when they are broadcast. A mock that was told nothing of them answers no broadcast, which
+/// leaves a send as one that may have been delivered.
+pub(crate) fn admit_broadcasts_of(sdk: &mut dash_sdk::Sdk, record: &PendingOperation) {
+    let attempt = record.attempts.last().expect("an attempt");
+    let request = RawStateTransition {
+        transaction: attempt.bytes.clone(),
+        witness: attempt.witness.clone(),
+    }
+    .broadcast_request_for_state_transition()
+    .expect("a broadcast request");
+    let admitted: ExecutionResult<BroadcastStateTransitionResponse, DapiClientError> =
+        Ok(ExecutionResponse::default());
+    let dump = DumpData::new(&request, &admitted);
+    let directory = tempfile::tempdir().expect("a directory");
+    dump.save(&directory.path().join(dump.filename().expect("a file name")))
+        .expect("saved");
+    sdk.mock()
+        .load_expectations_sync(directory.path())
+        .expect("loaded");
 }
 
 impl PlatformWallet {

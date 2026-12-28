@@ -24,7 +24,9 @@ use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{CannotLandReason, DispatchState, OperationSummary};
 use crate::outbox::view::{PendingOperationInfo, PendingOperationKind};
 use crate::test_support::fixtures::core_address;
-use crate::test_support::outbox::{consumed_by, still_possible, ScriptedReads};
+use crate::test_support::outbox::{
+    admit_broadcasts_of, consumed_by, still_possible, ScriptedReads,
+};
 use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::MismatchedStoredKeys;
@@ -803,6 +805,33 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
         )
         .await
         .unwrap_err();
+    fixture.look_at(&reads, now() + 3_600).await;
+
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+}
+
+/// The first send of a withdrawal ends with no node known to have taken it, and a node admits
+/// the same bytes when the resume loop sends them again. From then on it is a withdrawal a
+/// node admitted: however long ago that was, and whatever a later read shows, no other
+/// transition is signed over its nonce.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted_on_a_rebroadcast() {
+    let mut fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let reads = ScriptedReads::answering(still_possible());
+    let sent = fixture.wallet.pending_operation();
+    assert_eq!(sent.attempts[0].dispatch, DispatchState::MaybeSent);
+    let sent_at = sent.last_attempt_at.expect("sent");
+    admit_broadcasts_of(&mut fixture.sdk, &sent);
+
+    // Due to be sent again, and sent too recently for its nonce to be given away.
+    fixture
+        .look_at(&reads, sent_at + ResumePolicy::DEFAULT.rebroadcast_base)
+        .await;
+    let resent = fixture.wallet.pending_operation();
+    assert_eq!(resent.rebroadcasts, 1);
+    assert_eq!(resent.state, OperationState::Dispatched);
+
     fixture.look_at(&reads, now() + 3_600).await;
 
     assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
