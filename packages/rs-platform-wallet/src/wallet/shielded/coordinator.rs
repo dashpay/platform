@@ -47,6 +47,7 @@ use super::token_pool::{
     sync_token_pools, ShieldedTokenPoolBalance, ShieldedTokenPoolWatch, TokenPoolConnection,
 };
 use super::token_pool_identity_spend::settle_identity_signed_token_spends;
+use super::tree_check::TreeCheckState;
 use super::CAUGHT_UP_COOLDOWN;
 use crate::error::PlatformWalletError;
 use crate::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutcome};
@@ -68,7 +69,7 @@ use futures::StreamExt;
 
 /// Network-scoped shielded coordinator.
 pub struct NetworkShieldedCoordinator {
-    sdk: Arc<dash_sdk::Sdk>,
+    pub(super) sdk: Arc<dash_sdk::Sdk>,
 
     /// Network this coordinator operates on. Pinned at construction and never mutated — networks
     /// each get their own coordinator instance.
@@ -156,6 +157,10 @@ pub struct NetworkShieldedCoordinator {
     /// reads the whole tree, so it is made once for each and not on every pass. An id commits to
     /// the row's outputs, and an output on chain stays there: nothing has to clear it.
     executed_pending_rows: std::sync::Mutex<BTreeSet<[u8; 32]>>,
+    tree_check: std::sync::Mutex<TreeCheckState>,
+    /// Cancelled once, when a pass reaches its tree check.
+    #[cfg(test)]
+    cancel_before_tree_check: std::sync::Mutex<Option<CancellationToken>>,
     /// Accounts whose activity derivation a test makes fail
     /// ([`Self::derive_activity_into_changeset`]).
     #[cfg(test)]
@@ -369,6 +374,9 @@ impl NetworkShieldedCoordinator {
             fan_out: tokio::sync::Mutex::new(()),
             undelivered_failed_rows: std::sync::Mutex::new(BTreeSet::new()),
             executed_pending_rows: std::sync::Mutex::new(BTreeSet::new()),
+            tree_check: std::sync::Mutex::new(TreeCheckState::default()),
+            #[cfg(test)]
+            cancel_before_tree_check: std::sync::Mutex::new(None),
             #[cfg(test)]
             failing_derivations: std::sync::Mutex::new(BTreeSet::new()),
         }
@@ -781,6 +789,25 @@ impl NetworkShieldedCoordinator {
     /// snapshot this session (see [`mark_hydrated`](Self::mark_hydrated)).
     pub async fn is_hydrated(&self, wallet_id: WalletId) -> bool {
         self.begin_install(wallet_id).await.is_hydrated().await
+    }
+
+    /// Whether an address of the account `id` may be given: the account is registered, and what its
+    /// wallet stored was restored since. Where that is not so, an install that is running is waited
+    /// for, since its end decides it.
+    ///
+    /// It holds for the moment it is asked; a bind can begin right after. An account whose restore
+    /// failed is scanned all the same, so no payment to it is lost: the wallet's balance only counts
+    /// as incomplete until a scan or another bind has finished.
+    pub(crate) async fn watches(&self, id: SubwalletId) -> bool {
+        if self.watches_now(id).await {
+            return true;
+        }
+        let _install = self.begin_install(id.wallet_id).await;
+        self.watches_now(id).await
+    }
+
+    async fn watches_now(&self, id: SubwalletId) -> bool {
+        self.accounts.read().await.contains_key(&id) && self.is_hydrated_locked(id.wallet_id).await
     }
 
     async fn is_hydrated_locked(&self, wallet_id: WalletId) -> bool {
@@ -1311,7 +1338,7 @@ impl NetworkShieldedCoordinator {
     ///
     /// Safe at any time, and to repeat after an error or an interruption. A pass in flight is
     /// superseded and starts over. The restart is marked due before a host stores the first
-    /// position, and the mark goes with the tree's leaves. No pass starts while it stands: the next
+    /// position, and the mark goes once the trees are empty. No pass starts while it stands: the next
     /// one, also in a new process, first finishes a restart that failed or died half way. A
     /// position a bind read from a host earlier is never taken past the tree's end.
     pub async fn restart_scan(&self) -> WalletResult<()> {
@@ -1369,6 +1396,17 @@ impl NetworkShieldedCoordinator {
             .await
             .mark_restart_due()
             .map_err(PlatformWalletError::shielded_store)
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_before_tree_check(&self, stop: CancellationToken) {
+        *self.cancel_before_tree_check.lock().unwrap() = Some(stop);
+    }
+
+    pub(super) fn tree_check(&self) -> std::sync::MutexGuard<'_, TreeCheckState> {
+        self.tree_check
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     async fn is_restart_due(&self) -> WalletResult<bool> {
@@ -1439,6 +1477,10 @@ impl NetworkShieldedCoordinator {
     ///
     /// A restart that is due ([`restart_scan`](Self::restart_scan)) is finished first. While it
     /// cannot be, the pass fails for every wallet and reads no pool, the token pools included.
+    ///
+    /// A completed pass ends by comparing the tree's root with the chain's
+    /// ([`check_tree`](Self::check_tree)). A tree that differs makes a restart due, so the next
+    /// pass rebuilds it.
     ///
     /// [`sync_notes_across`]: super::sync::sync_notes_across
     /// [`PlatformEventManager::on_shielded_sync_completed`]:
@@ -1582,6 +1624,7 @@ impl NetworkShieldedCoordinator {
                     &self.store,
                     *id,
                     &recorded,
+                    recorded_height,
                     cancel,
                 )
                 .await;
@@ -1652,13 +1695,24 @@ impl NetworkShieldedCoordinator {
         let changeset = std::mem::take(&mut notes.changeset);
         self.queue_pass_changeset(&epoch, changeset).await;
 
-        let any_activity = notes.total_scanned > 0
+        #[cfg(test)]
+        if let Some(stop) = self.cancel_before_tree_check.lock().unwrap().take() {
+            stop.cancel();
+        }
+        let restart_due = cancel
+            .run_until_cancelled(self.check_tree(&epoch))
+            .await
+            .unwrap_or(false);
+
+        let any_activity = restart_due
+            || notes.total_scanned > 0
             || newly_spent_per_sub.values().any(|&n| n > 0)
             || token_pool_activity;
         if let Ok(mut guard) = self.last_caught_up_at.lock() {
             if any_activity {
                 *guard = None;
-            } else if !cancelled && epoch.tree_kept() {
+            // Read again: a stop during the tree check leaves the check unfinished.
+            } else if !cancel.is_cancelled() && epoch.tree_kept() {
                 *guard = Some(Instant::now());
             }
         }

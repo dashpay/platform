@@ -337,6 +337,7 @@ struct SendTransactionView: View {
                         unit: .credits,
                         color: .purple
                     )
+                    heldShieldedRow
                     BalanceInfoRow(
                         label: "Platform:",
                         amount: platformBalance,
@@ -345,6 +346,21 @@ struct SendTransactionView: View {
                     )
                 }
             }
+        }
+    }
+
+    /// What unsettled payments hold of the shielded balance, beside it wherever
+    /// the form shows it.
+    @ViewBuilder
+    private var heldShieldedRow: some View {
+        if heldShieldedCredits > 0 {
+            BalanceInfoRow(
+                label: "Shielded, held by an unsettled payment:",
+                amount: heldShieldedCredits,
+                unit: .credits,
+                color: .orange
+            )
+            .accessibilityIdentifier("send.shieldedHeld")
         }
     }
 
@@ -382,6 +398,7 @@ struct SendTransactionView: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("send.source.shielded")
+                heldShieldedRow
             }
         } else if !sources.isEmpty {
             Section("Send From") {
@@ -913,6 +930,12 @@ struct SendTransactionView: View {
     /// balance row shows nil as not known rather than as a zero.
     private var knownShieldedBalance: UInt64? {
         walletManager.spendableShieldedCredits(walletId: wallet.walletId, account: 0)
+    }
+
+    /// Account 0's credits held by payments that are not settled yet, which
+    /// `knownShieldedBalance` leaves out.
+    private var heldShieldedCredits: UInt64 {
+        walletManager.heldShieldedCredits(walletId: wallet.walletId, account: 0)
     }
 
     /// Mirrors `WalletDetailView.platformBalance`: BLAST-synced

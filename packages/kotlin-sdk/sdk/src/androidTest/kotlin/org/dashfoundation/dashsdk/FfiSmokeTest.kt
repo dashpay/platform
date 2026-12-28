@@ -47,6 +47,7 @@ import org.dashfoundation.dashsdk.ffi.WalletDpnsNative
 import org.dashfoundation.dashsdk.ffi.TokenGroupQueriesNative
 import org.dashfoundation.dashsdk.ffi.TokenHistoryNative
 import org.dashfoundation.dashsdk.ffi.TokenPriceTiersNative
+import org.dashfoundation.dashsdk.ffi.TokensNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.ffi.WalletUtilitiesNative
 import org.dashfoundation.dashsdk.identity.IdentityPubkey
@@ -56,8 +57,10 @@ import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
+import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
+import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -575,9 +578,9 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
         // ML_DSA_65_HASH256, ECDSA_P384 (from its 48-byte scalar),
-        // ML_DSA_65_ECDSA_P384 (from its 80-byte seed and scalar) and
-        // ML_DSA_44.
-        for (keyType in listOf(0, 2, 5, 8, 9, 10, 11, 12)) {
+        // ML_DSA_65_ECDSA_P384 (from its 80-byte seed and scalar), ML_DSA_44
+        // and ML_DSA_65_ECDSA_P384_HASH256 (from the same 80 bytes).
+        for (keyType in listOf(0, 2, 5, 8, 9, 10, 11, 12, 14)) {
             assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
@@ -821,6 +824,9 @@ class FfiSmokeTest {
 
         assertEquals(1, code { IdentityKeyLimitsNative.latestKeyExpiry(1L, ByteArray(31), 2) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.latestKeyExpiry(unknownWallet, id, 2) })
+
+        assertEquals(1, code { TransactionsNative.identityKeyDisableRefusal(1L, ByteArray(31), 2) })
+        assertEquals(1000 + 98, code { TransactionsNative.identityKeyDisableRefusal(unknownWallet, id, 2) })
     }
 
     /**
@@ -884,11 +890,13 @@ class FfiSmokeTest {
 
     /**
      * The `KeyExchangesNative` exports bind and their arguments arrive in
-     * order, without touching the network: a null resolver and a null store
-     * are refused by `platform_wallet_sync_private_contact_requests_v2` (3,
-     * shifted by the platform-wallet offset), and a wallet handle Rust does
-     * not know with both live is `NotFound` (98, shifted), answered before
-     * either is asked.
+     * order, without touching the network. The JNI layer refuses an id of
+     * another length and a negative account (1). Rust refuses a null resolver
+     * and a null store (3, shifted by the platform-wallet offset), and handles
+     * it does not know before it asks either: a wallet, an identity or a
+     * request is `NotFound` (98, shifted), a manager `InvalidHandle` (1,
+     * shifted). The send and the accept exist only in a library built with
+     * shielded support.
      */
     @Test
     fun keyExchangeSymbolsBindAndRejectInvalidInput() {
@@ -928,12 +936,181 @@ class FfiSmokeTest {
             assertEquals(1000 + 3, code { KeyExchangesNative.syncContactRequests(unknownWallet, resolver, 0L) })
             assertEquals(1000 + 98, code { KeyExchangesNative.syncContactRequests(unknownWallet, resolver, store) })
             assertEquals(1000 + 98, code { KeyExchangesNative.forgetWrappingKey(unknownWallet) })
-            assertFalse("neither is asked for an unknown wallet", asked)
+            val id = ByteArray(32)
+            val shortId = ByteArray(31)
+            fun route(identity: ByteArray, contact: ByteArray?) =
+                code { KeyExchangesNative.contactRequestRoute(unknownWallet, identity, contact) }
+            assertEquals(1, route(shortId, id))
+            assertEquals(1, route(id, shortId))
+            assertEquals(1000 + 98, route(id, id))
+            assertEquals("no contact yet is no error", 1000 + 98, route(id, null))
+            fun pending(contact: ByteArray) =
+                code { KeyExchangesNative.managedIdentityContactRequestPending(unknownWallet, contact) }
+            assertEquals(1, pending(shortId))
+            assertEquals(1000 + 98, pending(id))
+            if (Sdk.hasShielded()) {
+                assertKeyExchangePaymentsRejectInvalidInput(resolver, store)
+                fun latest(wallet: ByteArray = id, identity: ByteArray = id, contact: ByteArray = id) =
+                    code { KeyExchangesNative.latestContactRequests(Long.MAX_VALUE, wallet, identity, contact) }
+                assertEquals(1, latest(wallet = shortId))
+                assertEquals(1, latest(identity = shortId))
+                assertEquals(1, latest(contact = shortId))
+                assertEquals("a manager Rust does not know", 1000 + 1, latest())
+            }
+            assertFalse("neither is asked for an unknown handle", asked)
         } finally {
             KeyExchangesNative.destroySecretStore(store)
             KeyExchangesNative.destroySecretStore(0L)
             MnemonicNative.destroyResolver(resolver)
         }
+    }
+
+    /**
+     * A lookup on an identity snapshot Rust does not know is `ErrorInvalidHandle`
+     * (1, shifted by the platform-wallet offset), apart from "there is none",
+     * which is 0 with no exception.
+     */
+    @Test
+    fun incomingContactRequestLookupTellsAStaleSnapshot() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknown = Long.MAX_VALUE
+        assertEquals(1, code { TokensNative.getIncomingContactRequest(unknown, ByteArray(31)) })
+        assertEquals(1000 + 1, code { TokensNative.getIncomingContactRequest(unknown, ByteArray(32)) })
+    }
+
+    /** The report of a public read: an unknown wallet means that no read ran, never an empty report. */
+    @Test
+    fun contactRequestSyncReportSymbolBindsAndRejectsAnUnknownWallet() {
+        NativeLoader.ensureLoaded()
+        val refusal = assertThrows(DashSDKException::class.java) {
+            TokensNative.syncContactRequestsReporting(Long.MAX_VALUE)
+        }
+        assertEquals(1000 + 98, refusal.code)
+    }
+
+    /**
+     * The wallet reads a scanned code: a code its own encoder makes names its
+     * username. One without a key, or whose key was cut, is refused, with nothing
+     * of the key in the message.
+     */
+    @Test
+    fun contactCodeIsReadByTheWallet() {
+        // A made-up key: 32 bytes of 0x11.
+        val key = "111Pb2N2pVA4Sx1kzBmXDkMG8baEwv3aGSFaLQAMaaqxqYFK3v"
+        assertEquals("bobspizza", Dashpay.contactCodeUsername("dash:?du=bobspizza&dapk=$key"))
+        for (other in listOf("", "bobspizza", "dash:?du=bobspizza", "dash:?du=bobspizza&dapk=${key.take(20)}")) {
+            val refusal = assertThrows(other, DashSdkError.PlatformWallet::class.java) {
+                Dashpay.contactCodeUsername(other)
+            }
+            assertFalse(refusal.message, refusal.message.orEmpty().contains(key.take(20)))
+        }
+    }
+
+    /** Which kind of request a code holds a key for. The second code is the book's example. */
+    @Test
+    fun contactCodeKindIsReadByTheWallet() {
+        val older = "111Pb2N2pVA4Sx1kzBmXDkMG8baEwv3aGSFaLQAMaaqxqYFK3v"
+        val throughKeyExchange = "Kzp4YSCoMM7Kw5FaHefUG6QoygkWs4pQfaQi69SG9a2TkmJDr1re"
+        fun kind(key: String) = Dashpay.contactCodeKind("dash:?du=bobspizza&dapk=$key")
+        assertEquals(ContactCodeKind.OLDER_REQUEST, kind(older))
+        assertEquals(ContactCodeKind.KEY_EXCHANGE_REQUEST, kind(throughKeyExchange))
+        assertThrows(DashSdkError.PlatformWallet::class.java) { kind(older.take(20)) }
+    }
+
+    /** The contact code's natives that ask a wallet or a request bind, and take their arguments in order. */
+    @Test
+    fun contactCodeSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknown = Long.MAX_VALUE
+        val id = ByteArray(32)
+        val shortId = ByteArray(31)
+        assertEquals(1, code { DashpayNative.showContactCode(unknown, shortId, "bob", 0L) })
+        assertEquals("no resolver", 1000 + 3, code { DashpayNative.showContactCode(unknown, id, "bob", 0L) })
+        assertEquals(1, code { TokensNative.contactRequestsFromCode(unknown, shortId) })
+        assertEquals(1000 + 98, code { TokensNative.contactRequestsFromCode(unknown, id) })
+        assertEquals(1000 + 98, code { TokensNative.contactRequestHasContactCodeProof(unknown) })
+    }
+
+    /** The payments of [keyExchangeSymbolsBindAndRejectInvalidInput], on a manager Rust does not know. */
+    private fun assertKeyExchangePaymentsRejectInvalidInput(resolver: Long, store: Long) {
+        val unknown = Long.MAX_VALUE
+        val id = ByteArray(32)
+        val shortId = ByteArray(31)
+        fun failure(block: () -> Unit) = assertThrows(DashSDKException::class.java) { block() }
+        fun send(
+            walletId: ByteArray = id,
+            resolverHandle: Long = resolver,
+            storeHandle: Long = store,
+            account: Int = 0,
+            sender: ByteArray = id,
+            recipient: ByteArray = id,
+            intent: Int = 0,
+            label: String? = null,
+        ) = failure {
+            KeyExchangesNative.sendContactRequest(
+                unknown, walletId, resolverHandle, storeHandle, account, sender, recipient, intent, label,
+            )
+        }
+        assertEquals(1, send(walletId = shortId).code)
+        assertEquals(1, send(account = -1).code)
+        assertEquals(1, send(sender = shortId).code)
+        assertEquals(1, send(recipient = shortId).code)
+        assertEquals(1, send(intent = -1).code)
+        assertEquals(1, send(intent = 256).code)
+        val refused = listOf(
+            send(resolverHandle = 0L) to 3,
+            send(storeHandle = 0L) to 3,
+            send(intent = 2) to 2,
+            send(intent = 1, label = "Main") to 1,
+        )
+        for ((failure, code) in refused) {
+            assertEquals(1000 + code, failure.code)
+            assertEquals("refused before any payment", PaymentDelivery.NOT_SENT, failure.paymentDelivery)
+        }
+
+        fun sendFromCode(
+            walletId: ByteArray = id,
+            resolverHandle: Long = resolver,
+            storeHandle: Long = store,
+            account: Int = 0,
+            sender: ByteArray = id,
+            recipient: ByteArray = id,
+        ) = failure {
+            KeyExchangesNative.sendContactRequestFromCode(
+                unknown, walletId, resolverHandle, storeHandle, account, sender, recipient, "dash:?du=bob&dapk=x",
+            )
+        }
+        assertEquals(1, sendFromCode(walletId = shortId).code)
+        assertEquals(1, sendFromCode(account = -1).code)
+        assertEquals(1, sendFromCode(sender = shortId).code)
+        assertEquals(1, sendFromCode(recipient = shortId).code)
+        for ((failure, code) in listOf(
+            sendFromCode(resolverHandle = 0L) to 3,
+            sendFromCode(storeHandle = 0L) to 3,
+            sendFromCode() to 1,
+        )) {
+            assertEquals(1000 + code, failure.code)
+            assertEquals("refused before any payment", PaymentDelivery.NOT_SENT, failure.paymentDelivery)
+        }
+
+        fun accept(
+            walletId: ByteArray = id,
+            resolverHandle: Long = resolver,
+            storeHandle: Long = store,
+            account: Int = 0,
+        ) = failure {
+            KeyExchangesNative.acceptContactRequest(
+                unknown, walletId, resolverHandle, storeHandle, account, unknown,
+            )
+        }
+        assertEquals(1, accept(walletId = shortId).code)
+        assertEquals(1, accept(account = -1).code)
+        assertEquals(1000 + 3, accept(resolverHandle = 0L).code)
+        assertEquals(1000 + 3, accept(storeHandle = 0L).code)
+        assertEquals("the request's handle is read first", 1000 + 98, accept().code)
+        assertEquals(PaymentDelivery.NOT_SENT, accept().paymentDelivery)
     }
 
     /**

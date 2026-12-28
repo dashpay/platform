@@ -41,6 +41,10 @@ pub enum ShieldedBalanceSourceFFI {
 pub struct ShieldedLocalAccountBalanceFFI {
     pub account_index: u32,
     pub spendable_credits: u64,
+    /// Credits of the account's unspent notes held by payments that are not
+    /// settled yet (`ShieldedLocalAccountBalance::reserved_credits`). Not in
+    /// `spendable_credits`, and not gone.
+    pub reserved_credits: u64,
     pub last_scanned_index: u64,
     /// Preserves the distinction between no watermark and an explicit zero.
     pub has_last_scanned_index: bool,
@@ -77,6 +81,12 @@ pub struct ShieldedBalanceAccountFFI {
     pub account_index: u32,
     /// Credits a send from this account can select now.
     pub spendable_credits: u64,
+    /// Credits of the account's unspent notes held by payments that are not
+    /// settled yet (`ShieldedLocalAccountBalance::reserved_credits`). Not in
+    /// `spendable_credits`, and not gone: they are spent or spendable again
+    /// once a shielded sync settles the payment. Show them next to the
+    /// balance when not zero.
+    pub reserved_credits: u64,
     /// Whether `spendable_credits` is a known amount for this account, as
     /// the wallet decides it (`ShieldedLocalAccountBalance::is_established`).
     /// When false the amount must not be shown as the account's balance. A
@@ -113,6 +123,11 @@ pub struct ShieldedBalanceUpdateFFI {
     /// account restored with 100 and another with no history gives 100), so
     /// it must not be shown as the wallet's balance.
     pub ordinary_spendable_credits: u64,
+    /// Credits of the wallet's ordinary accounts held by payments that are
+    /// not settled yet: the total of the accounts' `reserved_credits`. Not in
+    /// `ordinary_spendable_credits`. Zero unless `status` is Ready, and zero
+    /// when either total does not fit in `u64`.
+    pub ordinary_reserved_credits: u64,
     /// Whether `ordinary_spendable_credits` is a known balance: every
     /// ordinary account's ledger rests on a restored history or a completed
     /// scan. False for a ledger that holds no history yet (its zero is not a
@@ -132,6 +147,7 @@ impl Default for ShieldedBalanceUpdateFFI {
             revision: 0,
             status: ShieldedLocalBalanceStatusFFI::Unbound,
             ordinary_spendable_credits: 0,
+            ordinary_reserved_credits: 0,
             ordinary_balance_established: false,
             accounts: std::ptr::null(),
             accounts_count: 0,

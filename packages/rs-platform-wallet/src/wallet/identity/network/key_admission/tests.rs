@@ -2,7 +2,7 @@ use super::*;
 use crate::wallet::identity::network::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
 use crate::wallet::identity::network::new_identity_takes_classical_dashpay_keys;
 use crate::{error::PaymentDelivery, test_support::prelude::*};
-use dpp::util::{ecdsa_p384, ml_dsa_65};
+use dpp::util::{ecdsa_p384, slh_dsa_sha2_128s};
 
 fn key(
     id: u32,
@@ -45,7 +45,7 @@ fn should_refuse_a_secp256k1_master_key_only_from_protocol_version_16() {
     assert_matches!(&refused, Err(error) if error.to_string().contains("protocol version 16"));
     assert_refused_before_dispatch(refused);
 
-    assert!(refuse_keys_the_network_refuses(16, [&ml_dsa_65_master()]).is_ok());
+    assert!(refuse_keys_the_network_refuses(16, [&post_quantum_master()]).is_ok());
 }
 
 #[test]
@@ -84,6 +84,11 @@ fn should_name_each_refusal_of_a_new_identitys_keys_by_its_own_error() {
         refused.dispatched_source(),
         PlatformWalletError::NewIdentityKeysRefused(message) if message.contains("would refuse")
     );
+    let disabled = refusal(IdentityCreateKeysError::DisabledKey { key_id: 1 });
+    assert_matches!(
+        disabled.dispatched_source(),
+        PlatformWalletError::NewIdentityKeysRefused(message) if message.contains("key 1 is disabled")
+    );
     // A check that failed is no verdict on the keys.
     let failed = refusal(IdentityCreateKeysError::Check(Box::new(
         dpp::ProtocolError::Generic("tables".into()),
@@ -104,7 +109,7 @@ fn should_name_each_refusal_of_a_new_identitys_keys_by_its_own_error() {
         dash_sdk::Error::Generic("offline".into()),
     )));
     assert_matches!(unproved.dispatched_source(), PlatformWalletError::Sdk(_));
-    for error in [not_active, refused, failed, unknown, unproved] {
+    for error in [not_active, refused, disabled, failed, unknown, unproved] {
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 }
@@ -118,18 +123,18 @@ fn should_refuse_a_network_version_this_build_does_not_know() {
     );
 }
 
-fn ml_dsa_65_master() -> IdentityPublicKey {
+fn post_quantum_master() -> IdentityPublicKey {
     key(
         0,
-        KeyType::ML_DSA_65,
+        KeyType::SLH_DSA_SHA2_128S,
         SecurityLevel::MASTER,
-        ml_dsa_65::public_key_from_seed(&[3; 32]),
+        slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
     )
 }
 
 #[test]
 fn should_refuse_keys_the_sdks_version_cannot_carry() {
-    let refused = refuse_keys_the_sdk_cannot_build(15, 16, [&ml_dsa_65_master()]);
+    let refused = refuse_keys_the_sdk_cannot_build(15, 16, [&post_quantum_master()]);
     assert_matches!(
     &refused,
     Err(error) if matches!(
@@ -141,7 +146,7 @@ fn should_refuse_keys_the_sdks_version_cannot_carry() {
         }
     ));
     assert_refused_before_dispatch(refused);
-    assert!(refuse_keys_the_sdk_cannot_build(16, 16, [&ml_dsa_65_master()]).is_ok());
+    assert!(refuse_keys_the_sdk_cannot_build(16, 16, [&post_quantum_master()]).is_ok());
     assert!(refuse_keys_the_sdk_cannot_build(15, 15, [&secp256k1_master()]).is_ok());
 }
 
@@ -160,9 +165,12 @@ fn sdk_at(sdk_version: u32, network_version: Option<u32>) -> Sdk {
 async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
     let latest = PlatformVersion::latest().protocol_version;
     assert_eq!(
-        refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(latest)), [&ml_dsa_65_master()])
-            .await
-            .unwrap(),
+        refuse_keys_the_network_refuses_now(
+            &sdk_at(latest, Some(latest)),
+            [&post_quantum_master()]
+        )
+        .await
+        .unwrap(),
         latest
     );
 
@@ -173,14 +181,14 @@ async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
         15
     );
     let refused =
-        refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(15)), [&ml_dsa_65_master()])
+        refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(15)), [&post_quantum_master()])
             .await
             .map(|_| ());
     assert_matches!(&refused, Err(error) if error.to_string().contains("protocol version 16"));
     assert_refused_before_dispatch(refused);
 
     let refused =
-        refuse_keys_the_network_refuses_now(&sdk_at(15, Some(latest)), [&ml_dsa_65_master()])
+        refuse_keys_the_network_refuses_now(&sdk_at(15, Some(latest)), [&post_quantum_master()])
             .await
             .map(|_| ());
     assert_matches!(
@@ -191,9 +199,10 @@ async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
     ));
     assert_refused_before_dispatch(refused);
 
-    let refused = refuse_keys_the_network_refuses_now(&sdk_at(latest, None), [&ml_dsa_65_master()])
-        .await
-        .map(|_| ());
+    let refused =
+        refuse_keys_the_network_refuses_now(&sdk_at(latest, None), [&post_quantum_master()])
+            .await
+            .map(|_| ());
     assert_matches!(
             &refused,
             Err(error) if matches!(error.dispatched_source(), PlatformWalletError::Sdk(_)));
@@ -299,7 +308,11 @@ fn should_refuse_the_classical_dashpay_pair_only_where_the_network_has_key_excha
     let latest = PlatformVersion::latest().protocol_version;
     assert!(network_has_key_exchanges_at(latest).expect("a known version"));
     let [encryption, decryption] = classical_dashpay_pair();
-    let keys = [ml_dsa_65_master(), encryption.clone(), decryption.clone()];
+    let keys = [
+        post_quantum_master(),
+        encryption.clone(),
+        decryption.clone(),
+    ];
 
     let refused = refuse_classical_dashpay_keys(latest, &keys);
     assert!(
@@ -309,14 +322,14 @@ fn should_refuse_the_classical_dashpay_pair_only_where_the_network_has_key_excha
     assert_refuses_the_pair(refused, &[4, 5], latest);
     // One key of the pair is refused as well.
     assert_refuses_the_pair(
-        refuse_classical_dashpay_keys(latest, [&ml_dsa_65_master(), &decryption]),
+        refuse_classical_dashpay_keys(latest, [&post_quantum_master(), &decryption]),
         &[5],
         latest,
     );
 
     let before = before_key_exchanges();
     assert!(refuse_classical_dashpay_keys(before, &keys).is_ok());
-    assert!(refuse_classical_dashpay_keys(latest, [&ml_dsa_65_master()]).is_ok());
+    assert!(refuse_classical_dashpay_keys(latest, [&post_quantum_master()]).is_ok());
 }
 
 /// The answer a host asks before adding the pair ([`new_identity_takes_classical_dashpay_keys`])
@@ -325,7 +338,7 @@ fn should_refuse_the_classical_dashpay_pair_only_where_the_network_has_key_excha
 #[test]
 fn should_refuse_the_classical_dashpay_pair_exactly_where_a_new_identity_does_not_take_it() {
     let [encryption, decryption] = classical_dashpay_pair();
-    let keys = [ml_dsa_65_master(), encryption, decryption];
+    let keys = [post_quantum_master(), encryption, decryption];
     for network_version in [
         before_key_exchanges(),
         PlatformVersion::latest().protocol_version,
@@ -405,7 +418,7 @@ fn should_refuse_only_the_classical_dashpay_pair() {
     ] {
         assert!(!is_classical_dashpay_key(&key), "{key:?}");
         assert!(
-            refuse_classical_dashpay_keys(latest, [&ml_dsa_65_master(), &key]).is_ok(),
+            refuse_classical_dashpay_keys(latest, [&post_quantum_master(), &key]).is_ok(),
             "{key:?}"
         );
     }
@@ -423,7 +436,11 @@ async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
     let latest = PlatformVersion::latest().protocol_version;
     let before = before_key_exchanges();
     let [encryption, decryption] = classical_dashpay_pair();
-    let post_quantum = [ml_dsa_65_master(), encryption.clone(), decryption.clone()];
+    let post_quantum = [
+        post_quantum_master(),
+        encryption.clone(),
+        decryption.clone(),
+    ];
     let classical = [secp256k1_master(), encryption, decryption];
 
     assert_refuses_the_pair(
@@ -452,7 +469,7 @@ async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
     );
     // No version is proved: the keys without the pair pass with no query, the pair does not.
     assert!(
-        refuse_classical_dashpay_keys_now(&sdk_at(latest, None), [&ml_dsa_65_master()])
+        refuse_classical_dashpay_keys_now(&sdk_at(latest, None), [&post_quantum_master()])
             .await
             .is_ok()
     );
@@ -478,7 +495,7 @@ async fn should_check_temporary_bounds_before_funding_registration() {
             .max_temporary_classical_key_lifetime_ms
             .unwrap();
     sdk.mock_verified_block_time(now).unwrap();
-    let master = ml_dsa_65_master();
+    let master = post_quantum_master();
     let session = key(
         1,
         KeyType::ECDSA_SECP256K1,

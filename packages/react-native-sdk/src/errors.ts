@@ -21,10 +21,12 @@ import type {
 export const NATIVE_ERROR_CODE = 'DASH_SDK_ERROR';
 
 /**
- * The `wallet` codes ({@link DashSdkError.code}) that say why a key exchange
- * (protocol version 16) was not written, by name. Each is refused before
- * anything is paid or sent (`delivery` `notSent`). Only a call that writes a
- * key exchange gives them; no call of this version of the package does.
+ * The `wallet` codes ({@link DashSdkError.code}) that say why a key exchange,
+ * or a contact request through one (protocol version 16), was not written, by
+ * name. Each is refused before anything is paid or sent (`delivery`
+ * `notSent`). `sendKeyExchangeContactRequest`,
+ * `sendKeyExchangeContactRequestFromCode` and
+ * `acceptContactRequestThroughKeyExchange` give them.
  *
  * - `noShieldedFunds`: the shielded account that would pay has no spendable
  *   notes. Wait for pending spends to settle, or shield funds into it.
@@ -42,6 +44,8 @@ export const NATIVE_ERROR_CODE = 'DASH_SDK_ERROR';
  *   verdict on either identity. `retryable` says whether to call again.
  * - `signingTurnedOff`: the network turned ECDSA P-384 off, and no reader
  *   accepts an exchange written after that.
+ * - `requestsUsedUp`: the identity sent this contact as many requests as can be
+ *   numbered, so it can send no further one. The contact stays as it is.
  *
  * Swift: the `PlatformWalletError.keyExchange...` cases. Kotlin: the
  * `DashSdkError.PlatformWallet.KeyExchange...` classes.
@@ -55,7 +59,16 @@ export const KEY_EXCHANGE_ERROR_CODES = {
   alreadyEstablished: 125,
   readNotSettled: 126,
   signingTurnedOff: 127,
+  requestsUsedUp: 128,
 } as const;
+
+/**
+ * The wallet code of a payment refused because the account's free shielded notes do not cover it
+ * while others are held by a payment that is not settled yet. The held amount is not gone: it is
+ * `reservedCredits` of the shielded balance. Nothing was sent. Not retryable as it is: a shielded
+ * sync settles the earlier payment. Never offer to pay that one again.
+ */
+export const SHIELDED_BALANCE_HELD_ERROR_CODE = 130;
 
 /** One of {@link KEY_EXCHANGE_ERROR_CODES}. */
 export type KeyExchangeErrorCode = (typeof KEY_EXCHANGE_ERROR_CODES)[keyof typeof KEY_EXCHANGE_ERROR_CODES];

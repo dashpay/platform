@@ -1,6 +1,7 @@
 """Keep the pull request tier from skipping a Rust test the change can affect."""
 import contextlib
 import importlib.util
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -81,7 +82,8 @@ class RustTestScopeTest(unittest.TestCase):
 
     def test_should_test_everything_for_a_file_it_cannot_place(self):
         for path in ("Cargo.lock", "Cargo.toml", "packages/base/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml",
-                     ".github/workflows/tests-rs-workspace.yml", "packages/unknown/a.json", "new/a"):
+                     ".github/workflows/tests-rs-workspace.yml", ".github/scripts/run-tests-of.sh",
+                     "packages/unknown/a.json", "new/a"):
             with self.subTest(path=path):
                 self.assertEqual(self.affected("packages/top/src/lib.rs", path), (None, path))
         self.assertEqual(self.affected()[0], None)
@@ -150,6 +152,38 @@ class WorkflowScopeTest(unittest.TestCase):
         named = re.findall(r"contains\(steps\.scope\.outputs\.crates, '\|([^|']+)\|'\)", self.workflow)
         self.assertTrue(named)
         self.assertLessEqual(set(named), self.crates)
+
+    def test_should_run_the_shielded_tests_of_crates_that_are_built(self):
+        """The runner script passes over a crate it is not told to run, and still succeeds."""
+        (named,) = re.findall(r"^ +RUN_TESTS_OF: (.+)$", self.workflow, re.MULTILINE)
+        self.assertEqual(set(named.split()), scope.SHIELDED_CRATES)
+        packages = re.findall(r"--package (\S+)", self.workflow.split("      TEST_PACKAGES: >-\n", 1)[1].split("    defaults:", 1)[0])
+        self.assertLessEqual(scope.SHIELDED_CRATES, set(packages))
+        self.assertLessEqual(set(packages), self.crates)
+
+    def test_should_start_the_shielded_tests_through_the_runner(self):
+        step = self.workflow.split("        id: shielded-tests\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn('_RUNNER=.github/scripts/run-tests-of.sh"\n', step)
+        self.assertIn('read -ra PACKAGES <<< "$TEST_PACKAGES"\n', step)
+        self.assertRegex(step, r'"\$\{RUN\[@\]\}" \\\n +--tests \\\n +"\$\{PACKAGES\[@\]\}" \\\n')
+
+    def test_should_run_only_the_binaries_of_the_named_packages(self):
+        for package, selected in (("drive", True), ("dpp", True), ("drive-abci", False), ("driv", False), ("abci", False)):
+            with self.subTest(package=package):
+                result = subprocess.run(
+                    [str(ROOT / ".github/scripts/run-tests-of.sh"), "sh", "-c", 'echo "ran $1"; exit 3', "sh", "shield"],
+                    env={"PATH": os.environ["PATH"], "RUN_TESTS_OF": "dpp drive", "CARGO_PKG_NAME": package},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 3 if selected else 0, result.stderr)
+                self.assertEqual("ran shield" in result.stdout, selected)
+
+    def test_should_build_wasm_sdk_after_the_phases_that_share_a_build(self):
+        """It builds dash-sdk with other features over the copy those phases use."""
+        order = [self.workflow.index(f"      - name: {name}") for name in (
+            "Run non-shielded tests with nextest", "Run full chain-simulation suite", "Run shielded tests with cargo test",
+            "Run native WASM SDK regression tests", "Record tests tree hash")]
+        self.assertEqual(order, sorted(order))
 
     def test_should_run_everything_when_the_scope_is_full(self):
         """Each condition on the scope lets a full run through."""

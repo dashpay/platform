@@ -2,12 +2,12 @@ import SwiftUI
 import SwiftData
 import SwiftDashSDK
 
-/// Send a contact request to the owner of a DIP-15 auto-accept QR. The user
-/// pastes the `dash:?du=…&dapk=…` URI (from another user's "Add me" QR; a camera
+/// Send a contact request to the owner of a contact code (the DIP-15 QR). The user
+/// pastes the `dash:?du=…&dapk=…` text (from another user's "Add me" QR; a camera
 /// scan would produce the same string). Rust says how the owner is reached: with
-/// an older request, which it signs the code's proof for, so the owner
-/// auto-accepts, or through a key exchange. That one is an ordinary first
-/// request, with no proof, which the owner accepts by hand.
+/// an older request, or through a key exchange, which is paid for. Either way the
+/// request is sent from the code, and the wallet says whether it carries the proof
+/// that it came from it.
 struct AddViaQRSheet: View {
     let identity: PersistentIdentity
 
@@ -32,9 +32,9 @@ struct AddViaQRSheet: View {
     /// Said in place of `errorMessage` once that request arrived.
     @State private var arrivedMessage: String?
 
-    /// The username of the code's owner while the user is asked whether to
-    /// send, and pay for, a request through a key exchange.
-    @State private var keyExchangeOwner: String?
+    /// The code's owner while the user is asked whether to send, and pay for, a
+    /// request through a key exchange.
+    @State private var keyExchangeOwner: ScannedCodeOwner?
 
     /// Set when nothing is left to submit; the sheet then only closes.
     @State private var closingNotice: ContactRequestClosingNotice?
@@ -50,12 +50,11 @@ struct AddViaQRSheet: View {
                         .disabled(isSending)
                         .accessibilityIdentifier("dashpay.qr.uriField")
                 } header: {
-                    Text("Paste an auto-accept QR URI")
+                    Text("Paste a contact code")
                 } footer: {
                     Text(
-                        "From another user's “Add me (DIP-15 QR)”. They auto-accept "
-                            + "your request for as long as their QR is valid, unless it has to be a "
-                            + "private one: you are asked before one is sent."
+                        "From another user's “Add me (DIP-15 QR)”. If your request has to be a "
+                            + "private one, which is paid for, you are asked before it is sent."
                     )
                 }
                 if let errorMessage {
@@ -121,14 +120,13 @@ struct AddViaQRSheet: View {
                     set: { if !$0 { keyExchangeOwner = nil } }
                 ),
                 presenting: keyExchangeOwner
-            ) { _ in
-                Button("Send") { send(confirmedKeyExchange: true) }
+            ) { owner in
+                Button("Send") { send(toAgreed: owner) }
                     .accessibilityIdentifier("dashpay.qr.keyExchange.send")
                 Button("Cancel", role: .cancel) {}
                     .accessibilityIdentifier("dashpay.qr.keyExchange.cancel")
             } message: { owner in
-                Text("\(ContactRequestRoute.privateAndPaidNote) \(owner) has to accept it by hand: "
-                    + "this code does not accept a private request.")
+                Text(ContactCodeTexts.question(about: owner))
             }
             .alert(
                 closingNotice?.title ?? "",
@@ -196,8 +194,11 @@ struct AddViaQRSheet: View {
 
     /// Sends the way Rust says the owner is reached. A request through a key
     /// exchange is paid for, so the user is asked first, and this runs again
-    /// once they agreed (`confirmedKeyExchange`), with the route read again.
-    private func send(confirmedKeyExchange: Bool = false) {
+    /// once they agreed, with the route read again. It goes to the owner they
+    /// `agreed` to and to nobody else: the wallet looks the name up once more, and
+    /// refuses where it belongs to another identity by now.
+    private func send(toAgreed agreed: ScannedCodeOwner? = nil) {
+        let confirmedKeyExchange = agreed != nil
         // It would cover a long answer
         Keyboard.close()
         let code = trimmedURI
@@ -225,13 +226,16 @@ struct AddViaQRSheet: View {
                     errorMessage = "No wallet loaded for this identity."
                     return
                 }
-                guard let ownerId = try await contactIdentity(wallet: wallet, username: username) else {
+                var foundId = agreed?.identityId
+                if foundId == nil { foundId = try await contactIdentity(wallet: wallet, username: username) }
+                guard let ownerId = foundId else {
                     errorMessage = "\(username) couldn't be found. Nothing was sent."
                     return
                 }
                 let owner = ContactRequestPair(identityId: identity.identityId, contactId: ownerId)
-                let run: ContactRequestActivity.Run = confirmedKeyExchange
-                    ? .sending(.init(kind: .request, way: .privately, contactName: username)) : .preparing
+                let submission = ContactRequestActivity.Submission(
+                    kind: .request, way: .privately, contactName: username, contactCode: code)
+                let run: ContactRequestActivity.Run = confirmedKeyExchange ? .sending(submission) : .preparing
                 guard ContactRequestActivity.shared.begin(owner, run) else {
                     errorMessage = ContactRequestActivity.shared.refusedMessage(of: owner)
                     return
@@ -260,12 +264,13 @@ struct AddViaQRSheet: View {
                     isHeldForPublic = holds.isAwaitingOutcome(ownerId)
                     return
                 }
+                let request: ContactRequest
                 switch route {
                 case .keyExchangeKeysMissing, .classicalKeysMissing:
                     errorMessage = route.note
                     return
                 case .keyExchange where !confirmedKeyExchange:
-                    keyExchangeOwner = username
+                    keyExchangeOwner = ScannedCodeOwner(username: username, identityId: ownerId)
                     return
                 case .classical where confirmedKeyExchange:
                     errorMessage = ContactRequestRoute.changedMessage
@@ -275,22 +280,24 @@ struct AddViaQRSheet: View {
                     ContactRequestActivity.shared.send(
                         .init(kind: .request, way: .publicly, contactName: username), to: owner)
                     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                    _ = try await wallet.sendContactRequestFromQR(
+                    request = try await wallet.sendContactRequestFromQR(
                         senderIdentityId: identity.identityId,
                         uri: code,
                         signer: signer
                     )
                 case .keyExchange:
                     sendingOn = route
-                    let sent = try await walletManager.sendContactRequestThroughKeyExchange(
-                        wallet: wallet, from: identity.identityId, to: ownerId, intent: .first)
+                    let sent = try await walletManager.sendThroughKeyExchange(submission, wallet: wallet, of: owner)
                     if case .alreadySent = sent {
                         closingNotice = .alreadySent
                         return
                     }
+                    request = sent.request
                 }
                 kickDashPaySync(walletManager)
-                dismiss()
+                closingNotice = ContactCodeTexts.closingNotice(
+                    after: submission, on: route, hasProof: try? request.hasContactCodeProof())
+                if closingNotice == nil { dismiss() }
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
                 closingNotice = .after(outcome, error: error)

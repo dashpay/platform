@@ -1252,6 +1252,9 @@ sealed class DashSdkError(
          * now belongs to another identity. Nothing was sent. Not retryable:
          * the user picks the recipient again, and a tip to the name's new
          * owner is started from the name, not from the contact.
+         * The same for a contact request from a scanned contact code whose
+         * username now belongs to another identity
+         * ([org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestFromCode]).
          * ← Swift `PlatformWalletError.shieldedTipRecipientMismatch`.
          */
         class ShieldedTipRecipientMismatch(message: String, cause: Throwable? = null) :
@@ -1526,6 +1529,42 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorKeyExchangeRequestsUsedUp` (native code 128). The identity has
+         * sent this contact as many contact requests through a key exchange as
+         * can be numbered, so no further one can be sent. Refused before
+         * anything was signed, paid or sent. Not retryable. The requests sent
+         * before stay as they are, and the contact with them.
+         * ← Swift `PlatformWalletError.keyExchangeRequestsUsedUp`.
+         */
+        class KeyExchangeRequestsUsedUp(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorContactInfoNotFullyReadable` (native code 129). Saving a
+         * contact's nickname, note or hidden flag left the contact's details
+         * on Platform as they were: they hold data this wallet cannot read in
+         * full (a newer format, or data it does not understand), and saving
+         * over them would lose it. Nothing was sent and the local copy was not
+         * changed; it is not retryable as it is. The message names the contact
+         * and the reason.
+         * ← Swift `PlatformWalletError.contactInfoNotFullyReadable`.
+         */
+        class ContactInfoNotFullyReadable(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedBalanceHeld` (native code 130). The account's free
+         * shielded notes do not cover the payment, and others are held by a
+         * payment that is not settled yet. The held amount is not gone
+         * (`ShieldedLocalAccountBalance.reservedCredits`). Nothing was sent;
+         * it is not retryable as it is: a shielded sync settles the earlier
+         * payment. Never offer to pay that one again.
+         * ← Swift `PlatformWalletError.shieldedBalanceHeld`.
+         */
+        class ShieldedBalanceHeld(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorIdentityUpdateKeysAlreadyHeld` (native code 106). An identity
          * update would add keys that conflict with keys the identity
          * [identityId] (base58) already holds: by key id, or as the same key
@@ -1553,6 +1592,9 @@ sealed class DashSdkError(
          * `ErrorPendingBatchStoreUnavailable` (native code 110).
          * The wallet has no durable batch store. Submission stops before signing.
          * On resolution the original submission may still execute.
+         * Every wallet of a manager has the store once
+         * `PlatformWalletManager.configureShielded` has run on that manager in
+         * this process, with no `bindShielded`.
          */
         class PendingBatchStoreUnavailable(message: String, cause: Throwable?) : PlatformWallet(message, cause)
 
@@ -2085,6 +2127,9 @@ sealed class DashSdkError(
             125 -> PlatformWallet.KeyExchangeAlreadyEstablished(message, cause)
             126 -> PlatformWallet.KeyExchangeReadNotSettled(message, cause)
             127 -> PlatformWallet.KeyExchangeSigningTurnedOff(message, cause)
+            128 -> PlatformWallet.KeyExchangeRequestsUsedUp(message, cause)
+            129 -> PlatformWallet.ContactInfoNotFullyReadable(message, cause)
+            130 -> PlatformWallet.ShieldedBalanceHeld(message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

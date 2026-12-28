@@ -88,12 +88,17 @@ pub struct TimeRangeTransform {
     /// daily windows cut at 06:00 UTC instead of midnight). Defaults to `0`.
     #[cfg_attr(feature = "serde-conversion", serde(rename = "phase", default))]
     pub phase_seconds: u64,
-    /// Time to live, in seconds: entries under this index exist for at most
-    /// this long past their bucket's start, after which the whole bucket is
-    /// drained lazily: every write into the index spends a bounded drop
-    /// budget on its expired buckets, resuming across writes until they are
-    /// gone. `None` means entries live forever, exactly as before the key
-    /// existed.
+    /// Time to live, in seconds: entries under this index are queryable for at
+    /// most this long past their bucket's start. Removing the expired bucket
+    /// from the state comes later, a bounded number of drops at a time, and has
+    /// no deadline: through protocol version 15 every write into the index
+    /// continues it; from protocol version 16 the end of each block does, for
+    /// the buckets in its queue of windows, within a limit per block, so a
+    /// backlog takes several blocks. A bucket made before protocol version 16
+    /// joins the queue only when a later write adds a tree to it, or goes with
+    /// a later bucket of its grid that expires; one stays when no write creates
+    /// a tree in its grid again (a delete creates none). `None` means entries
+    /// live forever, exactly as before the key existed.
     ///
     /// Deliberately **not part of the grid identity**: [`Self::storage_key`]
     /// excludes it, so a TTL never forks the storage level, and query-side

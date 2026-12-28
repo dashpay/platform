@@ -186,6 +186,12 @@ fun WalletDetailScreen(
         container.shieldedService.ordinaryBalance(walletId)
     }.collectAsStateWithLifecycle(initialValue = null)
 
+    // Shielded credits held by payments that are not settled yet, which the
+    // balance above leaves out.
+    val shieldedHeld by remember(walletIdHex) {
+        container.shieldedService.ordinaryReservedCredits(walletId)
+    }.collectAsStateWithLifecycle(initialValue = 0L)
+
     // Whether the wallet holds any unspent shielded note, in any account.
     // Only the empty-wallet check reads it: notes in an identity's shielded
     // account leave the shielded balance at 0, and a balance not known yet
@@ -378,6 +384,19 @@ fun WalletDetailScreen(
                         onActivity = { navController.navigate(ShieldedActivity(walletIdHex)) },
                         onTokens = { navController.navigate(ShieldedTokens(walletIdHex)) },
                     )
+                    if (shieldedHeld > 0) {
+                        LabeledContent(
+                            "Shielded, Held",
+                            formatCredits(shieldedHeld),
+                            modifier = Modifier.testTag("balanceCard.shieldedHeld"),
+                        )
+                        Text(
+                            "Held by a payment that is not settled yet. The shielded sync settles " +
+                                "it. Do not pay it again.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 

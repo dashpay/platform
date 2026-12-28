@@ -236,6 +236,29 @@ pub unsafe extern "C" fn contact_request_came_through_key_exchange(
     PlatformWalletFFIResult::ok()
 }
 
+/// Whether the request carries the proof of a contact code of its own kind that
+/// was valid when the request was sent (`ContactRequest::has_contact_code_proof`).
+/// False on an error.
+///
+/// Read it of the request a send from a scanned code returned. False then has
+/// one of three reasons: the code holds a key for the other kind of request
+/// ([`platform_wallet_contact_code_kind`](crate::platform_wallet_contact_code_kind)
+/// against the send that was called), it had expired, or the request had been
+/// sent before without one.
+#[no_mangle]
+pub unsafe extern "C" fn contact_request_has_contact_code_proof(
+    request_handle: Handle,
+    out_has_proof: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_has_proof);
+    *out_has_proof = false;
+
+    let option = CONTACT_REQUEST_STORAGE
+        .with_item(request_handle, |request| request.has_contact_code_proof());
+    *out_has_proof = unwrap_option_or_return!(option);
+    PlatformWalletFFIResult::ok()
+}
+
 /// Destroy contact request handle
 #[no_mangle]
 pub extern "C" fn contact_request_destroy(request_handle: Handle) -> PlatformWalletFFIResult {

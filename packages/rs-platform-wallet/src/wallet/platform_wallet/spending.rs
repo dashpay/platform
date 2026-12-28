@@ -1,7 +1,10 @@
 use super::*;
 use crate::wallet::shielded::{
-    note_selection::{ShieldedSpendAmount, ShieldedSpendPlan},
+    note_selection::{ShieldedSpendAmount, ShieldedSpendKind, ShieldedSpendPlan},
     operations,
+    proposals::{
+        ProposedTransfer, SentShieldedTransfer, ShieldedProposalRefusal, ShieldedTransferProposal,
+    },
     store::TipStage,
     SubwalletId,
 };
@@ -49,6 +52,78 @@ impl PlatformWallet {
             None,
         )
         .await
+        .map(drop)
+    }
+
+    /// Quote a transfer for the user to confirm, and keep it for
+    /// [`send_proposed_shielded_transfer`](Self::send_proposed_shielded_transfer). Nothing is
+    /// reserved. A proposal lives as long as this wallet stays loaded.
+    pub async fn propose_shielded_transfer(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        recipient_raw_43: &[u8; 43],
+        amount: u64,
+        memo: [u8; 36],
+    ) -> WalletResult<ShieldedTransferProposal> {
+        let plan = self
+            .shielded_plan_spend(
+                coordinator,
+                account,
+                ShieldedSpendKind::Transfer,
+                ShieldedSpendAmount::Exact(amount),
+            )
+            .await?;
+        self.shielded().proposals.add(ProposedTransfer {
+            account,
+            recipient: *recipient_raw_43,
+            amount,
+            memo,
+            fee: plan.fee,
+            plan_digest: plan.digest,
+        })
+    }
+
+    /// Send the proposal `id`, with the notes and the fee it quoted or not at all. `seed` gives the
+    /// wallet's seed and is asked only for a proposal that can be sent.
+    ///
+    /// The refusal says what a host may conclude: whether the transfer may have been sent, by this
+    /// call or an earlier one of the same id, and whether the same id can still be sent.
+    pub async fn send_proposed_shielded_transfer<P, K, E>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        id: &str,
+        seed: impl FnOnce() -> Result<K, E>,
+        prover: P,
+    ) -> Result<SentShieldedTransfer, ShieldedProposalRefusal>
+    where
+        P: dpp::shielded::builder::OrchardProver,
+        K: AsRef<[u8]>,
+        E: ToString,
+    {
+        let proposals = &self.shielded().proposals;
+        let (transfer, seed) = proposals.take(id, seed)?;
+        let sent = self
+            .shielded_transfer_to_with_plan(
+                coordinator,
+                seed.as_ref(),
+                transfer.account,
+                &transfer.recipient,
+                transfer.amount,
+                transfer.memo,
+                prover,
+                Some(&transfer.plan_digest),
+            )
+            .await;
+        match sent {
+            Ok(activity_id) => Ok(SentShieldedTransfer {
+                activity_id,
+                recipient: transfer.recipient,
+                amount: transfer.amount,
+                fee: transfer.fee,
+            }),
+            Err(error) => Err(proposals.failed(id, transfer, &error)),
+        }
     }
 
     /// Plan a shielded spend of `kind` from `account`'s notes: the notes the spend would select
@@ -155,6 +230,9 @@ impl PlatformWallet {
     /// [`shielded_plan_spend`](Self::shielded_plan_spend): with `expected_plan`, a selection that
     /// no longer matches it is refused with [`PlatformWalletError::ShieldedPlanChanged`] before
     /// anything is reserved or built.
+    ///
+    /// Returns the id of the transfer's history entry
+    /// ([`ShieldedActivityEntry::id`](super::super::shielded::ShieldedActivityEntry::id)).
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_transfer_to_with_plan<P: dpp::shielded::builder::OrchardProver>(
         &self,
@@ -166,7 +244,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<[u8; 32]> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.shielded_transfer_once_claimed(
@@ -202,7 +280,7 @@ impl PlatformWallet {
         expected_plan: Option<&[u8; 32]>,
         once_claimed: C,
         tip: Option<&TipStage>,
-    ) -> WalletResult<()>
+    ) -> WalletResult<[u8; 32]>
     where
         P: OrchardProver,
         C: FnOnce() -> CFut,

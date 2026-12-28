@@ -1,6 +1,7 @@
 //! The key types an identity update may add for a purpose and security level, for a client to
 //! offer and to take its default from before it asks for a key.
 
+use dash_sdk::platform::identity_keys::NEW_IDENTITY_MASTER_KEY_TYPE;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel, TimestampMillis};
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -55,8 +56,13 @@ fn addable_key_types_at(
             addable.push(entry);
         }
     }
-    // Stable, so each part keeps dpp's order.
-    addable.sort_by_key(|entry| !entry.lasting);
+    // Stable, so each part keeps dpp's order, but for the first entry at MASTER, which a client
+    // preselects: the type the wallet registers a new identity's MASTER key with.
+    addable.sort_by_key(|entry| {
+        let registered_at_master = security_level == SecurityLevel::MASTER
+            && entry.key_type == NEW_IDENTITY_MASTER_KEY_TYPE;
+        (!entry.lasting, !registered_at_master)
+    });
     Ok(addable)
 }
 
@@ -112,7 +118,8 @@ impl IdentityWallet {
     /// version the SDK builds at. Nothing is signed or sent.
     ///
     /// The types that make a lasting key come first, then the temporary ones, each part in
-    /// dpp's order (`KeyType::all_key_types`). The first entry is the type a client preselects.
+    /// dpp's order (`KeyType::all_key_types`), but at MASTER the type a new identity's MASTER
+    /// key has comes first. The first entry is the type a client preselects.
     /// Empty where no key of the wallet's may be added for `purpose` at `security_level`.
     ///
     /// What depends on more than the key's type, purpose, level and limits is not judged: the
@@ -169,8 +176,38 @@ mod tests {
                 (KeyType::ML_DSA_65_HASH256, true, true),
                 (KeyType::ML_DSA_65_ECDSA_P384, true, true),
                 (KeyType::ML_DSA_44, true, true),
+                (KeyType::ML_DSA_65_ECDSA_P384_HASH256, true, true),
                 (KeyType::ECDSA_SECP256K1, false, true),
                 (KeyType::ECDSA_P384, false, true),
+            ]
+        );
+    }
+
+    /// The three types Platform takes at MASTER, the one a new identity registers first, and none
+    /// before the post-quantum types exist but the classical ones.
+    #[test]
+    fn should_offer_only_the_types_platform_takes_at_master() {
+        assert_eq!(
+            types_at(
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                PlatformVersion::latest()
+            ),
+            [
+                (KeyType::ML_DSA_65_ECDSA_P384, true, false),
+                (KeyType::SLH_DSA_SHA2_128S, true, false),
+                (KeyType::ML_DSA_65_ECDSA_P384_HASH256, true, false),
+            ]
+        );
+        assert_eq!(
+            types_at(
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER,
+                before_post_quantum_keys()
+            ),
+            [
+                (KeyType::ECDSA_SECP256K1, true, false),
+                (KeyType::ECDSA_HASH160, true, false),
             ]
         );
     }
@@ -201,6 +238,7 @@ mod tests {
                 (KeyType::ML_DSA_65_HASH256, true, false),
                 (KeyType::ML_DSA_65_ECDSA_P384, true, false),
                 (KeyType::ML_DSA_44, true, false),
+                (KeyType::ML_DSA_65_ECDSA_P384_HASH256, true, false),
             ]
         );
     }

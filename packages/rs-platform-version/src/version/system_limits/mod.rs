@@ -688,8 +688,22 @@ pub struct SystemLimits {
     /// can create in the grid's merged index structure, times its overlap
     /// factor. This gives cleanup capacity above the tree creation rate,
     /// including shared grids and deep suffixes. Each drop is O(1).
-    /// `None` disables cleanup on versions predating the `ttl` key.
+    /// `None` disables cleanup inside writes: on versions predating the `ttl` key, and
+    /// from protocol version 16, where the block end removes expired windows instead
+    /// (`max_time_range_ttl_drops_per_block`).
     pub min_time_range_ttl_drop_operations_per_write: Option<u16>,
+    /// The most work the block end spends on the expired windows of `timeRange` indexes
+    /// with a `ttl`, after the block's state transitions (`drain_expired_time_range_windows`
+    /// v0, protocol version 16): each tree it drops counts 1, and so does each entry of
+    /// the queue of windows it removes. What is left waits for the next block, oldest
+    /// first. Every tree and entry created from protocol version 16 prepaid its removal
+    /// (`FeeTimeRangeTtlVersion`). A drain also takes the expired trees of its grid made
+    /// before that version, which prepaid nothing, so the limit bounds that unpaid work
+    /// too, and with it a block's time.
+    ///
+    /// `None` on protocol versions where the event does not run: those predating the `ttl`
+    /// key, and 14 and 15, which remove expired windows inside writes.
+    pub max_time_range_ttl_drops_per_block: Option<u16>,
     /// Minimum time to live, in seconds, a document type may declare with its `ttl`
     /// keyword, enforced when a contract is registered or updated (full validation only,
     /// like `max_document_ttl_seconds`). A document the cleanup deletes before its writer
@@ -868,6 +882,24 @@ pub struct SystemLimits {
     /// version 16; `None` in the earlier tables, where a budget is optional and has no
     /// maximum.
     pub max_temporary_classical_key_budget: Option<u64>,
+    /// Most bytes of text the platform writes into one document on arrival: the values of
+    /// the `generatedFrom` string properties a create, a replace or an indexOnly delete leaves
+    /// out, added up as UTF-8 bytes before any of them is written. A value counts as the
+    /// longer of itself and the text it is generated from, since generating it reads all of
+    /// that text, so this holds the work of generating as well. What a document sends is held
+    /// to the transition's size, and this holds what the platform adds to it. A value the
+    /// document sends itself is not counted. Read by `fill_generated_properties` 1, from
+    /// protocol version 16; `None` in the earlier tables, where generation 0 writes every
+    /// left-out value.
+    pub max_document_generated_bytes: Option<u32>,
+    /// Most different contracts the references of one document write read. A referenced
+    /// contract is read from state and built, once for a write however many of its references
+    /// name it. A write whose references reach one contract more is refused. Registration
+    /// holds a document type to the same number of other contracts named by its references and
+    /// by the roles its permission rules name. Read by the batch
+    /// `document_reference_validation` 2 and by `validate_other_contracts_named` 0, from
+    /// protocol version 16; `None` in the earlier tables, which select neither.
+    pub max_referenced_contracts_per_document: Option<u16>,
 }
 
 #[cfg(test)]
@@ -1003,6 +1035,60 @@ mod tests {
                 selected.iter().all(|check| *check == bounded)
                     && has_limits.iter().all(|has_limit| *has_limit == bounded),
                 "protocol version {}: checks selected {selected:?}, limits set {has_limits:?}",
+                platform_version.protocol_version
+            );
+        }
+    }
+
+    /// The generations holding a document write and a document type to a number of referenced
+    /// contracts read it from the limits, and hold them to nothing without it. They come
+    /// together.
+    #[test]
+    fn should_set_the_referenced_contracts_limit_wherever_its_checks_are_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limited = platform_version
+                .system_limits
+                .max_referenced_contracts_per_document
+                .is_some();
+            let write_check = platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .batch_state_transition
+                .document_reference_validation
+                >= 2;
+            let registration_check = platform_version
+                .dpp
+                .contract_versions
+                .methods
+                .validate_other_contracts_named
+                .is_some();
+            let version = platform_version.protocol_version;
+            assert_eq!(write_check, limited, "protocol version {version}");
+            assert_eq!(registration_check, limited, "protocol version {version}");
+        }
+    }
+
+    /// The arrival fill of generation 1 reads the limit on what it writes, and a table that
+    /// selects it without the limit would fail every document write on a type with a generated
+    /// property with an internal error. They come together.
+    #[test]
+    fn should_set_the_generated_bytes_limit_wherever_the_limited_fill_is_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limited_fill = platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .methods
+                .fill_generated_properties
+                >= Some(1);
+            assert_eq!(
+                platform_version
+                    .system_limits
+                    .max_document_generated_bytes
+                    .is_some(),
+                limited_fill,
+                "protocol version {}",
                 platform_version.protocol_version
             );
         }

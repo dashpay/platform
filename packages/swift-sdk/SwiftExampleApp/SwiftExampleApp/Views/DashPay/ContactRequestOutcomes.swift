@@ -131,6 +131,12 @@ enum ContactRequestSubmissionOutcome: Equatable {
         + "version private contact requests need. Raise or remove the SDK's protocol "
         + "version pin."
 
+    /// The wallet refused to send or accept publicly (code 68): the requests
+    /// between the two are private.
+    static let needsPrivateReplyMessage = "Your requests with this contact are private, and "
+        + "a public one would show that you are connected. To accept theirs, try again: you are "
+        + "then asked about a private reply. To send one, turn on Send privately."
+
     /// The notice shown while the wallet's private payments are not
     /// restored: why opening the shielded store failed, why the last
     /// restoration failed, or that they are being set up.
@@ -280,10 +286,15 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 return .failed(recoveryUnsupportedMessage)
             case .sdkPinnedBelowProtocolVersion:
                 return .failed(sdkPinnedMessage)
+            case .privateContactRequestNeedsPrivateReply:
+                return .failed(needsPrivateReplyMessage)
             case .documentTypeClosedToNewDocuments:
                 // The wallet's own check, made with the DashPay contract it
                 // proved, refused before signing.
                 return .failed(closedToNewRequestsMessage)
+            case .shieldedTipRecipientMismatch:
+                // Of a send from a scanned code alone
+                return .failed(ContactCodeTexts.nameMoved)
             default:
                 break
             }
@@ -747,59 +758,59 @@ enum PrivatePaymentsRecovery {
     }
 }
 
-/// How Add Contact's collision alert accepts the request the recipient
-/// already sent us. With "Send privately" on, the user chose a private
-/// request, so the accept replies privately
-/// (`PlatformWalletManager.acceptPrivateContactRequest`, paid from the
-/// shielded balance as the private send is) even when their request came
-/// publicly: a public reply would publish this user as its owner and the
-/// contact as its recipient, against that choice. With it off, the wallet
-/// replies the way the request came
-/// (`PlatformWalletManager.acceptContactRequestReplyingInKind`). The toggle is
-/// the user's explicit choice; which reply an in-kind accept takes stays the
-/// wallet's.
+/// How the user answers a contact's request, from **Accept** on Requests and from
+/// Add Contact's collision alert. This is the one place that says whether an
+/// answer is paid from the shielded balance, and so whether the user is asked
+/// first: no screen looks at the kind of a request for that.
+///
+/// It repeats what the wallet says (`of(route:repliesPrivately:sendPrivately:)`).
+/// Which reply a request takes stays the wallet's: an accept made as
+/// `publicReply`, about which nobody was asked, is refused with nothing sent
+/// (`PlatformWalletError.privateContactRequestNeedsPrivateReply`) where the wallet
+/// finds that it needs a private one after all.
 enum CollisionAccept: Equatable {
-    /// Reply privately, paid from the shielded balance.
+    /// Reply through a key exchange, paid from the shielded balance (protocol
+    /// version 16).
+    case throughKeyExchange
+    /// Reply with one of the older private requests, paid from the shielded
+    /// balance.
     case privateReply
-    /// Reply the way the request came.
-    case replyInKind
+    /// Reply with a `contactRequest` document, for an ordinary document fee.
+    case publicReply
 
-    static func of(sendPrivately: Bool) -> CollisionAccept {
-        sendPrivately ? .privateReply : .replyInKind
+    /// The accept on `route`. `repliesPrivately`: the wallet answers their request
+    /// privately on the older route, as it came privately
+    /// (`walletRepliesPrivately`). `sendPrivately`: the user chose a private request
+    /// in Add Contact, so the reply is private even to a request that came publicly:
+    /// a public one would publish this user as its owner and the contact as its
+    /// recipient, against that choice.
+    static func of(
+        route: ContactRequestRoute?, repliesPrivately: Bool, sendPrivately: Bool = false
+    ) -> CollisionAccept {
+        if route == .keyExchange { return .throughKeyExchange }
+        return repliesPrivately || sendPrivately ? .privateReply : .publicReply
     }
 
-    /// The accept on `route`: one through a key exchange is always private and
-    /// paid for, so the alert says so whatever the toggle was.
-    static func of(route: ContactRequestRoute?, sendPrivately: Bool) -> CollisionAccept {
-        route == .keyExchange ? .privateReply : of(sendPrivately: sendPrivately)
-    }
+    /// Whether the reply is paid from the shielded balance. The user agrees to
+    /// that before it goes out.
+    var isPaidFromShieldedBalance: Bool { self != .publicReply }
+
+    /// The route it goes out on.
+    var route: ContactRequestRoute { self == .throughKeyExchange ? .keyExchange : .classical }
 
     /// How the reply goes out.
-    var way: ContactRequestActivity.Submission.Way {
-        switch self {
-        case .privateReply: return .privately
-        case .replyInKind: return .inKind
-        }
-    }
+    var way: ContactRequestActivity.Submission.Way { isPaidFromShieldedBalance ? .privately : .publicly }
 
     /// The alert's accept button.
-    var buttonTitle: String {
-        switch self {
-        case .privateReply: return "Accept privately"
-        case .replyInKind: return "Accept"
-        }
-    }
+    var buttonTitle: String { isPaidFromShieldedBalance ? "Accept privately" : "Accept" }
 
     /// The alert's message.
     var message: String {
-        switch self {
-        case .privateReply:
-            return "This person already sent you a request. Accept it with a private reply "
+        isPaidFromShieldedBalance
+            ? "This person already sent you a request. Accept it with a private reply "
                 + "instead? The reply is paid from this wallet's shielded balance, and no "
                 + "public request names you as its sender."
-        case .replyInKind:
-            return "This person already sent you a request. Accept it instead?"
-        }
+            : "This person already sent you a request. Accept it instead?"
     }
 }
 

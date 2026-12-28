@@ -27,8 +27,11 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { usePalette } from '../theme';
 import { homeOf, screenOf } from './registry';
 import { TABS } from './tabs';
+import { ScreenView } from './ScreenView';
 import type { ScreenParams, TabKey } from './types';
 import { IdText } from '../components/identified';
+
+export { useScreenShown } from './ScreenView';
 
 export interface Navigation {
   /** The tab shown. */
@@ -58,18 +61,6 @@ interface State {
 
 const NavigationContext = createContext<Navigation | null>(null);
 
-const ShownContext = createContext(true);
-
-/**
- * Whether the screen this is called from is the one shown: the top of the
- * shown tab's stack. A screen stays mounted while another is pushed over it
- * or another tab is shown; one that holds a secret in a field uses this to
- * drop it when it is no longer shown, and to read again when it is back.
- */
-export function useScreenShown(): boolean {
-  return useContext(ShownContext);
-}
-
 /** The navigation, from any screen. */
 export function useNavigation(): Navigation {
   const navigation = useContext(NavigationContext);
@@ -96,12 +87,21 @@ function entryOf(key: string) {
   return entry;
 }
 
-function TabHome({ tab, footer }: { tab: TabKey; footer?: ReactNode }) {
+function TabHome({
+  tab,
+  header,
+  footer,
+}: {
+  tab: TabKey;
+  header?: ReactNode;
+  footer?: ReactNode;
+}) {
   const palette = usePalette();
   const { push } = useNavigation();
   const sections = homeOf(tab);
   return (
     <>
+      {header}
       {sections.map(({ section, entries }) => (
         <View
           key={section}
@@ -140,8 +140,11 @@ function TabHome({ tab, footer }: { tab: TabKey; footer?: ReactNode }) {
 }
 
 export function Navigator({
+  homeHeaders = {},
   homeFooters = {},
 }: {
+  /** Shown above a tab's home list, for what a user must not miss. */
+  homeHeaders?: Partial<Record<TabKey, ReactNode>>;
   /** Shown below a tab's home list, for example the event log on Sync. */
   homeFooters?: Partial<Record<TabKey, ReactNode>>;
 }) {
@@ -251,27 +254,27 @@ export function Navigator({
               contentContainerStyle={styles.content}
               keyboardShouldPersistTaps="handled"
             >
-              <TabHome tab={tab} footer={homeFooters[tab]} />
+              <TabHome
+                tab={tab}
+                header={homeHeaders[tab]}
+                footer={homeFooters[tab]}
+              />
             </ScrollView>
             {stack.map((entry, index) => {
               const { Component } = entryOf(entry.key);
               return (
-                <ScrollView
+                <ScreenView
                   key={entry.id}
                   testID={`screen-${entry.key}`}
+                  isShown={shown && index === stack.length - 1}
                   style={[
                     styles.fill,
                     index === stack.length - 1 ? null : styles.hidden,
                   ]}
-                  contentContainerStyle={styles.content}
-                  keyboardShouldPersistTaps="handled"
+                  contentStyle={styles.content}
                 >
-                  <ShownContext.Provider
-                    value={shown && index === stack.length - 1}
-                  >
-                    <Component params={entry.params} />
-                  </ShownContext.Provider>
-                </ScrollView>
+                  <Component params={entry.params} />
+                </ScreenView>
               );
             })}
           </View>

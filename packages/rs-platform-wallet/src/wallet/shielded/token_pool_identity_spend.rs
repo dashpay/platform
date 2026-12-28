@@ -47,7 +47,7 @@ use dpp::tokens::calculate_token_id;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use grovedb_commitment_tree::{Anchor, Proof};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
@@ -62,6 +62,7 @@ use super::operations::{
     fetch_token_pool_anchor_set_at, identity_nonce_proves_unused,
     map_shield_from_identity_build_error, ShieldedTokenSpendOutcome, SpendResultWait,
 };
+use super::rebroadcast_pace::{claim_next_rebroadcast, rebroadcasts_allowed};
 use super::store::SubwalletId;
 use super::token_pool::{
     from_sql_u64, insert_watch, reserve_token_notes, spend_paths, storage, to_sql_u64,
@@ -84,23 +85,6 @@ const TOKEN_BURN_OPERATION: &str = "token burn from pool";
 /// The longest signature an identity key signs a batch with (BLS12-381), for the size of the
 /// largest batch a spend can be.
 const LARGEST_BATCH_SIGNATURE_BYTES: usize = 96;
-
-/// How many times a sync sends the signed bytes of a spend again while nothing settles it,
-/// before it slows down to one sending per [`REBROADCAST_REFILL_BLOCKS`] blocks.
-const MAX_REBROADCASTS: u64 = 3;
-
-/// The blocks that pass between two sendings of a spend whose first [`MAX_REBROADCASTS`]
-/// are used up, counted from the height its anchor was proved at before its broadcast.
-const REBROADCAST_REFILL_BLOCKS: u64 = 100;
-
-/// How many sendings of `spend` a sync may have claimed by `proven_height`: the first
-/// [`MAX_REBROADCASTS`], and one more for every [`REBROADCAST_REFILL_BLOCKS`] blocks the
-/// chain has moved on since the spend's anchor was proved.
-fn rebroadcasts_allowed(spend: &OpenSpend, proven_height: u64) -> u64 {
-    MAX_REBROADCASTS.saturating_add(
-        proven_height.saturating_sub(spend.anchor_height) / REBROADCAST_REFILL_BLOCKS,
-    )
-}
 
 /// One account of a wallet spending its notes in one token's shielded pool, with the identity
 /// that signs the spend and pays its fee.
@@ -555,31 +539,46 @@ fn mark_anchor_gone(conn: &Connection, spend: &OpenSpend, height: u64) -> Wallet
 }
 
 /// Claim one more sending of the batch of `spend`: counted when its record is there and has
-/// sendings left out of `allowed` ([`rebroadcasts_allowed`]). `false` means nothing may be
-/// sent: the record is gone (the spend that wrote it took it back as never delivered) or its
-/// sendings are used up.
-///
-/// The first [`MAX_REBROADCASTS`] are counted one by one. A later one takes all of
-/// `allowed`, so that a wallet that was away for many blocks sends once and not once for
-/// every stretch of blocks it missed.
+/// sendings left out of `allowed` ([`rebroadcasts_allowed`]), as [`claim_next_rebroadcast`]
+/// counts them. `false` means nothing may be sent: the record is gone (the spend that wrote it
+/// took it back as never delivered) or its sendings are used up.
 fn claim_rebroadcast(conn: &Connection, spend: &OpenSpend, allowed: u64) -> WalletResult<bool> {
-    let claimed = conn
+    let claimed: Option<i64> = conn
+        .query_row(
+            "SELECT rebroadcasts FROM shielded_token_pool_identity_spends \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4",
+            params![
+                spend.id.wallet_id.as_slice(),
+                spend.id.account_index,
+                spend.token_id.as_slice(),
+                spend.marker.as_slice()
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage("read rebroadcasts"))?;
+    let Some(claimed) = claimed else {
+        return Ok(false);
+    };
+    let Some(next) = claim_next_rebroadcast(from_sql_u64(claimed, "rebroadcasts")?, allowed) else {
+        return Ok(false);
+    };
+    let updated = conn
         .execute(
-            "UPDATE shielded_token_pool_identity_spends \
-             SET rebroadcasts = CASE WHEN rebroadcasts < ?6 THEN rebroadcasts + 1 ELSE ?5 END \
+            "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = ?5 \
              WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
-             AND rebroadcasts < ?5",
+             AND rebroadcasts = ?6",
             params![
                 spend.id.wallet_id.as_slice(),
                 spend.id.account_index,
                 spend.token_id.as_slice(),
                 spend.marker.as_slice(),
-                to_sql_u64(allowed, "rebroadcast bound")?,
-                to_sql_u64(MAX_REBROADCASTS, "rebroadcast bound")?
+                to_sql_u64(next, "rebroadcasts")?,
+                claimed
             ],
         )
         .map_err(storage("claim rebroadcast"))?;
-    Ok(claimed > 0)
+    Ok(updated > 0)
 }
 
 fn return_rebroadcast(conn: &Connection, spend: &OpenSpend) -> WalletResult<()> {
@@ -867,7 +866,7 @@ async fn settle_spends<S: TokenPoolConnection>(
                     .with_token_pool_conn(|conn| mark_anchor_gone(conn, spend, height))?;
             }
             AnchorVerdict::Recorded => {
-                let allowed = rebroadcasts_allowed(spend, *proven_height);
+                let allowed = rebroadcasts_allowed(Some(spend.anchor_height), *proven_height);
                 rebroadcast(sdk, store, spend, allowed).await?
             }
             AnchorVerdict::Unknown => {}

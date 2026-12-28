@@ -16,6 +16,7 @@ pub use super::ml_dsa_44::verify_data_signature_with_context as verify_ml_dsa_44
 pub use super::ml_dsa_65::verify_data_signature_with_context as verify_ml_dsa_65;
 pub use super::ml_dsa_65::verify_data_signature_with_public_key as verify_ml_dsa_65_hash256;
 pub use super::ml_dsa_65_ecdsa_p384::verify_data_signature_under_context as verify_ml_dsa_65_ecdsa_p384;
+pub use super::ml_dsa_65_ecdsa_p384::verify_data_signature_with_public_key as verify_ml_dsa_65_ecdsa_p384_hash256;
 pub use super::slh_dsa_sha2_128s::verify_data_signature_with_context as verify_slh_dsa_sha2_128s;
 
 #[cfg(test)]

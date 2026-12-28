@@ -53,7 +53,7 @@ pub fn key_set(
             level,
             platform_version,
         )?;
-        keys.push((key, private.to_vec()));
+        keys.push((key, private));
     }
     let ty = if IdentityPublicKey::new_classical_keys_are_refused(platform_version) {
         KeyType::ML_DSA_65
@@ -76,11 +76,7 @@ pub fn key_set(
 pub(crate) fn signer(keys: &[(IdentityPublicKey, Vec<u8>)]) -> SimpleSigner {
     let mut signer = SimpleSigner::default();
     for (key, private) in keys {
-        if let Ok(bytes) = private.as_slice().try_into() {
-            signer.add_identity_public_key(key.clone(), bytes)
-        } else {
-            signer.add_identity_public_key_with_private_key_bytes(key.clone(), private.clone())
-        }
+        signer.add_identity_public_key(key.clone(), private);
     }
     signer
 }

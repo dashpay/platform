@@ -18,6 +18,7 @@ use crate::execution::validation::state_transition::test_helpers::{
 };
 use crate::execution::validation::state_transition::shielded_common::SignedBundles;
 use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
+use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dpp::address_funds::AddressFundsFeeStrategyStep::{DeductFromInput, ReduceOutput};
 use dpp::address_funds::P2pqkhWitnessForm;
 use dpp::consensus::codes::ErrorWithCode;
@@ -632,6 +633,26 @@ async fn should_recheck_asset_lock_consumption_and_refuse_bad_possession_proofs(
     )
     .unwrap();
     unpaid(check(&p, &raw, Recheck, VERSION));
+}
+
+#[tokio::test]
+async fn should_refuse_an_identity_create_with_an_expired_key_unpaid() {
+    let p = platform();
+    let last_block_time_ms = p.state.load().last_block_info().time_ms;
+    for (expires_at, expired) in [(last_block_time_ms, true), (last_block_time_ms + 1, false)] {
+        let st = create_expiring_at(902, KeyType::ML_DSA_65, Some(expires_at)).await;
+        let raw = RawStateTransition::split(&st, None, VERSION).unwrap();
+        for level in [FirstTimeCheck, Recheck] {
+            let response = check(&p, &raw, level, VERSION);
+            if expired {
+                // IdentityPublicKeyAlreadyExpiredError
+                assert_eq!(response.code, 40219);
+                unpaid(response);
+            } else {
+                assert_eq!(response.code, 0, "{}", response.info);
+            }
+        }
+    }
 }
 
 #[tokio::test]

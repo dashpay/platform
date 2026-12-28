@@ -232,6 +232,64 @@ final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
         XCTAssertEqual(signature.count, 3405)
     }
 
+    // MARK: - The hashed form (key type 14)
+
+    func testRawValueFourteenIsMlDsa65EcdsaP384Hash256() throws {
+        let hashed = KeyType.mlDsa65EcdsaP384Hash256
+        XCTAssertEqual(KeyType(rawValue: 14), hashed)
+        XCTAssertEqual(hashed.rawValue, 14)
+        XCTAssertEqual(hashed.ffiValue, 14)
+        XCTAssertEqual(hashed.name, "ML-DSA-65 ECDSA P-384 Hash256")
+        let encoded = try JSONEncoder().encode([hashed])
+        XCTAssertEqual(String(data: encoded, encoding: .utf8), "[14]")
+        XCTAssertEqual(try JSONDecoder().decode([KeyType].self, from: encoded), [hashed])
+        // The next number names no key type yet.
+        XCTAssertNil(KeyType(rawValue: 15))
+    }
+
+    /// An identity holding the hashed form stores its 32 bytes as that type.
+    func testPersistStoresAnMlDsa65EcdsaP384Hash256KeyAsItsOwnType() throws {
+        let container = try DashModelContainer.createInMemory()
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        let data = Data(repeating: 0x9C, count: 32)
+
+        persist(handler, [snapshot(keyId: 0, keyType: 14, publicKeyData: data)])
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        XCTAssertEqual(rows.count, 1)
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.keyTypeEnum, .mlDsa65EcdsaP384Hash256)
+        XCTAssertEqual(row.publicKeyData, data)
+        XCTAssertEqual(row.toIdentityPublicKey()?.keyType, .mlDsa65EcdsaP384Hash256)
+    }
+
+    /// Rust signs the hashed form from the stored 80-byte private key of the
+    /// composite: the 2,001-byte public key in front of the 3,405-byte
+    /// signature. The wallet derives keys of the type too, in the type's own
+    /// branch.
+    func testSignerSignsAnMlDsa65EcdsaP384Hash256KeyWithItsStoredPrivateKey() throws {
+        let hashed = KeyType.mlDsa65EcdsaP384Hash256
+        XCTAssertTrue(IdentityPrivateKeySigner.signsKeyType(hashed.rawValue))
+        XCTAssertTrue(KeychainSigner.resolverCanDeriveSign(keyType: hashed.rawValue))
+        XCTAssertEqual(
+            try KeyDerivation.identityKeyDerivationPath(
+                network: .testnet, keyType: hashed.rawValue, identityIndex: 0, keyIndex: 0),
+            "m/9'/1'/5'/0'/14'/0'/0'")
+        let derived = try ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+            .deriveIdentityAuthKeyAtSlot(
+                identityIndex: 0, keyId: 0, keyType: hashed, network: .testnet, storage: FixedMnemonicStorage())
+        XCTAssertEqual(derived.publicKeyData.count, 32)
+
+        let publicKey = try identityKeyData(privateKey: compositePrivateKey, keyType: hashed)
+        XCTAssertEqual(publicKey.count, 32)
+        let signer = try signerWithStoredCompositeKey(keyType: hashed, publicKeyData: publicKey)
+        XCTAssertTrue(signer.canSign(publicKey: publicKey, keyType: hashed.rawValue))
+        let signature = try signer.signOnDemand(
+            publicKey: publicKey, keyType: hashed.rawValue, data: payload).get()
+        XCTAssertEqual(signature.count, 5406)
+        XCTAssertEqual(signature.prefix(2001), try realCompositePublicKey())
+    }
+
     /// The legacy `canSign(identityPublicKey:)` asks with ECDSA secp256k1; a
     /// stored ML-DSA-65 ECDSA P-384 row is a key Rust signs with a stored
     /// private key, so it preflights as signable, but asked to sign as ECDSA

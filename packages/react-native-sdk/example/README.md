@@ -24,9 +24,16 @@ of screens. The screens so far, by tab:
   `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
   `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
 - **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
-  `syncContactRequests`, `syncPrivateContactRequests`,
-  `syncKeyExchangeContactRequests`, `contactLists`, `acceptContactRequest`,
-  `privateContact`, `reserveContactPaymentAddress`.
+  `syncContactRequests`, `syncContactRequestsReporting`,
+  `syncPrivateContactRequests`, `syncKeyExchangeContactRequests`,
+  `contactRequestRoute`,
+  `sendKeyExchangeContactRequest`, `acceptContactRequestThroughKeyExchange`,
+  `latestContactRequests`, `contactLists`,
+  `acceptContactRequest`, `acceptPublicContactRequest`, `privateContact`,
+  `reserveContactPaymentAddress`.
+- **DashPay > Add contact** (`dashpay-add-contact`): a first contact request the
+  way Rust says the contact is reached. See
+  [Requests through a key exchange](#requests-through-a-key-exchange).
 - **Wallets > Platform addresses** (`addresses`): Platform addresses
   (`platformAddresses`, `platformAddressBalances`,
   `platformAddressTotalCredits`, with a detail screen per stored row),
@@ -78,6 +85,64 @@ screens that spend Core funds, and the wallet masternode picker of the
 contest screen. What such a flow read for one manager, wallet or identity is
 not shown once the session names another (`useScoped`, `src/scoped.ts`).
 `__tests__/CrossArea.test.tsx` tests these flows.
+
+### Accepts that are paid for
+
+Every accept that is paid from the shielded balance asks "Accept privately?" first,
+whichever private kind the request is, on every screen
+(`src/screens/dashpay/AcceptQuestion.tsx`): **Accept** on a request's page,
+`acceptPrivateContactRequest`, `acceptContactRequestThroughKeyExchange`, and
+`acceptContactRequest` where the wallet answers privately. That last button asks the
+wallet first (`privateContact`). For a public request it asks nothing and calls
+`acceptPublicContactRequest`, which cannot pay from the shielded balance: where the
+wallet finds a private request only then, it sends nothing (`code` 68), and another
+press asks. The call is made once the user agrees. After Cancel, another
+press, or once the screen is left, none is made, and the output says so.
+
+### Requests through a key exchange
+
+Add contact, Add contact from a contact code, **Accept** on a request's page and
+**Send a new private address** on a contact's page send contact requests that are paid from the shielded balance
+(protocol version 16), with the rules and words of SwiftExampleApp and
+KotlinExampleApp. They are flows, not single calls: each reads the requests
+through key exchanges, asks `contactRequestRoute`, and only then makes the one
+call that pays.
+
+- **They outlive their screen.** What runs, how it ended and what the wallet
+  holds is kept in `src/screens/dashpay/contactRequests.ts`, outside the React
+  tree. One runs at a time for an identity and a contact, whatever its kind.
+  Meanwhile no screen offers another one, and the calls' own buttons for that pair
+  make no call: their output says so. A line on the DashPay tab's home, on
+  Contacts and requests and on Add contact says what runs and how it ended, until
+  it is dismissed.
+- **One that may be paid for is never sent anew.** After the call that pays was
+  made, only the wallet's own `notSent` says that nothing went out; an error with
+  no class counts as possibly paid. A first request or an accept can then only be
+  asked for again behind a confirmation, which makes the same call, and Rust
+  decides. That stays so, however often it fails, until one ended as sent, or the
+  wallet has the request or says that nothing is on its way. A rotation cannot be
+  asked for again. A new one is offered once the wallet says that one can follow
+  (`rotation` is `possible`), which **Check** and the sync on the contact's page ask
+  it for.
+- **A contact code** is pasted, as the app has no camera library. **Read the code**
+  has the wallet read it, looks its username up and checks how its owner is reached,
+  with the same form as Add contact (`FirstRequestForm.tsx`). The request is sent
+  from the code, and what is said of it is what the wallet says: whether it carries
+  the proof that it came from the code. The code stays in the store for **Ask the
+  wallet again**, and is never shown there.
+- **Requests that came from the identity's own code** stand first under Incoming
+  requests, marked **From your code**. The wallet is asked for them with every
+  Refresh and whenever the list is shown. A mark stays only on the row it was read
+  for: `dashPayContactRequests` alone does not ask the wallet, so it marks no new
+  one. They wait for a tap like any other.
+- **A reload loses the store**, as the end of the app does. Rust's saved payment
+  decides then.
+- **How far the requests were read** is kept in
+  `src/screens/dashpay/contactRequestReads.ts`. A list is called empty only after
+  a read that went to the end.
+
+The testIDs of these parts are the reference apps' own (`dashpay.addContact.send`,
+`dashpay.request.accept`, `dashpay.detail.rotate`, `dashpay.requests.read`).
 
 ## Tracked masternodes
 
@@ -208,7 +273,12 @@ ten.
    each list holds every area's entries in one place.
 4. A call whose result is a secret (a mnemonic, a private key) passes
    `secret` to its `Action`, which masks the output until revealed.
-5. If a fill-in of the screen reads a result's shape (a list, an object),
+5. A call that another press pays for again passes `pays` to its `Action` (or
+   `Flow`): a press closes the keyboard, and the screen scrolls to what the
+   call came to. A text of the screen's own that answers such a press goes in
+   an `AnswerInView` (`src/components/answers.tsx`), or a user who does not see
+   it presses again.
+6. If a fill-in of the screen reads a result's shape (a list, an object),
    give `__tests__/Coverage.test.tsx` that result in
    `jest/results/<area>.ts`; every other call resolves `null` there.
 
@@ -310,9 +380,11 @@ resolves `nil`, which reaches JavaScript as `undefined`, so `value` is left
 out; the Android module resolves `null`, so the output shows `"value": null`.
 `call` numbers the presses of that button: every press makes a
 call, also while an earlier one is still running, and the output is that of
-the last call to end. `updateIdentity` is the exception: while an update of the
+the last call to end. `updateIdentity` is an exception: while an update of the
 same identity runs, a press makes no call and its output says so, as two
-updates at once would be given the same key ids. A failure shows every field of the `DashSdkError`:
+updates at once would be given the same key ids. The calls that send a contact
+request or answer one are the other: see
+[Requests through a key exchange](#requests-through-a-key-exchange). A failure shows every field of the `DashSdkError`:
 
 ```json
 {

@@ -61,13 +61,21 @@ class ErrorInfoTest {
         // final only for a recipient with more keys than the wallet reads.
         val refusals = listOf(
             120 to false, 121 to true, 122 to false, 123 to false, 124 to false, 125 to false,
-            126 to true, 126 to false, 127 to false,
+            126 to true, 126 to false, 127 to false, 128 to false,
         )
         for ((code, retryable) in refusals) {
             assertEquals(
                 ErrorInfo("wallet", code, null, null, "notSent", retryable, "exchange refused"),
                 ErrorInfo.of(wallet(code, "exchange refused", delivery = NOT_SENT, retryable = retryable)),
             )
+        }
+
+        // Code 71 is another request's when it was not sent, and this one's when it may have been.
+        for ((delivery, name) in listOf(NOT_SENT to "notSent", MAYBE_SENT to "maybeSent")) {
+            val pending = ErrorInfo.of(wallet(71, "request pending", delivery = delivery, retryable = false))
+            assertEquals(71, pending.code)
+            assertEquals(name, pending.delivery)
+            assertFalse(pending.retryable)
         }
 
         val lockHeld = wallet(20, "lock held", delivery = LOCK_HELD, retryable = false)

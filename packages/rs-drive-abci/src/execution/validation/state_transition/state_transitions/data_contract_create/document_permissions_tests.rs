@@ -4,6 +4,7 @@
 //! `config.roles`.
 
 mod find_by_index;
+mod other_contracts_named;
 
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     assert_paid_contract_structure_error, assert_paid_contract_structure_error_in_block,

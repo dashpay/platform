@@ -58,7 +58,10 @@ impl CapturingPersistence {
         *self.serve.lock().unwrap() = rows;
     }
 
-    fn serve_subwallets(&self, rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>) {
+    pub(super) fn serve_subwallets(
+        &self,
+        rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>,
+    ) {
         *self.serve_subwallets.lock().unwrap() = rows;
     }
 
@@ -70,13 +73,13 @@ impl CapturingPersistence {
         self.stored.lock().unwrap().len()
     }
 
-    fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
+    pub(crate) fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
         let (tx, rx) = std::sync::mpsc::channel();
         *self.load_gate.lock().unwrap() = Some(rx);
         tx
     }
 
-    async fn gated_load_entered(&self) {
+    pub(crate) async fn gated_load_entered(&self) {
         tokio::time::timeout(Duration::from_secs(60), self.gated_load_entered.notified())
             .await
             .unwrap();
