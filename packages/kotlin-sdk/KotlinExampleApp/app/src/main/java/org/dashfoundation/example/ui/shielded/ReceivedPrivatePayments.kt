@@ -21,6 +21,7 @@ import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
 import org.dashfoundation.example.di.AppContainer
 import org.dashfoundation.example.ui.dashpay.dashPayContactNameInText
 import org.dashfoundation.example.ui.dashpay.parseDashPayProfile
+import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
@@ -47,11 +48,23 @@ internal data class ReceivedPaymentsRead(
             ReceivedPaymentsRead(failure = error.message ?: "unknown error")
         }
 
-    /** Why the list says nothing of private payments yet, null once it does. */
+    /**
+     * Whether a payment can be missing from the page of a contact because the
+     * wallet cannot name whose address it was paid to. The contact requests tell.
+     */
+    val missesAContact: Boolean
+        get() = received?.isEstablished == true && !received.isEveryContactKnown
+
+    /** Whether the page of a contact has every private payment, so that it can say that there is none. */
+    val hasEveryPayment: Boolean
+        get() = received?.isEstablished == true && received.isEveryContactKnown
+
+    /** What the page of a contact can miss of the private payments, null when nothing is. */
     val note: String?
         get() = when {
             failure != null -> "Private payments could not be read: $failure"
             received?.isEstablished == false -> "Private payments are not known yet. A shielded sync reads them."
+            missesAContact -> UNKNOWN_CONTACT_NOTE
             else -> null
         }
 }
@@ -113,6 +126,29 @@ internal fun contactPayments(
     val address = PaidShieldedAddress.OfContact(contactId)
     val private = received?.payments.orEmpty().filter { it.paidTo == address }.map(ContactPayment::Private)
     return (core.map(ContactPayment::Core) + private).sortedByDescending { it.at ?: Long.MIN_VALUE }
+}
+
+/** Shown where a private payment can be missing because the wallet cannot name its contact. */
+internal const val UNKNOWN_CONTACT_NOTE =
+    "Private payments may be missing here: at least one arrived at an address this identity gave a contact, and " +
+        "the contact requests read so far do not say which."
+
+/**
+ * Whether the wallet left a payment out, of the list and of the sum of what
+ * contacts paid: it cannot name its contact, and without the proof of the account
+ * nothing else says that it is the identity's.
+ */
+internal val ReceivedShieldedPayments.leavesPaymentsOut: Boolean
+    get() = isEstablished && !isAccountProved && !isEveryContactKnown
+
+/** What contacts paid privately and is not spent. Never less than it is without saying so. */
+internal fun fromContactsText(received: ReceivedShieldedPayments): String {
+    val credits = received.unspentFromContacts
+    return when {
+        !received.isEstablished || (received.leavesPaymentsOut && credits == 0L) -> "Not known yet"
+        received.leavesPaymentsOut -> "At least ${formatCreditsExact(credits)}"
+        else -> formatCreditsExact(credits)
+    }
 }
 
 /** Shown with a private payment that its receiver cannot use alone. */

@@ -77,8 +77,10 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.shielded.UNKNOWN_CONTACT_NOTE
+import org.dashfoundation.example.ui.shielded.fromContactsText
+import org.dashfoundation.example.ui.shielded.leavesPaymentsOut
 import org.dashfoundation.example.ui.shielded.rememberReceivedPayments
-import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.toHex
@@ -336,8 +338,7 @@ fun DashPayTabScreen(navController: NavHostController) {
 
                         BalanceRow(
                             manager = manager,
-                            walletId = identity.walletId,
-                            identityId = identity.identityId,
+                            identity = identity,
                         )
 
                         UnlockBanner(
@@ -542,9 +543,11 @@ fun DashPayActiveIdentityPicker(
 @Composable
 private fun BalanceRow(
     manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager?,
-    walletId: ByteArray?,
-    identityId: ByteArray,
+    identity: IdentityEntity,
 ) {
+    val walletId = identity.walletId
+    val identityId = identity.identityId
+    val scope = rememberCoroutineScope()
     var receivedDuffs by remember(walletId, identityId) { mutableStateOf(0L) }
     // Re-read after each completed sweep so received funds appear without a
     // screen reopen (the balance is an in-memory Rust snapshot pull-refresh
@@ -565,8 +568,11 @@ private fun BalanceRow(
     val syncPasses by remember {
         container.shieldedService.state.map { it.syncCountSinceLaunch }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = 0)
+    val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
+    val requestsRead = reads.of(ContactRequestReads.Key.of(identity))
     val received = rememberReceivedPayments(
         manager.takeIf { container.shieldedService.isAvailable }, walletId, identityId.toHex(), syncPasses, isSyncing,
+        requestsRead,
     )
     FormSection {
         LabeledContent(
@@ -580,13 +586,22 @@ private fun BalanceRow(
         if (payments != null) {
             LabeledContent(
                 label = "Received privately from contacts",
-                value = if (payments.isEstablished) {
-                    formatCreditsExact(payments.unspentFromContacts)
-                } else {
-                    "Not known yet"
-                },
+                value = fromContactsText(payments),
                 modifier = Modifier.testTag("dashpay.receivedPrivately"),
             )
+            if (payments.leavesPaymentsOut) {
+                Text(
+                    UNKNOWN_CONTACT_NOTE,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("dashpay.receivedPrivately.note"),
+                )
+                ReadRequestsButton(
+                    requestsRead,
+                    onRead = { scope.launch { container.refreshContactRequests(identity, manager) } },
+                    testTag = "dashpay.receivedPrivately.readRequests",
+                )
+            }
         }
     }
 }

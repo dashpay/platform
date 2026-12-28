@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -465,9 +466,9 @@ fun ContactDetailScreen(
                     }
                 }
                 if (allPayments.isEmpty()) {
-                    // Not said while the private ones are not known, which the note below says
-                    val isPrivateKnown = received.received?.isEstablished != false
-                    if (isRefreshingPayments || isPrivateKnown) {
+                    // Not said while a private one can be missing, which the note below says
+                    val isAll = !container.shieldedService.isAvailable || received.hasEveryPayment
+                    if (isRefreshingPayments || isAll) {
                         Text(
                             if (isRefreshingPayments) "Loading payments…" else "No payments yet",
                             style = MaterialTheme.typography.bodySmall,
@@ -482,7 +483,14 @@ fun ContactDetailScreen(
                         }
                     }
                 }
-                if (container.shieldedService.isAvailable) PrivatePaymentsNotes(received, payPrivately)
+                if (container.shieldedService.isAvailable) {
+                    PrivatePaymentsNotes(
+                        received,
+                        payPrivately,
+                        requestsRead,
+                        onRead = { scope.launch { identity?.let { container.refreshContactRequests(it, manager) } } },
+                    )
+                }
                 paymentsError?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
@@ -658,11 +666,18 @@ internal fun PrivatePaymentRow(payment: ReceivedShieldedPayment) {
 }
 
 /**
- * What the list does not have: private payments not read yet, and those that were sent. The latter is
- * said also while the contact's address was not read since the start: an earlier run can have paid it.
+ * What the list does not have: private payments not read yet or of a contact that is not known, with
+ * the read of the contact requests ([requests], [onRead]) that can tell, and those that were sent. The
+ * latter is said also while the contact's address was not read since the start: an earlier run can have
+ * paid it.
  */
 @Composable
-internal fun PrivatePaymentsNotes(received: ReceivedPaymentsRead, payPrivately: PayPrivatelyState?) {
+internal fun PrivatePaymentsNotes(
+    received: ReceivedPaymentsRead,
+    payPrivately: PayPrivatelyState?,
+    requests: ContactRequestReadState,
+    onRead: () -> Unit,
+) {
     received.note?.let {
         Text(
             it,
@@ -675,6 +690,7 @@ internal fun PrivatePaymentsNotes(received: ReceivedPaymentsRead, payPrivately: 
             modifier = Modifier.testTag("dashpay.detail.privatePayments.note"),
         )
     }
+    if (received.missesAContact) ReadRequestsButton(requests, onRead, "dashpay.detail.privatePayments.readRequests")
     if (payPrivately is PayPrivatelyState.Payable || payPrivately is PayPrivatelyState.NotRead) {
         Text(
             SENT_PRIVATELY_NOTE,
@@ -682,6 +698,14 @@ internal fun PrivatePaymentsNotes(received: ReceivedPaymentsRead, payPrivately: 
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.testTag("dashpay.detail.sentPrivatelyNote"),
         )
+    }
+}
+
+/** Offers the read of the contact requests, where it was not made or did not go to the end. */
+@Composable
+internal fun ReadRequestsButton(requests: ContactRequestReadState, onRead: () -> Unit, testTag: String) {
+    requests.control(isListEmpty = true)?.let {
+        TextButton(onClick = onRead, modifier = Modifier.testTag(testTag)) { Text(it) }
     }
 }
 

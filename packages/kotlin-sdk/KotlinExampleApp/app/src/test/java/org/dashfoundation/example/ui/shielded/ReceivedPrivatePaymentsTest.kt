@@ -9,11 +9,14 @@ import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.dashsdk.wallet.PaidShieldedAddress
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayment
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
+import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.util.toHex
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -32,8 +35,15 @@ class ReceivedPrivatePaymentsTest {
     private fun payment(note: Int, paidTo: PaidShieldedAddress, seenAt: Long? = null) =
         ReceivedShieldedPayment(id(note), paidTo, credits = note.toLong(), 77, seenAt, false, false)
 
-    private fun received(vararg payments: ReceivedShieldedPayment, isEstablished: Boolean = true) =
-        ReceivedShieldedPayments(isEstablished, true, 5, 0, 0, payments.toList())
+    private fun received(
+        vararg payments: ReceivedShieldedPayment,
+        isEstablished: Boolean = true,
+        isAccountProved: Boolean = true,
+        isEveryContactKnown: Boolean = true,
+        unspentFromContacts: Long = 0,
+    ) = ReceivedShieldedPayments(
+        isEstablished, isAccountProved, isEveryContactKnown, 5, 0, unspentFromContacts, payments.toList(),
+    )
 
     private fun core(txid: String, at: Long) = DashpayPaymentEntity(
         ownerIdentityId = alice,
@@ -104,6 +114,50 @@ class ReceivedPrivatePaymentsTest {
             "Private payments are not known yet. A shielded sync reads them.",
             ReceivedPaymentsRead(received(isEstablished = false)).note,
         )
+    }
+
+    /**
+     * After a restart the wallet does not know the addresses of earlier requests until they are read.
+     * Without the seed's proof it leaves a payment to one of them out altogether.
+     */
+    @Test
+    fun `should not have every payment of a contact while the contact of one is not known`() {
+        val note = "Private payments may be missing here: at least one arrived at an address this identity gave a " +
+            "contact, and the contact requests read so far do not say which."
+        for (unnamed in listOf(
+            received(payment(13, PaidShieldedAddress.OfUnknownContact), isEveryContactKnown = false),
+            received(isAccountProved = false, isEveryContactKnown = false),
+        )) {
+            val read = ReceivedPaymentsRead(unnamed)
+            assertEquals(note, read.note)
+            assertTrue(read.missesAContact)
+            assertFalse(read.hasEveryPayment)
+        }
+        val all = ReceivedPaymentsRead(received(isAccountProved = false))
+        assertNull(all.note)
+        assertTrue(all.hasEveryPayment)
+        for (unknown in listOf(ReceivedPaymentsRead(), ReceivedPaymentsRead(received(isEstablished = false)))) {
+            assertFalse(unknown.hasEveryPayment)
+            assertFalse("no read of the requests helps", unknown.missesAContact)
+        }
+    }
+
+    @Test
+    fun `should not give a sum from contacts as all of it while a payment is left out`() {
+        fun text(credits: Long, proved: Boolean, known: Boolean, established: Boolean = true) = fromContactsText(
+            received(
+                isEstablished = established,
+                isAccountProved = proved,
+                isEveryContactKnown = known,
+                unspentFromContacts = credits,
+            ),
+        )
+        val sum = formatCreditsExact(123_000_000)
+        assertEquals("At least $sum", text(123_000_000, proved = false, known = false))
+        assertEquals("Not known yet", text(0, proved = false, known = false))
+        assertEquals("a listed one is counted, known or not", sum, text(123_000_000, proved = true, known = false))
+        assertEquals(formatCreditsExact(0), text(0, proved = false, known = true))
+        assertEquals("Not known yet", text(0, proved = true, known = true, established = false))
     }
 
     @Test

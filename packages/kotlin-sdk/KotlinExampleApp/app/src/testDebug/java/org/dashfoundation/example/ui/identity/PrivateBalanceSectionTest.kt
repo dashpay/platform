@@ -39,7 +39,7 @@ class PrivateBalanceSectionTest {
     private fun setContent() = compose.setContent {
         PrivateBalanceSection(
             balance = ShieldedIdentityBalanceRead(balance),
-            received = ReceivedPaymentsRead(ReceivedShieldedPayments(true, true, 150_000_000, movable, 0, emptyList())),
+            received = ReceivedPaymentsRead(ReceivedShieldedPayments(true, true, true, 150_000_000, movable, 0, emptyList())),
             isMoving = isMoving,
             canMove = canMove,
             isPreparing = false,
