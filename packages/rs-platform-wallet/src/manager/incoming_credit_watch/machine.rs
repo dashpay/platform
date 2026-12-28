@@ -185,6 +185,12 @@ struct GenerationState {
     /// one key per distinct proved transfer the generation was sent, however often: a node
     /// cannot make one up, so its size is bounded by what the chain holds.
     recorded: BTreeSet<(Identifier, [u8; 32])>,
+    /// Rows the generation was sent proved and dropped without a durable row, at or above
+    /// their identity's durable height, with their block height. No checkpoint takes `scanned`
+    /// to such a block, so no raise passes it, whichever node serves the stream, until the row
+    /// is durable or a placement's gap covers it. A row below the durable height is not owed:
+    /// it comes again only if a lower start covers it.
+    owed: BTreeMap<(Identifier, [u8; 32]), u64>,
     /// The write not durable yet. The driver stores each write before it reads the next
     /// stream event, so there is at most one: a row or a raise whose store failed is dropped
     /// and the generation streamed again from its durable heights after its backoff, and a
@@ -207,6 +213,7 @@ impl GenerationState {
             heights: BTreeMap::new(),
             scanned: BTreeMap::new(),
             recorded: BTreeSet::new(),
+            owed: BTreeMap::new(),
             pending: None,
             store_pending: false,
             backoff: FIRST_BACKOFF,
@@ -233,13 +240,7 @@ impl GenerationState {
         };
         for entry in &queued.write.changeset().entries {
             self.recorded.remove(&entry.key());
-            // A dropped row's block no longer has every credit durable: no raise or gap may
-            // start past it until a checkpoint at or above it comes again with nothing
-            // pending.
-            let below = entry.block_height.saturating_sub(1);
-            if let Some(scanned) = self.scanned.get_mut(&entry.identity_id) {
-                *scanned = (*scanned).min(below);
-            }
+            self.owe(entry);
         }
         // A raise that did not land is tried at the next checkpoint, not an interval later.
         if matches!(queued.write, Write::Raise(_)) {
@@ -247,6 +248,32 @@ impl GenerationState {
         }
         self.store_pending = false;
         true
+    }
+
+    /// `entry` was seen proved and has no durable row: owed, unless it lies below its
+    /// identity's durable height.
+    fn owe(&mut self, entry: &IncomingCreditEntry) {
+        if self
+            .heights
+            .get(&entry.identity_id)
+            .is_some_and(|held| entry.block_height < *held)
+        {
+            return;
+        }
+        self.owed.insert(entry.key(), entry.block_height);
+        let below = entry.block_height.saturating_sub(1);
+        if let Some(scanned) = self.scanned.get_mut(&entry.identity_id) {
+            *scanned = (*scanned).min(below);
+        }
+    }
+
+    /// The highest checkpoint `identity` may take as scanned: below its lowest owed row.
+    fn scan_limit(&self, identity: &Identifier) -> u64 {
+        self.owed
+            .range((*identity, [0; 32])..=(*identity, [u8::MAX; 32]))
+            .map(|(_, height)| height.saturating_sub(1))
+            .min()
+            .unwrap_or(u64::MAX)
     }
 
     /// Forget every identity the generation no longer holds: its heights, its scanned
@@ -259,6 +286,8 @@ impl GenerationState {
             .retain(|identity, _| identities.contains(identity));
         self.recorded
             .retain(|(identity, _)| identities.contains(identity));
+        self.owed
+            .retain(|(identity, _), _| identities.contains(identity));
         if let Some(queued) = &mut self.pending {
             let changeset = queued.write.changeset_mut();
             changeset
@@ -543,6 +572,9 @@ impl<G: Generation> Machine<G> {
             }
             Event::Disabled => {
                 for state in self.generations.values_mut() {
+                    // What was dropped stays owed, and what was scanned stays: a row seen
+                    // proved is not passed when recording is on again.
+                    state.drop_pending_rows();
                     state.pending = None;
                     state.recorded.clear();
                     state.store_pending = false;
@@ -945,8 +977,9 @@ impl<G: Generation> Machine<G> {
                 if !holders.contains(&generation) || !held.contains_key(identity) {
                     continue;
                 }
+                let limit = state.scan_limit(identity);
                 let scanned = state.scanned.entry(*identity).or_insert(height);
-                *scanned = (*scanned).max(height);
+                *scanned = (*scanned).max(height).min(limit);
                 let resume = scanned.saturating_add(1);
                 if state
                     .heights
@@ -986,6 +1019,7 @@ impl<G: Generation> Machine<G> {
             // if it did, the row is not dropped silently: the stream starts over from the
             // durable heights.
             if state.pending.is_some() {
+                state.owe(&row);
                 self.leave_stream(&generation);
                 self.request_restart(actions);
                 continue;
@@ -1027,8 +1061,18 @@ impl<G: Generation> Machine<G> {
                             let resume = state.heights.entry(*identity).or_insert(*height);
                             *resume = (*resume).max(*height);
                         }
+                        // A placement passes an owed row only with a gap over it.
+                        let heights = &state.heights;
+                        state.owed.retain(|(identity, _), owed| {
+                            heights.get(identity).is_none_or(|held| *owed >= *held)
+                        });
                     }
-                    Write::Rows(_) => state.rows_since_raise = true,
+                    Write::Rows(changeset) => {
+                        state.rows_since_raise = true;
+                        for entry in &changeset.entries {
+                            state.owed.remove(&entry.key());
+                        }
+                    }
                 }
             }
             state.backoff = FIRST_BACKOFF;
