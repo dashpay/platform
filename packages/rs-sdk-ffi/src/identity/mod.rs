@@ -28,8 +28,8 @@ pub use create_from_components::{dash_sdk_identity_create_from_components, DashS
 pub use get_public_key::dash_sdk_identity_get_public_key_by_id;
 pub use info::{dash_sdk_identity_destroy, dash_sdk_identity_get_info};
 pub use keys::{
-    dash_sdk_identity_get_signing_key_for_transition, dash_sdk_identity_get_transfer_private_key,
-    dash_sdk_identity_public_key_destroy, dash_sdk_identity_public_key_get_id, StateTransitionType,
+    dash_sdk_identity_get_transfer_private_key, dash_sdk_identity_public_key_destroy,
+    dash_sdk_identity_public_key_get_id,
 };
 pub use names::dash_sdk_identity_register_name;
 pub use parse::dash_sdk_identity_parse_json;
