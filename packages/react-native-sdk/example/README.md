@@ -29,7 +29,8 @@ of screens. The screens so far, by tab:
   `contactRequestRoute`,
   `sendKeyExchangeContactRequest`, `acceptContactRequestThroughKeyExchange`,
   `latestContactRequests`, `contactLists`,
-  `acceptContactRequest`, `privateContact`, `reserveContactPaymentAddress`.
+  `acceptContactRequest`, `acceptPublicContactRequest`, `privateContact`,
+  `reserveContactPaymentAddress`.
 - **DashPay > Add contact** (`dashpay-add-contact`): a first contact request the
   way Rust says the contact is reached. See
   [Requests through a key exchange](#requests-through-a-key-exchange).
@@ -92,8 +93,10 @@ whichever private kind the request is, on every screen
 (`src/screens/dashpay/AcceptQuestion.tsx`): **Accept** on a request's page,
 `acceptPrivateContactRequest`, `acceptContactRequestThroughKeyExchange`, and
 `acceptContactRequest` where the wallet answers privately. That last button asks the
-wallet first (`syncPrivateContactRequests`, then `privateContact`), and asks nothing
-for a public request. The call is made once the user agrees. After Cancel, another
+wallet first (`privateContact`). For a public request it asks nothing and calls
+`acceptPublicContactRequest`, which cannot pay from the shielded balance: where the
+wallet finds a private request only then, it sends nothing (`code` 68), and another
+press asks. The call is made once the user agrees. After Cancel, another
 press, or once the screen is left, none is made, and the output says so.
 
 ### Requests through a key exchange

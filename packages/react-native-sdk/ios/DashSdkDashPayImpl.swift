@@ -522,6 +522,32 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
+    @objc(acceptPublicContactRequest:walletId:ourIdentityId:senderIdentityId:resolve:reject:)
+    public func acceptPublicContactRequest(
+        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                ours: try DashSdkCalls.id(ourIdentityId, "ourIdentityId"),
+                sender: try DashSdkCalls.id(senderIdentityId, "senderIdentityId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            guard let request = try wallet.managedIdentity(identityId: input.ours)
+                .getIncomingContactRequest(senderId: input.sender)
+            else {
+                throw DashSdkBridgeError(
+                    "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
+            }
+            _ = try await wallet.acceptContactRequest(request, signer: Self.signer(entry))
+            return nil
+        }
+    }
+
     @objc(privateContactReadiness:walletId:identityId:resolve:reject:)
     public func privateContactReadiness(
         _ managerId: Any?, walletId: Any?, identityId: Any?,

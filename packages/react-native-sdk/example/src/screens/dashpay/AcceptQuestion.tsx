@@ -39,57 +39,74 @@ export function AcceptQuestion({
 export const NOT_AGREED_MESSAGE =
   'You did not agree to pay for this accept. Nothing was sent, and nothing was paid.';
 
+/** What a call shows that was given up before it was made. */
+export const GIVEN_UP_MESSAGE =
+  'The screen was left, or the button was pressed again, before this accept was made. Nothing ' +
+  'was sent, and nothing was paid.';
+
 /**
  * The same question for a button that makes one accept call. Await `ask` before
- * the call: it resolves once the user agreed, or where `isPaid` says that there is
- * nothing to agree to, and rejects otherwise. Leaving the screen, or another press,
- * is no agreement. Show `question` beside the button.
+ * the call: it resolves to `true` once the user agreed, to `false` where `isPaid`
+ * says that there is nothing to agree to, and rejects otherwise. Leaving the
+ * screen, or another press, ends the one before, also while `isPaid` is looked up.
+ * Show `question` beside the button.
  */
 export function useAcceptQuestion(testID: string): {
-  ask: (pair: ContactPair, isPaid: () => Promise<boolean>) => Promise<void>;
+  ask: (pair: ContactPair, isPaid: () => Promise<boolean>) => Promise<boolean>;
   question: ReactNode;
 } {
   const reads = useContactRequestReads();
   const [shown, setShown] = useState<{
     contactName: string;
-    answer: (hasAgreed: boolean) => void;
+    agree: () => void;
+    refuse: () => void;
   } | null>(null);
-  const open = useRef<((hasAgreed: boolean) => void) | null>(null);
-  useEffect(() => () => open.current?.(false), []);
+  /** Gives up the press that is looked up or asked about, null when there is none. */
+  const giveUp = useRef<(() => void) | null>(null);
+  useEffect(() => () => giveUp.current?.(), []);
 
-  const agree = (contactName: string) =>
-    new Promise<void>((resolve, reject) => {
-      open.current?.(false);
-      const answer = (hasAgreed: boolean) => {
-        if (open.current === answer) {
-          open.current = null;
+  const settle = (pair: ContactPair, isPaid: () => Promise<boolean>) =>
+    new Promise<boolean>((resolve, reject) => {
+      giveUp.current?.();
+      const end = (settled: () => void) => {
+        if (giveUp.current === stop) {
+          giveUp.current = null;
           setShown(null);
-        }
-        if (hasAgreed) {
-          resolve();
-        } else {
-          reject(new Error(NOT_AGREED_MESSAGE));
+          settled();
         }
       };
-      open.current = answer;
-      setShown({ contactName, answer });
+      const stop = () => end(() => reject(new Error(GIVEN_UP_MESSAGE)));
+      giveUp.current = stop;
+      isPaid().then(
+        paid => {
+          if (giveUp.current !== stop) {
+            return;
+          }
+          if (!paid) {
+            end(() => resolve(false));
+            return;
+          }
+          setShown({
+            contactName: contactNameInText(reads, pair),
+            agree: () => end(() => resolve(true)),
+            refuse: () => end(() => reject(new Error(NOT_AGREED_MESSAGE))),
+          });
+        },
+        error => end(() => reject(error)),
+      );
     });
 
   return {
     // Nobody is asked about an accept that would be refused.
     ask: (pair, isPaid) =>
-      contactRequests.unlessBusy(pair, async () => {
-        if (await isPaid()) {
-          await agree(contactNameInText(reads, pair));
-        }
-      }),
+      contactRequests.unlessBusy(pair, () => settle(pair, isPaid)),
     question:
       shown === null ? null : (
         <AcceptQuestion
           testID={testID}
           contactName={shown.contactName}
-          onAccept={() => shown.answer(true)}
-          onCancel={() => shown.answer(false)}
+          onAccept={shown.agree}
+          onCancel={shown.refuse}
         />
       ),
   };

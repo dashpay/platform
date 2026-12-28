@@ -186,7 +186,7 @@ test('every call of the package has a button on exactly one screen, and addListe
 
 /** The calls that read, before they are made, whether the user has to agree to pay. */
 const READS_FIRST: Readonly<Record<string, readonly string[]>> = {
-  acceptContactRequest: ['syncPrivateContactRequests', 'privateContact'],
+  acceptContactRequest: ['privateContact'],
 };
 
 /** Presses the button of `call`, and agrees where it asks before it pays. */
@@ -201,6 +201,8 @@ test.each(CALLS)(
   '%s: one press is one native call of the same name, its result shown as it came',
   async call => {
     const result = call in RESULTS ? RESULTS[call] : null;
+    // `acceptContactRequest` makes the public accept for any other request.
+    nativeModule.privateContact.mockResolvedValue({ receivedPrivately: true });
     nativeModule[call].mockResolvedValue(result);
     await openCallScreen(call);
 
@@ -239,6 +241,9 @@ test.each(CALLS)(
         userInfo,
       }),
     );
+    if (READS_FIRST[call] !== undefined) {
+      nativeModule.privateContact.mockResolvedValue({ receivedPrivately: true });
+    }
     await openCallScreen(call);
 
     await make(call);

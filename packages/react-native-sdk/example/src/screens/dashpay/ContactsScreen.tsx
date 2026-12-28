@@ -11,12 +11,15 @@
  *
  * An accept that is paid from the shielded balance asks first
  * (`useAcceptQuestion`): one through a key exchange always, and
- * `acceptContactRequest` where the wallet answers the request privately.
+ * `acceptContactRequest` where the wallet answers the request privately. Where it
+ * asks nothing it makes `acceptPublicContactRequest`, which cannot pay from there:
+ * `acceptContactRequest` would, for a private request that the wallet finds only then.
  */
 import React, { useState } from 'react';
 import {
   acceptContactRequest,
   acceptContactRequestThroughKeyExchange,
+  acceptPublicContactRequest,
   contactLists,
   contactRequestRoute,
   privateContact,
@@ -69,6 +72,7 @@ export function ContactsScreen() {
 
   const [acceptSenderIdentityId, setAcceptSenderIdentityId] = useState('');
   const [acceptAccount, setAcceptAccount] = useState('');
+  const [publicSenderId, setPublicSenderId] = useState('');
 
   const [routeContactId, setRouteContactId] = useState('');
   const [exchangeAccount, setExchangeAccount] = useState('0');
@@ -394,18 +398,27 @@ export function ContactsScreen() {
       <Action
         call="acceptContactRequest"
         pays
-        note="Uses managerId, walletId and identityId (ourIdentityId). Replies the way the request came: privately, paid from the shielded account, to a private one. Reads the private requests and asks the wallet which it is first (syncPrivateContactRequests, privateContact), and asks you before it pays."
+        note="Uses managerId, walletId and identityId (ourIdentityId). Replies the way the request came: privately, paid from the shielded account, to a private one. Asks the wallet which it is (privateContact), and asks you before it pays. For a public one it calls acceptPublicContactRequest, which sends nothing where the wallet finds a private request after all: press again then."
         run={async () => {
           const pair = pairWith(acceptSenderIdentityId);
-          await accept.ask(pair, () => walletRepliesPrivately(pair));
+          const hasAgreed = await accept.ask(pair, () =>
+            walletRepliesPrivately(pair),
+          );
           return contactRequests.unlessBusy(pair, () =>
-            acceptContactRequest(
-              managerId,
-              walletId,
-              identityId,
-              acceptSenderIdentityId,
-              requiredNumberArg(acceptAccount),
-            ),
+            hasAgreed
+              ? acceptContactRequest(
+                  managerId,
+                  walletId,
+                  identityId,
+                  acceptSenderIdentityId,
+                  requiredNumberArg(acceptAccount),
+                )
+              : acceptPublicContactRequest(
+                  managerId,
+                  walletId,
+                  identityId,
+                  acceptSenderIdentityId,
+                ),
           );
         }}
       >
@@ -423,6 +436,29 @@ export function ContactsScreen() {
         />
       </Action>
       {accept.question}
+
+      <Action
+        call="acceptPublicContactRequest"
+        pays
+        note="Uses managerId, walletId and identityId (ourIdentityId). Replies with a public contactRequest document, for a document fee, and never pays from the shielded balance: code 68, with nothing sent, for a request that came privately."
+        run={() =>
+          contactRequests.unlessBusy(pairWith(publicSenderId), () =>
+            acceptPublicContactRequest(
+              managerId,
+              walletId,
+              identityId,
+              publicSenderId,
+            ),
+          )
+        }
+      >
+        <TextField
+          testID="acceptPublicContactRequest-senderIdentityId-input"
+          label="senderIdentityId"
+          value={publicSenderId}
+          onChangeText={setPublicSenderId}
+        />
+      </Action>
 
       <Action
         call="privateContact"

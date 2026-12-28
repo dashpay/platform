@@ -3989,6 +3989,8 @@ describe('every accept that is paid from the shielded balance', () => {
     },
   );
 
+  const publicly = () => nativeCalls().acceptPublicContactRequest ?? [];
+
   test.each([
     ['a public one', () => cameAs(false)],
     ['one of a contact without private requests', () => {}],
@@ -3996,49 +3998,67 @@ describe('every accept that is paid from the shielded balance', () => {
     came();
     await onContacts('acceptContactRequest')();
     await press('acceptContactRequest-button');
-    expect(nativeCalls().acceptContactRequest).toStrictEqual([
-      ['m', 'w', OURS, BOB, 0],
-    ]);
-  });
-
-  test('should read the private requests before it says that there is nothing to pay', async () => {
-    cameAs(false);
-    nativeModule.syncPrivateContactRequests.mockImplementationOnce(async () => {
-      cameAs(true);
-      return { complete: true };
-    });
-    await onContacts('acceptContactRequest')();
-    await press('acceptContactRequest-button');
-    expect(isShown('acceptContactRequest-question.accept')).toBe(true);
+    expect(publicly()).toStrictEqual([['m', 'w', OURS, BOB]]);
+    expect(text('acceptContactRequest-status')).toBe('ok');
     expect(nativeCalls().acceptContactRequest).toBeUndefined();
   });
 
-  test('should send nothing where it cannot tell whether the accept is paid for', async () => {
-    const readings: (() => void)[] = [
-      () =>
-        nativeModule.syncPrivateContactRequests.mockRejectedValueOnce(
-          rejection(74, 'notSent'),
-        ),
-      () =>
-        nativeModule.syncPrivateContactRequests.mockResolvedValueOnce({
-          complete: false,
-        }),
-      () =>
-        nativeModule.privateContact.mockRejectedValueOnce(new Error('closed')),
-    ];
+  // The wallet reads the requests during the accept, and can find a private one only then.
+  test('should pay nothing for a private request that the wallet finds only during the accept, and then ask', async () => {
+    cameAs(false);
+    nativeModule.acceptPublicContactRequest.mockImplementationOnce(async () => {
+      cameAs(true);
+      throw rejection(68, 'notSent');
+    });
     await onContacts('acceptContactRequest')();
-    for (const fails of readings) {
-      fails();
-      await press('acceptContactRequest-button');
-      expect(text('acceptContactRequest-status')).toBe('error');
-      expect(nativeCalls().acceptContactRequest).toBeUndefined();
-    }
-    // A network without private requests has none to answer.
-    nativeModule.syncPrivateContactRequests.mockRejectedValueOnce(
-      rejection(70, 'notSent'),
-    );
     await press('acceptContactRequest-button');
-    expect(nativeCalls().acceptContactRequest).toHaveLength(1);
+    expect(output('acceptContactRequest')).toMatchObject({
+      ok: false,
+      error: { code: 68, delivery: 'notSent' },
+    });
+    expect(nativeCalls().acceptContactRequest).toBeUndefined();
+
+    await press('acceptContactRequest-button');
+    expect(isShown('acceptContactRequest-question.accept')).toBe(true);
+    expect(nativeCalls().acceptContactRequest).toBeUndefined();
+    expect(publicly()).toHaveLength(1);
+  });
+
+  test('should send nothing where it cannot tell whether the accept is paid for', async () => {
+    nativeModule.privateContact.mockRejectedValueOnce(new Error('closed'));
+    await onContacts('acceptContactRequest')();
+    await press('acceptContactRequest-button');
+    expect(text('acceptContactRequest-status')).toBe('error');
+    expect(nativeCalls().acceptContactRequest).toBeUndefined();
+    expect(publicly()).toHaveLength(0);
+  });
+
+  test.each([true, false])(
+    'should give the accept up where the screen is left while the wallet is asked (came privately: %s)',
+    async receivedPrivately => {
+      const looked = deferred<{ receivedPrivately: boolean }>();
+      nativeModule.privateContact.mockReturnValueOnce(looked.promise);
+      await onContacts('acceptContactRequest')();
+      await press('acceptContactRequest-button');
+      expect(text('inflight-status')).toBe('in flight: 1');
+      await press('back-button');
+      await settle(() => looked.resolve({ receivedPrivately }));
+
+      expect(text('inflight-status')).toBe('in flight: 0');
+      expect(nativeCalls().acceptContactRequest).toBeUndefined();
+      expect(publicly()).toHaveLength(0);
+    },
+  );
+
+  test('should make one accept where the button is pressed again while the wallet is asked', async () => {
+    const first = deferred<null>();
+    nativeModule.privateContact.mockReturnValueOnce(first.promise);
+    await onContacts('acceptContactRequest')();
+    await press('acceptContactRequest-button');
+    await press('acceptContactRequest-button');
+    await settle(() => first.resolve(null));
+    expect(publicly()).toHaveLength(1);
+    expect(text('inflight-status')).toBe('in flight: 0');
   });
 });
 
@@ -4066,7 +4086,18 @@ describe('the older calls while a request to the contact is not settled', () => 
       async () => {
         await open('contacts');
         await type('acceptContactRequest-senderIdentityId-input', BOB);
-        await press('acceptContactRequest-button');
+        nativeModule.privateContact.mockResolvedValue({
+          receivedPrivately: true,
+        });
+        await pressPaidAccept('acceptContactRequest');
+      },
+    ],
+    [
+      'acceptPublicContactRequest',
+      async () => {
+        await open('contacts');
+        await type('acceptPublicContactRequest-senderIdentityId-input', BOB);
+        await press('acceptPublicContactRequest-button');
       },
     ],
     [

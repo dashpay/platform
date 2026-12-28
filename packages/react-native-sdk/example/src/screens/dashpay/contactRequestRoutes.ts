@@ -13,7 +13,6 @@ import {
   contactRequestRoute,
   privateContact,
   syncKeyExchangeContactRequests,
-  syncPrivateContactRequests,
 } from '@dashevo/react-native-sdk';
 import type {
   ContactRequestRoute,
@@ -237,30 +236,13 @@ export async function readContactRequestRoute(
 
 /**
  * Whether the wallet answers the contact's request privately, and so from the
- * shielded balance, where it is accepted with `acceptContactRequest`: it says so of
- * a request that came privately (`receivedPrivately`).
- *
- * The private requests are read first, as that accept does before it decides: the
- * contact can have sent a private one that the wallet has not read yet. Where they
- * cannot be read this rejects, and the accept would be refused too.
+ * shielded balance, where the older requests go out: it says so of a request that
+ * came privately (`receivedPrivately`). It is what the wallet knows now. Where it
+ * finds a private request only later, `acceptPublicContactRequest` sends nothing.
  */
 export async function walletRepliesPrivately(
   pair: ContactPair,
 ): Promise<boolean> {
-  try {
-    const report = await syncPrivateContactRequests(
-      pair.managerId,
-      pair.walletId,
-    );
-    if (report?.complete === false) {
-      throw new Error(PRIVATE_STORE_NOT_READ_MESSAGE);
-    }
-  } catch (error) {
-    // A network without private requests is expected: there is none to answer.
-    if (walletCode(error) !== WALLET_CODES.protocolVersionNotActive) {
-      throw error;
-    }
-  }
   const contact = await privateContact(
     pair.managerId,
     pair.walletId,
