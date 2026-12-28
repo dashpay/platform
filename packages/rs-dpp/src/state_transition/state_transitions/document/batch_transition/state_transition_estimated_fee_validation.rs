@@ -242,9 +242,7 @@ impl BatchTransition {
     /// `metered_fee < flat_minimum`. A sub-transition carrying a bundle writes notes and
     /// nullifiers, whose metered storage alone prices it two orders of magnitude above the
     /// flat minimum, so no such batch exists. Anything that lets a bundle ride on a
-    /// sub-transition cheaper than the flat minimum reopens that band; the same reasoning is
-    /// recorded on `SystemLimits::max_transitions_in_documents_batch`, which is where the
-    /// shape of a batch is decided.
+    /// sub-transition cheaper than the flat minimum reopens that band.
     ///
     /// The caller decides whether to ask for it. A batch that asks the contract owner to pay
     /// its gas is not asked, because the compute fee is gas.
