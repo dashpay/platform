@@ -713,8 +713,16 @@ impl SpvRuntime {
         };
         // Sync can fail after the check. Only the client that answered can
         // tell us whether its miss still counts.
-        if key.is_err() && !client.is_running() {
-            key = Err(MasternodeListNotCurrentError::NotRunning.into());
+        if let Err(error) = &key {
+            if !client.is_running() {
+                tracing::debug!(
+                    quorum_type,
+                    height,
+                    %error,
+                    "SPV client stopped after a failed quorum lookup"
+                );
+                key = Err(MasternodeListNotCurrentError::NotRunning.into());
+            }
         }
         Ok(CheckedQuorumKey { tip_is_stale, key })
     }

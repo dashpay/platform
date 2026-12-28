@@ -48,7 +48,19 @@ pub trait SpvQuorumReader: Send + Sync {
     /// Check that the client is synced and read the key from that same client,
     /// so a client stopped and started meanwhile cannot answer for it.
     ///
-    /// `Err` means the client could not be asked at all.
+    /// An outer `Err` means the client could not be asked at all. Return
+    /// [`SpvQuorumRead::NotReady`] when the client has no usable list.
+    ///
+    /// Set the `key` in [`SpvQuorumRead::Answered`] to the appropriate error
+    /// when the lookup fails.
+    ///
+    /// - [`ContextProviderError::QuorumHistoryNotCovered`] for missing local history.
+    /// - [`ContextProviderError::QuorumSourceUnavailable`] for an unavailable source
+    ///   or a key that has yet to be verified.
+    /// - [`ContextProviderError::InvalidQuorum`] for a disallowed quorum type.
+    ///
+    /// Callers use these distinctions to decide whether a failed lookup counts
+    /// against the node that supplied the proof.
     fn read_quorum_key(
         &self,
         quorum_type: u32,
