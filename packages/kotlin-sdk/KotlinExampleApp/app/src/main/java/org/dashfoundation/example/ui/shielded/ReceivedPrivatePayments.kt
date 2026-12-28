@@ -209,11 +209,15 @@ internal suspend fun privatePaymentOrigins(
     }
 }
 
-/** The origin of the payment [row] stands for, null for any other row. */
+/**
+ * The origin of the payment [row] stands for, null for any other row. A row that
+ * an older version made of several payments has one only where they all do.
+ */
 internal fun Map<String, PrivatePaymentOrigin>.of(row: ShieldedActivityEntity): PrivatePaymentOrigin? {
     if (row.kindTag != KIND_RECEIVED) return null
     return row.noteCmxs.asList().chunked(NOTE_COMMITMENT_BYTES)
-        .firstNotNullOfOrNull { this[it.toByteArray().toHex()] }
+        .mapNotNull { this[it.toByteArray().toHex()] }
+        .distinct().singleOrNull()
 }
 
 /** The alias of [contactId] in [rows], the contact requests of one identity on every network. */

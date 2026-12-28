@@ -191,6 +191,7 @@ class ReceivedPrivatePaymentsTest {
             origins.of(row(KIND_RECEIVED, 13))?.text,
         )
         assertEquals("At the private address of alice", origins.of(row(KIND_RECEIVED, 14))?.text)
+        assertNull("a row of several has none where they differ", origins.of(row(KIND_RECEIVED, 11, 14)))
         assertNull(origins.of(row(KIND_RECEIVED, 99)))
         assertNull("a send's change", origins.of(row(kind = 3, 11)))
     }

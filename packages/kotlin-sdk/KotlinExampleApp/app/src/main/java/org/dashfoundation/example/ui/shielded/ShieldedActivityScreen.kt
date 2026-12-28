@@ -43,7 +43,6 @@ import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityDebitRecoveryRecord
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 import org.dashfoundation.example.di.LocalAppContainer
-import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.tokens.displayLabel
 import org.dashfoundation.example.util.Base58
@@ -96,7 +95,6 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
     var recovery by remember(manager, walletIdHex) {
         mutableStateOf(RecoveryReadState<ShieldedIdentityDebitRecoveryRecord>())
     }
-    val network by LocalAppState.current.currentNetwork.collectAsStateWithLifecycle()
     // Whose address each received private payment was paid to. The rows do not
     // hold it: the wallet tells it from the contact requests it knows now.
     var origins by remember(manager, walletIdHex) { mutableStateOf(emptyMap<String, PrivatePaymentOrigin>()) }
@@ -139,7 +137,7 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
                     },
                     read = { activeManager.receivedShieldedPayments(walletId, it) },
                     contactName = { identity, contact ->
-                        container.contactNameInText(network, wallet, identity, contact)
+                        container.contactNameInText(activeManager.network, wallet, identity, contact)
                     },
                 )
                 break

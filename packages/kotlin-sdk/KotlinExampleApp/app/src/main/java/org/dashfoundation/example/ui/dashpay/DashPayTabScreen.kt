@@ -570,9 +570,10 @@ private fun BalanceRow(
     }.collectAsStateWithLifecycle(initialValue = 0)
     val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
     val requestsRead = reads.of(ContactRequestReads.Key.of(identity))
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
     val received = rememberReceivedPayments(
         manager.takeIf { container.shieldedService.isAvailable }, walletId, identityId.toHex(), syncPasses, isSyncing,
-        requestsRead,
+        requestsRead, isShieldedBound,
     )
     FormSection {
         LabeledContent(
@@ -602,6 +603,15 @@ private fun BalanceRow(
                     testTag = "dashpay.receivedPrivately.readRequests",
                 )
             }
+        }
+        // Before the wallet is bound there is nothing to read yet, which is no failure
+        received.note?.takeIf { received.failure != null && isShieldedBound }?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("dashpay.receivedPrivately.notRead"),
+            )
         }
     }
 }
