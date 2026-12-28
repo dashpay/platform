@@ -45,10 +45,12 @@ use dpp::prelude::{AssetLockProof, IdentityNonce};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, DocumentDeleteTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
 use dpp::state_transition::batch_transition::document_delete_transition::DocumentDeleteTransitionV0;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
@@ -82,6 +84,7 @@ use dpp::voting::vote_polls::VotePoll;
 use dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dpp::voting::votes::resource_vote::ResourceVote;
 use dpp::voting::votes::Vote;
+use drive::cache::DataContractCache;
 use drive::drive::document::expiration::pricing::document_type_weighted_index_levels;
 use drive::util::object_size_info::{DocumentAndContractInfo, DocumentInfo, OwnedDocumentInfo};
 use rand::rngs::StdRng;
@@ -890,6 +893,13 @@ async fn should_count_what_it_takes_to_check_strings_against_patterns() {
     let (short, long) = ("^[a-z]{0,9}[a-z]*$", "^[a-z]{1,860}[a-z]*$");
     let mut chain = text(0, Some(short));
     chain["$ref"] = "#/$defs/long".into();
+    let mut written = schema(text(0, None));
+    for number in 0..16 {
+        let mut copy = text(4 + number, Some(short));
+        copy["generatedFrom"] =
+            json!({ "function": "sys.stringTransformations.lowercase", "params": ["held"] });
+        written["properties"][format!("copy{number}")] = copy;
+    }
     let content = json!({
         "$formatVersion": "1",
         "id": Identifier::from([1; 32]),
@@ -901,6 +911,7 @@ async fn should_count_what_it_takes_to_check_strings_against_patterns() {
             "short": schema(text(0, Some(short))),
             "long": schema(text(0, Some(long))),
             "chain": schema(chain),
+            "written": written,
         },
     });
     let contract = DataContract::from_json(content, true, version).unwrap();
@@ -932,7 +943,18 @@ async fn should_count_what_it_takes_to_check_strings_against_patterns() {
             version,
             None,
         );
-        let create = create.await.unwrap().serialize_to_bytes().unwrap();
+        let mut create = create.await.unwrap();
+        // What the block generates is only sent by clients that do it themselves.
+        if let StateTransition::Batch(BatchTransition::V1(batch)) = &mut create {
+            for one in &mut batch.transitions {
+                if let BatchedTransition::Document(DocumentTransition::Create(create)) = one {
+                    create
+                        .data_mut()
+                        .retain(|name, _| !name.starts_with("copy"));
+                }
+            }
+        }
+        let create = create.serialize_to_bytes().unwrap();
         run_cost(&p, &create).read
     };
     let costs = version.consensus.ordering.unwrap().costs;
@@ -946,6 +968,18 @@ async fn should_count_what_it_takes_to_check_strings_against_patterns() {
     assert_eq!(more - some, 2 * long);
     let (some, more) = (read("chain", 2_000).await, read("chain", 4_000).await);
     assert_eq!(more - some, 2 * (short + long));
+
+    // A block checks and keeps what it writes into a document too. If that is too much, it writes
+    // nothing.
+    let of_all = |sent: u64, written: u64| {
+        let checked = ((sent + written) * 152).div_ceil(1_000) * u64::from(costs.pattern_steps);
+        checked + written.div_ceil(1_024) * u64::from(costs.kilobyte)
+    };
+    let none = read("written", 0).await;
+    let more = async |length: usize| read("written", length).await - none;
+    assert_eq!(more(1_000).await, of_all(1_000, 16_000));
+    assert_eq!(more(4_095).await, of_all(4_095, 16 * 4_095));
+    assert_eq!(more(4_096).await, of_all(4_096, 0));
 
     // A moderator who changes one field makes the block check all strings that the document has.
     let change = |name: &str| {
@@ -2697,6 +2731,113 @@ async fn should_order_others_beside_a_document_that_takes_long() {
     assert!(is_good.unwrap() && cost(&with) <= cost_limit());
     let all: Vec<_> = (0..these.len()).collect();
     assert_eq!(crowded_out(&p, &these, &all), [] as [usize; 0]);
+}
+
+/// What a block leaves out follows from the state, and not from what the node still has in memory of its
+/// contracts: nothing, one large contract at a time, or all.
+#[tokio::test]
+async fn should_leave_out_the_same_with_any_cache_for_contracts() {
+    let version = PlatformVersion::latest();
+    let run = async |memory: u64| {
+        let mut p = platform();
+        p.platform.drive.cache.data_contracts =
+            DataContractCache::with_memory_budget(500, 500, memory);
+        let mut people = Vec::new();
+        for seed in 0..8 {
+            people.push(sender(&mut p, 45 + 15 * seed, dash_to_credits!(5.0)));
+        }
+        let insert = |id: u8, mut content: serde_json::Value| {
+            content["$formatVersion"] = "1".into();
+            content["id"] = json!(Identifier::from([id; 32]));
+            content["ownerId"] = json!(people[0].identity.id());
+            content["version"] = 1.into();
+            // The large ones are stored as contracts were before protocol version 16.
+            let version = if id < 100 { version } else { VERSION };
+            let contract = DataContract::from_json(content, false, version).unwrap();
+            p.drive
+                .insert_contract(&contract, BlockInfo::default(), true, None, version)
+                .unwrap();
+            contract
+        };
+        let large = [100, 101].map(|id| insert(id, one_definition_in_many_places()).id());
+        let note = |target: &str| {
+            json!({ "note": {
+                "type": "object",
+                "properties": { "of": {
+                    "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                    "position": 0, "refersTo": { "type": target },
+                } },
+                "additionalProperties": false,
+            } })
+        };
+        let naming = insert(1, json!({ "documentSchemas": note("contract") }));
+        let mut changing = insert(2, json!({ "documentSchemas": note("identity") }));
+        let create = async |contract: &DataContract, who: &Sender, of: Identifier| {
+            let document_type = contract.document_type_for_name("note").unwrap();
+            let mut document: Document = DocumentV0 {
+                owner_id: who.identity.id(),
+                properties: BTreeMap::from([("of".to_string(), Value::Identifier(of.to_buffer()))]),
+                ..Default::default()
+            }
+            .into();
+            document
+                .set_id_for_creation(document_type, &[7; 32], 1, version)
+                .unwrap();
+            let create = BatchTransition::new_document_creation_transition_from_document(
+                document,
+                document_type,
+                [7; 32],
+                &who.critical_key,
+                1,
+                0,
+                None,
+                &who.signer,
+                version,
+                None,
+            );
+            create.await.unwrap().serialize_to_bytes().unwrap()
+        };
+        let who = people[7].identity.id();
+        let before = create(&changing, &people[1], who).await;
+        let extra = object(strings(1, Some(&"x".repeat(5_000))));
+        changing
+            .set_document_schema("extra", extra.into(), true, &mut vec![], version)
+            .unwrap();
+        changing.set_version(2);
+        let owner = people[0].identity.clone().into_partial_identity_info();
+        let update = DataContractUpdateTransition::new_from_data_contract(
+            changing.clone(),
+            &owner,
+            people[0].critical_key.id(),
+            1,
+            0,
+            &people[0].signer,
+            version,
+            None,
+        );
+        let update = update.await.unwrap().serialize_to_bytes().unwrap();
+        let order = [
+            before,
+            create(&naming, &people[2], large[0]).await,
+            update,
+            create(&changing, &people[3], who).await,
+            create(&naming, &people[4], large[1]).await,
+            create(&naming, &people[5], large[0]).await,
+            create(&naming, &people[6], large[1]).await,
+        ];
+        let order = order_of(&mut p, &order);
+        p.drive.cache.data_contracts.clear();
+        let app = ConsensusAbciApplication::new(&p.platform);
+        let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+        (kept(&built), built.app_hash)
+    };
+    let all = run(u64::MAX).await;
+    assert_eq!(all.0, [0, 1, 2, 3, 4, 5]);
+    // None, one of the large ones, and what a node has by default.
+    for megabytes in [0, 64, 256] {
+        assert_eq!(run(megabytes * 1024 * 1024).await, all, "{megabytes}");
+    }
 }
 
 /// How much has to be loaded for a contract with this ID.

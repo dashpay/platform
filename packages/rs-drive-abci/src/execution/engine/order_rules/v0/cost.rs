@@ -14,6 +14,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
+use dpp::util::ml_dsa_65_ecdsa_p384::{SIGNATURE_SIZE, SIGNATURE_WITH_PUBLIC_KEY_SIZE};
 use dpp::version::OrderCosts;
 
 /// The size of a signature over BLS12-381 or P-384.
@@ -63,9 +64,15 @@ fn looks_for_a_key(transition: &StateTransition) -> bool {
     }
 }
 
-/// How many signatures there are of the length that BLS12-381 and P-384 have in common.
+/// How many signatures there are of the length that BLS12-381 and P-384 have in common, or with one
+/// over P-384 beside one of ML-DSA-65.
 fn curve_signatures(transition: &StateTransition) -> usize {
-    let is_one = |signature: &&BinaryData| signature.len() == CURVE_SIGNATURE_SIZE;
+    let is_one = |signature: &&BinaryData| {
+        matches!(
+            signature.len(),
+            CURVE_SIGNATURE_SIZE | SIGNATURE_SIZE | SIGNATURE_WITH_PUBLIC_KEY_SIZE
+        )
+    };
     let of_keys = new_keys(transition).iter().map(|key| key.signature());
     let of_addresses = witnesses(transition)
         .iter()
@@ -165,6 +172,7 @@ mod tests {
     use super::super::KEPT_SHARE;
     use super::*;
     use dpp::address_funds::PlatformAddress;
+    use dpp::identity::KeyType;
     use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
     use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
     use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
@@ -180,6 +188,7 @@ mod tests {
     use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use dpp::tests::fixtures::get_dashpay_contract_fixture;
+    use dpp::util::witness_signature::identity_entry_len;
     use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
 
     /// One of 98 kB at the limit of its roles took 199 ms.
@@ -267,6 +276,32 @@ mod tests {
         let signatures = |count: u64| cost(Vec::new()) + count * u64::from(costs.signature);
         assert_eq!(cost(vec![single()]), signatures(1));
         assert_eq!(cost(vec![single(), shared(7)]), signatures(8));
+    }
+
+    #[test]
+    fn should_count_each_signature_over_a_curve_that_takes_long() {
+        let ordering = PlatformVersion::latest().consensus.ordering;
+        let costs = ordering.expect("orders").costs;
+        let cost = |signature: usize| {
+            let update = IdentityUpdateTransitionV0 {
+                signature: vec![1; signature].into(),
+                ..Default::default()
+            };
+            static_cost(&IdentityUpdateTransition::V0(update).into(), 100, &costs)
+        };
+        let types = [
+            KeyType::BLS12_381,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+        ];
+        for key_type in types {
+            let more = cost(identity_entry_len(key_type).unwrap()) - cost(65);
+            assert_eq!(more, u64::from(costs.curve_signature), "{key_type}");
+        }
+        for key_type in [KeyType::ML_DSA_65_HASH256, KeyType::SLH_DSA_SHA2_128S] {
+            assert_eq!(cost(identity_entry_len(key_type).unwrap()), cost(65));
+        }
     }
 
     #[test]

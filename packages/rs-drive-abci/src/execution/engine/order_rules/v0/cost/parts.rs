@@ -1370,7 +1370,10 @@ impl Parts {
                 },
             )) => {
                 self.add("data", INDEX_LEVELS);
-                self.add("strings in data", PATTERNS);
+                self.add(
+                    "strings in data, with those that the block generates",
+                    PATTERNS,
+                );
                 self.add("prefunded_voting_balance", INDEX_LEVELS);
                 base
             }
@@ -1382,14 +1385,20 @@ impl Parts {
                 },
             )) => {
                 self.add("data", INDEX_LEVELS);
-                self.add("strings in data", PATTERNS);
+                self.add(
+                    "strings in data, with those that the block generates",
+                    PATTERNS,
+                );
                 base
             }
             DocumentTransition::IndexOnlyDelete(DocumentIndexOnlyDeleteTransition::V0(
                 DocumentIndexOnlyDeleteTransitionV0 { base, data: _ },
             )) => {
                 self.add("data", INDEX_LEVELS);
-                self.add("strings in data", PATTERNS);
+                self.add(
+                    "strings in data, with those that the block generates",
+                    PATTERNS,
+                );
                 base
             }
             DocumentTransition::Delete(DocumentDeleteTransition::V0(

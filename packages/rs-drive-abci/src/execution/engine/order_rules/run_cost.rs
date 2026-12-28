@@ -24,9 +24,10 @@ use dpp::data_contract::associated_token::token_perpetual_distribution::methods:
 use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
 use dpp::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
-use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::array::ArrayItemType;
 use dpp::data_contract::document_type::class_methods::compile_role;
+use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::schema::validation_schema::steps_of_contest_pattern;
 use dpp::data_contract::document_type::{
     ContestedIndexFieldMatch, DocumentPropertyReferenceTarget, DocumentPropertyType,
@@ -246,7 +247,7 @@ struct Reads<'a, C> {
     platform_version: &'a PlatformVersion,
     cost: u64,
     loaded: u64,
-    /// What it takes to check strings against patterns.
+    /// What it takes to check strings against patterns, and to keep those that the block writes.
     strings: u64,
     most: u64,
     /// What it writes to time ranges that expire.
@@ -376,7 +377,8 @@ impl<C> Reads<'_, C> {
                 None
             }
             DocumentTransition::IndexOnlyDelete(delete) => {
-                self.add_patterns(contract, document_type, texts_size(delete.data()));
+                let bytes = self.strings_in(document_type, delete.data())?;
+                self.add_patterns(contract, document_type, bytes);
                 None
             }
             DocumentTransition::Delete(_)
@@ -391,7 +393,7 @@ impl<C> Reads<'_, C> {
             self.add_load(1, self.costs.contract_loaded);
         }
         if let Some((data, is_create)) = data {
-            let bytes = texts_size(data);
+            let bytes = self.strings_in(document_type, data)?;
             self.add_patterns(contract, document_type, bytes);
             if is_create {
                 self.add_steps(bytes, steps_of_a_contest(document_type));
@@ -407,6 +409,27 @@ impl<C> Reads<'_, C> {
         }
         others.remove(&contract.id());
         self.others(others)
+    }
+
+    /// The bytes of all strings that a block checks: those of the document, and those that it writes
+    /// into it itself. It does not write more than a limit, and refuses the document then.
+    fn strings_in(
+        &mut self,
+        document_type: DocumentTypeRef<'_>,
+        data: &BTreeMap<String, Value>,
+    ) -> Result<u64, Error> {
+        let sent = texts_size(data);
+        if document_type.generated_from_fields().is_empty() {
+            return Ok(sent);
+        }
+        let mut data = data.clone();
+        document_type.fill_generated_properties(&mut data, self.platform_version)?;
+        let all = texts_size(&data);
+        let written = (all - sent).div_ceil(1024);
+        self.strings = self
+            .strings
+            .saturating_add(part(written, self.costs.kilobyte));
+        Ok(all)
     }
 
     /// What it takes to check strings of so many bytes against the patterns of a type. These are
