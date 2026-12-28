@@ -1422,6 +1422,23 @@ pub enum PlatformWalletError {
         operation: String,
     },
 
+    /// An earlier request for this same operation, whose outcome was not known, was closed while
+    /// this request was being admitted with nothing to show whether it executed: what it spends
+    /// (the nonces it signed) was used up, and for as long as the wallet kept asking no read
+    /// showed whether by that request or by another spend. It may have executed. Nothing new was
+    /// signed or sent: the caller asked again without knowing that, and sending again could pay
+    /// twice. The refusal is made once: the earlier record is closed, so the same request made
+    /// again is a new operation and goes ahead.
+    #[error(
+        "an earlier request ({operation}) for this operation may have executed: what it spends \
+         was used up, and the wallet cannot tell whether by that request. Nothing new was signed \
+         or sent. Check the balance, then ask again if it is still needed"
+    )]
+    EarlierOperationUnattributed {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
     /// A pending operation could not be abandoned: the wallet holds no such open operation,
     /// the operation is not one that can be given up on (it is being signed now, or its
     /// outcome is already known), or the caller did not acknowledge that the operation may
