@@ -1473,7 +1473,7 @@ pub struct DpnsNameStateEntry {
     pub normalized_label: String,
     /// Normalized parent domain (today always "dash").
     pub normalized_parent_domain_name: String,
-    /// Listed sale price in credits (`$price`). `None` = not for sale.
+    /// The document's raw `$price` in credits. The name is for sale only when it is above 0.
     pub price: Option<Credits>,
     /// Ownership status relative to `wallet_identity_id`.
     pub status: DpnsNameSaleStatus,

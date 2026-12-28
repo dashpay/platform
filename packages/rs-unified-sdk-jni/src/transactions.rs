@@ -428,9 +428,9 @@ fn document_price_op<'l>(
     price: jlong,
     signer_handle: jlong,
 ) -> jstring {
-    // Reject a negative price at the boundary rather than clamping: a
-    // silently clamped-to-zero price would post a document anyone can buy
-    // for free.
+    // Reject a negative price at the boundary rather than clamping: a price silently clamped
+    // to 0 would take the document off sale from protocol version 16, and before it could let
+    // someone take the document for 0 credits.
     if price < 0 {
         throw_sdk_exception(env, 1, "price must be non-negative");
         return ptr::null_mut();

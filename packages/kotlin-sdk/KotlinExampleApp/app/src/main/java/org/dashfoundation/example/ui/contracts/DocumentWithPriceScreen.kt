@@ -279,7 +279,12 @@ fun DocumentWithPriceScreen(
                         value = newPriceText,
                         onValueChange = { newPriceText = it.filter(Char::isDigit) },
                         label = { Text("New price (credits)") },
-                        supportingText = { Text("0 removes the price (not for sale)") },
+                        supportingText = {
+                            Text(
+                                "From protocol 16, 0 takes it off sale. " +
+                                    "On earlier versions, do not use 0 to delist.",
+                            )
+                        },
                         singleLine = true,
                         enabled = !isSubmitting,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
