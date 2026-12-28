@@ -30,6 +30,9 @@ mod pending_batches;
 pub mod proposals;
 pub mod prover;
 mod rebroadcast_pace;
+pub mod received_payments;
+#[cfg(test)]
+mod received_payments_tests;
 #[cfg(test)]
 mod refused_pass_tests;
 #[cfg(test)]
@@ -90,6 +93,9 @@ pub use operations::{
 };
 pub use proposals::{SentShieldedTransfer, ShieldedProposalRefusal, ShieldedTransferProposal};
 pub use prover::CachedOrchardProver;
+pub use received_payments::{
+    PaidShieldedAddress, ReceivedShieldedPayment, ReceivedShieldedPayments,
+};
 pub use seed_pool::{SeedPoolOutcome, SeedPoolProgress, DEFAULT_SEED_POOL_TARGET_NOTES};
 pub use store::{
     ContactRequestPair, IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus,

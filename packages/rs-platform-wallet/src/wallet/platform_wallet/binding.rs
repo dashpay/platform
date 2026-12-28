@@ -153,6 +153,45 @@ impl PlatformWallet {
             .await
     }
 
+    /// Bind the shielded accounts of the identities found since the last bind beside those bound, so
+    /// that the scan finds what was paid to them. `seed` must be the wallet's own.
+    ///
+    /// Nothing where every identity's account is bound, and where the wallet is not bound: a bind
+    /// that runs is waited for, and a later one binds them all. The locks are those of
+    /// [`Self::bind_identity_account`], and a caller must hold none of them.
+    pub(crate) async fn bind_found_identities(&self, seed: &[u8]) -> WalletResult<()> {
+        if !self.shielded().binds.has_begun() || self.new_identity_accounts().await?.is_empty() {
+            return Ok(());
+        }
+        if !self.is_shielded_bound().await {
+            self.shielded().binds.none_running().await;
+        }
+        let Some(coordinator) = self.settled_coordinator().await else {
+            return Ok(());
+        };
+        let _binding = self.begin_shielded_bind().await?;
+        let _config = self.shielded().config.lock().await;
+        self.ensure_shielded_bound_on(&coordinator)?;
+        // Another bind can have bound them since
+        if self.new_identity_accounts().await?.is_empty() {
+            return Ok(());
+        }
+        let bound = self.shielded_account_indices().await;
+        self.bind_shielded_locked_unfenced(seed, &bound, &coordinator)
+            .await
+    }
+
+    /// The accounts of the wallet's identities that are not bound.
+    async fn new_identity_accounts(&self) -> WalletResult<BTreeSet<u32>> {
+        let bound = self.shielded_account_indices().await;
+        Ok(self
+            .discovered_tip_accounts()
+            .await?
+            .into_iter()
+            .filter(|account| !bound.contains(account))
+            .collect())
+    }
+
     /// Whether an address of `account` may be given: its key is bound, and the coordinator watches the
     /// account
     /// ([`NetworkShieldedCoordinator::watches`]). A bound key alone does not tell: it stays when the
@@ -180,12 +219,7 @@ impl PlatformWallet {
         let (known_account, known_views) = bound
             .first_key_value()
             .ok_or(PlatformWalletError::ShieldedNotBound)?;
-        let new: BTreeSet<u32> = self
-            .discovered_tip_accounts()
-            .await?
-            .into_iter()
-            .filter(|account| !bound.contains_key(account))
-            .collect();
+        let new = self.new_identity_accounts().await?;
         if new.is_empty() {
             return Ok(BTreeMap::new());
         }

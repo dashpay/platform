@@ -10,6 +10,8 @@ use crate::changeset::{
     SentContactRequestKey,
 };
 use crate::wallet::identity::crypto::contact_info::ContactInfoPrivateData;
+#[cfg(any(feature = "shielded", test))]
+use crate::wallet::identity::types::dashpay::contact_request::key_exchange_address_reference;
 use crate::wallet::persister::WalletPersister;
 use crate::{ContactRequest, EstablishedContact};
 use dash_sdk::platform::dashpay::{AddressRoot, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS};
@@ -21,6 +23,8 @@ use dpp::state_transition::StateTransition;
 use key_wallet::bip32::ExtendedPubKey;
 use platform_encryption::account_reference_version;
 use sha2::{Digest, Sha256};
+#[cfg(any(feature = "shielded", test))]
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "shielded")]
 use std::sync::Arc;
@@ -283,6 +287,15 @@ impl ManagedIdentity {
         &self,
         recipient: &Identifier,
     ) -> Vec<(Identifier, u64)> {
+        self.sent_address_references()
+            .filter(|(to, _)| to != recipient)
+            .collect()
+    }
+
+    /// The reference of the shielded address in the newest request to each contact, sent or being
+    /// sent.
+    #[cfg(any(feature = "shielded", test))]
+    fn sent_address_references(&self) -> impl Iterator<Item = (Identifier, u64)> + '_ {
         self.dashpay
             .sent_contact_requests
             .values()
@@ -299,7 +312,36 @@ impl ManagedIdentity {
                     .iter()
                     .map(|(to, request)| (*to, u64::from(request.account_reference))),
             )
-            .filter(|(to, _)| to != recipient)
+    }
+
+    /// Every reference the identity is known to have given a contact a shielded address at: those of
+    /// [`Self::sent_address_references`], and of each request the identity's book of key exchanges
+    /// keeps in its own direction, a newer one that replaced it or not. The older kinds of request
+    /// leave no trace once a newer one is tracked.
+    ///
+    /// The contact can write in that direction too (`StoredPrivateContactRequestV2::writer_id`).
+    /// That adds a reference whose address nobody knows: only the identity's viewing key gives it.
+    #[cfg(any(feature = "shielded", test))]
+    pub(crate) fn given_address_references(&self) -> BTreeSet<(Identifier, u64)> {
+        let owner_id = self.id();
+        let book = &self.key_exchanges;
+        let through_key_exchanges =
+            book.private_contact_requests_v2()
+                .values()
+                .filter_map(|stored| {
+                    let PrivateContactRequestV2Contents::Request(request) = &stored.contents else {
+                        return None;
+                    };
+                    let exchange = book
+                        .exchange(&stored.initiator_id, &stored.exchange_id)
+                        .filter(|_| stored.is_outgoing(&owner_id))?;
+                    Some((
+                        exchange.counterparty(&owner_id),
+                        key_exchange_address_reference(request.account_reference),
+                    ))
+                });
+        self.sent_address_references()
+            .chain(through_key_exchanges)
             .collect()
     }
 
