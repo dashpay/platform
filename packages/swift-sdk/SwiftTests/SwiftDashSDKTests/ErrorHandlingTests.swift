@@ -1582,6 +1582,39 @@ final class ErrorHandlingTests: XCTestCase {
         }
     }
 
+    /// A payment refused beside unfinished locks keeps its own code (131), and
+    /// the typed case carries every one of them from the JSON detail, with Rust's
+    /// class.
+    func testShouldReportEveryUnfinishedLockARefusedPaymentNames() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNFINISHED_ASSET_LOCKS
+        )
+        XCTAssertEqual(code, .errorUnfinishedAssetLocks)
+        XCTAssertEqual(code.rawValue, 131)
+        let outPoint = Self.registrationLockOutPoint
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"outPoints":["\#(outPoint)","cd:0"]}"#,
+            payment: notSent
+        )
+        guard case .unfinishedAssetLocks(let outPoints, _) = error else {
+            return XCTFail("lost typed unfinished asset locks error, got \(error)")
+        }
+        XCTAssertEqual(outPoints, [outPoint, "cd:0"])
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(error.resultCode, .errorUnfinishedAssetLocks)
+        XCTAssertEqual(
+            error.errorDescription,
+            "An earlier payment of the same kind is unfinished: asset lock \(outPoint), cd:0. "
+                + "A new payment could pay twice. Nothing was sent."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
     /// A fee above the limit of a transfer or withdrawal keeps its own code
     /// (116), and the typed case carries the fee and the limit from the JSON
     /// detail, with Rust's class.

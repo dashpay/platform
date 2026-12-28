@@ -10,20 +10,7 @@ const EVERY_LOCK_ANSWERED: UnfinishedLocksRefresh = UnfinishedLocksRefresh {
     not_served: 0,
 };
 
-/// An identity other than the one the lock at [`out_point`] registers.
-fn another_identity() -> Identity {
-    fixtures::identity(Identifier::from([0x55; 32]), Default::default())
-}
-
-fn other_out_point(tag: u8) -> OutPoint {
-    OutPoint::new(Txid::from([tag; 32]), 0)
-}
-
 impl Tracking {
-    async fn listed(&self) -> Vec<UnfinishedLock> {
-        self.wallet.identity().unfinished_locks().await.unwrap()
-    }
-
     async fn listed_action(&self) -> Option<UnfinishedLockAction> {
         self.listed().await.first().map(|lock| lock.action)
     }
@@ -34,21 +21,6 @@ impl Tracking {
             .refresh_unfinished_locks()
             .await
             .unwrap()
-    }
-
-    /// Track a second lock like the one at [`out_point`], for which Platform answers `state`, or
-    /// gives no answer.
-    async fn also_track(&self, out_point: OutPoint, state: Option<StoredAssetLockInfo>) {
-        let mut row = self.row().await;
-        row.out_point = out_point;
-        self.put_row(row).await;
-        if let Some(state) = state {
-            let mut sdk = self.wallet.sdk().clone();
-            sdk.mock()
-                .expect_fetch(out_point, Some(state))
-                .await
-                .unwrap();
-        }
     }
 }
 
@@ -86,6 +58,7 @@ async fn should_list_every_identity_lock_that_is_not_consumed() {
                     status: status.clone(),
                     amount_duffs: 1_000_000,
                     action,
+                    acknowledged: false,
                 }]
             );
         }

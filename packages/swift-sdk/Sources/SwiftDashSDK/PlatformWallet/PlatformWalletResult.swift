@@ -633,6 +633,12 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// saving over them would lose it. Nothing was sent and the local copy
     /// was not changed. Not retryable as it is.
     case errorContactInfoNotFullyReadable = 129
+    /// A new identity registration or top-up was refused because earlier
+    /// asset locks of the wallet for the same purpose are unfinished. Refused
+    /// before anything was built or sent. Not retryable as it is: resume one
+    /// of the locks, or acknowledge them all and call again. The message is
+    /// JSON (`outPoints`); the typed case decodes it. No call returns it yet.
+    case errorUnfinishedAssetLocks = 131
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -872,6 +878,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorKeyExchangeRequestsUsedUp
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_CONTACT_INFO_NOT_FULLY_READABLE:
             self = .errorContactInfoNotFullyReadable
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNFINISHED_ASSET_LOCKS:
+            self = .errorUnfinishedAssetLocks
         default:
             self = .errorUnknown
         }
@@ -1420,6 +1428,14 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// the contact and the reason, so the app can tell the user or leave the
     /// saved details to the app that wrote them.
     case contactInfoNotFullyReadable(String, payment: PlatformPaymentClass? = nil)
+    /// A new identity registration or top-up was refused because the asset
+    /// locks at `outPoints` (`"<txid>:<vout>"`, the txid in display order, as
+    /// Rust sends it) were funded earlier for the same purpose and are
+    /// unfinished (code 131). Paying with a new lock beside one that may still
+    /// execute can pay twice. Nothing was built or sent. `payment` names the
+    /// lock to resume (`.lockHeld`), or is `.notSent` when none of them is
+    /// known to be resumable. No call reports it yet.
+    case unfinishedAssetLocks(outPoints: [String], payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -2029,6 +2045,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeSigningTurnedOff(_, let payment),
              .keyExchangeRequestsUsedUp(_, let payment),
              .contactInfoNotFullyReadable(_, let payment),
+             .unfinishedAssetLocks(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -2189,6 +2206,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .keyExchangeSigningTurnedOff: return .errorKeyExchangeSigningTurnedOff
         case .keyExchangeRequestsUsedUp: return .errorKeyExchangeRequestsUsedUp
         case .contactInfoNotFullyReadable: return .errorContactInfoNotFullyReadable
+        case .unfinishedAssetLocks: return .errorUnfinishedAssetLocks
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -2402,6 +2420,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             return "The keys \(keys) are not the keys this wallet derives at identity slot "
                 + "\(identityIndex), the slot asset lock \(outPoint) registers. Derive the keys "
                 + "at that slot again and resume the lock with them."
+        case .unfinishedAssetLocks(let outPoints, _):
+            return "An earlier payment of the same kind is unfinished: asset lock "
+                + outPoints.joined(separator: ", ")
+                + ". A new payment could pay twice. Nothing was sent."
         case .addressFeeAboveLimit(let feeCredits, let maxFeeCredits, _):
             return "The fee would be up to \(feeCredits) credits, above the approved "
                 + "\(maxFeeCredits) credits."
@@ -2620,6 +2642,14 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .keyExchangeRequestsUsedUp(detail, payment: payment)
         case .errorContactInfoNotFullyReadable:
             self = .contactInfoNotFullyReadable(detail, payment: payment)
+        case .errorUnfinishedAssetLocks:
+            // JSON detail, decoded like code 105: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let d = UnfinishedAssetLocksDetail.decode(detail) {
+                self = .unfinishedAssetLocks(outPoints: d.outPoints, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -2971,6 +3001,17 @@ private struct IdentityKeysNotDerivedAtSlotDetail: Decodable {
     static func decode(_ message: String?) -> IdentityKeysNotDerivedAtSlotDetail? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(IdentityKeysNotDerivedAtSlotDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 131 puts in the result
+/// `message`: `{"outPoints":["<txid>:<vout>",...]}`.
+private struct UnfinishedAssetLocksDetail: Decodable {
+    let outPoints: [String]
+
+    static func decode(_ message: String?) -> UnfinishedAssetLocksDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(UnfinishedAssetLocksDetail.self, from: data)
     }
 }
 

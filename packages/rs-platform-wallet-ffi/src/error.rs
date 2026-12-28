@@ -1458,6 +1458,29 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text naming the contact and the reason. It is not a stable format.
     /// Swift mirror: `PlatformWalletError.contactInfoNotFullyReadable`.
     ErrorContactInfoNotFullyReadable = 129,
+
+    /// Maps `PlatformWalletError::UnfinishedAssetLocks`: a new identity
+    /// registration or top-up was refused because earlier asset locks of the
+    /// wallet for the same purpose are unfinished: any registration lock for a
+    /// registration, the locks that pay the same identity for a top-up. A new
+    /// lock beside one that may still execute can pay twice. Refused before
+    /// anything was built, signed or sent; not retryable as it is. The class is
+    /// `LockHeld`, with the first lock a resume pays with in
+    /// `held_asset_lock`, or `NotSent` when none of them is known to be
+    /// resumable.
+    ///
+    /// `platform_wallet_unfinished_asset_locks` lists every lock named here,
+    /// with what takes it further. The host shows them and lets the user
+    /// resume one, or pay with a new lock after a warning that both may be
+    /// paid: it then passes each lock to
+    /// `platform_wallet_acknowledge_unfinished_asset_lock` and calls again.
+    /// No export returns this code yet.
+    ///
+    /// Message: a STABLE JSON detail object,
+    /// `{"outPoints":["<txid>:<vout>",...]}` (every blocking lock, in the
+    /// order of the list, as `OutPoint`'s `Display` writes it, the txid in
+    /// display order). Swift mirror: `PlatformWalletError.unfinishedAssetLocks`.
+    ErrorUnfinishedAssetLocks = 131,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2100,6 +2123,13 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
                 "outPoint": out_point.to_string(),
                 "identityIndex": identity_index,
                 "keyIds": key_ids,
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::UnfinishedAssetLocks { out_points, .. } => Some((
+            PlatformWalletFFIResultCode::ErrorUnfinishedAssetLocks,
+            serde_json::json!({
+                "outPoints": out_points.iter().map(ToString::to_string).collect::<Vec<_>>(),
             })
             .to_string(),
         )),
@@ -2920,6 +2950,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::IdentityKeysNotDerivedAtSlot { .. } => {
                 PlatformWalletFFIResultCode::ErrorIdentityKeysNotDerivedAtSlot
+            }
+            PlatformWalletError::UnfinishedAssetLocks { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnfinishedAssetLocks
             }
         };
         PlatformWalletFFIResult::err(code, error.to_string()).with_consensus_of(&error)
@@ -4174,6 +4207,54 @@ mod tests {
         assert_eq!(not_sent.held_asset_lock.txid, [0; 32]);
         assert_eq!(json_detail(&not_sent), expected_detail);
         unsafe { platform_wallet_ffi_result_free(&mut not_sent) };
+    }
+
+    /// A payment refused beside unfinished locks crosses with its own code and every one of them
+    /// as a JSON detail object. The lock a resume pays with is held; with none the refusal is not
+    /// sent. Never retryable. Code 131 is ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_every_unfinished_lock_as_json_and_hold_the_resumable_one() {
+        let (out_point, rendered_out_point) = registration_lock_out_point();
+        let mut first = out_point;
+        first.vout = 1;
+        let rendered_first = first.to_string();
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorUnfinishedAssetLocks as i32,
+            131
+        );
+        for (resumable, delivery, held) in [
+            (
+                Some(out_point),
+                PlatformWalletFFIPaymentDelivery::LockHeld,
+                (out_point.txid.to_byte_array(), 3),
+            ),
+            (
+                None,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                ([0; 32], 0),
+            ),
+        ] {
+            let mut result: PlatformWalletFFIResult = PlatformWalletError::UnfinishedAssetLocks {
+                out_points: vec![first, out_point],
+                resumable,
+            }
+            .into();
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorUnfinishedAssetLocks
+            );
+            assert_eq!(result.payment_delivery, delivery);
+            assert_eq!(
+                (result.held_asset_lock.txid, result.held_asset_lock.vout),
+                held
+            );
+            assert!(!result.retryable);
+            assert_eq!(
+                json_detail(&result),
+                serde_json::json!({ "outPoints": [rendered_first, rendered_out_point] })
+            );
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
     }
 
     /// Keys the network admits that the SDK's pinned version cannot build cross as the SDK's
