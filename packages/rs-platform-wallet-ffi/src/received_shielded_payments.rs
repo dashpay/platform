@@ -111,6 +111,11 @@ pub struct ReceivedShieldedPaymentsFFI {
     /// spends hold the notes, and while the account is not proved. Plan the
     /// transfer (`platform_wallet_manager_shielded_plan_spend` with
     /// `sweep_all`) for the exact amount and fee to confirm.
+    ///
+    /// Priced, as `lone_transfer_fee` is, at the protocol version the SDK
+    /// builds at. While the network is verified to run another one (a pinned
+    /// SDK, or a network newer than this SDK), a plan or a spend of it is
+    /// refused with nothing sent.
     pub movable_credits: u64,
     /// The credits of the listed payments to an address given to a contact
     /// that are not spent.
