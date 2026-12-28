@@ -294,6 +294,30 @@ impl IdentityWallet {
             .await
     }
 
+    /// Reconcile the invitation voucher at `out_point` with what Platform proves about it, before
+    /// its link is handed out: [`Self::reconcile_unfinished_lock`], and when the state of the
+    /// outpoint is not known, the identity a claim of the voucher creates. That identity proves
+    /// the voucher used; its absence proves nothing, as a voucher can be used without creating it.
+    pub(crate) async fn reconcile_voucher(
+        &self,
+        out_point: &OutPoint,
+    ) -> WalletResult<LockReconciliation> {
+        let unknown = match self.asset_locks.reconcile_with_outpoint(out_point).await? {
+            settled @ (LockReconciliation::Unconsumed | LockReconciliation::Consumed { .. }) => {
+                return Ok(settled)
+            }
+            unknown @ (LockReconciliation::ReadFailed | LockReconciliation::NotServed) => unknown,
+        };
+        match self.registered_identity(out_point, 0).await {
+            RegisteredIdentity::Found(..) => {
+                self.asset_locks
+                    .settle_proved_state(out_point, &StoredAssetLockInfo::FullyConsumed)
+                    .await
+            }
+            RegisteredIdentity::Absent | RegisteredIdentity::Unknown(_) => Ok(unknown),
+        }
+    }
+
     async fn settle_registration_lock(
         &self,
         out_point: &OutPoint,

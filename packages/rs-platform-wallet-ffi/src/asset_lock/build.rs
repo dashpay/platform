@@ -129,6 +129,10 @@ pub unsafe extern "C" fn asset_lock_manager_build_transaction(
 /// records. Build it with
 /// `platform_wallet_top_up_external_identity_with_funding_signer`.
 ///
+/// `funding_type` 3 (`IdentityInvitation`) locks a voucher without an
+/// invitation: no invitation record is stored, so it is not among the host's
+/// sent invitations. `platform_wallet_create_invitation` creates both.
+///
 /// Never refused with `ErrorUnfinishedAssetLocks` (132), as the registration
 /// and top-up exports are: the caller decides itself whether an unfinished
 /// lock of the wallet may still pay for the same.
