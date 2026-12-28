@@ -42,7 +42,8 @@
 //!   the seed derives there in each type it finds an identity by: the
 //!   post-quantum types whose keys are unique and that Platform takes a new
 //!   MASTER key of, the ECDSA key of the BIP32 path, and, where these find
-//!   none, the `ECDSA_HASH160` form of that ECDSA key. An identity whose
+//!   none, the `ECDSA_HASH160` form of that ECDSA key and an
+//!   `ML_DSA_65_ECDSA_P384_HASH256` key. An identity whose
 //!   MASTER key is of another type is not looked up, so an empty result
 //!   does not rule one out. The scan derives
 //!   each found key's breadcrumb

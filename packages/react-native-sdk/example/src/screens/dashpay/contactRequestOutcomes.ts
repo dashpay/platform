@@ -11,6 +11,7 @@
 import {
   isDashSdkError,
   KEY_EXCHANGE_ERROR_CODES,
+  SHIELDED_BALANCE_HELD_ERROR_CODE,
 } from '@dashevo/react-native-sdk';
 import type { DashSdkError } from '@dashevo/react-native-sdk';
 import { platformRefusalNote } from '../../format';
@@ -124,11 +125,13 @@ function refusalMessage(error: DashSdkError): string | null {
       return "This storage backend can't protect private payments, so private contact requests are off.";
     case WALLET_CODES.sdkPinnedBelowProtocolVersion:
       return SDK_PINNED_MESSAGE;
-    case KEY_EXCHANGE_ERROR_CODES.noShieldedFunds:
+    case SHIELDED_BALANCE_HELD_ERROR_CODE:
       return (
-        'This wallet has no shielded funds to pay with. Shield some funds, or wait until pending ' +
-        'ones settle, then try again.'
+        'Your free shielded funds do not cover this payment. Others are held by an earlier ' +
+        'payment that is not settled yet. Let the shielded sync settle it, then try again.'
       );
+    case KEY_EXCHANGE_ERROR_CODES.noShieldedFunds:
+      return 'This wallet has no shielded funds to pay with. Shield some funds, then try again.';
     case KEY_EXCHANGE_ERROR_CODES.shieldedBalanceNotKnown:
       return (
         "This wallet's shielded balance has not been read yet. Let the shielded sync finish, then " +

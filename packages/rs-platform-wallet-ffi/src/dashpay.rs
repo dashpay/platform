@@ -311,8 +311,11 @@ pub unsafe extern "C" fn platform_wallet_sync_contact_requests(
 /// `core_signer_handle` is the wallet-HD resolver signer (the same handle the
 /// drain takes): the Rust side derives the friendship xpub, the ECDH shared
 /// secret, and the DIP-15 `accountReference` through it, so no resident seed is
-/// needed and watch-only / external-signable wallets work. Caller retains
-/// ownership of both handles for the duration of the call.
+/// needed and watch-only / external-signable wallets work. Where the wallet's
+/// shielded side is bound and the sender's shielded account is not, as for an
+/// identity registered or found since, the account is bound first with the
+/// viewing key derived through it, so the request carries the shielded address.
+/// Caller retains ownership of both handles for the duration of the call.
 ///
 /// # Safety
 /// - `core_signer_handle` must be a valid, non-destroyed
@@ -1204,6 +1207,12 @@ pub(crate) struct ResolverContactCryptoProvider {
     /// wrapping key without a store, the provider refuses rather than invent
     /// one.
     key_exchange_secret_store: Option<KeyExchangeSecretStoreRef>,
+    /// The signer's resolver, by its address as the signer keeps it, for the Orchard keys, which
+    /// this crate derives and `rs-sdk-ffi` does not.
+    #[cfg(feature = "shielded")]
+    resolver_addr: usize,
+    #[cfg(feature = "shielded")]
+    wallet_id: [u8; 32],
 }
 
 /// A caller-owned store handle and the wallet it answers for.
@@ -1245,6 +1254,10 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
     ResolverContactCryptoProvider {
         signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
         key_exchange_secret_store: None,
+        #[cfg(feature = "shielded")]
+        resolver_addr: core_signer_handle as usize,
+        #[cfg(feature = "shielded")]
+        wallet_id,
     }
 }
 
@@ -1263,11 +1276,11 @@ pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
     secret_store: *const KeyExchangeSecretStoreHandle,
 ) -> ResolverContactCryptoProvider {
     ResolverContactCryptoProvider {
-        signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
         key_exchange_secret_store: (!secret_store.is_null()).then_some(KeyExchangeSecretStoreRef {
             handle: secret_store,
             wallet_id,
         }),
+        ..resolver_contact_crypto_provider(core_signer_handle, wallet_id, network)
     }
 }
 
@@ -1440,7 +1453,46 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
         // from protocol version 16 has no extended key to derive it from.
         self.signer
             .identity_master_key_hash(network, key_type, identity_index)
-            .map_err(private_document_signer_error)
+            .map_err(|error| match error {
+                // The seed was read and gives no key of the type
+                MnemonicResolverSignerError::DerivationFailed(reason) => {
+                    PlatformWalletError::KeyDerivation(reason)
+                }
+                error => private_document_signer_error(error),
+            })
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn shielded_viewing_keys(
+        &self,
+        network: key_wallet::Network,
+        accounts: &[u32],
+    ) -> Result<Vec<[u8; 96]>, PlatformWalletError> {
+        use platform_wallet::{seed_for_mnemonic, wallet::shielded::OrchardKeySet};
+        if self.resolver_addr == 0 {
+            return Err(private_document_signer_error(
+                MnemonicResolverSignerError::NullHandle,
+            ));
+        }
+        // SAFETY: not null, and the caller pins the resolver for the provider's use, as for the
+        // signer
+        unsafe {
+            rs_sdk_ffi::resolve_mnemonic_and_passphrase(
+                self.resolver_addr as *const MnemonicResolverHandle,
+                &self.wallet_id,
+                |mnemonic, passphrase| {
+                    let seed = seed_for_mnemonic(mnemonic, passphrase)?;
+                    accounts
+                        .iter()
+                        .map(|&account| {
+                            let keys = OrchardKeySet::from_seed(&seed[..], network, account)?;
+                            Ok(keys.viewing_keys().to_fvk_bytes())
+                        })
+                        .collect()
+                },
+            )
+        }
+        .map_err(|error| private_document_signer_error(error.into()))?
     }
 
     async fn ecdh_shared_secret(
@@ -2844,6 +2896,76 @@ mod tests {
         assert!(
             matches!(refused, Err(PlatformWalletError::Sdk(_))),
             "the key is unavailable: {refused:?}"
+        );
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(missing) };
+    }
+
+    /// The provider both apps send contact requests through gives the viewing keys the wallet binds
+    /// a new identity's shielded account with: those of the wallet's seed, all from one resolve. A
+    /// missing mnemonic is the key-unavailable error, and a key type the seed derives none of is
+    /// told apart from it.
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_derive_shielded_viewing_keys_from_one_resolved_seed() {
+        use platform_wallet::wallet::shielded::OrchardKeySet;
+        use platform_wallet::ContactCryptoProvider;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                              abandon abandon abandon about";
+        let network = key_wallet::Network::Testnet;
+        let seed = key_wallet::Mnemonic::from_phrase(PHRASE)
+            .expect("a valid mnemonic")
+            .to_seed("");
+        let accounts = [0, platform_wallet::SHIELDED_IDENTITY_ACCOUNT_BASE + 3];
+        let resolves = AtomicUsize::new(0);
+        let resolver = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                &resolves as *const AtomicUsize as *mut std::ffi::c_void,
+                counting_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe { resolver_contact_crypto_provider(resolver, [0u8; 32], network) };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+
+        let keys = runtime
+            .block_on(provider.shielded_viewing_keys(network, &accounts))
+            .expect("the viewing keys");
+        assert_eq!(
+            keys,
+            accounts.map(|account| {
+                OrchardKeySet::from_seed(&seed[..], network, account)
+                    .expect("derives")
+                    .viewing_keys()
+                    .to_fvk_bytes()
+            })
+        );
+        assert_eq!(resolves.load(Ordering::SeqCst), 1);
+        let underivable =
+            runtime.block_on(provider.master_key_hash(network, KeyType::BIP13_SCRIPT_HASH, 3));
+        assert!(
+            matches!(underivable, Err(PlatformWalletError::KeyDerivation(_))),
+            "{underivable:?}"
+        );
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+
+        let missing = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                std::ptr::null_mut(),
+                missing_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe { resolver_contact_crypto_provider(missing, [0u8; 32], network) };
+        let refused = runtime
+            .block_on(provider.shielded_viewing_keys(network, &accounts))
+            .expect_err("no mnemonic");
+        assert_eq!(
+            PlatformWalletFFIResult::from(refused).code,
+            PlatformWalletFFIResultCode::ErrorSigningKeyUnavailable
         );
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(missing) };
     }

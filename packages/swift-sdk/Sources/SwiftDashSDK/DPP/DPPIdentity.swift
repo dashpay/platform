@@ -65,9 +65,8 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     /// The hashed form of `mlDsa65EcdsaP384`: only the 32-byte SHA-256 of the
     /// 2,001-byte composite public key is stored, so a signature carries the
     /// public key ahead of the signature itself, 5,406 bytes. The private key
-    /// is the same 80 bytes as `mlDsa65EcdsaP384`. The wallet does not derive
-    /// this type; `KeychainSigner` signs with a stored private key through
-    /// Rust.
+    /// is 80 bytes in the form of `mlDsa65EcdsaP384`'s. The wallet derives it
+    /// from its seed, in a branch of its own.
     case mlDsa65EcdsaP384Hash256 = 14
 
     public var name: String {

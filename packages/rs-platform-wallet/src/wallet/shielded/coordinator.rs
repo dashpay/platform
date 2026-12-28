@@ -791,6 +791,25 @@ impl NetworkShieldedCoordinator {
         self.begin_install(wallet_id).await.is_hydrated().await
     }
 
+    /// Whether an address of the account `id` may be given: the account is registered, and what its
+    /// wallet stored was restored since. Where that is not so, an install that is running is waited
+    /// for, since its end decides it.
+    ///
+    /// It holds for the moment it is asked; a bind can begin right after. An account whose restore
+    /// failed is scanned all the same, so no payment to it is lost: the wallet's balance only counts
+    /// as incomplete until a scan or another bind has finished.
+    pub(crate) async fn watches(&self, id: SubwalletId) -> bool {
+        if self.watches_now(id).await {
+            return true;
+        }
+        let _install = self.begin_install(id.wallet_id).await;
+        self.watches_now(id).await
+    }
+
+    async fn watches_now(&self, id: SubwalletId) -> bool {
+        self.accounts.read().await.contains_key(&id) && self.is_hydrated_locked(id.wallet_id).await
+    }
+
     async fn is_hydrated_locked(&self, wallet_id: WalletId) -> bool {
         self.hydrated.read().await.contains(&wallet_id)
     }

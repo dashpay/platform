@@ -517,6 +517,7 @@ final class ContactRequestRoutesTests: XCTestCase {
 
     func testShouldWordEveryRefusalOfAKeyExchangeInPlainWords() {
         let refusals: [PlatformWalletError] = [
+            .shieldedBalanceHeld("raw", payment: notSent),
             .keyExchangeNoShieldedFunds("raw", payment: notSent),
             .keyExchangeShieldedBalanceNotKnown("raw", payment: notSent),
             .keyExchangeSigningKeyMissing("raw", payment: notSent),

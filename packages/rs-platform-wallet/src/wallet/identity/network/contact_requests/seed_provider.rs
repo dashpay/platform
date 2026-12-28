@@ -14,6 +14,8 @@ pub(crate) struct SeedCryptoProvider {
     seed: zeroize::Zeroizing<[u8; 64]>,
     pub(crate) scan_key_derivations: std::sync::atomic::AtomicUsize,
     pub(crate) public_key_batches: std::sync::atomic::AtomicUsize,
+    /// A MASTER key type it cannot answer for, as when the key store fails for one read of several.
+    pub(crate) unanswered_master_key: Option<KeyType>,
 }
 
 impl SeedCryptoProvider {
@@ -26,6 +28,7 @@ impl SeedCryptoProvider {
             seed: zeroize::Zeroizing::new(seed),
             scan_key_derivations: std::sync::atomic::AtomicUsize::new(0),
             public_key_batches: std::sync::atomic::AtomicUsize::new(0),
+            unanswered_master_key: None,
         }
     }
 
@@ -88,8 +91,27 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         key_type: KeyType,
         identity_index: u32,
     ) -> Result<[u8; 20], PlatformWalletError> {
+        if self.unanswered_master_key == Some(key_type) {
+            return Err(PlatformWalletError::WalletLocked);
+        }
         master_key_hash_of_type(&self.seed, network, key_type, identity_index)
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn shielded_viewing_keys(
+        &self,
+        network: key_wallet::Network,
+        accounts: &[u32],
+    ) -> Result<Vec<[u8; 96]>, PlatformWalletError> {
+        use crate::wallet::shielded::OrchardKeySet;
+        accounts
+            .iter()
+            .map(|&account| {
+                let keys = OrchardKeySet::from_seed(&self.seed[..], network, account)?;
+                Ok(keys.viewing_keys().to_fvk_bytes())
+            })
+            .collect()
     }
 
     async fn ecdh_shared_secret(

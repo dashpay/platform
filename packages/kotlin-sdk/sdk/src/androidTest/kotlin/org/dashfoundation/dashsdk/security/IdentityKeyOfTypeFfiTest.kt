@@ -106,6 +106,7 @@ class IdentityKeyOfTypeFfiTest {
             11 to (80 to 2001), // ML_DSA_65_ECDSA_P384: seed then scalar, both keys
             12 to (32 to 1312), // ML_DSA_44: the seed, the public key
             13 to (112 to 1233), // ML_KEM_768_ECDH_P384: seed then scalar, both keys
+            14 to (80 to 32), // ML_DSA_65_ECDSA_P384_HASH256: the SHA-256 of the key
         )
         for ((keyType, size) in sizes) {
             val (privateKey, publicKeyData) = derive(keyType, keyIndex = 1)
@@ -130,10 +131,9 @@ class IdentityKeyOfTypeFfiTest {
     fun refusesKeyTypesTheWalletDoesNotDerive() {
         val ecdsa = derive(0, keyIndex = 0)
         // BLS12_381 with the ECDSA data a legacy breadcrumb would find, BIP13_SCRIPT_HASH
-        // (no private key gives a script hash), ML_DSA_65_ECDSA_P384_HASH256 (Rust's hardened
-        // tree has no branch for it), and a byte that names no key type: Rust's invalid
-        // parameter. Every other key type is derived (see the test above).
-        for (keyType in listOf(1, 3, 14, 200)) {
+        // (no private key gives a script hash), and a byte that names no key type: Rust's
+        // invalid parameter. Every other key type is derived (see the test above).
+        for (keyType in listOf(1, 3, 200)) {
             val refused = assertThrows(DashSDKException::class.java) {
                 derive(keyType, keyIndex = 0, expected = ecdsa[1])
             }

@@ -371,14 +371,15 @@ unsafe extern "C" fn tramp_shielded_tree_progress(
 
 /// Number of `long` values per account row handed to
 /// `onShieldedBalanceChanged`: account index, spendable credits, established
-/// (0 or 1), has last scanned index (0 or 1), last scanned index, source.
-const SHIELDED_BALANCE_ACCOUNT_LONGS: usize = 6;
+/// (0 or 1), has last scanned index (0 or 1), last scanned index, source,
+/// reserved credits.
+const SHIELDED_BALANCE_ACCOUNT_LONGS: usize = 7;
 
 /// JNI descriptor of `NativeWalletEventBridge.onShieldedBalanceChanged`:
-/// wallet id, revision, status, ordinary spendable credits, ordinary balance
-/// established, account rows. The Kotlin unit test
+/// wallet id, revision, status, ordinary spendable credits, ordinary reserved
+/// credits, ordinary balance established, account rows. The Kotlin unit test
 /// `NativeWalletEventBridgeTest` pins the same signature on its side.
-const SHIELDED_BALANCE_CHANGED_DESCRIPTOR: &str = "([BJIJZ[J)V";
+const SHIELDED_BALANCE_CHANGED_DESCRIPTOR: &str = "([BJIJJZ[J)V";
 
 /// One wallet's shielded balance state after it changed. The update and its
 /// account array are only valid during this call, so the accounts are copied
@@ -423,6 +424,7 @@ unsafe extern "C" fn tramp_shielded_balance_changed(
                     JValue::Long(revision),
                     JValue::Int(update.status as i32),
                     JValue::Long(ordinary_credits),
+                    JValue::Long(kotlin_reserved(update.ordinary_reserved_credits)),
                     JValue::Bool(ordinary_established as u8),
                     (&accounts).into(),
                 ],
@@ -441,6 +443,12 @@ fn kotlin_amount(credits: u64, established: bool) -> (i64, bool) {
         Ok(credits) => (credits, established),
         Err(_) => (0, false),
     }
+}
+
+/// A reserved amount as Kotlin receives it: one past `i64::MAX`, more credits
+/// than exist, goes over as zero, in place of a negative number.
+fn kotlin_reserved(credits: u64) -> i64 {
+    i64::try_from(credits).unwrap_or(0)
 }
 
 /// A scan index as Kotlin receives it: one past `i64::MAX` goes over as "no
@@ -465,6 +473,7 @@ fn shielded_balance_account_longs(accounts: &[ShieldedBalanceAccountFFI]) -> Vec
         values.push(i64::from(has_last_scanned_index));
         values.push(last_scanned_index);
         values.push(account.source as i64);
+        values.push(kotlin_reserved(account.reserved_credits));
     }
     values
 }
@@ -567,6 +576,7 @@ mod shielded_balance_tests {
             ShieldedBalanceAccountFFI {
                 account_index: 0,
                 spendable_credits: 100,
+                reserved_credits: 7,
                 established: false,
                 last_scanned_index: 0,
                 has_last_scanned_index: false,
@@ -575,6 +585,7 @@ mod shielded_balance_tests {
             ShieldedBalanceAccountFFI {
                 account_index: 0x4000_0000,
                 spendable_credits: u64::MAX,
+                reserved_credits: u64::MAX,
                 established: true,
                 last_scanned_index: 42,
                 has_last_scanned_index: true,
@@ -583,7 +594,7 @@ mod shielded_balance_tests {
         ];
         assert_eq!(
             shielded_balance_account_longs(&accounts),
-            vec![0, 100, 0, 0, 0, 0, 0x4000_0000, 0, 0, 1, 42, 2]
+            vec![0, 100, 0, 0, 0, 0, 7, 0x4000_0000, 0, 0, 1, 42, 2, 0]
         );
         assert!(shielded_balance_account_longs(&[]).is_empty());
     }
@@ -639,8 +650,9 @@ mod shielded_balance_tests {
 
     #[test]
     fn should_call_the_bridge_with_the_signature_kotlin_declares() {
-        // byte[] walletId, long revision, int status, long credits,
-        // boolean established, long[] accounts, returning void.
-        assert_eq!(SHIELDED_BALANCE_CHANGED_DESCRIPTOR, "([BJIJZ[J)V");
+        // byte[] walletId, long revision, int status, long spendable credits,
+        // long reserved credits, boolean established, long[] accounts,
+        // returning void.
+        assert_eq!(SHIELDED_BALANCE_CHANGED_DESCRIPTOR, "([BJIJJZ[J)V");
     }
 }

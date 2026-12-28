@@ -466,8 +466,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...129)
-        known.insert(131)
+        known.formUnion(109...131)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1222,6 +1221,23 @@ final class ErrorHandlingTests: XCTestCase {
         }
         XCTAssertEqual(message, detail)
         XCTAssertEqual(error.resultCode, .errorContactInfoNotFullyReadable)
+    }
+
+    /// A payment refused while an unsettled one holds other shielded notes
+    /// keeps its own code and typed case, so the app can say where they are.
+    func testShouldReportAHeldShieldedBalanceByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_BALANCE_HELD
+        )
+        XCTAssertEqual(code, .errorShieldedBalanceHeld)
+        XCTAssertEqual(code.rawValue, 130)
+        let detail = "Insufficient shielded balance: available 1, required 2; 3 more is held"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .shieldedBalanceHeld(let message, _) = error else {
+            return XCTFail("lost typed held shielded balance error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorShieldedBalanceHeld)
     }
 
     /// Each key exchange refusal a host acts on differently has its own code
