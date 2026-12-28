@@ -113,7 +113,7 @@ public struct ContractCallResult: Decodable, Sendable, Equatable {
 /// What the code of a contract may ask the network for.
 public enum ContractCapability: String, Codable, Sendable {
     case readDocuments, writeDocuments, credits, tokens, issueTokens
-    case callContracts, jobs, readPermissions, randomness, freeze
+    case callContracts, jobs, readPermissions, randomness, freeze, publishMessages
 }
 
 /// What a contract takes with a call, or without one, and the bucket it goes

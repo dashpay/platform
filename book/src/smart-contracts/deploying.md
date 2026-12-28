@@ -52,9 +52,9 @@ package = "points"
 configuration. `$contractId` in it stands for the id the contract gets.
 
 **Capabilities** are what the code may ask of Platform: `readDocuments`, `writeDocuments`,
-`credits`, `tokens`, `issueTokens`, `callContracts`, `jobs`, `readPermissions` and `freeze`. A
-request the manifest does not list is refused, so a reader of the manifest knows what the code
-cannot do.
+`credits`, `tokens`, `issueTokens`, `callContracts`, `jobs`, `readPermissions`, `freeze` and
+`publishMessages`. A request the manifest does not list is refused, so a reader of the manifest
+knows what the code cannot do.
 
 The **policy** holds while the version is the active one:
 

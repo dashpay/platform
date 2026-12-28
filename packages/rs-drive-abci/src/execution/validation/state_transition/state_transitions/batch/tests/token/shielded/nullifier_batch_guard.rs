@@ -740,6 +740,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 ..Default::default()
             },
             address_balance_changes: Default::default(),
+            messages_root: None,
         }]
     );
     assert_eq!(
@@ -1999,6 +2000,7 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
                     ..Default::default()
                 },
                 address_balance_changes: Default::default(),
+                messages_root: None,
             }]
         );
         let [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] =
@@ -2368,14 +2370,16 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // The trees it creates there changed: one for the modules of every contract came, and the
         // one for polls about actions went. That moved every root again, and so every settled
         // hash, and no validation hash.
+        // The successful results also include `messages_root: None` in the formatted result. Nothing
+        // but a contract publishes messages.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "98bc7a035cafbcc01f2c90774422b75b93a215ba74fc10ef13c833a91704fb7e",
+                "ff7dc1a2b7a0cefb65c0f2554d7b0806330abbccb7ccd39ac0257f37d469380d",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "687d030e28e3dce49d03e0d53c3f106261aa599c4d49d1871c3e32d2008f5d49",
+                "ce6e583e419fd7bd628ee67da8f8129ecb6fb904caa3008bb1216b467a9cf01b",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
@@ -2391,19 +2395,19 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "7488677fccd931c9bfd3ba062775b8b25fe3375611fe1ad7327917bc994c50d6",
+                "c54e458e8bb73c877b5361e792918378aca37d450f9cc5244891a8bdad95d5f9",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "90d9e9f12274658121761c6e2da7142aee7bc013b92921c67d69d9903afb9878",
+                "780865a471ae86c645a7dc9ccf3526363ef89fddb89ad2edd5bb61b8b8774e7a",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "a1fc88fb72c8fce04038557ae6ae9d1eda1ea09466e6d1debebe1c42f36356c8",
+                "191dc56df0b8560c23132bef895d359a8447da54ab1a1aad564d35fe30a94e2d",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "5f1d1171ee63898ef4496da1f9c1a3d6029eff627864d50f272f3f467146024a",
+                "2a62439fd26b187db1463bfcdb724c603444fe93c93f710c10884b28d91d90be",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

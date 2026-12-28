@@ -4,6 +4,7 @@
 //! the contracts that are executing inside each other.
 
 mod assets;
+mod bls12_381;
 mod calls;
 mod contract;
 mod documents;
@@ -30,6 +31,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
+use dpp::smart_contract::message::ContractMessage;
 use dpp::smart_contract::receipt::ContractCallFailure;
 use dpp::smart_contract::refusal::ContractRequestRefusal;
 use dpp::smart_contract::state::ContractExecutionState;
@@ -98,6 +100,8 @@ pub(crate) struct Session<'a, 'db> {
     taken: Credits,
     /// The price of the storage that contracts paid for.
     storage_paid_by_contracts: FeeResult,
+    /// What the invocation published.
+    messages: Vec<ContractMessage>,
     interrupt: Option<Interrupt>,
 }
 
@@ -161,6 +165,7 @@ impl<'a, 'db> Session<'a, 'db> {
             created: 0,
             taken: 0,
             storage_paid_by_contracts: FeeResult::default(),
+            messages: Vec::new(),
             interrupt: None,
         })
     }
@@ -219,8 +224,8 @@ impl<'a, 'db> Session<'a, 'db> {
             }
             Err(Interrupt::Fault(error)) => return Err(error),
         };
-        let (taken, storage_paid_by_contracts) = if outcome.is_ok() {
-            (self.taken, self.storage_paid_by_contracts)
+        let (taken, storage_paid_by_contracts, messages) = if outcome.is_ok() {
+            (self.taken, self.storage_paid_by_contracts, self.messages)
         } else {
             Default::default()
         };
@@ -232,6 +237,7 @@ impl<'a, 'db> Session<'a, 'db> {
             work,
             taken,
             storage_paid_by_contracts,
+            messages,
         })
     }
 
@@ -414,6 +420,8 @@ impl<'a, 'db> Session<'a, 'db> {
             HostRequest::SetFrozen { frozen } => self.set_frozen(frozen),
             HostRequest::ApproveUpdate { manifest_hash } => self.approve_update(manifest_hash),
             HostRequest::DeleteReceipt { receipt_id } => self.delete_receipt(receipt_id),
+            HostRequest::PublishMessage { message } => self.publish_message(message),
+            HostRequest::Bls12381(operation) => self.bls12_381(operation),
         }
     }
 

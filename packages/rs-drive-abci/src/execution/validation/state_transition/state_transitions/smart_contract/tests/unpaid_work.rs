@@ -73,7 +73,7 @@ impl World {
 
     /// Runs calls of the user in one block that has room for `room` credits of work, and forgets
     /// the block.
-    async fn dropped_block(
+    pub(super) async fn dropped_block(
         &self,
         calls: Vec<ContractMethodCall>,
         room: Option<Credits>,
@@ -143,7 +143,7 @@ impl World {
 
     /// Asserts that a call that cannot pay for `step` leaves another call its place in a block
     /// without the room for that step. `other` is a step as large that does none of its work.
-    async fn assert_leaves_room(&self, step: &Step, other: &Step) {
+    pub(super) async fn assert_leaves_room(&self, step: &Step, other: &Step) {
         let (work, other_work) = (self.work_of(step).await, self.work_of(other).await);
         assert!(work > 2 * other_work, "{work} and {other_work}");
         let max_fee = self.least_fee(step, (work - other_work) / 8).await;

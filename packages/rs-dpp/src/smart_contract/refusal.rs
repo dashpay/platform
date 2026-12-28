@@ -76,4 +76,6 @@ pub enum ContractRequestRefusal {
     PolicyForbids,
     #[error("the call has had the host do as much work as it may")]
     TooMuchWork,
+    #[error("it is not a point of the curve that can be used")]
+    InvalidPoint,
 }

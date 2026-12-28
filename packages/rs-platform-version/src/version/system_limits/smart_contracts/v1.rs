@@ -70,6 +70,8 @@ pub const SMART_CONTRACT_LIMITS_V1: SmartContractLimits = SmartContractLimits {
         max_writes: 1_000,
         max_documents_per_query: 100,
         max_payments: 100,
+        max_published_messages: 16,
+        max_published_message_bytes: 1_024,
         max_amounts: 16,
         max_query_clauses: 32,
     },

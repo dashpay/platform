@@ -108,6 +108,7 @@ enum class ContractCapability {
     @SerialName("readPermissions") READ_PERMISSIONS,
     @SerialName("randomness") RANDOMNESS,
     @SerialName("freeze") FREEZE,
+    @SerialName("publishMessages") PUBLISH_MESSAGES,
 }
 
 /** What a contract takes with a call, or without one, and the bucket it goes to. */

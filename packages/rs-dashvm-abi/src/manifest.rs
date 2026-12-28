@@ -159,6 +159,8 @@ pub enum Capability {
     Randomness,
     /// Freeze and unfreeze the contract itself.
     Freeze,
+    /// Publish messages other chains can check.
+    PublishMessages,
 }
 
 /// The rules a version runs under.

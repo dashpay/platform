@@ -13,6 +13,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use bincode::{Decode, DecodeUntrusted, Encode};
 
+/// A compressed point of the group G1 of BLS12-381.
+pub type G1Point = [u8; 48];
+/// A compressed point of the group G2 of BLS12-381.
+pub type G2Point = [u8; 96];
+
 /// One request to the host.
 #[derive(Clone, Debug, PartialEq, Encode, DecodeUntrusted)]
 pub enum HostRequest {
@@ -197,6 +202,15 @@ pub enum HostRequest {
         /// The receipt.
         receipt_id: Id,
     },
+    /// Publishes a message that whoever follows the headers of the chain can check, without the
+    /// state of Platform. It counts if the call succeeds. A scheduled call cannot publish.
+    /// Answered with [`HostResponse::Done`].
+    PublishMessage {
+        /// The message.
+        message: Vec<u8>,
+    },
+    /// Computes on the curve BLS12-381.
+    Bls12381(Bls12381Operation),
 }
 
 impl HostRequest {
@@ -212,6 +226,7 @@ impl HostRequest {
             HostRequest::Context
             | HostRequest::CallModule { .. }
             | HostRequest::Hash { .. }
+            | HostRequest::Bls12381(_)
             | HostRequest::ApproveUpdate { .. }
             | HostRequest::DeleteReceipt { .. } => true,
             HostRequest::CallContract(call) => {
@@ -246,6 +261,7 @@ impl HostRequest {
                 manifest.declares(Capability::Randomness)
             }
             HostRequest::SetFrozen { .. } => manifest.declares(Capability::Freeze),
+            HostRequest::PublishMessage { .. } => manifest.declares(Capability::PublishMessages),
         }
     }
 
@@ -264,7 +280,8 @@ impl HostRequest {
             | HostRequest::TokenPaused { .. }
             | HostRequest::HoldsRole { .. }
             | HostRequest::GetRandomness { .. }
-            | HostRequest::Hash { .. } => false,
+            | HostRequest::Hash { .. }
+            | HostRequest::Bls12381(_) => false,
             HostRequest::CallContract(_)
             | HostRequest::CreateDocument { .. }
             | HostRequest::ReplaceDocument { .. }
@@ -278,7 +295,8 @@ impl HostRequest {
             | HostRequest::RequestRandomness { .. }
             | HostRequest::SetFrozen { .. }
             | HostRequest::ApproveUpdate { .. }
-            | HostRequest::DeleteReceipt { .. } => true,
+            | HostRequest::DeleteReceipt { .. }
+            | HostRequest::PublishMessage { .. } => true,
         }
     }
 }
@@ -320,6 +338,8 @@ pub enum HostResponse {
     Groups(Vec<Group>),
     /// The state of a randomness request.
     Randomness(Randomness),
+    /// A compressed point.
+    Point(Vec<u8>),
 }
 
 /// A call to another contract.
@@ -498,6 +518,31 @@ pub enum HashFunction {
     Sha256,
     /// BLAKE3.
     Blake3,
+}
+
+/// An operation on the curve BLS12-381. A point that is not in its subgroup, or that is the point
+/// at infinity, is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, DecodeUntrusted)]
+pub enum Bls12381Operation {
+    /// Adds points of G1, at least one. The sum can be the point at infinity. Answered with
+    /// [`HostResponse::Point`].
+    SumG1 {
+        /// The points.
+        points: Vec<G1Point>,
+    },
+    /// Hashes a message to G2 as the suite `BLS12381G2_XMD:SHA-256_SSWU_RO_` of RFC 9380 does.
+    /// Answered with [`HostResponse::Point`].
+    HashToG2 {
+        /// The message.
+        message: Vec<u8>,
+        /// Separates the uses of the hash, in at most 255 bytes.
+        domain: Vec<u8>,
+    },
+    /// Whether the product of pairings is one, as that of no pairs is. Answered with [`HostResponse::Flag`].
+    CheckPairing {
+        /// The points whose pairings are multiplied.
+        pairs: Vec<(G1Point, G2Point)>,
+    },
 }
 
 /// The state of a randomness request.

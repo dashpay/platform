@@ -131,6 +131,10 @@ pub struct SmartContractCallLimits {
     pub max_documents_per_query: u16,
     /// Recipients of one request to pay.
     pub max_payments: u16,
+    /// Messages one call may publish.
+    pub max_published_messages: u16,
+    /// Bytes of one such message.
+    pub max_published_message_bytes: u32,
     /// Assets one call may take as deposits, and rights it may delegate.
     pub max_amounts: u16,
     /// Conditions of one query, properties it orders by and properties it groups by, each.

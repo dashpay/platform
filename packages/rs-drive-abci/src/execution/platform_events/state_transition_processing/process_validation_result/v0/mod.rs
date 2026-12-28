@@ -218,6 +218,8 @@ where
                     estimated_fees,
                     fee_result: actual_fees,
                     address_balance_changes: address_balances,
+                    // Only contract calls publish messages. The result is what it was before them.
+                    messages_root: None,
                 }
             }
             EventExecutionResult::UnsuccessfulPaidExecution(
@@ -271,6 +273,7 @@ where
                     estimated_fees: None,
                     fee_result: FeeResult::default(),
                     address_balance_changes: BTreeMap::new(),
+                    messages_root: None,
                 }
             }
             EventExecutionResult::UnpaidConsensusExecutionError(mut errors) => {

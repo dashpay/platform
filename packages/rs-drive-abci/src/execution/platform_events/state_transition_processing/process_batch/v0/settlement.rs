@@ -527,6 +527,7 @@ impl Settlement {
             estimated_fees: Some(estimate),
             fee_result: actual,
             address_balance_changes: BTreeMap::new(),
+            messages_root: None,
         })
     }
 

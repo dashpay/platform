@@ -12,7 +12,10 @@ blake3 = "1.5"
 dash-contract-build = { path = "../rs-dash-contract-build" }
 dash-sdk-contract = { path = "../rs-dash-sdk-contract", default-features = false }
 dashvm = { path = "../rs-dashvm" }
-dpp = { path = "../rs-dpp", default-features = false, features = ["validation"] }
+dpp = { path = "../rs-dpp", default-features = false, features = [
+  "bls12-381",
+  "validation",
+] }
 thiserror = "2.0"
 drive = { path = "../rs-drive", default-features = false, features = [
   "server",
