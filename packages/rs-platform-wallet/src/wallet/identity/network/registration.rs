@@ -1183,6 +1183,13 @@ impl IdentityWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
         let admission = if funding.funds_a_new_lock() {
+            // The build refuses this too. Asked here first, so that no host warns its user about a
+            // payment that cannot go through.
+            if funding_type == AssetLockFundingType::IdentityTopUpNotBound {
+                self.asset_locks
+                    .require_identity_recipient_persistence()
+                    .map_err(PlatformWalletError::before_dispatch)?;
+            }
             let payment = NewLockPayment::TopUp {
                 identity_id: identity.id(),
             };

@@ -1491,10 +1491,11 @@ pub enum PlatformWalletFFIResultCode {
     /// anything was built, signed or sent; not retryable as it is.
     ///
     /// For a registration the class is always `NotSent`, and the slot the call
-    /// named is free again: a new attempt provisions one first, and never
-    /// reuses the index. For a top-up it is `LockHeld`, with the first lock a
-    /// resume pays the same identity with in `held_asset_lock`, or `NotSent`
-    /// when none of them is known to be resumable.
+    /// named is free again: a new attempt provisions a slot first and uses the
+    /// index it gets, which can be the same number. For a top-up it is
+    /// `LockHeld`, with the first lock a resume pays the same identity with in
+    /// `held_asset_lock`, or `NotSent` when none of them is known to be
+    /// resumable.
     ///
     /// `platform_wallet_unfinished_asset_locks` lists every lock named here,
     /// with what takes it further. The host shows them and lets the user

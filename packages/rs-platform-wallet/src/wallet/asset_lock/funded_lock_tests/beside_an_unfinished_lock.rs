@@ -8,6 +8,7 @@ use crate::wallet::asset_lock::unfinished::identity_id_of;
 use dashcore::Txid;
 use dpp::asset_lock::StoredAssetLockInfo;
 use futures::stream::{FuturesUnordered, StreamExt};
+use futures::Future;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
 use AssetLockFundingType::{
     IdentityInvitation, IdentityRegistration, IdentityTopUp, IdentityTopUpNotBound,
@@ -69,6 +70,21 @@ fn whole_account() -> AssetLockFunding {
     }
 }
 
+fn latest_sdk() -> dash_sdk::Sdk {
+    dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_initial_version(PlatformVersion::latest())
+        .build()
+        .unwrap()
+}
+
+/// `wait`, or a failure that says what did not happen instead of a test that never ends.
+async fn in_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .unwrap_or_else(|_| panic!("not in time: {what}"))
+}
+
 /// A wallet with one coin, whose sends go to `channel`.
 struct Payer {
     _manager: Arc<PlatformWalletManager<RecordingPersister>>,
@@ -86,26 +102,33 @@ impl Payer {
     }
 
     async fn sending_to(channel: CountingSpvChannel) -> Self {
-        let sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .with_initial_version(PlatformVersion::latest())
-            .build()
-            .unwrap();
-        let payer = Self::on(sdk, channel).await;
-        network_at_the_latest_protocol_version(&payer.wallet).await;
+        let payer = Self::on(latest_sdk(), channel).await;
+        payer.answer_about_the_foreign_identity().await;
+        payer
+    }
+
+    async fn answer_about_the_foreign_identity(&self) {
+        network_at_the_latest_protocol_version(&self.wallet).await;
         // Once the network's version is proven, which decides how an identity is asked for.
-        let mut sdk = payer.wallet.sdk().clone();
+        let mut sdk = self.wallet.sdk().clone();
         sdk.mock()
             .expect_fetch(foreign().id(), Some(foreign()))
             .await
             .unwrap();
-        payer
     }
 
     async fn on(sdk: dash_sdk::Sdk, channel: CountingSpvChannel) -> Self {
-        let store = Arc::new(
-            RecordingPersister::new().attesting(PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP),
-        );
+        let store =
+            RecordingPersister::new().attesting(PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP);
+        Self::storing_in(store, sdk, channel).await
+    }
+
+    async fn storing_in(
+        store: RecordingPersister,
+        sdk: dash_sdk::Sdk,
+        channel: CountingSpvChannel,
+    ) -> Self {
+        let store = Arc::new(store);
         let (manager, wallet_id) = test_platform_wallet_manager_on(sdk, Arc::clone(&store)).await;
         let wallet = manager.registered_wallet(&wallet_id).await;
         let signer =
@@ -173,13 +196,16 @@ impl Payer {
     async fn interrupted(&self, payment: Payment) -> OutPoint {
         {
             let mut paying = std::pin::pin!(self.pay(payment, exact_amount()));
-            while self.sends() == 0 {
-                tokio::select! {
-                    biased;
-                    ended = &mut paying => panic!("ended before the send: {ended}"),
-                    () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            in_time("the send", async {
+                while self.sends() == 0 {
+                    tokio::select! {
+                        biased;
+                        ended = &mut paying => panic!("ended before the send: {ended}"),
+                        () = tokio::time::sleep(Duration::from_millis(1)) => {}
+                    }
                 }
-            }
+            })
+            .await;
         }
         let mut wallets = self.wallet.wallet_manager().write().await;
         let locks = &mut wallets
@@ -340,17 +366,20 @@ async fn should_refuse_one_of_two_payments_started_at_once() {
                 .into_iter()
                 .map(|payment| payer.pay(payment, funding()))
                 .collect();
-            while operations.build_serial_gate.load(Ordering::SeqCst) < 2 {
-                tokio::select! {
-                    biased;
-                    ended = paying.next() => panic!("ended before the build: {ended:?}"),
-                    () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            in_time("both payments at the build", async {
+                while operations.build_serial_gate.load(Ordering::SeqCst) < 2 {
+                    tokio::select! {
+                        biased;
+                        ended = paying.next() => panic!("ended before the build: {ended:?}"),
+                        () = tokio::time::sleep(Duration::from_millis(1)) => {}
+                    }
                 }
-            }
+            })
+            .await;
             drop(building);
 
             // The other one waits for the proof of its lock.
-            let refused = paying.next().await.unwrap();
+            let refused = in_time("the refusal", paying.next()).await.unwrap();
             let tracked = payer.tracked().await;
             assert_eq!(tracked.len(), 1);
             payer.assert_refused(&refused, payments[0], &[tracked[0].out_point]);
@@ -411,6 +440,30 @@ async fn should_resume_a_lock_beside_another_unfinished_one() {
         );
         assert_ne!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
+}
+
+/// The user would agree to pay twice, and then learn that nothing can be paid here.
+#[tokio::test]
+async fn should_refuse_a_top_up_the_store_cannot_keep_before_it_asks_the_rule() {
+    let payer = Payer::storing_in(
+        RecordingPersister::new(),
+        latest_sdk(),
+        CountingSpvChannel::default(),
+    )
+    .await;
+    payer.answer_about_the_foreign_identity().await;
+    payer
+        .left_unfinished(Payment::TopUpOfForeign, 0x71, ChainLocked)
+        .await;
+
+    let error = payer.pay(Payment::TopUpOfForeign, exact_amount()).await;
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::Persistence(_)
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(payer.sends(), 0);
 }
 
 /// The caller of the low-level build decides itself, and an invitation is a new voucher each time.

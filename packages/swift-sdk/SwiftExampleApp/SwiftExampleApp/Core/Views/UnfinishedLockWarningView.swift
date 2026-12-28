@@ -100,7 +100,9 @@ struct UnfinishedLockWarningView: View {
     }
 
     private var warnings: [UnfinishedLockWarning] {
-        UnfinishedLockWarning.warnings(for: refusal, rows: model.rows) { row in
+        UnfinishedLockWarning.warnings(
+            for: refusal, rows: model.rows, readFailed: model.readError != nil
+        ) { row in
             topUps.isRunning(row)
                 || UnfinishedAssetLocksModel.isRunning(
                     row,
@@ -158,7 +160,8 @@ struct UnfinishedLockWarningView: View {
         }
         .buttonStyle(.bordered)
         .tint(.orange)
-        .disabled(isPaying)
+        // The user agrees to what the warning shows, so not before it does.
+        .disabled(isPaying || !hasRead)
         .accessibilityIdentifier("unfinishedWarning.payAnyway")
         if let payError {
             Text("Nothing was paid: \(payError)")

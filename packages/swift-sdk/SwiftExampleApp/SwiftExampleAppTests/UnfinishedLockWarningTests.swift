@@ -114,7 +114,7 @@ final class UnfinishedLockWarningTests: XCTestCase {
         ]
         let running = rows[3]
         let warnings = UnfinishedLockWarning.warnings(
-            for: refusal(naming: [5, 1, 2, 3, 4, 6]), rows: rows, isRunning: { $0 == running }
+            for: refusal(naming: [5, 1, 2, 3, 4, 6]), rows: rows, readFailed: false, isRunning: { $0 == running }
         )
         XCTAssertEqual(warnings.map(\.outPoint), [5, 1, 2, 3, 4, 6].map { outPoint($0).outPointHex })
         XCTAssertEqual(warnings.map(\.step), [.resume, .resume, .resume, .none, .wait, .none])
@@ -126,9 +126,22 @@ final class UnfinishedLockWarningTests: XCTestCase {
     func testShouldLookOnlyAtTheRowsOfTheRefusingWallet() {
         let other = row(1, .registerIdentity(identityIndex: 0), walletId: Data(repeating: 0xB2, count: 32))
         let warnings = UnfinishedLockWarning.warnings(
-            for: refusal(naming: [1]), rows: [other], isRunning: { _ in false }
+            for: refusal(naming: [1]), rows: [other], readFailed: false, isRunning: { _ in false }
         )
         XCTAssertEqual(warnings, [.init(outPoint: outPoint(1).outPointHex, row: nil, step: .none)])
+    }
+
+    /// The rows an earlier read gave stay after one that failed, and a lock
+    /// without a row may be as unfinished as before.
+    func testShouldNotCallALockFinishedWhenTheListCouldNotBeRead() {
+        let known = row(1, .registerIdentity(identityIndex: 0))
+        let warnings = UnfinishedLockWarning.warnings(
+            for: refusal(naming: [1, 2]), rows: [known], readFailed: true, isRunning: { _ in false }
+        )
+        XCTAssertEqual(warnings.map(\.step), [.resume, .unknown])
+        let text = warnings[1].explanation(identityLabel: { _ in "alice.dash" })
+        XCTAssertTrue(text.contains("could not be read"), text)
+        XCTAssertFalse(text.contains("No longer unfinished"), text)
     }
 
     func testShouldSayWhatEachLockIsForAndWhatToDo() {

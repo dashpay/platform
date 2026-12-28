@@ -48,10 +48,13 @@ struct UnfinishedLockWarning: Equatable, Identifiable {
         case resume
         /// Nothing takes it further from here.
         case none
+        /// The list could not be read, so nothing is known about it.
+        case unknown
     }
 
     let outPoint: String
-    /// Rust's row, `nil` when it lists the lock as unfinished no longer.
+    /// Rust's row, `nil` when it lists the lock as unfinished no longer or
+    /// the list could not be read (`.unknown`).
     let row: UnfinishedAssetLocksModel.Row?
     let step: Step
 
@@ -60,17 +63,21 @@ struct UnfinishedLockWarning: Equatable, Identifiable {
     /// The locks `refusal` names, with what Rust's list (`rows`) and the
     /// app's running flows (`isRunning`) say about them now. The refusal
     /// carries neither the amount nor what takes a lock further, and its
-    /// class names a lock only for a top-up.
+    /// class names a lock only for a top-up. After a read that failed
+    /// (`readFailed`) a missing row does not say that the lock is finished.
     static func warnings(
         for refusal: UnfinishedLockRefusal,
         rows: [UnfinishedAssetLocksModel.Row],
+        readFailed: Bool,
         isRunning: (UnfinishedAssetLocksModel.Row) -> Bool
     ) -> [UnfinishedLockWarning] {
         refusal.outPoints.map { outPoint in
             let row = rows.first {
                 $0.walletId == refusal.walletId && $0.lock.outPoint.outPointHex == outPoint
             }
-            guard let row else { return .init(outPoint: outPoint, row: nil, step: .none) }
+            guard let row else {
+                return .init(outPoint: outPoint, row: nil, step: readFailed ? .unknown : .none)
+            }
             if isRunning(row) { return .init(outPoint: outPoint, row: row, step: .wait) }
             switch row.lock.action {
             case .registerIdentity, .topUpIdentity:
@@ -84,6 +91,9 @@ struct UnfinishedLockWarning: Equatable, Identifiable {
     /// What the lock is for and what the user can do about it.
     func explanation(identityLabel: (Data) -> String) -> String {
         guard let row else {
+            guard step != .unknown else {
+                return "What it is for could not be read. It may still go through."
+            }
             return "No longer unfinished: its payment may have gone through. Look at your identities before "
                 + "you pay again."
         }
