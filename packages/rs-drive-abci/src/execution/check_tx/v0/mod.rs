@@ -2504,9 +2504,12 @@ mod tests {
             // and stored
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+415_100 in fees).
+            // and the update pays for looking up the search entries of its contract, which
+            // lists no keywords and has no description: the keyword entries, the short and
+            // the full description, three lookups that find nothing (+9_600)
             // From protocol version 17 an update also pays for building the contract it
             // replaces (+320_224).
-            33004414894
+            33004424494
         );
 
         let check_result = platform

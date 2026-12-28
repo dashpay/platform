@@ -117,8 +117,10 @@ use crate::version::drive_versions::{
 ///   the new keywords go into, and the deletes of all of them take the group with them.
 ///   `update_contract` 4 runs it also for a contract that lists no keywords, and
 ///   `update_description` 1 for one without a description, to delete what the search contract
-///   still holds of them. `apply_contract_with_serialization` 2 prices those deletes in the
-///   estimate. An update with nothing to delete is written as before, for the same fee.
+///   still holds of them. Both charge the lookups of the entries there are, which generation 0
+///   of both reads for nothing. `apply_contract_with_serialization` 2 prices those lookups and
+///   those deletes in the estimate. An update with nothing to delete is written as before, for
+///   the fee it had plus the lookups.
 /// * **Masternode identities found by their keys** (protocol v16 note 53):
 ///   `create_key_tree_with_keys` 1 lists a new masternode identity under the hashes of its owner
 ///   and payout keys, where generation 0 listed none of the keys such an identity is created
@@ -157,9 +159,9 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 ..DRIVE_VERSION_V10.methods.contract.costs
             },
             update: DriveContractUpdateMethodVersions {
-                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists (protocol v16 note 51)
-                update_description: 1, // changed in v11: a contract without a description has its description entries deleted (protocol v16 note 51)
-                update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced, and clearing them all leaves no empty group (protocol v16 note 51)
+                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists, and pays for looking them up (protocol v16 note 51)
+                update_description: 1, // changed in v11: a contract without a description has its description entries deleted, and the lookup of the entries is charged (protocol v16 note 51)
+                update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced, clearing them all leaves no empty group, and the lookup of the entries is charged (protocol v16 note 51)
             },
             ..DRIVE_VERSION_V10.methods.contract
         },

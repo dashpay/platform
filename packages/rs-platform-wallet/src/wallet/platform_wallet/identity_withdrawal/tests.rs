@@ -30,7 +30,7 @@ use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::MismatchedStoredKeys;
 use crate::wallet::core::WalletGeneration;
 
-const AMOUNT: u64 = 1_000_000;
+const AMOUNT: u64 = 30_000_000;
 /// The nonce Platform holds for the identity; the withdrawal signs the next one.
 const NONCE_ON_PLATFORM: u64 = 3;
 const BALANCE_AFTER: u64 = 41_000_000;
@@ -71,8 +71,11 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::on(fixtures::latest_sdk()).await
+    }
+
+    async fn on(mut sdk: dash_sdk::Sdk) -> Self {
         let identity_id = Identifier::from([5; 32]);
-        let mut sdk = fixtures::latest_sdk();
         // A provider holding no contract: the withdrawals contract is fetched, as on a
         // wallet that has not read it yet.
         sdk.set_context_provider(TestQuorum::new()).unwrap();
@@ -83,7 +86,7 @@ impl Fixture {
         let mut identity = Identity::V0(IdentityV0 {
             id: identity_id,
             public_keys: Default::default(),
-            balance: 50_000_000,
+            balance: 80_000_000,
             revision: 0,
         });
         identity.add_public_key(
@@ -317,6 +320,126 @@ fn should_derive_the_withdrawal_document_id_from_the_nonce_and_the_output_script
         id,
         withdrawal_document_id(&Identifier::from([6; 32]), 4, &output_script())
     );
+}
+
+#[tokio::test]
+async fn should_leave_no_outbox_record_for_a_refused_withdrawal() {
+    let fixture = Fixture::new().await;
+    fixture
+        .wallet
+        .outbox()
+        .on_stage(|stage| panic!("unexpected outbox stage {stage:?}"));
+    let error = fixture
+        .wallet
+        .withdraw_identity_credits(
+            &fixture.identity_id,
+            1,
+            &core_address(),
+            &fixture.signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(
+        error.to_string().contains("withdrawal amount 1"),
+        "{error:?}"
+    );
+    assert!(fixture.signer.asked().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// The nonce read can teach the SDK a newer protocol version than the withdrawal was checked
+/// at. Its rules answer before anything is signed or recorded as signed.
+#[tokio::test]
+async fn should_refuse_a_withdrawal_the_version_learned_with_the_nonce_refuses() {
+    // The bare minimum passes at protocol version 13; from 14 it must also cover the Core fee.
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::get(13).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock()
+        .set_response_protocol_version(PlatformVersion::latest().protocol_version);
+    let fixture = Fixture::on(sdk).await;
+    let minimum = PlatformVersion::latest()
+        .system_limits
+        .min_withdrawal_amount;
+
+    let error = fixture
+        .wallet
+        .withdraw_identity_credits(
+            &fixture.identity_id,
+            minimum,
+            &core_address(),
+            &fixture.signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(fixture.signer.asked().is_empty(), "{error:?}");
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// The SDK can still be at an older protocol version than the network runs, before its first
+/// answer or when it is pinned. An amount the older version refuses and the network's takes
+/// (the maximum grew at protocol version 16) is not refused on the older one's word.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_refuse_a_withdrawal_only_an_older_version_than_the_networks_refuses() {
+    let older = PlatformVersion::get(15).unwrap();
+    let latest = PlatformVersion::latest();
+    let amount = older.system_limits.max_withdrawal_amount + 1;
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_initial_version(older)
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(latest.protocol_version)
+        .unwrap();
+    let fixture = Fixture::on(sdk).await;
+
+    let error = fixture
+        .wallet
+        .withdraw_identity_credits(
+            &fixture.identity_id,
+            amount,
+            &core_address(),
+            &fixture.signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    // Signed and sent: the mock answers no broadcast, so it is unconfirmed, not refused.
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(fixture.signer.asked().len(), 1, "{error:?}");
+    assert_eq!(fixture.wallet.open_operations().len(), 1);
+}
+
+/// A refusal stands once the network's own version agrees with it.
+#[tokio::test]
+async fn should_refuse_a_withdrawal_the_networks_version_refuses_too() {
+    let sdk = fixtures::latest_sdk();
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    let fixture = Fixture::on(sdk).await;
+
+    let error = fixture
+        .wallet
+        .withdraw_identity_credits(
+            &fixture.identity_id,
+            1,
+            &core_address(),
+            &fixture.signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(fixture.signer.asked().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
 }
 
 /// A withdrawal that was sent and not confirmed stays recorded with the exact bytes it
@@ -588,6 +711,8 @@ async fn should_return_a_nodes_refusal_and_keep_the_withdrawal_recorded() {
         error,
         PlatformWalletError::InsufficientIdentityCredits { .. }
     );
+    // Not a refusal before anything was sent: the bytes reached a node.
+    assert_ne!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(
         fixture.wallet.pending_operation().state,
         OperationState::Dispatched
