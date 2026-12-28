@@ -2,7 +2,13 @@ package org.dashfoundation.example.ui.wallet
 
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest.KEY_EXCHANGE
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.dashfoundation.example.navigation.SendTransaction
+import org.dashfoundation.example.ui.dashpay.ContactRequestReadState
+import org.dashfoundation.example.ui.dashpay.confirmedPrivateAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -38,7 +44,46 @@ class ContactPaymentTest {
         assertEquals("dashpay.detail.payPrivately.addressChanged", refusal?.testTag)
     }
 
-    /** As after the app was ended by the system and the form came back: the wallet has not read it again. */
+    /**
+     * As after the system ended the app and the form came back with its address: the wallet has the
+     * same one stored, but nothing was read since.
+     */
+    @Test
+    fun `should not pay a stored address that no read since the start confirmed`() = runTest {
+        val latest = LatestContactRequests(KEY_EXCHANGE, KEY_EXCHANGE, KeyExchangeRotation.POSSIBLE)
+        val stored = Dashpay.PrivateContactInfo(receivedPrivately = true, sentPrivately = true, shieldedAddress = address)
+        suspend fun refusal(read: ContactRequestReadState, latest: LatestContactRequests?) =
+            contactPaymentRefusal(address) { confirmedPrivateAddress(read, { latest }, { stored }) }
+
+        assertNull(refusal(ContactRequestReadState.Complete, latest))
+        for (read in listOf(
+            ContactRequestReadState.NotRead,
+            ContactRequestReadState.Reading,
+            ContactRequestReadState.Incomplete("no node answered", hasFailed = true),
+        )) {
+            assertEquals("$read", ContactPaymentRefusal.ADDRESS_NOT_KNOWN, refusal(read, latest))
+        }
+        for (answer in listOf(null, latest.copy(rotation = KeyExchangeRotation.NOT_READ_YET))) {
+            assertEquals(
+                "$answer",
+                ContactPaymentRefusal.ADDRESS_NOT_KNOWN,
+                refusal(ContactRequestReadState.Complete, answer),
+            )
+        }
+    }
+
+    /** The address must be no older than the answer that confirms it. */
+    @Test
+    fun `should take the address after the wallet said that all is read`() = runTest {
+        val order = mutableListOf<String>()
+        confirmedPrivateAddress(
+            ContactRequestReadState.Complete,
+            readLatest = { order += "latest"; null },
+            readContact = { order += "address"; null },
+        )
+        assertEquals(listOf("latest", "address"), order)
+    }
+
     @Test
     fun `should pay nothing when the contact's address cannot be read again`() = runTest {
         assertEquals(ContactPaymentRefusal.ADDRESS_NOT_KNOWN, contactPaymentRefusal(address) { null })
