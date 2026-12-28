@@ -13,49 +13,70 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.toHex
 
 /** What a contact's page says and offers of paying it at the private address its latest request carries. */
 internal sealed interface PayPrivatelyState {
-    /** The wallet has the address. */
-    data object Payable : PayPrivatelyState
+    /** At this address (lowercase hex), which a complete read since the app started confirmed. */
+    data class Payable(val addressHex: String) : PayPrivatelyState
 
-    /** It has none, as far as the contact requests were read ([read]). */
-    data class NoAddress(val read: ContactRequestReadState) : PayPrivatelyState
+    /** The latest request carries none. */
+    data object NoAddress : PayPrivatelyState
+
+    /**
+     * The contact requests were not read to the end since the app started ([read]).
+     * The wallet stores the address, so it may have one of an earlier run. The
+     * contact may have replaced that since, so it is neither offered nor paid.
+     */
+    data class NotRead(val read: ContactRequestReadState) : PayPrivatelyState
 
     companion object {
         /**
-         * The state for [contact], the wallet's answer, which has the address
-         * only once the requests were read since the app started. [read] says how
-         * far they were.
+         * The state for [contact], the wallet's answer. [read] is what the wallet
+         * reported of the last read, and [latest] its answer now: some of the two's
+         * requests can be open again since, as after a read of another screen. Take
+         * [contact] last, so that it is no older than the read that confirms it.
          *
          * Null, where nothing is said, for a contact whose latest request came
          * publicly: it can carry an address too, which the Kotlin SDK does not
          * read (`dashpay.contact_request_shielded_address` in the parity
          * manifest), so that it gave none could be wrong.
          */
-        fun of(contact: Dashpay.PrivateContactInfo?, read: ContactRequestReadState): PayPrivatelyState? = when {
+        fun of(
+            read: ContactRequestReadState,
+            latest: LatestContactRequests?,
+            contact: Dashpay.PrivateContactInfo?,
+        ): PayPrivatelyState? = when {
             contact == null || !contact.receivedPrivately -> null
-            contact.shieldedAddress != null -> Payable
-            else -> NoAddress(read)
+            read != ContactRequestReadState.Complete -> NotRead(read)
+            latest == null || latest.rotation == KeyExchangeRotation.NOT_READ_YET ->
+                NotRead(ContactRequestReadState.Incomplete(KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE))
+            else -> contact.shieldedAddress?.let { Payable(it.toHex()) } ?: NoAddress
         }
     }
 }
 
-/** Whether the page offers the private payment, or can still find that there is one. */
-internal val PayPrivatelyState?.mayBePayable: Boolean
-    get() = when (this) {
-        null -> false
-        PayPrivatelyState.Payable -> true
-        is PayPrivatelyState.NoAddress -> read != ContactRequestReadState.Complete
-    }
+/**
+ * For a payment, right before it: the address the contact is paid at, null unless
+ * it is confirmed ([PayPrivatelyState.Payable]).
+ */
+internal suspend fun confirmedPrivateAddress(
+    read: ContactRequestReadState,
+    readLatest: suspend () -> LatestContactRequests?,
+    readContact: suspend () -> Dashpay.PrivateContactInfo?,
+): ByteArray? = (PayPrivatelyState.of(read, readLatest(), readContact()) as? PayPrivatelyState.Payable)
+    ?.addressHex?.hexToBytes()
 
 /** Opens the payment ([onPay]) and pays nothing itself. [onRead] is the read of the lists of requests. */
 @Composable
 internal fun PayPrivatelySection(state: PayPrivatelyState?, onPay: () -> Unit, onRead: () -> Unit) {
     when (state) {
         null -> Unit
-        PayPrivatelyState.Payable -> FormSection {
+        is PayPrivatelyState.Payable -> FormSection {
             ListItem(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -68,14 +89,21 @@ internal fun PayPrivatelySection(state: PayPrivatelyState?, onPay: () -> Unit, o
                 },
             )
         }
-        is PayPrivatelyState.NoAddress -> FormSection {
+        PayPrivatelyState.NoAddress -> FormSection {
+            Text(
+                "This contact gave no private address, so it cannot be paid privately.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("dashpay.detail.payPrivately.none"),
+            )
+        }
+        is PayPrivatelyState.NotRead -> FormSection {
             val (text, tag) = when (val read = state.read) {
-                ContactRequestReadState.Complete ->
-                    "This contact gave no private address, so it cannot be paid privately." to "none"
                 ContactRequestReadState.NotRead ->
                     "Not read yet. This contact's private address is read with the contact requests, and that " +
                         "has not happened since the app was started." to "notRead"
-                ContactRequestReadState.Reading -> read.text(isListEmpty = true).orEmpty() to "reading"
+                ContactRequestReadState.Reading, ContactRequestReadState.Complete ->
+                    read.text(isListEmpty = true).orEmpty() to "reading"
                 is ContactRequestReadState.Incomplete ->
                     read.reason to if (read.hasFailed) "readFailed" else "readIncomplete"
             }

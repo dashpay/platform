@@ -239,10 +239,11 @@ fun ContactDetailScreen(
 
     // How the contact can be paid: whether its latest request came through a key
     // exchange, and so gives no Core address, and whether it carries a private
-    // one. The wallet has that address once the requests were read since the
-    // start, so this is looked at together with how far they were: again when a
-    // read or a sync ends and when a stored row changes. A look that fails keeps
-    // the last answer.
+    // one. The wallet stores both. A newer request never gives a Core address
+    // either, but it can give another private one, so that one counts only once
+    // the requests were read since the start. Looked at again when a read or a sync
+    // ends and when a stored row changes. While the wallet cannot say, the private
+    // payment is not offered, and the line of the Core one keeps the last answer.
     val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
     val requestsRead = identity?.let { reads.of(ContactRequestReads.Key.of(it)) } ?: ContactRequestReadState.NotRead
     var payPrivately by remember(contactWallet, contactIdHex) { mutableStateOf<PayPrivatelyState?>(null) }
@@ -251,7 +252,8 @@ fun ContactDetailScreen(
         val wallet = contactWallet ?: return@LaunchedEffect
         try {
             val latest = latestContactRequests(manager, wallet, idBytes, contactBytes)
-            payPrivately = PayPrivatelyState.of(wallet.dashpay.privateContact(idBytes, contactBytes), requestsRead)
+            payPrivately =
+                PayPrivatelyState.of(requestsRead, latest, wallet.dashpay.privateContact(idBytes, contactBytes))
             if (latest != null) receivedThroughKeyExchange = latest.received == LatestContactRequest.KEY_EXCHANGE
         } catch (e: CancellationException) {
             throw e

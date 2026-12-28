@@ -37,7 +37,7 @@ class SendDashEntryTest {
     @Test
     fun `should say before an amount is typed that the contact cannot be paid on the Core chain`() {
         received = true
-        payPrivately = PayPrivatelyState.Payable
+        payPrivately = PayPrivatelyState.Payable("01")
         setContent()
         control.assertDoesNotExist()
         line.assertTextEquals(
@@ -63,20 +63,22 @@ class SendDashEntryTest {
         control.assertIsNotEnabled()
     }
 
-    /** The section below says "cannot be paid privately" then, or is not there at all. */
+    /** Only the page's own **Pay privately** is named: before a complete read nobody knows whether there will be one. */
     @Test
-    fun `should not send the user to a private payment that is known not to be there`() {
+    fun `should not send the user to a private payment that the page does not offer`() {
         received = true
         setContent()
-        for (state in listOf(null, PayPrivatelyState.NoAddress(ContactRequestReadState.Complete))) {
+        val notOffered = listOf(
+            null,
+            PayPrivatelyState.NoAddress,
+            PayPrivatelyState.NotRead(ContactRequestReadState.NotRead),
+            PayPrivatelyState.NotRead(ContactRequestReadState.Reading),
+            PayPrivatelyState.NotRead(ContactRequestReadState.Incomplete("no node answered", hasFailed = true)),
+        )
+        for (state in notOffered) {
             payPrivately = state
             compose.waitForIdle()
             line.assertTextEquals(NO_CORE_PAYMENT_MESSAGE)
-        }
-        for (read in listOf(ContactRequestReadState.NotRead, ContactRequestReadState.Reading)) {
-            payPrivately = PayPrivatelyState.NoAddress(read)
-            compose.waitForIdle()
-            line.assertTextEquals("$NO_CORE_PAYMENT_MESSAGE Pay privately instead.")
         }
     }
 }

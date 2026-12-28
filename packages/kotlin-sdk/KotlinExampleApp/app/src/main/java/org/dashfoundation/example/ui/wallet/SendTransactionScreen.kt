@@ -70,6 +70,9 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.credits.rememberPlatformAccountFunds
+import org.dashfoundation.example.ui.dashpay.ContactRequestReads
+import org.dashfoundation.example.ui.dashpay.confirmedPrivateAddress
+import org.dashfoundation.example.ui.dashpay.latestContactRequests
 import org.dashfoundation.example.ui.shielded.IdentityShieldMessages
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
 import org.dashfoundation.example.ui.shielded.rememberProverReady
@@ -271,9 +274,17 @@ fun SendTransactionScreen(
     var contactAddressHex by rememberSaveable { mutableStateOf<String?>(null) }
     var isContactAddressRead by remember { mutableStateOf(false) }
     var contactRefusal by remember { mutableStateOf<ContactPaymentRefusal?>(null) }
-    suspend fun readContactAddress(): ByteArray? = contact?.let {
-        managed?.dashpay?.privateContact(it.identityIdHex.hexToBytes(), it.contactIdHex.hexToBytes())
-    }?.shieldedAddress
+    suspend fun readContactAddress(): ByteArray? {
+        if (contact == null || managed == null) return null
+        val identityId = contact.identityIdHex.hexToBytes()
+        val contactId = contact.contactIdHex.hexToBytes()
+        val identity = container.database.identityDao().getByIdentityId(identityId) ?: return null
+        return confirmedPrivateAddress(
+            container.contactRequestReads.state.value.of(ContactRequestReads.Key.of(identity)),
+            readLatest = { latestContactRequests(manager, managed, identityId, contactId) },
+            readContact = { managed.dashpay.privateContact(identityId, contactId) },
+        )
+    }
     LaunchedEffect(managed) {
         if (contact == null || managed == null || contactAddressHex != null) return@LaunchedEffect
         contactAddressHex = try {

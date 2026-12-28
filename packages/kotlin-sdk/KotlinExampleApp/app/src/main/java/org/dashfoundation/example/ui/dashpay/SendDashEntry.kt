@@ -21,8 +21,8 @@ internal const val NO_CORE_PAYMENT_MESSAGE =
  * The Core payment on a contact's page. [receivedThroughKeyExchange] is the
  * wallet's answer (`PlatformWalletManager.latestContactRequests`) about the contact's
  * latest request, which is what it refuses a Core payment by: then the page says
- * so here, before an amount is typed, and names **Pay privately** unless
- * [payPrivately] rules that out. Null while the wallet cannot tell: the control
+ * so here, before an amount is typed, and names **Pay privately** only while the
+ * page offers it ([payPrivately]). Null while the wallet cannot tell: the control
  * stays, and the wallet still refuses at Send.
  */
 @Composable
@@ -33,7 +33,7 @@ internal fun SendDashEntry(
     onSend: () -> Unit,
 ) {
     if (receivedThroughKeyExchange == true) {
-        val instead = if (payPrivately.mayBePayable) " Pay privately instead." else ""
+        val instead = if (payPrivately is PayPrivatelyState.Payable) " Pay privately instead." else ""
         Text(
             NO_CORE_PAYMENT_MESSAGE + instead,
             style = MaterialTheme.typography.bodySmall,

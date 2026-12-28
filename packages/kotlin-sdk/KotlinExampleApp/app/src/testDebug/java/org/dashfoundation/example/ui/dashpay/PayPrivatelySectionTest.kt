@@ -11,6 +11,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -42,10 +45,18 @@ class PayPrivatelySectionTest {
         ContactRequestReadState.Complete,
     )
 
-    private fun show(contact: Dashpay.PrivateContactInfo?, read: ContactRequestReadState) {
-        state = PayPrivatelyState.of(contact, read)
+    /** [rotation] is null where the wallet could not be asked. */
+    private fun show(
+        contact: Dashpay.PrivateContactInfo?,
+        read: ContactRequestReadState,
+        rotation: KeyExchangeRotation? = KeyExchangeRotation.POSSIBLE,
+    ) {
+        state = PayPrivatelyState.of(read, rotation?.let(::latest), contact)
         compose.waitForIdle()
     }
+
+    private fun latest(rotation: KeyExchangeRotation) =
+        LatestContactRequests(LatestContactRequest.KEY_EXCHANGE, LatestContactRequest.KEY_EXCHANGE, rotation)
 
     private fun setContent() = compose.setContent {
         PayPrivatelySection(state, onPay = { payments++ }, onRead = { reads++ })
@@ -53,21 +64,53 @@ class PayPrivatelySectionTest {
 
     private fun node(tag: String = "") = compose.onNodeWithTag("dashpay.detail.payPrivately$tag")
 
-    /** The wallet holds an address only once it was read since the start, so it is known whatever a later read does. */
+    /**
+     * The wallet stores the address, so after a start it has the one of an earlier run, which the
+     * contact may have replaced since.
+     */
+    @Test
+    fun `should not offer a stored address before the requests are read since the start`() {
+        setContent()
+        for (read in readStates - ContactRequestReadState.Complete) {
+            show(withAddress, read)
+            node().assertDoesNotExist()
+            node(".none").assertDoesNotExist()
+        }
+        show(withAddress, ContactRequestReadState.NotRead)
+        node(".notRead").assertIsDisplayed()
+        node(".read").assertTextEquals("Read now")
+    }
+
     @Test
     fun `should offer to pay a contact whose address is known`() {
         setContent()
-        for (read in readStates) {
-            show(withAddress, read)
-            node().assertIsDisplayed()
-            compose.onNodeWithText(
-                "Paid from this wallet's shielded balance to the private address this contact gave you.",
-            ).assertIsDisplayed()
-            for (other in listOf(".none", ".notRead", ".read")) node(other).assertDoesNotExist()
-        }
+        show(withAddress, ContactRequestReadState.Complete)
+        node().assertIsDisplayed()
+        compose.onNodeWithText(
+            "Paid from this wallet's shielded balance to the private address this contact gave you.",
+        ).assertIsDisplayed()
+        for (other in listOf(".none", ".notRead", ".read")) node(other).assertDoesNotExist()
         assertEquals("the page pays nothing by itself", 0, payments)
         node().performClick()
         assertEquals(1, payments)
+    }
+
+    /** Another screen can read too, and leave something of the two's requests that the last full read had not seen. */
+    @Test
+    fun `should not offer the address while the wallet says that requests of the two are open`() {
+        setContent()
+        for (rotation in listOf(KeyExchangeRotation.NOT_READ_YET, null)) {
+            show(withAddress, ContactRequestReadState.Complete, rotation)
+            node().assertDoesNotExist()
+            node(".none").assertDoesNotExist()
+            node(".readIncomplete").assertTextEquals(KeyExchangeContactRefreshNotice.NOT_COMPLETE_MESSAGE)
+            node(".read").assertTextEquals("Read again")
+        }
+        // The others say nothing against it, one's own request on its way included.
+        for (rotation in KeyExchangeRotation.entries - KeyExchangeRotation.NOT_READ_YET) {
+            show(withAddress, ContactRequestReadState.Complete, rotation)
+            node().assertIsDisplayed()
+        }
     }
 
     @Test
@@ -118,8 +161,9 @@ class PayPrivatelySectionTest {
     @Test
     fun `should say nothing of a contact whose request came publicly`() {
         for (read in readStates) {
-            assertNull(PayPrivatelyState.of(contact(null, receivedPrivately = false), read))
-            assertNull("the wallet knows of no private request", PayPrivatelyState.of(null, read))
+            val latest = latest(KeyExchangeRotation.POSSIBLE)
+            assertNull(PayPrivatelyState.of(read, latest, contact(null, receivedPrivately = false)))
+            assertNull("the wallet knows of no private request", PayPrivatelyState.of(read, latest, contact = null))
         }
     }
 }

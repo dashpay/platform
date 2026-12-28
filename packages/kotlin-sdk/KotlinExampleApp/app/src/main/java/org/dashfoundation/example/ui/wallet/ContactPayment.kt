@@ -36,7 +36,7 @@ internal enum class ContactPaymentRefusal(val message: String, val testTag: Stri
         "dashpay.detail.payPrivately.addressChanged",
     ),
 
-    /** The wallet keeps it only while the app runs, and has not read it, or the read failed. */
+    /** No read of the contact requests since the app started confirms it, or the last one failed. */
     ADDRESS_NOT_KNOWN(
         "This contact's private address is not known right now, so nothing was sent. Open the contact and " +
             "read it again.",
