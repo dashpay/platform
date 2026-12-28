@@ -818,9 +818,10 @@ struct TransitionDetailView: View {
           if isError { refusedTopUp = refused }
         }
       },
-      payAnyway: {
+      payAnyway: { shownAsFinished in
         try await UnfinishedLockRefusal.acknowledge(
           refused.refusal.outPoints,
+          shownAsFinished: shownAsFinished,
           with: refused.request.wallet.acknowledgeUnfinishedAssetLock(outPoint:)
         )
         await perform { try await topUp(refused.request) }
