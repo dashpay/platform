@@ -37,7 +37,11 @@ data class AssetLockEntity(
      * 4 AssetLockAddressTopUp, 5 AssetLockShieldedAddressTopUp.
      */
     val fundingTypeRaw: Int,
-    /** Identity index slot consumed by this lock. Swift `Int32`. */
+    /**
+     * Identity index slot consumed by this lock. Swift `Int32`. -1 (Rust's
+     * `u32::MAX`) for a registration lock rebuilt from the chain, whose slot is
+     * not known until a resume takes one.
+     */
     val identityIndexRaw: Int,
     /** BIP44 account index the funding tx was built from. Swift `Int32`. */
     val accountIndexRaw: Int = 0,

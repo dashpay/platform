@@ -2964,7 +2964,10 @@ struct AssetLockStorageDetailView: View {
                 FieldRow(label: "Outpoint", value: record.outPointHex)
                 FieldRow(label: "Status", value: record.statusLabel)
                 FieldRow(label: "Funding Type", value: fundingTypeLabel(record.fundingTypeRaw))
-                FieldRow(label: "Identity Index", value: "\(record.identityIndexRaw)")
+                FieldRow(
+                    label: "Identity Index",
+                    value: PersistentAssetLock.identitySlotLabel(UInt32(bitPattern: record.identityIndexRaw))
+                )
                 FieldRow(label: "Amount (duffs)", value: "\(record.amountDuffs)")
                 FieldRow(label: "Wallet ID", value: hexString(record.walletId))
             }

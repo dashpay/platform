@@ -141,7 +141,7 @@ async fn registration_lock_reconstructs_from_chainlocked_record() {
         entry.funding_type,
         AssetLockFundingType::IdentityRegistration
     );
-    assert_eq!(entry.identity_index, 0);
+    assert_eq!(entry.identity_index, UNKNOWN_REGISTRATION_SLOT);
     match &entry.proof {
         Some(dpp::prelude::AssetLockProof::Chain(chain)) => {
             assert_eq!(chain.core_chain_locked_height, 1234);
