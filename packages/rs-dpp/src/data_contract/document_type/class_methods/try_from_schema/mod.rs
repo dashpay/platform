@@ -4781,10 +4781,13 @@ pub(super) fn validate_random_declarations_after_moderation(
         if work > maximum {
             return Err(DataContractError::InvalidContractStructure(format!(
                 "drawing the random values of one document of type \"{document_type_name}\" \
-                 takes {work} units of work, over the maximum of {maximum}: one for each value, \
-                 and for each entry of the document in an index holding one, one for the entry \
-                 and one for each property of the index. Index the drawn properties in fewer or \
-                 shorter indexes"
+                 takes {work} units of work, over the maximum of {maximum}: one for each 50 \
+                 properties or 500 list elements the document may hold, one for each value drawn, one for each reference an index reads a value through, and \
+                 for each entry of the document in an index holding one, \
+                 one for the entry, for each property of the index and for each two rankings, \
+                 and in any other index one for the entry, for each four properties and for \
+                 each two rankings. Declare fewer or shorter indexes, fewer rankings, \
+                 windows that overlap less, or shorter lists"
             )));
         }
     }

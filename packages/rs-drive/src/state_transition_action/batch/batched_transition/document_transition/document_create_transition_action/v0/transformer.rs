@@ -544,7 +544,7 @@ mod tests {
             indexed,
             FeeResult {
                 storage_fee: 13_392_000 + GROWTH_STORAGE_FEE,
-                processing_fee: 6_650_100 + draw_processing_fee(3),
+                processing_fee: 6_650_100 + draw_processing_fee(4),
                 ..Default::default()
             }
         );
@@ -568,7 +568,7 @@ mod tests {
             fee,
             FeeResult {
                 storage_fee: 20_574_000 + GROWTH_STORAGE_FEE,
-                processing_fee: 9_003_340 + draw_processing_fee(4),
+                processing_fee: 9_003_340 + draw_processing_fee(6),
                 ..Default::default()
             }
         );
@@ -638,7 +638,7 @@ mod tests {
             prepayment("looseCard"),
             FeeResult {
                 storage_fee: GROWTH_STORAGE_FEE,
-                processing_fee: draw_processing_fee(1),
+                processing_fee: draw_processing_fee(2),
                 ..Default::default()
             }
         );

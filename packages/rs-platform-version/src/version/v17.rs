@@ -35,7 +35,9 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    not leave out a document waiting for its draw (`skipIfAbsent`), read by a reference
 ///    or a rule, by an `encryptedFor` key, or by another type through a reference (a derived
 ///    index property, a lookup, a `where` entry), and on a type one document of which takes more
-///    draw work than `max_random_draw_work_per_document` (32, `SYSTEM_LIMITS_V7`). A contract
+///    draw work than `max_random_draw_work_per_document` (64, `SYSTEM_LIMITS_V7`). Nor may an
+///    index of a drawing type read a value of a document that may hold more than 200 properties
+///    or 2,000 list elements. A contract
 ///    update may not change the range of a declared property, nor add one to an existing type.
 ///    A create prepays the draw (`prepay_random_document_draw` 0): the bytes the values add and
 ///    the entries the indexes holding them take, at Drive's estimate without reading state, and
@@ -67,7 +69,7 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    changes anything else, a protocol change included, as the block that asked would have
 ///    (`block_start.draw_pending_random_requests` 0, selected by the version of the last block).
 ///    A block carrying a seed nothing waits for, or lacking the one the requests wait for, is
-///    refused. A block may ask for `max_random_draw_work_per_block` units of draw work (128,
+///    refused. A block may ask for `max_random_draw_work_per_block` units of draw work (192,
 ///    `SYSTEM_LIMITS_V7`, `None` before), counted before a transition is executed: a proposer
 ///    keeps a create that does not fit for a later block, and a validator refuses a block holding
 ///    one. A batch that asks for more than that by itself is refused

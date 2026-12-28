@@ -641,7 +641,7 @@ fn should_refuse_a_required_property_drawn_at_random_and_an_optional_object_arou
 }
 
 #[test]
-fn should_count_the_values_drawn_and_the_index_entries_they_move() {
+fn should_count_the_document_its_values_and_the_index_entries_a_draw_writes() {
     let work = |indices: Value| parse(card_schema_with("indices", indices)).random_draw_work();
     let by_rarity = platform_value!({ "name": "byRarity", "properties": [{ "rarity": "asc" }], "skipIfAbsent": ["rarity"] });
     let by_name = platform_value!({ "name": "byName", "properties": [{ "name": "asc" }] });
@@ -650,31 +650,123 @@ fn should_count_the_values_drawn_and_the_index_entries_they_move() {
         "properties": [{ "name": "asc" }, { "rarity": "asc" }],
         "skipIfAbsent": ["rarity"]
     });
-    assert_eq!(parse(card_schema()).random_draw_work(), 1);
-    assert_eq!(work(Value::Array(vec![by_name.clone()])), 1);
-    assert_eq!(work(Value::Array(vec![by_rarity.clone()])), 1 + 2);
+    // The document and its one value
+    assert_eq!(parse(card_schema()).random_draw_work(), 2);
+    // One for each 500 elements its lists may have, a property counting as ten: the three
+    // properties of this one and 470 elements, and then one more
+    let holding = |elements: u32| {
+        parse(card_schema_with_property_and_indices(
+            "marks",
+            platform_value!({
+                "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 9 },
+                "maxItems": elements, "position": 2
+            }),
+            false,
+            Value::Array(vec![by_name.clone()]),
+        ))
+        .random_draw_work()
+    };
+    assert_eq!(
+        [holding(470), holding(471), holding(971)],
+        [2 + 2, 3 + 2, 4 + 2]
+    );
+    // An entry added: itself and each property of its index
+    assert_eq!(work(Value::Array(vec![by_rarity.clone()])), 2 + 2);
+    // An entry refreshed: itself, and one for each four properties or part of them
+    assert_eq!(work(Value::Array(vec![by_name.clone()])), 2 + 2);
+    let by_properties = |properties: &[&str]| {
+        let properties: Vec<Value> = properties
+            .iter()
+            .map(|property| platform_value!({ *property: "asc" }))
+            .collect();
+        Value::Array(vec![
+            platform_value!({ "name": "byAll", "properties": properties }),
+        ])
+    };
+    let four = ["name", "$ownerId", "$createdAt", "$updatedAt"];
+    assert_eq!(work(by_properties(&four)), 2 + 2);
+    let five = [
+        "name",
+        "$ownerId",
+        "$createdAt",
+        "$updatedAt",
+        "$transferredAt",
+    ];
+    assert_eq!(work(by_properties(&five)), 2 + 3);
     assert_eq!(
         work(Value::Array(vec![by_rarity, by_name, by_name_and_rarity])),
-        1 + 2 + 3
+        2 + 2 + 2 + 3
     );
+    // Each ranking has a row of its own for the entry, and two of them count as a property
+    let ranked = |properties: &[&str], levels: &[&str], skips: bool| {
+        let properties: Vec<Value> = properties
+            .iter()
+            .map(|property| platform_value!({ *property: "asc" }))
+            .collect();
+        let mut index = platform_value!({
+            "name": "ranked", "properties": properties,
+            "countable": "countable", "rangeCountable": true,
+            "rankedCountable": { "at": levels.to_vec() }
+        });
+        if skips {
+            index
+                .insert("skipIfAbsent".to_string(), platform_value!(["rarity"]))
+                .expect("the index is a map");
+        }
+        work(Value::Array(vec![index]))
+    };
+    assert_eq!(ranked(&["name", "rarity"], &["rarity"], true), 2 + 4);
+    let five_after = ["rarity", "name", "$ownerId", "$createdAt", "$updatedAt"];
+    assert_eq!(ranked(&five_after, &five_after[..2], true), 2 + 7);
+    assert_eq!(ranked(&five_after, &five_after, true), 2 + 9);
+    assert_eq!(ranked(&["name"], &["name"], false), 2 + 3);
+    assert_eq!(ranked(&four, &four[3..], false), 2 + 3);
+    assert_eq!(ranked(&four, &four, false), 2 + 4);
+    assert_eq!(ranked(&five, &five, false), 2 + 6);
 
-    // A window index files the document in every window: 24 entries of a two-property index
-    let windowed = card_schema_with_property_and_indices(
-        "price",
-        platform_value!({ "type": "integer", "minimum": 0, "maximum": 1000, "position": 2 }),
+    // Each axis is a ranking of its own
+    let on_every_axis = card_schema_with_property_and_indices(
+        "score",
+        platform_value!({ "type": "integer", "minimum": 0, "maximum": 100, "position": 2 }),
         true,
         platform_value!([{
-            "name": "byPriceWindowAndRarity",
-            "properties": [{ "price": "asc" }, { "rarity": "asc" }],
-            "skipIfAbsent": ["rarity"],
-            "integerRange": { "on": "price", "range": 80u64, "step": 10u64 }
+            "name": "ranked", "properties": [{ "name": "asc" }],
+            "countable": "countable", "rangeCountable": true, "rankedCountable": true,
+            "summable": "score", "rangeSummable": true, "rankedSummable": true,
+            "rankedAverageable": true
         }]),
     );
-    let mut immutable = windowed;
-    immutable
-        .insert("documentsMutable".to_string(), Value::Bool(false))
-        .expect("the schema is a map");
-    assert_eq!(parse(immutable).random_draw_work(), 1 + 8 * 3);
+    assert_eq!(parse(on_every_axis).random_draw_work(), 2 + 1 + 1 + 2);
+
+    // A window index files the document in every window it falls into: eight entries
+    let windowed = |properties: Value| {
+        let mut index = platform_value!({
+            "name": "byPriceWindow",
+            "properties": properties.clone(),
+            "integerRange": { "on": "price", "range": 80u64, "step": 10u64 }
+        });
+        if properties
+            .as_array()
+            .is_some_and(|properties| properties.len() > 1)
+        {
+            index
+                .insert("skipIfAbsent".to_string(), platform_value!(["rarity"]))
+                .expect("the index is a map");
+        }
+        let mut schema = card_schema_with_property_and_indices(
+            "price",
+            platform_value!({ "type": "integer", "minimum": 0, "maximum": 1000, "position": 2 }),
+            true,
+            platform_value!([index]),
+        );
+        schema
+            .insert("documentsMutable".to_string(), Value::Bool(false))
+            .expect("the schema is a map");
+        parse(schema).random_draw_work()
+    };
+    let with_rarity = platform_value!([{ "price": "asc" }, { "rarity": "asc" }]);
+    assert_eq!(windowed(with_rarity), 2 + 8 * 3);
+    assert_eq!(windowed(platform_value!([{ "price": "asc" }])), 2 + 8 * 2);
 
     // A type drawing nothing takes no work
     let plain = platform_value!({
@@ -689,11 +781,15 @@ fn should_count_the_values_drawn_and_the_index_entries_they_move() {
 #[test]
 fn should_refuse_a_type_whose_documents_take_too_much_draw_work_only_at_registration() {
     let platform_version = PlatformVersion::latest();
-    let indices: Vec<Value> = (0..9)
+    let indices: Vec<Value> = (0..10)
         .map(|index| {
             platform_value!({
                 "name": format!("byRarity{index}"),
-                "properties": [{ "rarity": "asc" }, { "name": "asc" }, { format!("extra{index}"): "asc" }],
+                "properties": [
+                    { "rarity": "asc" }, { "name": "asc" }, { "$ownerId": "asc" },
+                    { "$createdAt": "asc" }, { "$updatedAt": "asc" },
+                    { format!("extra{index}"): "asc" }
+                ],
                 "skipIfAbsent": ["rarity"]
             })
         })
@@ -703,7 +799,7 @@ fn should_refuse_a_type_whose_documents_take_too_much_draw_work_only_at_registra
         .get_mut("properties")
         .expect("properties")
         .expect("properties are present");
-    for index in 0..9u64 {
+    for index in 0..10u64 {
         properties
             .insert(
                 format!("extra{index}"),
@@ -711,17 +807,17 @@ fn should_refuse_a_type_whose_documents_take_too_much_draw_work_only_at_registra
             )
             .expect("properties are a map");
     }
-    // Nine indexes of three properties: 1 + 9 * 4 units, over the 32 a document may take
+    // Ten indexes of six properties: 2 + 10 * 7 units, over the 64 a document may take
     expect_structure_error(
         parse_dispatched(schema.clone(), platform_version, true),
-        "takes 37 units of work, over the maximum of 32",
+        "takes 72 units of work, over the maximum of 64",
     );
     // A type read back from state registered under the limit of its time
     assert_eq!(
         parse_dispatched(schema, platform_version, false)
             .expect("the stored type reads back")
             .random_draw_work(),
-        37
+        72
     );
 }
 
@@ -1270,4 +1366,76 @@ fn should_refuse_a_derived_index_property_reading_a_property_drawn_at_random() {
         ]),
         "is drawn at random once the block's transitions are accepted",
     );
+}
+
+/// The draw reads the documents its indexes take values from: one unit for each reference, and
+/// their types may only hold so much.
+#[test]
+fn should_bound_the_documents_a_draw_reads_through_references() {
+    let marks = |elements: u32, position: u32| {
+        platform_value!({
+            "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 9 },
+            "maxItems": elements, "position": position
+        })
+    };
+    let set = |elements: u32| {
+        platform_value!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": false,
+            "properties": {
+                "name": { "type": "string", "maxLength": 32, "position": 0 },
+                "marks": marks(1000, 1),
+                "more": marks(500, 2),
+                "rest": marks(elements, 3)
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        })
+    };
+    let to_a_set = |position: u64| {
+        identifier(
+            position,
+            platform_value!({ "type": "permanentDocument", "documentType": "set" }),
+        )
+    };
+    let card = |drawn: bool| {
+        let mut rarity =
+            platform_value!({ "type": "u8", "minimum": 1, "maximum": 6, "position": 2 });
+        if drawn {
+            rarity
+                .insert(
+                    "generatedFrom".to_string(),
+                    platform_value!({ "function": UNIFORM, "params": [] }),
+                )
+                .expect("a map");
+        }
+        platform_value!({
+            "type": "object",
+            "documentsMutable": false,
+            "properties": { "first": to_a_set(0), "second": to_a_set(1), "rarity": rarity },
+            "indices": [
+                {
+                    "name": "bySets",
+                    "properties": [{ "first.name": "asc" }, { "second.name": "asc" }]
+                },
+                {
+                    "name": "byFirst",
+                    "properties": [{ "first.name": "asc" }, { "first.$ownerId": "asc" }]
+                }
+            ],
+            "required": ["first", "second"],
+            "additionalProperties": false
+        })
+    };
+    let work = |types: BTreeMap<String, DocumentType>| types["card"].random_draw_work();
+    // The set holds its four properties, 1500 marks and the rest
+    let within = parse_contract(vec![("set", set(460)), ("card", card(true))]);
+    assert_eq!(work(within.expect("the contract registers")), 2 + 2 + 2 + 2);
+    assert_refused(
+        parse_contract(vec![("set", set(461)), ("card", card(true))]),
+        "may hold more than such a document may, 200 properties or 2000 list elements together",
+    );
+    let nothing_drawn = parse_contract(vec![("set", set(461)), ("card", card(false))]);
+    assert_eq!(work(nothing_drawn.expect("the contract registers")), 0);
 }

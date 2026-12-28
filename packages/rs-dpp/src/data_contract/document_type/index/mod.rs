@@ -1715,6 +1715,15 @@ impl Index {
         self.ranks_its_last_property() || self.ranked_at_levels().next().is_some()
     }
 
+    /// How many rankings the index declares, one for each axis at each level it ranks. Every
+    /// write of an entry rewrites a row in each of them.
+    pub fn rankings(&self) -> usize {
+        usize::from(self.ranked_countable)
+            + usize::from(self.ranked_summable)
+            + usize::from(self.ranked_averageable)
+            + self.ranked_at_levels().count()
+    }
+
     /// The properties the index ranks at through a `{ "at": ... }` form, on
     /// every axis: count, then sum, then average (a property ranked on several
     /// axes repeats).

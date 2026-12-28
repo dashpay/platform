@@ -1822,12 +1822,12 @@ mod tests {
                 )
                 .expect("the prepayment is priced")
         };
-        // One value, and one entry of an index of one property
+        // The document with one value, and one entry of an index of one property
         let fees = &platform_version.fee_version.random_draw;
         let (priced, free) = (prepay(platform_version), prepay(&free_draw));
         assert_eq!(
             priced.processing_fee - free.processing_fee,
-            fees.seed_price + 3 * fees.draw_processing_per_work
+            fees.seed_price + 4 * fees.draw_processing_per_work
         );
         assert_eq!(priced.storage_fee, free.storage_fee);
     }

@@ -71,6 +71,9 @@ use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::held_definition::DeclaredRef;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::methods::DocumentTypeV0Methods;
+use crate::data_contract::document_type::methods::{
+    DocumentTypeBasicMethods, MAX_DECODING_OF_A_REFERENCED_DOCUMENT,
+};
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::schema::validation_schema::keep_native_validator;
 #[cfg(feature = "validation")]
@@ -1154,6 +1157,10 @@ fn derived_index_property_referring_side_error(
 ///   could never skip on it;
 /// * a byte array that may be empty, which is keyed like a missing value.
 ///
+/// And, where the declaring type draws a value at random, a referenced type whose
+/// documents may take more decoding than
+/// [`MAX_DECODING_OF_A_REFERENCED_DOCUMENT`]: the draw reads them again, in work the next block does before anything else.
+///
 /// The transient, fixed and key checks of a schema property need the
 /// `validation` feature; the owner, creator, kept and skip checks run in every
 /// build.
@@ -1192,6 +1199,21 @@ pub(in crate::data_contract) fn resolve_derived_index_properties(
                     )
                 };
                 let referenced_name = derived.referenced_document_type_name.as_str();
+                // Drawing a value at random reads the referenced document again, as one unit of
+                // draw work whatever it holds
+                if full_validation
+                    && referenced.most_decoding_per_document()
+                        > MAX_DECODING_OF_A_REFERENCED_DOCUMENT
+                    && document_type.as_ref().random_draw_work() > 0
+                {
+                    return Err(refusal(format!(
+                        "\"{name}\" draws a value at random, and the draw reads the referenced \
+                         document again, but one of \"{referenced_name}\" may hold more \
+                         than such a document may, 200 properties or 2000 list elements \
+                         together; leave it out of the index, or declare fewer properties or \
+                         shorter lists"
+                    )));
+                }
                 let reference_property = derived.reference_property.as_str();
                 // A skip property must be able to be absent: here, only when its reference is
                 // optional or the field it reads can be missing on the referenced document

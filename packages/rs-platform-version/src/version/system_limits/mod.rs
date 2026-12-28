@@ -863,15 +863,17 @@ pub struct SystemLimits {
     /// protocol version 16; `None` in the earlier tables, which select neither.
     pub max_referenced_contracts_per_document: Option<u16>,
     /// The most work the random draws a block asks for may take, summed over the documents of
-    /// drawing types it creates (`DocumentTypeBasicMethods::random_draw_work`: the values drawn
-    /// and the index entries they move). The next block pays for it in time, before anything
-    /// else it does. A proposer leaves a create that does not fit for a later block, and a
-    /// validator refuses a block holding one. Read by `process_raw_state_transitions` from
-    /// protocol version 17; `None` in the earlier tables, where no type draws a value.
+    /// drawing types it creates (`DocumentTypeBasicMethods::random_draw_work`: the documents
+    /// written again and read, and the index entries added and refreshed). The next block pays for it in
+    /// time, before anything else it does. A proposer leaves a create that does not fit for a
+    /// later block, and a validator refuses a block holding one. Read by
+    /// `process_raw_state_transitions` from protocol version 17; `None` in the earlier tables,
+    /// where no type draws a value.
     pub max_random_draw_work_per_block: Option<u32>,
     /// The most of that work one document may take, held at registration (full validation
     /// only) well under `max_random_draw_work_per_block`, so that every create of a drawing
-    /// type fits a block (see `max_transitions_in_documents_batch` for batches of several). `None` in the tables of protocol versions before 17.
+    /// type fits a block (see `max_transitions_in_documents_batch` for batches of several).
+    /// `None` in the tables of protocol versions before 17.
     pub max_random_draw_work_per_document: Option<u32>,
 }
 
