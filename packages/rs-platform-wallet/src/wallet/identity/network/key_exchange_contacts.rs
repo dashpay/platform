@@ -16,7 +16,8 @@
 //!   Core payment to its sender is refused, also where the wallet holds the account of the request
 //!   it replaced.
 //! - The label and the shielded address it carries are kept with it, in the one changeset that
-//!   tracks it (`ManagedIdentity::track_request_through_key_exchange`).
+//!   tracks it (`ManagedIdentity::track_request_through_key_exchange`). So is its auto-accept
+//!   proof, unchecked: `contact_code` does that, and nothing here depends on it.
 //!
 //! A request in the identity's own direction is one it sent only when its entry carries the salt the
 //! identity's keys give for it ([`StoredPrivateContactRequestV2::is_written_with`]): the
@@ -127,23 +128,25 @@ pub(super) fn pair_of(request: &ContactRequest) -> ContactRequestPair {
 /// An entry in an identity's own direction, and the contact it is to.
 type OutgoingRequest = (Identifier, StoredPrivateContactRequestV2);
 
-/// `request`, which `owner_id` received as `stored`, as a contact request. It has no encrypted
-/// field and names no identity key ([`ContactRequest::came_through_key_exchange`]).
-fn received_record(
-    owner_id: Identifier,
+/// `request`, kept as `stored`, from its writer to `recipient_id`, as a contact request. It has no
+/// encrypted field and names no identity key ([`ContactRequest::came_through_key_exchange`]).
+fn record_of(
+    recipient_id: Identifier,
     stored: &StoredPrivateContactRequestV2,
     request: &PrivateContactRequestV2,
 ) -> ContactRequest {
-    ContactRequest::new(
+    let mut record = ContactRequest::new(
         stored.writer_id,
-        owner_id,
+        recipient_id,
         0,
         0,
         request.account_reference,
         Vec::new(),
         0,
         stored.block_time_ms,
-    )
+    );
+    record.auto_accept_proof = request.auto_accept_proof.clone();
+    record
 }
 
 /// The newest request each counterparty wrote to `owner_id`, of those `book` keeps: the one
@@ -175,7 +178,7 @@ fn newest_received(owner_id: Identifier, book: &KeyExchangeBook) -> Vec<Received
     newest
         .into_values()
         .map(|(stored, request)| ReceivedRequest {
-            record: received_record(owner_id, stored, request),
+            record: record_of(owner_id, stored, request),
             account_label: request
                 .account_label
                 .as_deref()
@@ -217,30 +220,16 @@ fn outgoing(owner_id: Identifier, book: &KeyExchangeBook) -> Vec<OutgoingRequest
     outgoing
 }
 
-/// The newest request `owner_id`, whose `keys` these are, wrote to each contact, of `outgoing`.
+/// The newest request the identity whose `keys` these are wrote to each contact, of `outgoing`.
 /// What the contact wrote there is passed over.
-fn newest_sent(
-    owner_id: Identifier,
-    keys: &ContactRequestV2Keys,
-    outgoing: &[OutgoingRequest],
-) -> Vec<ContactRequest> {
+fn newest_sent(keys: &ContactRequestV2Keys, outgoing: &[OutgoingRequest]) -> Vec<ContactRequest> {
     let mut newest = BTreeMap::new();
     for (contact_id, stored) in outgoing {
         let PrivateContactRequestV2Contents::Request(request) = &stored.contents else {
             continue;
         };
         if stored.is_written_with(keys) {
-            let sent = ContactRequest::new(
-                owner_id,
-                *contact_id,
-                0,
-                0,
-                request.account_reference,
-                Vec::new(),
-                0,
-                stored.block_time_ms,
-            );
-            newest.insert(*contact_id, sent);
+            newest.insert(*contact_id, record_of(*contact_id, stored, request));
         }
     }
     newest.into_values().collect()
@@ -348,7 +337,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             if let Some(identity_index) = identity_index.filter(|_| !outgoing.is_empty()) {
                 match crypto.contact_request_v2_keys(identity_index).await {
                     Ok(keys) => {
-                        requests.sent = newest_sent(requests.owner_id, &keys, &outgoing);
+                        requests.sent = newest_sent(&keys, &outgoing);
                     }
                     Err(error) => {
                         requests.sent_told = false;

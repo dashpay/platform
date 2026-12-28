@@ -2,12 +2,14 @@ use super::*;
 use crate::test_support::prelude::*;
 use crate::{
     broadcast_outcome::test_sdks::{
-        sdk_refusing, sdk_refusing_connections, sdk_without_addresses,
+        sdk_accepting, sdk_refusing, sdk_refusing_connections, sdk_without_addresses,
     },
     wallet::{
         identity::network::PaymentStarted,
         shielded::{
-            activity::ShieldedActivityEntry, store::InMemoryShieldedStore, FileBackedShieldedStore,
+            activity::ShieldedActivityEntry,
+            rebroadcast_pace::{MAX_REBROADCASTS, REBROADCAST_REFILL_BLOCKS},
+            store::InMemoryShieldedStore, FileBackedShieldedStore,
         },
     },
     PaymentDelivery,
@@ -39,7 +41,10 @@ use dpp::identity::PartialIdentity;
 use dpp::{
     consensus::{
         state::{
-            shielded::nullifier_already_spent_error::NullifierAlreadySpentError,
+            shielded::{
+                insufficient_pool_notes_error::InsufficientPoolNotesError,
+                nullifier_already_spent_error::NullifierAlreadySpentError,
+            },
             state_error::StateError,
         },
         ConsensusError,
@@ -718,7 +723,7 @@ async fn identity_redrive_ignores_spend_anchor_and_attempt_limit() {
         .arm_redrive(
             previous_account,
             PendingRedrive {
-                attempts: MAX_REDRIVE_ATTEMPTS,
+                attempts: FIRST_TRIES,
                 ..fixtures::redrive(
                     activity_id,
                     [0xAB; 32],
@@ -737,7 +742,7 @@ async fn identity_redrive_ignores_spend_anchor_and_attempt_limit() {
         .pending_redrives(previous_account)
         .unwrap();
     assert_eq!(retained.len(), 1);
-    assert_eq!(retained[0].attempts, MAX_REDRIVE_ATTEMPTS + 1);
+    assert_eq!(retained[0].attempts, FIRST_TRIES + 1);
 }
 
 async fn assert_retained_after_fee_change(
@@ -774,7 +779,15 @@ async fn assert_retained_after_fee_change(
         "{context:?}"
     );
     let recorded = [saved[0].anchor].into_iter().collect();
-    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &store,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
     let request = st.broadcast_request_for_state_transition().unwrap();
     assert_eq!(sdk.mock().request_count(&request).await, 0);
     assert_eq!(store.read().await.pending_redrives(id).unwrap(), saved);
@@ -794,7 +807,15 @@ async fn assert_retained_after_fee_change(
         .await
         .arm_redrive(id, unpriced.clone())
         .unwrap();
-    redrive_pending_spends(&handle, &legacy, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &legacy,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(sdk.mock().request_count(&request).await, 0);
     assert_eq!(
         legacy.read().await.pending_redrives(id).unwrap(),
@@ -1184,7 +1205,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             store
                 .write()
                 .await
-                .bump_redrive_attempts(id, &[0x77; 32])
+                .set_redrive_attempts(id, &[0x77; 32], 1)
                 .unwrap();
         }
         let settled = settle_private_document_payment(
@@ -1746,12 +1767,13 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
         .build()
         .unwrap();
     let pinned_below_handle = Arc::new(pinned_below.clone());
-    for _ in 0..MAX_REDRIVE_ATTEMPTS + 1 {
+    for _ in 0..FIRST_TRIES + 1 {
         redrive_pending_spends(
             &pinned_below_handle,
             &store,
             id,
             &recorded,
+            SPEND_ANCHOR_HEIGHT,
             &CancellationToken::new(),
         )
         .await;
@@ -1766,6 +1788,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
         &store,
         id,
         &recorded,
+        SPEND_ANCHOR_HEIGHT,
         &CancellationToken::new(),
     )
     .await;
@@ -1798,7 +1821,15 @@ async fn ordinary_redrive_pass_leaves_identity_guard_untouched() {
         .unwrap();
     let recorded = [anchor].into_iter().collect();
 
-    redrive_pending_spends(&sdk, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &sdk,
+        &store,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let retained = store.read().await.pending_redrives(id).unwrap();
     assert_eq!(retained.len(), 1);
@@ -1824,25 +1855,28 @@ async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
     {
         let mut guard = store.write().await;
         guard.arm_redrive(id, rec(1, 10, 0)).unwrap();
-        guard
-            .arm_redrive(id, rec(2, 11, MAX_REDRIVE_ATTEMPTS))
-            .unwrap();
+        guard.arm_redrive(id, rec(2, 11, FIRST_TRIES)).unwrap();
         guard.arm_redrive(id, rec(3, 12, 0)).unwrap();
     }
     let recorded: std::collections::HashSet<[u8; 32]> =
         [[11u8; 32], [12u8; 32]].into_iter().collect();
 
-    redrive_pending_spends(&sdk, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &sdk,
+        &store,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let left = store.read().await.pending_redrives(id).unwrap();
     let ids: Vec<[u8; 32]> = left.iter().map(|r| r.activity_id).collect();
     assert!(ids.contains(&[1u8; 32]));
     assert!(ids.contains(&[2u8; 32]));
     assert!(ids.contains(&[3u8; 32]));
-    assert_eq!(
-        left.iter().map(|r| r.attempts).max(),
-        Some(MAX_REDRIVE_ATTEMPTS)
-    );
+    assert_eq!(left.iter().map(|r| r.attempts).max(), Some(FIRST_TRIES));
 }
 
 #[tokio::test]
@@ -1879,6 +1913,7 @@ async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
         &store,
         id,
         &recorded,
+        SPEND_ANCHOR_HEIGHT,
         &cancel,
     ));
     assert!(pass.as_mut().poll(&mut cx).is_pending());
@@ -1902,6 +1937,9 @@ async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
     assert_eq!(left[0].activity_id, [1; 32]);
     assert_eq!(left[0].attempts, 1);
 }
+
+/// The attempts a record has once its first re-broadcasts are used up.
+const FIRST_TRIES: u32 = MAX_REBROADCASTS as u32;
 
 const SPEND_ANCHOR: [u8; 32] = [0x6E; 32];
 const SPEND_ANCHOR_HEIGHT: u64 = 5;
@@ -2123,6 +2161,204 @@ fn refuse_record_saves(path: &std::path::Path) {
         .unwrap();
 }
 
+/// One redrive pass over the wallet saved at `path`, opened as after a restart, against `sdk`
+/// with SPEND_ANCHOR recorded at `proven_height`. Returns how often `transition` was sent, the
+/// record the pass left, read back from the file, and the notes free to spend.
+async fn redrive_pass_after_restart(
+    path: &std::path::Path,
+    id: SubwalletId,
+    mut sdk: dash_sdk::Sdk,
+    transition: &StateTransition,
+    recorded: &std::collections::HashSet<[u8; 32]>,
+    proven_height: u64,
+) -> (usize, PendingRedrive, usize) {
+    let request = transition.broadcast_request_for_state_transition().unwrap();
+    let before = sdk.mock().request_count(&request).await;
+    let handle = Arc::new(sdk.clone());
+    let store = Arc::new(RwLock::new(restarted_store(path, id)));
+    redrive_pending_spends(
+        &handle,
+        &store,
+        id,
+        recorded,
+        proven_height,
+        &CancellationToken::new(),
+    )
+    .await;
+    drop(store);
+    let reopened = restarted_store(path, id);
+    let mut records = reopened.pending_redrives(id).unwrap();
+    assert_eq!(records.len(), 1, "the record stays");
+    let sent = sdk.mock().request_count(&request).await - before;
+    (
+        sent,
+        records.remove(0),
+        reopened.get_unspent_notes(id).unwrap().len(),
+    )
+}
+
+/// The refusal a new network gives while its pool holds too few notes: it ends by itself, later
+/// than the first tries.
+fn pool_too_small() -> ConsensusError {
+    ConsensusError::StateError(StateError::InsufficientPoolNotesError(
+        InsufficientPoolNotesError::new(3, 250),
+    ))
+}
+
+#[tokio::test]
+async fn should_send_a_spend_refused_past_its_first_tries_again_until_a_node_accepts_it() {
+    let id = SubwalletId::new([0x7E; 32], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let (transition, record) = saved_transfer(0, None);
+    restarted_store(&path, id)
+        .arm_redrive(id, record.clone())
+        .unwrap();
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+    let refill = SPEND_ANCHOR_HEIGHT + REBROADCAST_REFILL_BLOCKS;
+    let refusing = || sdk_refusing(&transition, &pool_too_small());
+    let pass =
+        |sdk, height| redrive_pass_after_restart(&path, id, sdk, &transition, &recorded, height);
+
+    for attempt in 1..=FIRST_TRIES {
+        let (sent, left, free) = pass(refusing(), SPEND_ANCHOR_HEIGHT).await;
+        assert!(sent > 0, "try {attempt}");
+        assert_eq!((left.attempts, free), (attempt, 0));
+    }
+    for height in [SPEND_ANCHOR_HEIGHT, refill - 1] {
+        let (sent, left, free) = pass(refusing(), height).await;
+        assert_eq!(sent, 0, "its first tries are used up at {height}");
+        assert_eq!((left.attempts, free), (FIRST_TRIES, 0));
+    }
+
+    let (sent, left, free) = pass(refusing(), refill).await;
+    assert!(sent > 0, "still refused, sent once for the next blocks");
+    assert_eq!((left.attempts, free), (FIRST_TRIES + 1, 0));
+    let (sent, ..) = pass(refusing(), refill).await;
+    assert_eq!(sent, 0, "once per stretch of blocks");
+
+    let later = refill + REBROADCAST_REFILL_BLOCKS;
+    let (sent, left, free) = pass(sdk_accepting(&transition), later).await;
+    assert_eq!(sent, 1, "accepted once the refusal ended");
+    assert_eq!((left.attempts, free), (FIRST_TRIES + 2, 0));
+    assert_eq!(
+        left,
+        PendingRedrive {
+            attempts: left.attempts,
+            ..record
+        },
+        "every try sent the bytes that were signed first"
+    );
+
+    let mut store = restarted_store(&path, id);
+    assert!(store.mark_spent(id, &spend_note().nullifier).unwrap());
+    drop(store);
+    assert!(fixtures::open_store(&path)
+        .pending_redrives(id)
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn should_send_a_spend_an_earlier_version_gave_up_on_again() {
+    let id = SubwalletId::new([0x7F; 32], 0);
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+    for attempts in [FIRST_TRIES, FIRST_TRIES + 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let (transition, record) = saved_transfer(attempts, None);
+        restarted_store(&path, id).arm_redrive(id, record).unwrap();
+        let blocks = REBROADCAST_REFILL_BLOCKS * u64::from(attempts - FIRST_TRIES + 1);
+        let pass = |height| {
+            redrive_pass_after_restart(
+                &path,
+                id,
+                sdk_accepting(&transition),
+                &transition,
+                &recorded,
+                height,
+            )
+        };
+
+        let (sent, left, _) = pass(SPEND_ANCHOR_HEIGHT + blocks - 1).await;
+        assert_eq!((sent, left.attempts), (0, attempts));
+        let (sent, left, free) = pass(SPEND_ANCHOR_HEIGHT + blocks).await;
+        assert_eq!((sent, left.attempts, free), (1, attempts + 1, 0));
+    }
+}
+
+#[tokio::test]
+async fn should_send_a_spend_once_for_all_the_blocks_a_wallet_was_away() {
+    let id = SubwalletId::new([0x80; 32], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let (transition, record) = saved_transfer(FIRST_TRIES, None);
+    restarted_store(&path, id).arm_redrive(id, record).unwrap();
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+    let height = SPEND_ANCHOR_HEIGHT + 7 * REBROADCAST_REFILL_BLOCKS;
+
+    let mut sent = 0;
+    for _ in 0..3 {
+        let (sent_now, left, free) = redrive_pass_after_restart(
+            &path,
+            id,
+            sdk_accepting(&transition),
+            &transition,
+            &recorded,
+            height,
+        )
+        .await;
+        sent += sent_now;
+        assert_eq!((left.attempts, free), (FIRST_TRIES + 7, 0));
+    }
+    assert_eq!(sent, 1);
+}
+
+#[tokio::test]
+async fn should_send_nothing_once_the_anchor_is_pruned_or_the_notes_are_seen_spent() {
+    let id = SubwalletId::new([0x81; 32], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let (transition, record) = saved_transfer(FIRST_TRIES, None);
+    restarted_store(&path, id).arm_redrive(id, record).unwrap();
+    let height = SPEND_ANCHOR_HEIGHT + 5 * REBROADCAST_REFILL_BLOCKS;
+
+    let without_the_anchor = [[0x01; 32]].into_iter().collect();
+    let (sent, left, free) = redrive_pass_after_restart(
+        &path,
+        id,
+        sdk_accepting(&transition),
+        &transition,
+        &without_the_anchor,
+        height,
+    )
+    .await;
+    assert_eq!(
+        (sent, left.attempts),
+        (0, FIRST_TRIES),
+        "its anchor is pruned"
+    );
+    assert_eq!(free, 0, "only the prune backstop frees the note");
+
+    let mut store = restarted_store(&path, id);
+    assert!(store.mark_spent(id, &spend_note().nullifier).unwrap());
+    let store = Arc::new(RwLock::new(store));
+    let mut sdk = sdk_accepting(&transition);
+    let handle = Arc::new(sdk.clone());
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+    redrive_pending_spends(
+        &handle,
+        &store,
+        id,
+        &recorded,
+        height,
+        &CancellationToken::new(),
+    )
+    .await;
+    let request = transition.broadcast_request_for_state_transition().unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+}
+
 fn restarted_store(path: &std::path::Path, id: SubwalletId) -> FileBackedShieldedStore {
     let mut store = fixtures::open_store(path);
     store.save_note(id, &spend_note()).unwrap();
@@ -2212,6 +2448,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         &restarted,
         id,
         &recorded,
+        SPEND_ANCHOR_HEIGHT,
         &CancellationToken::new(),
     )
     .await;
@@ -2283,7 +2520,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
                         store
                             .write()
                             .await
-                            .bump_redrive_attempts(id, &activity_id)
+                            .set_redrive_attempts(id, &activity_id, 1)
                             .unwrap();
                         never_delivered()
                     }
@@ -2416,6 +2653,7 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
             &restarted,
             id,
             &recorded,
+            SPEND_ANCHOR_HEIGHT,
             &CancellationToken::new(),
         )
         .await;
@@ -3395,7 +3633,15 @@ async fn should_not_rebroadcast_a_saved_spend_whose_captured_context_no_longer_h
         store.write().await.arm_redrive(id, record).unwrap();
         let recorded = [SPEND_ANCHOR].into_iter().collect();
 
-        redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+        redrive_pending_spends(
+            &handle,
+            &store,
+            id,
+            &recorded,
+            SPEND_ANCHOR_HEIGHT,
+            &CancellationToken::new(),
+        )
+        .await;
 
         let request = transition.broadcast_request_for_state_transition().unwrap();
         let sent = sdk.mock().request_count(&request).await;
@@ -3425,7 +3671,12 @@ async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_clai
     let reader = store.read().await;
     let cancel = CancellationToken::new();
     let mut recovery = Box::pin(redrive_pending_spends(
-        &handle, &store, id, &recorded, &cancel,
+        &handle,
+        &store,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &cancel,
     ));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(recovery.as_mut().poll(&mut cx).is_pending());
@@ -3457,7 +3708,15 @@ async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
     store.write().await.arm_redrive(id, record).unwrap();
     let recorded = [SPEND_ANCHOR].into_iter().collect();
 
-    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &store,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let request = transition.broadcast_request_for_state_transition().unwrap();
     assert_eq!(
@@ -3490,7 +3749,15 @@ async fn should_not_send_another_recovery_attempt_when_the_version_is_learned_du
         }
     }));
 
-    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    redrive_pending_spends(
+        &handle,
+        &store,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let request = transition.broadcast_request_for_state_transition().unwrap();
     assert_eq!(sdk.mock().request_count(&request).await, 1);
@@ -3612,6 +3879,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
         &restarted,
         id,
         &recorded,
+        SPEND_ANCHOR_HEIGHT,
         &CancellationToken::new(),
     )
     .await;

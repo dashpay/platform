@@ -340,6 +340,54 @@ export interface SendKeyExchangeContactRequestArgs {
   accountLabel?: string;
 }
 
+/**
+ * Which kind of contact request a contact code holds a key for: one of DashPay's
+ * older types, or one through a key exchange.
+ *
+ * Swift and Kotlin `ContactCodeKind`.
+ */
+export type ContactCodeKind = 'olderRequest' | 'keyExchangeRequest';
+
+/** A contact code to show ({@link showContactCode}). */
+export interface ShownContactCode {
+  /** What the QR code holds. It has a key in it, so it is for the screen alone: never log it. */
+  code: string;
+  kind: ContactCodeKind;
+  /** When it expires, in seconds since the Unix epoch. */
+  validUntil: number;
+  /**
+   * Whether this device can tell the requests that came from it
+   * ({@link contactRequestsFromCode}). `false` for `olderRequest`, which has no
+   * record, and where none could be kept: the code works all the same, and
+   * requests from it are ordinary ones here. Showing a code again tries again.
+   */
+  recorded: boolean;
+}
+
+/** Arguments of {@link sendKeyExchangeContactRequestFromCode}. */
+export interface SendKeyExchangeContactRequestFromCodeArgs {
+  /** The shielded account that pays, as `sendPrivateContactRequest` takes it. */
+  account: number;
+  /** One of the wallet's identities. */
+  senderId: IdentityId;
+  /** The owner of the code that the user was asked about. */
+  recipientId: IdentityId;
+  /** The scanned contact code. */
+  code: string;
+}
+
+/** How {@link sendKeyExchangeContactRequestFromCode} ended. */
+export interface KeyExchangeRequestFromCode {
+  outcome: KeyExchangeRequestOutcome;
+  /**
+   * Whether the request carries the proof that it came from the code. `false` when
+   * the code holds a key for the other kind ({@link contactCodeKind}), when it had
+   * expired, or when the request had been sent before without one. `null` when it
+   * could not be read, which says nothing against `outcome`.
+   */
+  hasContactCodeProof: boolean | null;
+}
+
 /** Arguments of {@link sendDashPayPayment}. */
 export interface SendDashPayPaymentArgs {
   /** One of the wallet's identities. */
@@ -587,11 +635,11 @@ export function paymentAddressBytes(kind: PaymentAddressKind, text: string, netw
 }
 
 /**
- * The identity's DIP-15 auto-accept link (`dash:?du=<username>&dapk=<key>`),
- * valid for an hour, to show as a QR code: a contact request sent from it is
- * accepted automatically. Pass the identity's DPNS label, or `""` to have the
- * wallet resolve it on the network. Derives keys from the stored mnemonic;
- * sends nothing.
+ * The text of the contact code (`dash:?du=<username>&dapk=<key>`) that
+ * {@link showContactCode} gives, alone. Use that one to show a code: it says which
+ * kind it is and until when it is valid. Pass the identity's DPNS label, or `""`
+ * to have the wallet resolve it on the network. Derives keys from the stored
+ * mnemonic; sends nothing.
  * iOS: `ManagedPlatformWallet.buildAutoAcceptQR(ownerIdentityId:username:)`.
  * Android: `dashpay.buildAutoAcceptQr(identityId, username, mnemonicResolverHandle)`.
  */
@@ -605,8 +653,83 @@ export function buildAutoAcceptQr(
 }
 
 /**
- * Sends a public contact request from `senderIdentityId` to the owner of a
- * scanned or pasted auto-accept link, who accepts it automatically.
+ * The contact code `identityId` shows to be added as a contact, valid for an hour,
+ * with what the wallet says of it. A contact code belongs to the identity that
+ * showed it. The wallet decides which kind it is, and records it on this device
+ * before it is given, so that {@link contactRequestsFromCode} can tell the requests
+ * that came from it. `username` is as for {@link buildAutoAcceptQr}. It asks the
+ * network, and can wait for the shielded store; it sends and pays nothing.
+ *
+ * iOS: `ManagedPlatformWallet.showContactCode(ownerIdentityId:username:)`.
+ * Android: `dashpay.showContactCode(identityId, username, mnemonicResolverHandle)`.
+ */
+export function showContactCode(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  username: string,
+): Promise<ShownContactCode> {
+  return call(
+    () => NativeDashSdkDashPay.showContactCode(
+      managerId,
+      walletId,
+      identityId,
+      username,
+    ) as Promise<ShownContactCode>,
+  );
+}
+
+/**
+ * The senders of the pending requests to `identityId` that came from a contact code
+ * it showed on this device, for an app to show those first. Each waits for the user
+ * as any other does: nothing is paid without a tap. One that is not among them is an
+ * ordinary request.
+ *
+ * Ask after each {@link syncKeyExchangeContactRequests} and whenever the list is
+ * shown, and keep no copy: the wallet makes the answer anew each time. The order says
+ * nothing of when they came. It asks neither the network nor a signer, but can wait
+ * for the shielded store.
+ *
+ * iOS: `ManagedPlatformWallet.contactRequestsFromCode(identityId:)`.
+ * Android: `dashpay.contactRequestsFromCode(ourIdentityId)`.
+ */
+export function contactRequestsFromCode(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<IdentityId[]> {
+  return call(() => NativeDashSdkDashPay.contactRequestsFromCode(managerId, walletId, identityId));
+}
+
+/**
+ * The username the scanned contact `code` names, as the wallet reads it. Resolve it
+ * (`resolveName`) and ask the user about its owner before a request goes out. Rejects
+ * for a text that is no contact code. Needs no manager; asks no network.
+ *
+ * iOS: `ManagedPlatformWallet.contactCodeUsername(_:)`.
+ * Android: `Dashpay.contactCodeUsername(code)`.
+ */
+export function contactCodeUsername(code: string): Promise<string> {
+  return call(() => NativeDashSdkDashPay.contactCodeUsername(code));
+}
+
+/**
+ * Which kind of request the scanned contact `code` holds a key for. It does not say
+ * how a request to its owner goes: that is {@link contactRequestRoute}'s. Where the
+ * two differ, the request carries no proof that it came from the code. Rejects as
+ * {@link contactCodeUsername} does. Needs no manager; asks no network.
+ *
+ * iOS: `ManagedPlatformWallet.contactCodeKind(_:)`.
+ * Android: `Dashpay.contactCodeKind(code)`.
+ */
+export function contactCodeKind(code: string): Promise<ContactCodeKind> {
+  return call(() => NativeDashSdkDashPay.contactCodeKind(code) as Promise<ContactCodeKind>);
+}
+
+/**
+ * Sends a contact request of one of DashPay's older types from `senderIdentityId` to
+ * the owner of a scanned or pasted contact code. Where {@link contactRequestRoute}
+ * answers `keyExchange` for them, {@link sendKeyExchangeContactRequestFromCode} sends it.
  * iOS: `ManagedPlatformWallet.sendContactRequestFromQR(senderIdentityId:uri:signer:)`.
  * Android: `dashpay.sendContactRequestFromQr(senderIdentityId, uri, signerHandle, mnemonicResolverHandle)`.
  */
@@ -814,6 +937,42 @@ export function sendKeyExchangeContactRequest(
 }
 
 /**
+ * Sends a first contact request through a key exchange to `recipientId`, the owner of
+ * the scanned contact `code` that the user was asked about. It is
+ * {@link sendKeyExchangeContactRequest} with `first`, paid, slow and rejecting as that
+ * is, and carries a proof that it came from the code where the code holds a key for
+ * this kind and has not expired: `hasContactCodeProof` tells.
+ *
+ * The wallet looks the code's username up again. Where it belongs to another identity
+ * by now it rejects with `wallet` code 86 and `delivery` `notSent`: nothing was sent.
+ * Resolve the name again and ask the user about the new owner; never send to them by
+ * yourself. 86 speaks of this call alone: an earlier request to the same identity that
+ * may have been sent stays so.
+ *
+ * Call it only where {@link contactRequestRoute} answered `keyExchange`. A request that
+ * has to go the older way is refused with `notSent`: {@link sendContactRequestFromQr}
+ * sends that.
+ *
+ * iOS: `PlatformWalletManager.sendKeyExchangeContactRequest(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:contactCode:)`,
+ * then `hasContactCodeProof()` of the outcome's request.
+ * Android: `PlatformWalletManager.sendKeyExchangeContactRequestFromCode(walletId, senderIdentityId, recipientIdentityId, code, account, onPaying)`,
+ * then `hasContactCodeProof()` of the request it returned.
+ */
+export function sendKeyExchangeContactRequestFromCode(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SendKeyExchangeContactRequestFromCodeArgs,
+): Promise<KeyExchangeRequestFromCode> {
+  return call(
+    () => NativeDashSdkDashPay.sendKeyExchangeContactRequestFromCode(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<KeyExchangeRequestFromCode>,
+  );
+}
+
+/**
  * Accepts the incoming request from `senderIdentityId`, of any type, with a
  * request through a key exchange to them, paid from the shielded account
  * `account`. Call it only where {@link contactRequestRoute} answered
@@ -953,6 +1112,34 @@ export function acceptPrivateContactRequest(
       senderIdentityId,
       account,
     ),
+  );
+}
+
+/**
+ * Accepts a contact request with a `contactRequest` document, for an ordinary
+ * document fee, and never pays from the shielded balance. Where the request came
+ * privately the wallet refuses it with nothing sent: it rejects with `domain`
+ * `wallet`, `code` 68 and `delivery` `notSent`. Then ask the user, and call
+ * `acceptPrivateContactRequest`.
+ *
+ * `acceptContactRequest` pays for a private reply in that case instead, also where
+ * the wallet finds the private request only during that call. So use this one
+ * for an accept whose cost the user was not told. When the wallet holds no
+ * incoming request from that sender, the module rejects with a `bridge` error
+ * without calling accept (as `acceptContactRequest` does).
+ * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
+ * `ManagedPlatformWallet.acceptContactRequest(_:signer:)`.
+ * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
+ * `dashpay.acceptContactRequest(request, signerHandle, coreSignerHandle)`.
+ */
+export function acceptPublicContactRequest(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  senderIdentityId: IdentityId,
+): Promise<void> {
+  return call(
+    () => NativeDashSdkDashPay.acceptPublicContactRequest(managerId, walletId, ourIdentityId, senderIdentityId),
   );
 }
 

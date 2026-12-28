@@ -9,7 +9,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 #[cfg(feature = "shielded")]
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::{Identity, KeyType};
-use dpp::prelude::Identifier;
+use dpp::prelude::{Identifier, TimestampMillis};
 
 use super::contact_requests::{
     select_own_encryption_key, select_recipient_key_index, CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
@@ -76,6 +76,13 @@ fn request_kind(
     } else {
         RequestKind::ThroughKeyExchange
     }
+}
+
+/// Whether `identity` can use key exchanges at `now`: it holds a key to sign one with and a key to
+/// be written one to. Only a network with key exchanges has identities with such keys.
+fn holds_key_exchange_keys(identity: &Identity, now: TimestampMillis) -> bool {
+    key_exchange_recipient_keys(identity, now).next().is_some()
+        && !key_exchange_initiator_keys(identity, now).is_empty()
 }
 
 /// Whether a key exchange between the two can exist: one of them holds, or held, a key that signs
@@ -206,11 +213,9 @@ impl IdentityWallet {
         contact_id: Option<&Identifier>,
         root_outputs_are_active: bool,
     ) -> WalletResult<ContactRequestRoute> {
-        let network_version = network_protocol_version_now(&self.core.sdk).await?;
-        if !network_has_key_exchanges_at(network_version)? {
+        let Some(identity) = self.identity_where_key_exchanges_are(identity_id).await? else {
             return Ok(ContactRequestRoute::Classical);
-        }
-        let identity = self.refresh_identity(identity_id, None).await?;
+        };
         let ThroughKeyExchange {
             sent,
             received,
@@ -243,8 +248,7 @@ impl IdentityWallet {
         let takes_exchange = contact
             .as_ref()
             .is_none_or(|contact| key_exchange_recipient_keys(contact, now).next().is_some());
-        let holds_exchange_keys = key_exchange_recipient_keys(&identity, now).next().is_some()
-            && !key_exchange_initiator_keys(&identity, now).is_empty();
+        let holds_exchange_keys = holds_key_exchange_keys(&identity, now);
         let kind = request_kind(
             root_outputs_are_active,
             older_open && holds_classical_key && takes_older,
@@ -271,6 +275,42 @@ impl IdentityWallet {
             }
             RequestKind::ThroughKeyExchange => ContactRequestRoute::KeyExchange,
         })
+    }
+
+    /// `identity_id` as the network proves it now. `None` on a network without key exchanges.
+    async fn identity_where_key_exchanges_are(
+        &self,
+        identity_id: &Identifier,
+    ) -> WalletResult<Option<Identity>> {
+        let network_version = network_protocol_version_now(&self.core.sdk).await?;
+        if !network_has_key_exchanges_at(network_version)? {
+            return Ok(None);
+        }
+        self.refresh_identity(identity_id, None).await.map(Some)
+    }
+
+    /// Whether `identity_id` can use key exchanges now, by the test the route judges its own side
+    /// by.
+    pub(super) async fn can_use_key_exchanges(
+        &self,
+        identity_id: &Identifier,
+    ) -> WalletResult<bool> {
+        let identity = self.identity_where_key_exchanges_are(identity_id).await?;
+        Ok(identity.is_some_and(|identity| holds_key_exchange_keys(&identity, now_ms())))
+    }
+
+    /// [`Self::can_use_key_exchanges`] by the wallet's own copy of the identity, which may be older
+    /// than a key it has: for where the network does not answer. False for one it does not hold.
+    pub(super) async fn could_use_key_exchanges_when_last_read(
+        &self,
+        identity_id: &Identifier,
+    ) -> bool {
+        let Ok(info) = self.core.ledger().read().await else {
+            return false;
+        };
+        info.identity_manager
+            .managed_identity(identity_id)
+            .is_some_and(|managed| holds_key_exchange_keys(&managed.identity, now_ms()))
     }
 
     async fn tracked_through_key_exchange(

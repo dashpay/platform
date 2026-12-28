@@ -41,19 +41,24 @@ pub async fn create(seed: u8) -> (Identity, SimpleSigner, RawStateTransition) {
     let mut rng = StdRng::seed_from_u64(seed.into());
     let mut signer = SimpleSigner::default();
     let mut public_keys = BTreeMap::new();
-    for (id, purpose, level) in [
-        (0, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
-        (1, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
-        (2, Purpose::TRANSFER, SecurityLevel::CRITICAL),
+    use KeyType::{ML_DSA_65, ML_DSA_65_ECDSA_P384};
+    for (id, purpose, level, key_type) in [
+        (
+            0,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            ML_DSA_65_ECDSA_P384,
+        ),
+        (
+            1,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+            ML_DSA_65,
+        ),
+        (2, Purpose::TRANSFER, SecurityLevel::CRITICAL, ML_DSA_65),
     ] {
-        let (key, private) = IdentityPublicKey::random_key_with_known_attributes(
-            id,
-            &mut rng,
-            purpose,
-            level,
-            KeyType::ML_DSA_65,
-            None,
-            VERSION,
+        let (key, private) = IdentityPublicKey::random_key_with_private_key_bytes(
+            id, &mut rng, purpose, level, key_type, None, VERSION,
         )
         .unwrap();
         signer.add_identity_public_key(key.clone(), private);

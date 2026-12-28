@@ -57,6 +57,14 @@ internal suspend fun Sdk.executeBatch(
  * tracks the signed attempts. A batch is never split, even when the balance
  * is below the required reserve. Check the receipt separately from the state.
  *
+ * The wallet keeps the signed attempts in the shielded store its manager opens:
+ * call [PlatformWalletManager.configureShielded] once per manager, in every
+ * process. Every wallet of the manager then has the store, with no
+ * `bindShielded` and no seed. Before that call nothing is signed and the
+ * failure is `DashSdkError.PlatformWallet.PendingBatchStoreUnavailable`
+ * (native code 110). The same holds for [listPendingBatches],
+ * [resolvePendingBatch] and [retryPendingBatch].
+ *
  * @throws BatchException Inspect `mayStillExecute` before signing its items again.
  *   This includes incomplete failure reports, even when the intent is missing.
  *   Any non-`BatchException` failure during or after submission can also mean

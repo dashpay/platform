@@ -386,7 +386,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorShieldedTipPending = 85
     /// A shielded tip started from a saved contact was refused because the
     /// username now belongs to another identity than the contact's. Nothing
-    /// was sent; the user picks the recipient again.
+    /// was sent; the user picks the recipient again. Also a contact request from
+    /// a scanned contact code whose username belongs to another identity than
+    /// the one the caller named.
     case errorShieldedTipRecipientMismatch = 86
     /// A local shielded balance read did not finish within its wait budget
     /// (the wallet's state or its shielded store was held, by a scan for
@@ -532,8 +534,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// this refusal and does not consume the voucher. The message is JSON
     /// (`amountDuffs`, `requiredDuffs`); the typed case decodes it.
     case errorInvitationVoucherTooSmall = 109
-    /// The wallet has no durable pending-batch store attached, so it can
-    /// neither sign a batch nor read the batches it signed before.
+    /// The wallet has no durable pending-batch store, so it can neither sign
+    /// a batch nor read the batches it signed before: `configureShielded`
+    /// has not run on its manager in this process.
     case errorPendingBatchStoreUnavailable = 110
     /// No stored batch matches this wallet, identity and intent. Absence does
     /// not establish that the batch did not execute.
@@ -624,6 +627,18 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// or sent. Not retryable. The requests sent before, and the contact made
     /// with them, stay as they are.
     case errorKeyExchangeRequestsUsedUp = 128
+    /// Saving a contact's nickname, note or hidden flag left the contact's
+    /// details on Platform as they were: they hold data this wallet cannot
+    /// read in full (a newer format, or data it does not understand), and
+    /// saving over them would lose it. Nothing was sent and the local copy
+    /// was not changed. Not retryable as it is.
+    case errorContactInfoNotFullyReadable = 129
+    /// The account's free shielded notes do not cover the payment, and others
+    /// are held by a payment that is not settled yet. The held amount is not
+    /// gone (`ShieldedBalanceAccount.reservedCredits`). Nothing was sent. Not
+    /// retryable as it is: a shielded sync settles the earlier payment. Never
+    /// offer to pay that one again.
+    case errorShieldedBalanceHeld = 130
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -861,6 +876,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorKeyExchangeSigningTurnedOff
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_REQUESTS_USED_UP:
             self = .errorKeyExchangeRequestsUsedUp
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_CONTACT_INFO_NOT_FULLY_READABLE:
+            self = .errorContactInfoNotFullyReadable
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_BALANCE_HELD:
+            self = .errorShieldedBalanceHeld
         default:
             self = .errorUnknown
         }
@@ -1281,9 +1300,11 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// derived or sent. A manager configured with
     /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)` stores them.
     case p2pqkhAddressStorageUnsupported(String, payment: PlatformPaymentClass? = nil)
-    /// The wallet has no durable pending-batch store attached (code 110): it
-    /// signs no batch, and cannot read the batches it signed before. A
-    /// wallet bound to its shielded store keeps them there.
+    /// The wallet has no durable pending-batch store (code 110): it signs
+    /// no batch, and cannot read the batches it signed before. Every wallet
+    /// of a manager keeps them in the shielded store once
+    /// `PlatformWalletManager.configureShielded(dbPath:)` has run on that
+    /// manager, with no `bindShielded`.
     case pendingBatchStoreUnavailable(String, payment: PlatformPaymentClass? = nil)
     /// No stored batch matches this wallet, identity and intent (code 111).
     /// A missing record does not establish that the batch did not execute.
@@ -1400,6 +1421,18 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// or sent. Not retryable. The requests sent before, and the contact made
     /// with them, stay as they are. Code 128; the message is Rust's.
     case keyExchangeRequestsUsedUp(String, payment: PlatformPaymentClass? = nil)
+    /// Saving a contact's nickname, note or hidden flag left the contact's
+    /// details on Platform as they were, because they hold data this wallet
+    /// cannot read in full and saving over them would lose it. Nothing was
+    /// sent and the local copy was not changed. Code 129; the message names
+    /// the contact and the reason, so the app can tell the user or leave the
+    /// saved details to the app that wrote them.
+    case contactInfoNotFullyReadable(String, payment: PlatformPaymentClass? = nil)
+    /// The account's free shielded notes do not cover the payment, and others
+    /// are held by a payment that is not settled yet (code 130). The held
+    /// amount is not gone: a shielded sync settles that payment. Nothing was
+    /// sent. Never offer to pay the earlier one again.
+    case shieldedBalanceHeld(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1634,6 +1667,12 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// moved since the contact was saved. Nothing was sent. The user picks
     /// the recipient again; a tip to the name's new owner starts from the
     /// name, not from the contact.
+    ///
+    /// Also a contact request sent from a scanned contact code
+    /// (`PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned
+    /// text) whose username names another identity than the given one. Nothing
+    /// was sent or paid: ask the user again, about the identity the name
+    /// belongs to now.
     case shieldedTipRecipientMismatch(String, payment: PlatformPaymentClass? = nil)
     /// A shielded tip was reviewed or sent for a username that has no DPNS
     /// name. Nothing was sent.
@@ -2002,6 +2041,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeReadNotSettled(_, let payment),
              .keyExchangeSigningTurnedOff(_, let payment),
              .keyExchangeRequestsUsedUp(_, let payment),
+             .contactInfoNotFullyReadable(_, let payment),
+             .shieldedBalanceHeld(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -2161,6 +2202,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .keyExchangeReadNotSettled: return .errorKeyExchangeReadNotSettled
         case .keyExchangeSigningTurnedOff: return .errorKeyExchangeSigningTurnedOff
         case .keyExchangeRequestsUsedUp: return .errorKeyExchangeRequestsUsedUp
+        case .contactInfoNotFullyReadable: return .errorContactInfoNotFullyReadable
+        case .shieldedBalanceHeld: return .errorShieldedBalanceHeld
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -2271,6 +2314,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeReadNotSettled(let m, _),
              .keyExchangeSigningTurnedOff(let m, _),
              .keyExchangeRequestsUsedUp(let m, _),
+             .contactInfoNotFullyReadable(let m, _),
+             .shieldedBalanceHeld(let m, _),
              .publicContactRequestUnconfirmed(let m, _), .shieldedPlanChanged(let m, _),
              .shieldedSpendTooManyNotes(let m, _), .shieldedWithdrawalAmountOutOfRange(let m, _),
              .networkProtocolVersionUnsupported(let m, _),
@@ -2589,6 +2634,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .keyExchangeSigningTurnedOff(detail, payment: payment)
         case .errorKeyExchangeRequestsUsedUp:
             self = .keyExchangeRequestsUsedUp(detail, payment: payment)
+        case .errorContactInfoNotFullyReadable:
+            self = .contactInfoNotFullyReadable(detail, payment: payment)
+        case .errorShieldedBalanceHeld:
+            self = .shieldedBalanceHeld(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:

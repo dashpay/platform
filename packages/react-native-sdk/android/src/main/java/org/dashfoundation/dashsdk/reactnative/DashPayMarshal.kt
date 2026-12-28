@@ -7,12 +7,14 @@ import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEnti
 import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
+import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.tokens.ShownContactCode
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
@@ -110,6 +112,25 @@ internal object DashPayMarshal {
         KeyExchangeRequestOutcome.SENT -> "sent"
         KeyExchangeRequestOutcome.ALREADY_SENT -> "alreadySent"
     }
+
+    /** `ShownContactCode`. Its text has a key in it: it goes to the caller alone. */
+    fun shownContactCode(shown: ShownContactCode): Map<String, Any?> = mapOf(
+        "code" to shown.code,
+        "kind" to contactCodeKind(shown.kind),
+        "validUntil" to shown.validUntil.toDouble(),
+        "recorded" to shown.recorded,
+    )
+
+    fun contactCodeKind(kind: ContactCodeKind): String = when (kind) {
+        ContactCodeKind.OLDER_REQUEST -> "olderRequest"
+        ContactCodeKind.KEY_EXCHANGE_REQUEST -> "keyExchangeRequest"
+    }
+
+    /** `KeyExchangeRequestFromCode`: [hasProof] is null where the request could not be asked. */
+    fun keyExchangeRequestFromCode(outcome: KeyExchangeRequestOutcome, hasProof: Boolean?): Map<String, Any?> = mapOf(
+        "outcome" to keyExchangeRequestOutcome(outcome),
+        "hasContactCodeProof" to hasProof,
+    )
 
     /** `LatestContactRequests`: Rust's three answers, by name. */
     fun latestContactRequests(latest: LatestContactRequests): Map<String, Any?> = mapOf(

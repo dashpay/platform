@@ -692,10 +692,10 @@ fn replay(network: &Network, report: &mut Report) {
                     {
                         with_rules = !document_type.property_constraints().is_empty();
                         // As the action transformer does before anything reads the data
-                        if document_type
-                            .fill_generated_properties(&mut data, platform_version)
-                            .is_err()
-                        {
+                        if !matches!(
+                            document_type.fill_generated_properties(&mut data, platform_version),
+                            Ok(None)
+                        ) {
                             report.skip(&network.name, "generated properties not filled");
                             continue;
                         }
@@ -1240,10 +1240,10 @@ fn should_check_every_historical_document_as_platform_values_as_through_json() {
                         contract.document_type_optional_for_name(&type_name)
                     {
                         with_rules = !document_type.property_constraints().is_empty();
-                        if document_type
-                            .fill_generated_properties(&mut data, latest)
-                            .is_err()
-                        {
+                        if !matches!(
+                            document_type.fill_generated_properties(&mut data, latest),
+                            Ok(None)
+                        ) {
                             *skipped
                                 .entry("generated properties not filled")
                                 .or_default() += 1;

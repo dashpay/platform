@@ -11,6 +11,7 @@
 import {
   contactLists,
   contactRequestRoute,
+  privateContact,
   syncKeyExchangeContactRequests,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -65,9 +66,13 @@ export const OLDER_REQUEST_NOTE =
   'This contact is reached with an older contact request. Send it with sendContactRequest or ' +
   'sendPrivateContactRequest on DashPay > Contacts.';
 
+export const OLDER_REQUEST_FROM_CODE_NOTE =
+  'The owner of this code is reached with an older contact request. Send it with ' +
+  'sendContactRequestFromQr below.';
+
 export const OLDER_ACCEPT_NOTE =
   'This request is answered with an older contact request. Nothing was sent. Accept it with ' +
-  'acceptContactRequest on DashPay > Contacts.';
+  'acceptContactRequest on DashPay > Contacts, which asks first where the answer is paid for.';
 
 /** Shown when the route right before a send is not the one the user saw. */
 export const ROUTE_CHANGED_MESSAGE =
@@ -86,12 +91,20 @@ export function missingKeysMessage(route: ContactRequestRoute): string | null {
   }
 }
 
-/** What a form says beside its send. */
-export function routeNote(route: ContactRequestRoute): string {
-  return (
-    missingKeysMessage(route) ??
-    (route === 'keyExchange' ? PRIVATE_AND_PAID_NOTE : OLDER_REQUEST_NOTE)
-  );
+/** What a form says beside its send. `codeOf`: whose contact code it sends from. */
+export function routeNote(route: ContactRequestRoute, codeOf?: string): string {
+  const missing = missingKeysMessage(route);
+  if (missing !== null) {
+    return missing;
+  }
+  if (route !== 'keyExchange') {
+    return codeOf === undefined
+      ? OLDER_REQUEST_NOTE
+      : OLDER_REQUEST_FROM_CODE_NOTE;
+  }
+  return codeOf === undefined
+    ? PRIVATE_AND_PAID_NOTE
+    : `${PRIVATE_AND_PAID_NOTE} ${codeOf} has to accept it.`;
 }
 
 export type RouteStep =
@@ -219,6 +232,24 @@ export async function readContactRequestRoute(
         : couldNotBeRead(error)),
     };
   }
+}
+
+/**
+ * Whether the wallet answers the contact's request privately, and so from the
+ * shielded balance, where the older requests go out: it says so of a request that
+ * came privately (`receivedPrivately`). It is what the wallet knows now. Where it
+ * finds a private request only later, `acceptPublicContactRequest` sends nothing.
+ */
+export async function walletRepliesPrivately(
+  pair: ContactPair,
+): Promise<boolean> {
+  const contact = await privateContact(
+    pair.managerId,
+    pair.walletId,
+    pair.identityId,
+    pair.contactId,
+  );
+  return contact?.receivedPrivately === true;
 }
 
 /**

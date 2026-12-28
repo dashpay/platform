@@ -10,11 +10,13 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::execution::validation::state_transition::batch::action_validation::token::token_config_update_transition_action::state_v0::TokenConfigUpdateTransitionActionStateValidationV0;
 use crate::execution::validation::state_transition::batch::action_validation::token::token_config_update_transition_action::state_v1::TokenConfigUpdateTransitionActionStateValidationV1;
 use crate::execution::validation::state_transition::batch::action_validation::token::token_config_update_transition_action::structure_v0::TokenConfigUpdateTransitionActionStructureValidationV0;
+use crate::execution::validation::state_transition::batch::action_validation::token::token_config_update_transition_action::structure_v1::TokenConfigUpdateTransitionActionStructureValidationV1;
 use crate::platform_types::platform::PlatformStateRef;
 
 mod state_v0;
 mod state_v1;
 mod structure_v0;
+mod structure_v1;
 
 pub trait TokenConfigUpdateTransitionActionValidation {
     /// Checks of the update that need only the contract the action carries, run with the batch's
@@ -51,9 +53,10 @@ impl TokenConfigUpdateTransitionActionValidation for TokenConfigUpdateTransition
             .token_config_update_transition_structure_validation
         {
             0 => self.validate_structure_v0(execution_context, platform_version),
+            1 => self.validate_structure_v1(execution_context, platform_version),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "TokenConfigUpdateTransitionAction::validate_structure".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

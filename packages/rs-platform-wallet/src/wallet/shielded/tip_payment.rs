@@ -755,7 +755,8 @@ impl PlatformWallet {
                 || self.ensure_tip_source_selects(seed, source, account),
                 Some(&stage),
             )
-            .await;
+            .await
+            .map(drop);
         self.settle_tip_recipient(coordinator, &stage, result).await
     }
 

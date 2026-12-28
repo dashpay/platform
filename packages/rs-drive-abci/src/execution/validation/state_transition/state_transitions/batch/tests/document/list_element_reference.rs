@@ -909,6 +909,7 @@ mod list_element_reference_tests {
                     &mut Vec::new(),
                     None,
                     &mut BTreeMap::new(),
+                    &mut BTreeMap::new(),
                     None,
                     &mut execution_context,
                     platform_version,

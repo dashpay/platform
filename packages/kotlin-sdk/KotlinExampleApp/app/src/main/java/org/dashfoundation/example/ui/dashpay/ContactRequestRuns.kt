@@ -33,6 +33,7 @@ import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
+import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestFromCode
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
@@ -43,6 +44,14 @@ import org.dashfoundation.example.util.toHex
 internal sealed interface ContactRequestEnd {
     /** The contact has it. For a reply the wallet does not say whether it sent it just now. */
     data object Sent : ContactRequestEnd
+
+    /**
+     * As [Sent], from a scanned contact code. [hasProof]: it carries the proof that it came
+     * from the code, as the wallet says.
+     */
+    data class SentFromCode(val hasProof: Boolean) : ContactRequestEnd {
+        val text: String get() = if (hasProof) SENT_WITH_CODE_PROOF_MESSAGE else SENT_WITHOUT_CODE_PROOF_MESSAGE
+    }
 
     /** The contact had it before, or was answered before. Nothing was sent. */
     data object AlreadySent : ContactRequestEnd
@@ -79,12 +88,16 @@ internal sealed interface ContactRequestEnd {
             (mayHaveBeenSent || (outcome as? ContactRequestSubmissionOutcome.Failed)?.sentNothing == false)
 
     /** Whether the contact has the request for certain. */
-    val isDelivered: Boolean get() = this == Sent || this == AlreadySent || this == Landed
+    val isDelivered: Boolean
+        get() = when (this) {
+            Sent, is SentFromCode, AlreadySent, Landed -> true
+            is NotSent, is Failed -> false
+        }
 
     /** Whether the contact has the request, or may have it. */
     val isWithContact: Boolean
         get() = when (this) {
-            Sent, AlreadySent, Landed -> true
+            Sent, is SentFromCode, AlreadySent, Landed -> true
             is NotSent -> false
             is Failed -> mayHaveBeenSent
         }
@@ -92,7 +105,7 @@ internal sealed interface ContactRequestEnd {
     /** Why nothing, or nothing for certain, reached the contact; null when it has the request. */
     val failure: String?
         get() = when (this) {
-            Sent, AlreadySent, Landed -> null
+            Sent, is SentFromCode, AlreadySent, Landed -> null
             is NotSent -> text
             is Failed -> text
         }
@@ -100,6 +113,7 @@ internal sealed interface ContactRequestEnd {
     /** What a screen that sends says before it closes, null when it stays open. */
     val closingNotice: ContactRequestClosingNotice?
         get() = when (this) {
+            is SentFromCode -> ContactRequestClosingNotice("Request sent", text)
             AlreadySent -> ContactRequestClosingNotice.ALREADY_SENT
             is Failed -> if (mayHaveBeenSent) ContactRequestClosingNotice("Submitted", text) else null
             Sent, Landed, is NotSent -> null
@@ -173,7 +187,7 @@ internal suspend fun sendFirstRequest(
             accountLabel = submission.accountLabel,
         )
     }
-    Way.PUBLIC, Way.IN_KIND -> sendOlderRequest(wallet, manager, identityId, submission.recipient, submission.way) {
+    Way.PUBLIC -> sendOlderRequest(wallet, manager, identityId, submission.recipient, submission.way) {
         wallet.dashpay.sendContactRequest(
             senderIdentityId = identityId,
             recipientIdentityId = submission.recipient,
@@ -210,6 +224,26 @@ internal suspend fun sendOlderRequest(
     ContactRequestEnd.Sent
 }
 
+/** Said of a request that went out from a scanned contact code. How its owner sees it, only their device knows. */
+internal const val SENT_WITH_CODE_PROOF_MESSAGE =
+    "Sent, with the proof that it came from their code. They have to accept it."
+internal const val SENT_WITHOUT_CODE_PROOF_MESSAGE = "Sent. They will see it as an ordinary request."
+
+/** Runs [send], one of the two sends of a request of [identityId] to [contactId] through a key exchange. */
+private suspend fun runThroughKeyExchange(
+    wallet: ManagedPlatformWallet,
+    manager: PlatformWalletManager,
+    identityId: ByteArray,
+    contactId: ByteArray,
+    send: suspend (called: () -> Unit) -> ContactRequestEnd,
+): ContactRequestEnd = runContactRequest(
+    agreedTo = Dashpay.ContactRequestRoute.KEY_EXCHANGE,
+    readRoute = { readContactRequestRoute(wallet, manager, identityId, contactId) },
+    isHeld = { holdsContact(wallet, identityId, contactId) },
+    mayHaveGoneThrough = Way.KEY_EXCHANGE.mayHaveGoneThroughMessage,
+    send = send,
+)
+
 /** Sends [contactId] a request of [identityId] through a key exchange, a first one or a rotation as [intent] says. */
 internal suspend fun sendThroughKeyExchange(
     wallet: ManagedPlatformWallet,
@@ -218,12 +252,7 @@ internal suspend fun sendThroughKeyExchange(
     contactId: ByteArray,
     intent: KeyExchangeRequestIntent,
     accountLabel: String? = null,
-): ContactRequestEnd = runContactRequest(
-    agreedTo = Dashpay.ContactRequestRoute.KEY_EXCHANGE,
-    readRoute = { readContactRequestRoute(wallet, manager, identityId, contactId) },
-    isHeld = { holdsContact(wallet, identityId, contactId) },
-    mayHaveGoneThrough = Way.KEY_EXCHANGE.mayHaveGoneThroughMessage,
-) { called ->
+): ContactRequestEnd = runThroughKeyExchange(wallet, manager, identityId, contactId) { called ->
     manager.sendKeyExchangeContactRequest(
         walletId = wallet.walletId,
         senderIdentityId = identityId,
@@ -234,7 +263,27 @@ internal suspend fun sendThroughKeyExchange(
     ).readThenClose { it.outcome }.asContactRequestEnd()
 }
 
-/** Sends [contactId] the [request] the user agreed to pay for. A first one already sent is found and not paid for again. */
+/** Sends the owner [contactId] of the scanned contact [code] a first request of [identityId] through a key exchange. */
+private suspend fun sendFromCode(
+    wallet: ManagedPlatformWallet,
+    manager: PlatformWalletManager,
+    identityId: ByteArray,
+    contactId: ByteArray,
+    code: String,
+): ContactRequestEnd = runThroughKeyExchange(wallet, manager, identityId, contactId) { called ->
+    manager.sendKeyExchangeContactRequestFromCode(
+        walletId = wallet.walletId,
+        senderIdentityId = identityId,
+        recipientIdentityId = contactId,
+        code = code,
+        onPaying = called,
+    ).readThenClose { it.outcome.asEndFromCode(it.request::hasContactCodeProof) }
+}
+
+/**
+ * Sends [contactId] the [request] the user agreed to pay for, from the contact code that was
+ * scanned for it where there is one. A first one already sent is found and not paid for again.
+ */
 internal suspend fun sendThroughKeyExchange(
     wallet: ManagedPlatformWallet,
     manager: PlatformWalletManager,
@@ -243,17 +292,36 @@ internal suspend fun sendThroughKeyExchange(
     request: ContactRequestCoordinator.Request,
 ): ContactRequestEnd = when (request.kind) {
     Kind.REPLY -> replyToRequest(wallet, manager, identityId, contactId, CollisionAccept.ThroughKeyExchange)
-    Kind.FIRST -> sendThroughKeyExchange(
-        wallet, manager, identityId, contactId, KeyExchangeRequestIntent.FIRST, request.accountLabel,
+    Kind.FIRST -> request.sendFirst(
+        fromCode = { code -> sendFromCode(wallet, manager, identityId, contactId, code) },
+        plain = { label ->
+            sendThroughKeyExchange(wallet, manager, identityId, contactId, KeyExchangeRequestIntent.FIRST, label)
+        },
     )
     Kind.ROTATION ->
         sendThroughKeyExchange(wallet, manager, identityId, contactId, KeyExchangeRequestIntent.ROTATION)
 }
 
+/** A scanned code is always sent from: the plain send carries no proof that the request came from it. */
+internal suspend fun ContactRequestCoordinator.Request.sendFirst(
+    fromCode: suspend (code: String) -> ContactRequestEnd,
+    plain: suspend (accountLabel: String?) -> ContactRequestEnd,
+): ContactRequestEnd = if (code != null) fromCode(code) else plain(accountLabel)
+
 /** What the wallet's answer to a send means, a first request and a rotation alike. */
 internal fun KeyExchangeRequestOutcome.asContactRequestEnd(): ContactRequestEnd = when (this) {
     KeyExchangeRequestOutcome.SENT -> ContactRequestEnd.Sent
     KeyExchangeRequestOutcome.ALREADY_SENT -> ContactRequestEnd.AlreadySent
+}
+
+/**
+ * The same for a send from a scanned contact code. [hasProof] asks the wallet whether the
+ * request carries the code's proof. One that cannot be asked changes nothing: it was sent.
+ */
+internal fun KeyExchangeRequestOutcome.asEndFromCode(hasProof: () -> Boolean): ContactRequestEnd {
+    val end = asContactRequestEnd()
+    if (end != ContactRequestEnd.Sent) return end
+    return runCatching { ContactRequestEnd.SentFromCode(hasProof()) }.getOrDefault(end)
 }
 
 /**
@@ -268,27 +336,21 @@ internal suspend fun replyToRequest(
     accept: CollisionAccept,
     readRoute: suspend () -> ContactRequestRouteState.Read =
         { readContactRequestRoute(wallet, manager, identityId, contactId) },
-): ContactRequestEnd {
-    val route = if (accept == CollisionAccept.ThroughKeyExchange) {
-        Dashpay.ContactRequestRoute.KEY_EXCHANGE
-    } else {
-        Dashpay.ContactRequestRoute.CLASSICAL
-    }
-    return runContactRequest(
-        agreedTo = route,
-        readRoute = readRoute,
-        isHeld = { holdsContact(wallet, identityId, contactId) },
-        mayHaveGoneThrough = accept.way.mayHaveGoneThroughMessage,
-    ) { called ->
-        acceptOnRoute(
-            route = ContactRequestRouteState.Loaded(route),
-            agreedTo = route,
-            find = { requestToAccept(wallet, identityId, contactId) },
-            accept = { request, _ ->
-                acceptContactRequest(wallet, manager, request, accept, onCalling = called)
-            },
-        ).asContactRequestEnd()
-    }
+): ContactRequestEnd = runContactRequest(
+    agreedTo = accept.route,
+    readRoute = readRoute,
+    isHeld = { holdsContact(wallet, identityId, contactId) },
+    mayHaveGoneThrough = accept.way.mayHaveGoneThroughMessage,
+) { called ->
+    acceptOnRoute(
+        route = ContactRequestRouteState.Loaded(accept.route),
+        agreedTo = accept,
+        find = { requestToAccept(wallet, identityId, contactId) },
+        repliesPrivately = { walletRepliesPrivately(wallet, identityId, contactId) },
+        accept = { request, agreed ->
+            acceptContactRequest(wallet, manager, request, agreed, onCalling = called)
+        },
+    ).asContactRequestEnd()
 }
 
 /** What an accept that ran without an error means for the reply. */
@@ -297,8 +359,8 @@ internal fun AcceptResult.asContactRequestEnd(): ContactRequestEnd = when (this)
     AcceptResult.AlreadyAnswered -> ContactRequestEnd.AlreadySent
     AcceptResult.Missing -> ContactRequestEnd.NotSent(REQUEST_MISSING_MESSAGE)
     is AcceptResult.Stopped -> ContactRequestEnd.NotSent(message)
-    // The user agreed to the route before this ran.
-    AcceptResult.AskFirst -> ContactRequestEnd.NotSent(ROUTE_CHANGED_MESSAGE)
+    // The user agreed to it before this ran.
+    is AcceptResult.AskFirst -> ContactRequestEnd.NotSent(ROUTE_CHANGED_MESSAGE)
 }
 
 /** For a send or an accept that ended with its screen while it was only being found out how the contact is reached. */
@@ -660,7 +722,9 @@ internal fun ContactRequestCoordinator.Ended.messageBesideHolds(
     contactId: String,
     holds: PrivateRepliesPendingSnapshot,
 ): String? = when (end) {
-    ContactRequestEnd.Sent, ContactRequestEnd.AlreadySent, ContactRequestEnd.Landed -> null
+    ContactRequestEnd.Sent, is ContactRequestEnd.SentFromCode, ContactRequestEnd.AlreadySent,
+    ContactRequestEnd.Landed,
+    -> null
     is ContactRequestEnd.NotSent -> end.text
     is ContactRequestEnd.Failed -> when {
         request.isRetry || isUnsettled -> end.text
@@ -717,6 +781,7 @@ internal val ContactRequestCoordinator.Ended.message: String
         val wasNotSent = if (request.isRetry) "was not sent again" else "was not sent"
         return when (end) {
             ContactRequestEnd.Sent -> "$subject was sent."
+            is ContactRequestEnd.SentFromCode -> "$subject was ${end.text.replaceFirstChar(Char::lowercase)}"
             ContactRequestEnd.Landed -> if (mayBeEarlier) {
                 "${request.contactName} has a request from this identity. It may be an earlier one than the one " +
                     "that was not settled yet when the app was closed."

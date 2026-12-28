@@ -301,6 +301,10 @@ fun SendTransactionScreen(
         container.shieldedService.accountBalance(walletId, SHIELDED_SEND_ACCOUNT)
     }.collectAsStateWithLifecycle(initialValue = null)
     val shieldedBalance = shieldedSpendable ?: 0L
+    // What payments that are not settled yet hold of that account.
+    val shieldedHeld by remember(walletIdHex) {
+        container.shieldedService.accountReservedCredits(walletId, SHIELDED_SEND_ACCOUNT)
+    }.collectAsStateWithLifecycle(initialValue = 0L)
 
     // Credits of the Platform payment account a shield (Type 15) spends from,
     // on P2PKH and post-quantum addresses alike.
@@ -838,6 +842,15 @@ fun SendTransactionScreen(
                             selectedIdentity?.let { formatCreditsExact(it.balance) } ?: "Unknown"
                     },
                 )
+                // Shown whatever the source: with every note held, the
+                // shielded source is not offered at all.
+                if (hasShielded && shieldedHeld > 0) {
+                    LabeledContent(
+                        "Shielded, held by an unsettled payment",
+                        formatCredits(shieldedHeld),
+                        modifier = Modifier.testTag("send.shieldedHeld"),
+                    )
+                }
                 // Multi-output batch total (← the iOS "Outputs" summary's
                 // Total row): the sum across every output of this one L1 tx.
                 if (flow == SendFlow.CORE_TO_CORE && (coreRecipients?.size ?: 0) > 1) {

@@ -106,6 +106,7 @@ class IdentityKeyOfTypeFfiTest {
             11 to (80 to 2001), // ML_DSA_65_ECDSA_P384: seed then scalar, both keys
             12 to (32 to 1312), // ML_DSA_44: the seed, the public key
             13 to (112 to 1233), // ML_KEM_768_ECDH_P384: seed then scalar, both keys
+            14 to (80 to 32), // ML_DSA_65_ECDSA_P384_HASH256: the SHA-256 of the key
         )
         for ((keyType, size) in sizes) {
             val (privateKey, publicKeyData) = derive(keyType, keyIndex = 1)

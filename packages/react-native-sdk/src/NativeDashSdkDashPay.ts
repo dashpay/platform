@@ -89,6 +89,20 @@ export type NativeLatestContactRequests = {
   rotation: string;
 };
 
+/** Plain shape of `ShownContactCode`. */
+export type NativeShownContactCode = {
+  code: string;
+  kind: string;
+  validUntil: number;
+  recorded: boolean;
+};
+
+/** Plain shape of `KeyExchangeRequestFromCode`. */
+export type NativeKeyExchangeRequestFromCode = {
+  outcome: string;
+  hasContactCodeProof: boolean | null;
+};
+
 /** Plain shape of `ContactRequestSyncReport`. */
 export type NativeContactRequestSyncReport = {
   failedIdentityIds: Array<string>;
@@ -177,6 +191,15 @@ export interface Spec extends TurboModule {
   paymentAddressBytes(kind: string, text: string, network: string): Promise<string>;
   buildAutoAcceptQr(managerId: string, walletId: string, identityId: string, username: string): Promise<string>;
   sendContactRequestFromQr(managerId: string, walletId: string, senderIdentityId: string, uri: string): Promise<void>;
+  showContactCode(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    username: string,
+  ): Promise<NativeShownContactCode>;
+  contactRequestsFromCode(managerId: string, walletId: string, identityId: string): Promise<Array<string>>;
+  contactCodeUsername(code: string): Promise<string>;
+  contactCodeKind(code: string): Promise<string>;
 
   // Contacts and requests
   dashPayContactRequests(managerId: string, ownerIdentityId: string): Promise<Array<NativeStoredContactRequest>>;
@@ -206,6 +229,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  sendKeyExchangeContactRequestFromCode(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeKeyExchangeRequestFromCode>;
   acceptContactRequestThroughKeyExchange(
     managerId: string,
     walletId: string,
@@ -232,6 +260,12 @@ export interface Spec extends TurboModule {
     ourIdentityId: string,
     senderIdentityId: string,
     account: number | null,
+  ): Promise<void>;
+  acceptPublicContactRequest(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
   ): Promise<void>;
   privateContactReadiness(
     managerId: string,

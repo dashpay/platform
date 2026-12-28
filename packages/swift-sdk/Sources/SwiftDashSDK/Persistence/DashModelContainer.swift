@@ -445,9 +445,10 @@ public enum DashSchemaV6: VersionedSchema {
 /// `PersistentPendingOperationGate`). The columns are optional and the
 /// tables start empty, so a lightweight migration preserves every existing
 /// row. `PersistentDPNSName` is unique per name and identity, where V6 has one
-/// row per name. `PersistentCoreAddress` and `PersistentPlatformAddress` are
-/// unique per wallet and address, where V6 has one row per address. Each new
-/// key contains the published one, so no two migrated rows can collide. The
+/// row per name. `PersistentCoreAddress` is unique per wallet, address and
+/// account and `PersistentPlatformAddress` per wallet and address, where V6 has
+/// one row per address. Each new key contains the published one, so no two
+/// migrated rows can collide. The
 /// wallet of a Core address is a new column, filled when the store is opened
 /// (`AddressRowUpgrade`).
 public enum DashSchemaV7: VersionedSchema {

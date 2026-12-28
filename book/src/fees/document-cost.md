@@ -77,6 +77,14 @@ before each insert.
   `should_estimate_the_processing_of_the_writes_within_a_factor_of_two` holds
   the write estimate to Drive's processing fee. Processing is a few percent of
   a document's cost.
+- **Time windows that expire** (`timeWindowCleanup`, exact, from protocol
+  version 16): under a `timeRange` index with a `ttl`, the removal of every
+  tree the document creates, and of the queue entry of every window it creates,
+  prepaid: 500,000 credits each, 50,000 for every tree on the path to where it
+  is created, and 1,200,000 more for a group of a ranked index. A document
+  whose windows and values are already stored creates none and pays nothing
+  here. See
+  [Time-Range Index TTL](../drive/time-range-ttl.md#cleanup).
 - A `userFeeIncrease` raises the processing fee only.
 
 The per-document "minimum fee" of a batch (`document_batch_sub_transition`) is

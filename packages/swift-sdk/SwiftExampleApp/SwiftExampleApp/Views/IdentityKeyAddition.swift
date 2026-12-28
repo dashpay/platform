@@ -285,6 +285,7 @@ extension KeyType {
         case "MLDSA65ECDSAP384": self = .mlDsa65EcdsaP384
         case "MLDSA44": self = .mlDsa44
         case "MLKEM768ECDHP384": self = .mlKem768EcdhP384
+        case "MLDSA65ECDSAP384HASH256": self = .mlDsa65EcdsaP384Hash256
         default: return nil
         }
     }

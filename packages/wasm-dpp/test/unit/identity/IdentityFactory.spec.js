@@ -174,6 +174,15 @@ describe('IdentityFactory', () => {
       expect(stateTransition.getAssetLockProof().toObject())
         .to.deep.equal(instantAssetLockProof.toObject());
     });
+
+    it('should refuse a disabled key with an Error', () => {
+      const keys = identity.getPublicKeys();
+      keys[1].setDisabledAt(new Date());
+      identity.setPublicKeys(keys);
+
+      expect(() => factory.createIdentityCreateTransition(identity, instantAssetLockProof, 1))
+        .to.throw(Error, 'is disabled');
+    });
   });
 
   describe('createChainAssetLockProof', () => {

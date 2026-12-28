@@ -33,6 +33,19 @@ final class AddContactNotesTests: XCTestCase {
         XCTAssertEqual(notes().rows, [])
     }
 
+    // MARK: - What the switch means
+
+    /// A public request names both identities, so the form says so before the tap.
+    /// The other sentence would let it pass for a private one.
+    func testShouldSayBeforeTheTapWhetherTheRequestIsPublic() {
+        XCTAssertEqual(
+            AddContactNotes.ofSwitch(sendPrivately: false),
+            "This request is public: anybody can see on chain which two identities it connects.")
+        XCTAssertEqual(
+            AddContactNotes.ofSwitch(sendPrivately: true),
+            "Paid from this wallet's shielded balance, so nothing on chain names either of you.")
+    }
+
     // MARK: - A read that failed says only that
 
     func testShouldSayThatNothingWasSentOnlyWhereATapAskedToSend() {

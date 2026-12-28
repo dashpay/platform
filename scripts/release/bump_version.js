@@ -60,6 +60,7 @@ const parseArgs = (argv) => {
 // version too. Bumping them here does not publish them.
 const standaloneNpmPackageDirs = [
   path.join(__dirname, '..', '..', 'packages', 'react-native-sdk'),
+  path.join(__dirname, '..', '..', 'packages', 'react-native-shielded'),
 ];
 
 const bumpStandaloneNpmPackages = (versionFunc, releaseType) => {

@@ -10,6 +10,7 @@ import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.acceptContactRequestThroughKeyExchange
 import org.dashfoundation.dashsdk.wallet.latestContactRequests
 import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
+import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestFromCode
 
 /**
  * The DashPay area's module, `DashSdkDashPay`: the codegen spec of
@@ -110,6 +111,42 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             name,
             entry.manager.mnemonicResolverHandle,
         ) ?: throw BridgeException("buildAutoAcceptQr returned no link")
+    }
+
+    /** `dashpay.showContactCode(identityId, username, mnemonicResolverHandle)`. */
+    override fun showContactCode(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        username: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val identity = identityIdBytes(identityId, "identityId")
+        val name = Marshal.present(username, "username")
+        val entry = entry(managerId)
+        val shown = entry.wallet(walletIdBytes(walletId)).dashpay.showContactCode(
+            identity,
+            name,
+            entry.manager.mnemonicResolverHandle,
+        )
+        map(DashPayMarshal.shownContactCode(shown))
+    }
+
+    /** `dashpay.contactRequestsFromCode(ourIdentityId)`. */
+    override fun contactRequestsFromCode(managerId: String?, walletId: String?, identityId: String?, promise: Promise) =
+        calls.run(promise) {
+            val identity = identityIdBytes(identityId, "identityId")
+            array(wallet(managerId, walletId).dashpay.contactRequestsFromCode(identity).map(Marshal::hex))
+        }
+
+    /** `Dashpay.contactCodeUsername(code)`. */
+    override fun contactCodeUsername(code: String?, promise: Promise) = calls.run(promise) {
+        Dashpay.contactCodeUsername(Marshal.present(code, "code"))
+    }
+
+    /** `Dashpay.contactCodeKind(code)`. */
+    override fun contactCodeKind(code: String?, promise: Promise) = calls.run(promise) {
+        DashPayMarshal.contactCodeKind(Dashpay.contactCodeKind(Marshal.present(code, "code")))
     }
 
     /** `dashpay.sendContactRequestFromQr(senderIdentityId, uri, signerHandle, mnemonicResolverHandle)`. */
@@ -260,6 +297,39 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
     }
 
     /**
+     * `PlatformWalletManager.sendKeyExchangeContactRequestFromCode(walletId, senderIdentityId,
+     * recipientIdentityId, code, account)`, then `hasContactCodeProof()` of the request it
+     * returned. That one cannot be asked changes nothing about the send.
+     */
+    override fun sendKeyExchangeContactRequestFromCode(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.runPaying(promise) { onPaying ->
+        val request = Args.of(args, "args")
+        val account = request.count("account")
+        val sender = request.hex("senderId", ByteLength.IDENTITY_ID)
+        val recipient = request.hex("recipientId", ByteLength.IDENTITY_ID)
+        val code = request.string("code")
+        val wallet = walletIdBytes(walletId)
+        val sent = entry(managerId).manager.sendKeyExchangeContactRequestFromCode(
+            walletId = wallet,
+            senderIdentityId = sender,
+            recipientIdentityId = recipient,
+            code = code,
+            account = account,
+            onPaying = onPaying,
+        )
+        takingPaidResult(sent, ::logFailure) {
+            val hasProof = orNullReporting("Could not read the proof of a contact request", ::logFailure) {
+                it.request.hasContactCodeProof()
+            }
+            map(DashPayMarshal.keyExchangeRequestFromCode(it.outcome, hasProof))
+        }
+    }
+
+    /**
      * `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
      * `PlatformWalletManager.acceptContactRequestThroughKeyExchange(walletId, request, account)`.
      * No such request in local state is a `bridge` rejection, as for
@@ -351,6 +421,37 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         )
         request.use {
             entry.manager.acceptPrivateContactRequest(wallet.walletId, it, accountNumber).close()
+        }
+        null
+    }
+
+    /**
+     * `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
+     * `dashpay.acceptContactRequest(request, signerHandle, coreSignerHandle)`, which
+     * replies publicly or not at all. No such request in local state is a `bridge`
+     * rejection, as for `acceptContactRequest`.
+     */
+    override fun acceptPublicContactRequest(
+        managerId: String?,
+        walletId: String?,
+        ourIdentityId: String?,
+        senderIdentityId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
+        val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
+        val entry = entry(managerId)
+        val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
+        val request = dashpay.incomingContactRequest(ours, sender) ?: throw BridgeException(
+            "The wallet holds no incoming contact request from senderIdentityId to ourIdentityId; " +
+                "sync contact requests first",
+        )
+        request.use {
+            dashpay.acceptContactRequest(
+                it,
+                signerHandle = entry.manager.signerHandle,
+                coreSignerHandle = entry.manager.mnemonicResolverHandle,
+            ).close()
         }
         null
     }
