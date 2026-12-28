@@ -626,7 +626,7 @@ Each row's **primary home** is its §4 section, but a few rows are cross-cutting
 - **batch**: `DOC-20`, `DOC-21`
 - **devnet**: `ID-43`, `ADDR-21`, `VOTE-27`, `DOC-25`, `SW-12`, `DP-42..44`, `DP-58..65`, `SYS-19`
 - **fees**: `SH-19`, `SH-36`, `DP-52`, `DP-54`, `SYS-02`
-- **funding**: `ID-25`, `ID-39..41`, `ADDR-18..22`, `SH-19`, `SH-37`, `DP-12`, `DP-17`, `DP-18`, `DP-46`
+- **funding**: `ID-25`, `ID-39..41`, `ID-49`, `ADDR-18..22`, `SH-19`, `SH-37`, `DP-12`, `DP-17`, `DP-18`, `DP-46`
 - **negative** (a refusal is the expected result): `CORE-27`, `ACL-19`, `ACL-20`, `DOC-23`, `DOC-24`, `DP-46`, `DP-65`
 - **permissions**: `ACL-18..20`, `ACL-26`, `DOC-25`
 - **proof**: `ID-19`, `ID-20`, `ID-46`, `DC-14`, `DOC-20`, `DOC-21`, `SW-12`, `SYS-17`, `SYS-19`
