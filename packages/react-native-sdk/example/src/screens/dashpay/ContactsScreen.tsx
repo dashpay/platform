@@ -8,6 +8,10 @@
  * `contactRequests`, as those of the other screens are: while one runs for a
  * contact, or may be paid for, no other request to that contact or accept of
  * theirs is called from here, and the output says so.
+ *
+ * An accept that is paid from the shielded balance asks first
+ * (`useAcceptQuestion`): one through a key exchange always, and
+ * `acceptContactRequest` where the wallet answers the request privately.
  */
 import React, { useState } from 'react';
 import {
@@ -41,10 +45,12 @@ import {
   withoutOmitted,
 } from '../../inputs';
 import { useSession } from '../../session';
+import { useAcceptQuestion } from './AcceptQuestion';
 import { alreadySentMessage } from './contactRequestNotices';
 import { useContactRequestReads } from './contactRequestReads';
 import { contactRequests, endOfSend } from './contactRequests';
 import type { RequestKind } from './contactRequests';
+import { walletRepliesPrivately } from './contactRequestRoutes';
 import { contactNameInText } from './contactRequestRuns';
 
 export function ContactsScreen() {
@@ -75,6 +81,10 @@ export function ContactsScreen() {
   const [latestContactId, setLatestContactId] = useState('');
 
   const reads = useContactRequestReads();
+  const accept = useAcceptQuestion('acceptContactRequest-question');
+  const exchangeAccept = useAcceptQuestion(
+    'acceptContactRequestThroughKeyExchange-question',
+  );
   const pairWith = (contactId: string) => ({
     managerId,
     walletId,
@@ -315,9 +325,13 @@ export function ContactsScreen() {
       <Action
         call="acceptContactRequestThroughKeyExchange"
         pays
-        note="Uses managerId, walletId and identityId (ourIdentityId). Replies through a key exchange, paid from the shielded account. A request sent to them before is taken as the reply, and nothing is paid then: the call does not say which."
-        run={() =>
-          contactRequests.track(
+        note="Uses managerId, walletId and identityId (ourIdentityId). Replies through a key exchange, paid from the shielded account. A request sent to them before is taken as the reply, and nothing is paid then: the call does not say which. Asks first."
+        run={async () => {
+          await exchangeAccept.ask(
+            pairWith(exchangeSenderId),
+            async () => true,
+          );
+          return contactRequests.track(
             paidRequest(exchangeSenderId, 'reply', exchangeAcceptAccount),
             () =>
               acceptContactRequestThroughKeyExchange(
@@ -328,8 +342,8 @@ export function ContactsScreen() {
                 requiredNumberArg(exchangeAcceptAccount),
               ),
             () => ({ kind: 'sent' }),
-          )
-        }
+          );
+        }}
       >
         <TextField
           testID="acceptContactRequestThroughKeyExchange-senderIdentityId-input"
@@ -344,6 +358,7 @@ export function ContactsScreen() {
           onChangeText={setExchangeAcceptAccount}
         />
       </Action>
+      {exchangeAccept.question}
 
       <Action
         call="latestContactRequests"
@@ -379,9 +394,11 @@ export function ContactsScreen() {
       <Action
         call="acceptContactRequest"
         pays
-        note="Uses managerId, walletId and identityId (ourIdentityId). Replies the way the request came: privately, paid from the shielded account, to a private one."
-        run={() =>
-          contactRequests.unlessBusy(pairWith(acceptSenderIdentityId), () =>
+        note="Uses managerId, walletId and identityId (ourIdentityId). Replies the way the request came: privately, paid from the shielded account, to a private one. Reads the private requests and asks the wallet which it is first (syncPrivateContactRequests, privateContact), and asks you before it pays."
+        run={async () => {
+          const pair = pairWith(acceptSenderIdentityId);
+          await accept.ask(pair, () => walletRepliesPrivately(pair));
+          return contactRequests.unlessBusy(pair, () =>
             acceptContactRequest(
               managerId,
               walletId,
@@ -389,8 +406,8 @@ export function ContactsScreen() {
               acceptSenderIdentityId,
               requiredNumberArg(acceptAccount),
             ),
-          )
-        }
+          );
+        }}
       >
         <TextField
           testID="acceptContactRequest-senderIdentityId-input"
@@ -405,6 +422,7 @@ export function ContactsScreen() {
           onChangeText={setAcceptAccount}
         />
       </Action>
+      {accept.question}
 
       <Action
         call="privateContact"

@@ -187,7 +187,7 @@ internal suspend fun sendFirstRequest(
             accountLabel = submission.accountLabel,
         )
     }
-    Way.PUBLIC, Way.IN_KIND -> sendOlderRequest(wallet, manager, identityId, submission.recipient, submission.way) {
+    Way.PUBLIC -> sendOlderRequest(wallet, manager, identityId, submission.recipient, submission.way) {
         wallet.dashpay.sendContactRequest(
             senderIdentityId = identityId,
             recipientIdentityId = submission.recipient,
@@ -336,27 +336,21 @@ internal suspend fun replyToRequest(
     accept: CollisionAccept,
     readRoute: suspend () -> ContactRequestRouteState.Read =
         { readContactRequestRoute(wallet, manager, identityId, contactId) },
-): ContactRequestEnd {
-    val route = if (accept == CollisionAccept.ThroughKeyExchange) {
-        Dashpay.ContactRequestRoute.KEY_EXCHANGE
-    } else {
-        Dashpay.ContactRequestRoute.CLASSICAL
-    }
-    return runContactRequest(
-        agreedTo = route,
-        readRoute = readRoute,
-        isHeld = { holdsContact(wallet, identityId, contactId) },
-        mayHaveGoneThrough = accept.way.mayHaveGoneThroughMessage,
-    ) { called ->
-        acceptOnRoute(
-            route = ContactRequestRouteState.Loaded(route),
-            agreedTo = route,
-            find = { requestToAccept(wallet, identityId, contactId) },
-            accept = { request, _ ->
-                acceptContactRequest(wallet, manager, request, accept, onCalling = called)
-            },
-        ).asContactRequestEnd()
-    }
+): ContactRequestEnd = runContactRequest(
+    agreedTo = accept.route,
+    readRoute = readRoute,
+    isHeld = { holdsContact(wallet, identityId, contactId) },
+    mayHaveGoneThrough = accept.way.mayHaveGoneThroughMessage,
+) { called ->
+    acceptOnRoute(
+        route = ContactRequestRouteState.Loaded(accept.route),
+        agreedTo = accept,
+        find = { requestToAccept(wallet, identityId, contactId) },
+        repliesPrivately = { walletRepliesPrivately(wallet, identityId, contactId) },
+        accept = { request, agreed ->
+            acceptContactRequest(wallet, manager, request, agreed, onCalling = called)
+        },
+    ).asContactRequestEnd()
 }
 
 /** What an accept that ran without an error means for the reply. */
@@ -365,8 +359,8 @@ internal fun AcceptResult.asContactRequestEnd(): ContactRequestEnd = when (this)
     AcceptResult.AlreadyAnswered -> ContactRequestEnd.AlreadySent
     AcceptResult.Missing -> ContactRequestEnd.NotSent(REQUEST_MISSING_MESSAGE)
     is AcceptResult.Stopped -> ContactRequestEnd.NotSent(message)
-    // The user agreed to the route before this ran.
-    AcceptResult.AskFirst -> ContactRequestEnd.NotSent(ROUTE_CHANGED_MESSAGE)
+    // The user agreed to it before this ran.
+    is AcceptResult.AskFirst -> ContactRequestEnd.NotSent(ROUTE_CHANGED_MESSAGE)
 }
 
 /** For a send or an accept that ended with its screen while it was only being found out how the contact is reached. */

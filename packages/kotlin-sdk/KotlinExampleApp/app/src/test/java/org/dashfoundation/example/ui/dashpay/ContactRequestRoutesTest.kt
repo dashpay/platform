@@ -122,7 +122,13 @@ class ContactRequestRoutesTest {
         )
         for (failed in failures) {
             assertFalse(failed!!.message, failed.message.contains("nothing", ignoreCase = true))
-            val accepted = acceptOnRoute<Request>(failed, KEY_EXCHANGE, { error("no route") }, { _, _ -> null })
+            val accepted = acceptOnRoute<Request>(
+                failed,
+                CollisionAccept.ThroughKeyExchange,
+                { error("no route") },
+                { false },
+                { _, _ -> null },
+            )
             val answers = listOf(
                 (failed.nextStep(agreedTo = KEY_EXCHANGE) as ContactRequestStep.Stop).message,
                 (accepted as AcceptResult.Stopped).message,
@@ -259,15 +265,61 @@ class ContactRequestRoutesTest {
         // Nor is it stopped by keys that are missing for a reply nobody needs.
         assertEquals(AcceptResult.AlreadyAnswered, theirs.accept(KEY_EXCHANGE_KEYS_MISSING, RequestToAccept.Answered))
         assertEquals(AcceptResult.Missing, theirs.accept(KEY_EXCHANGE, RequestToAccept.Missing))
-        assertEquals(emptyList<ContactRequestRoute>(), theirs.acceptedOn)
+        assertEquals(emptyList<CollisionAccept>(), theirs.acceptedAs)
 
-        assertEquals(AcceptResult.AskFirst, theirs.accept(KEY_EXCHANGE, RequestToAccept.Waiting(theirs)))
+        assertEquals(
+            AcceptResult.AskFirst(CollisionAccept.ThroughKeyExchange),
+            theirs.accept(KEY_EXCHANGE, RequestToAccept.Waiting(theirs)),
+        )
         assertEquals(
             AcceptResult.Stopped(ROUTE_CHANGED_MESSAGE),
-            theirs.accept(CLASSICAL, RequestToAccept.Waiting(theirs), agreedTo = KEY_EXCHANGE),
+            theirs.accept(CLASSICAL, RequestToAccept.Waiting(theirs), agreedTo = CollisionAccept.ThroughKeyExchange),
         )
-        assertEquals("nothing is sent without an answer", emptyList<ContactRequestRoute>(), theirs.acceptedOn)
+        assertEquals("nothing is sent without an answer", emptyList<CollisionAccept>(), theirs.acceptedAs)
         assertEquals("the handle is released each time", 2, theirs.closed)
+    }
+
+    /** Whichever private kind it is: an older one costs the same as one through a key exchange. */
+    @Test
+    fun `should ask before every reply that is paid from the shielded balance`() = runTest {
+        for ((route, accept) in listOf(
+            KEY_EXCHANGE to CollisionAccept.ThroughKeyExchange,
+            CLASSICAL to CollisionAccept.PrivateReply,
+        )) {
+            val theirs = Request(camePrivately = true)
+            val waits = RequestToAccept.Waiting(theirs)
+            assertTrue(accept.isPaidFromShieldedBalance)
+            assertEquals(AcceptResult.AskFirst(accept), theirs.accept(route, waits))
+            assertEquals("$route: nothing is sent before", emptyList<CollisionAccept>(), theirs.acceptedAs)
+            assertEquals(1, theirs.closed)
+
+            assertEquals(AcceptResult.Accepted, theirs.accept(route, waits, agreedTo = accept))
+            assertEquals("and then what was asked about", listOf(accept), theirs.acceptedAs)
+        }
+        val stopped = Request(camePrivately = true)
+        assertEquals(
+            AcceptResult.Stopped(ROUTE_CHANGED_MESSAGE),
+            stopped.accept(KEY_EXCHANGE, RequestToAccept.Waiting(stopped), agreedTo = CollisionAccept.PrivateReply),
+        )
+        assertEquals(emptyList<CollisionAccept>(), stopped.acceptedAs)
+    }
+
+    /** Whether the wallet would pay is not known then, so neither a question nor a reply follows. */
+    @Test
+    fun `should send nothing when it cannot tell whether the reply is paid for`() = runTest {
+        val theirs = Request()
+        val failed = runCatching {
+            acceptOnRoute(
+                route = Loaded(CLASSICAL),
+                agreedTo = null,
+                find = { RequestToAccept.Waiting(theirs) },
+                repliesPrivately = { throw DashSdkError.PlatformWallet.WalletOperation("read failed") },
+                accept = { _, reply -> theirs.answer(reply) },
+            )
+        }
+        assertEquals("read failed", failed.exceptionOrNull()?.message)
+        assertEquals(emptyList<CollisionAccept>(), theirs.acceptedAs)
+        assertEquals(1, theirs.closed)
     }
 
     @Test
@@ -275,10 +327,10 @@ class ContactRequestRoutesTest {
         val theirs = Request()
         assertEquals(
             AcceptResult.Accepted,
-            theirs.accept(KEY_EXCHANGE, RequestToAccept.Waiting(theirs), agreedTo = KEY_EXCHANGE),
+            theirs.accept(KEY_EXCHANGE, RequestToAccept.Waiting(theirs), agreedTo = CollisionAccept.ThroughKeyExchange),
         )
         assertEquals("a public one asks nothing", AcceptResult.Accepted, theirs.accept(CLASSICAL, RequestToAccept.Waiting(theirs)))
-        assertEquals(listOf(KEY_EXCHANGE, CLASSICAL), theirs.acceptedOn)
+        assertEquals(listOf(CollisionAccept.ThroughKeyExchange, CollisionAccept.PublicReply), theirs.acceptedAs)
         assertEquals(2, theirs.closed)
         assertEquals("and so is each contact it gave", 2, theirs.contactsClosed)
     }
@@ -291,26 +343,28 @@ class ContactRequestRoutesTest {
             AcceptResult.Stopped("no node answered"),
             acceptOnRoute(
                 route = ContactRequestRouteState.Failed("no node answered"),
-                agreedTo = KEY_EXCHANGE,
+                agreedTo = CollisionAccept.ThroughKeyExchange,
                 find = { throw AssertionError("there is no route to look it up for") },
-                accept = { _: Request, route -> theirs.answer(route) },
+                repliesPrivately = { false },
+                accept = { _: Request, reply -> theirs.answer(reply) },
             ),
         )
         val failed = runCatching {
             acceptOnRoute(
                 route = Loaded(KEY_EXCHANGE),
-                agreedTo = KEY_EXCHANGE,
+                agreedTo = CollisionAccept.ThroughKeyExchange,
                 find = { throw DashSdkError.PlatformWallet.WalletOperation("read failed") },
-                accept = { _: Request, route -> theirs.answer(route) },
+                repliesPrivately = { false },
+                accept = { _: Request, reply -> theirs.answer(reply) },
             )
         }
         assertEquals("read failed", failed.exceptionOrNull()?.message)
-        assertEquals("the screens note the route only here", emptyList<ContactRequestRoute>(), theirs.acceptedOn)
+        assertEquals("the screens note the reply only here", emptyList<CollisionAccept>(), theirs.acceptedAs)
     }
 
     /** Stands in for the native request, which has to be closed. */
-    private class Request : AutoCloseable {
-        val acceptedOn = mutableListOf<ContactRequestRoute>()
+    private class Request(val camePrivately: Boolean = false) : AutoCloseable {
+        val acceptedAs = mutableListOf<CollisionAccept>()
         var closed = 0
         var contactsClosed = 0
 
@@ -321,12 +375,18 @@ class ContactRequestRoutesTest {
         suspend fun accept(
             route: ContactRequestRoute,
             found: RequestToAccept<Request>,
-            agreedTo: ContactRequestRoute? = null,
-        ) = acceptOnRoute(ContactRequestRouteState.Loaded(route), agreedTo, { found }, { _, on -> answer(on) })
+            agreedTo: CollisionAccept? = null,
+        ) = acceptOnRoute(
+            ContactRequestRouteState.Loaded(route),
+            agreedTo,
+            { found },
+            { camePrivately },
+            { _, reply -> answer(reply) },
+        )
 
-        /** Accepts it on [route]; closing the contact that gives is counted too. */
-        fun answer(route: ContactRequestRoute): AutoCloseable {
-            acceptedOn += route
+        /** Accepts it with [reply]; closing the contact that gives is counted too. */
+        fun answer(reply: CollisionAccept): AutoCloseable {
+            acceptedAs += reply
             return AutoCloseable { contactsClosed++ }
         }
     }

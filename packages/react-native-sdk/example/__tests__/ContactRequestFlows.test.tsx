@@ -11,6 +11,7 @@ import type { PaymentDelivery } from '@dashevo/react-native-sdk';
 import { Keyboard, Platform, StyleSheet } from 'react-native';
 import {
   allByTestId,
+  appRoot,
   colourOf,
   open,
   output,
@@ -36,6 +37,7 @@ import {
   contactRequests,
   pairKey,
 } from '../src/screens/dashpay/contactRequests';
+import { NOT_AGREED_MESSAGE } from '../src/screens/dashpay/AcceptQuestion';
 import { contactRequestReads } from '../src/screens/dashpay/contactRequestReads';
 
 const OURS = '11'.repeat(32);
@@ -96,6 +98,13 @@ const isOff = (testID: string) =>
     node => node.props.accessibilityState?.disabled === true,
   );
 const isShown = (testID: string) => shownTestIds().has(testID);
+/** Presses the button of an accept that is paid for, and agrees where it asks. */
+const pressPaidAccept = async (call: string) => {
+  await press(`${call}-button`);
+  if (isShown(`${call}-question.accept`)) {
+    await press(`${call}-question.accept`);
+  }
+};
 const sends = () => nativeCalls().sendKeyExchangeContactRequest ?? [];
 const accepts = () =>
   nativeCalls().acceptContactRequestThroughKeyExchange ?? [];
@@ -439,7 +448,7 @@ describe('a request that outlives its screen', () => {
       'acceptContactRequestThroughKeyExchange-senderIdentityId-input',
       BOB,
     );
-    await press('acceptContactRequestThroughKeyExchange-button');
+    await pressPaidAccept('acceptContactRequestThroughKeyExchange');
     await type('sendPrivateContactRequest-recipientId-input', BOB);
     await press('sendPrivateContactRequest-button');
     await type('acceptContactRequest-senderIdentityId-input', BOB);
@@ -817,7 +826,7 @@ describe('an error that does not say that nothing was sent', () => {
       'acceptContactRequestThroughKeyExchange-senderIdentityId-input',
       BOB,
     );
-    await press('acceptContactRequestThroughKeyExchange-button');
+    await pressPaidAccept('acceptContactRequestThroughKeyExchange');
     expect(contactRequests.current().unsettled.size).toBe(0);
 
     nativeModule.sendKeyExchangeContactRequest.mockRejectedValueOnce(refusal);
@@ -1908,7 +1917,7 @@ describe('what says that a request may be in flight, and what sends', () => {
       'acceptContactRequestThroughKeyExchange-senderIdentityId-input',
       BOB,
     );
-    await press('acceptContactRequestThroughKeyExchange-button');
+    await pressPaidAccept('acceptContactRequestThroughKeyExchange');
     await openRequest();
     expect(text('dashpay.request.message')).toMatch(IN_FLIGHT);
     expect(isOff('dashpay.request.accept')).toBe(true);
@@ -2260,7 +2269,7 @@ describe('an accept', () => {
       'acceptContactRequestThroughKeyExchange-senderIdentityId-input',
       BOB,
     );
-    await press('acceptContactRequestThroughKeyExchange-button');
+    await pressPaidAccept('acceptContactRequestThroughKeyExchange');
     await openRequest();
 
     expect(isOff('dashpay.request.accept')).toBe(true);
@@ -2288,7 +2297,7 @@ describe('an accept', () => {
     expect(isOff('dashpay.request.accept')).toBe(true);
     expect(isShown('dashpay.request.retryHeld')).toBe(false);
     expect(isShown('dashpay.request.message')).toBe(false);
-    await press('acceptPrivateContactRequest-button');
+    await pressPaidAccept('acceptPrivateContactRequest');
     await press('ignoreContactSender-button');
     expect(nativeCalls().acceptPrivateContactRequest).toBeUndefined();
     expect(nativeCalls().ignoreContactSender).toBeUndefined();
@@ -3911,6 +3920,128 @@ describe('the same two identities in another wallet', () => {
   });
 });
 
+describe('every accept that is paid from the shielded balance', () => {
+  const QUESTION = `You answer ${NAME} with a private request. It is paid from this wallet's shielded balance.`;
+  const cameAs = (receivedPrivately: boolean) =>
+    nativeModule.privateContact.mockResolvedValue({
+      receivedPrivately,
+      sentPrivately: false,
+      shieldedAddress: null,
+    });
+  const onContacts = (call: string) => async () => {
+    await open('contacts');
+    await type(`${call}-senderIdentityId-input`, BOB);
+    await type(`${call}-account-input`, '0');
+  };
+  const paid: [string, () => Promise<void>][] = [
+    ['acceptContactRequest', onContacts('acceptContactRequest')],
+    [
+      'acceptContactRequestThroughKeyExchange',
+      onContacts('acceptContactRequestThroughKeyExchange'),
+    ],
+    ['acceptPrivateContactRequest', openRequest],
+  ];
+
+  test.each(paid)('should ask before %s, and send once', async (call, show) => {
+    requestWaits();
+    cameAs(true);
+    await show();
+    await press(`${call}-button`);
+    expect(text(`${call}-question.accept`)).toBe('Accept');
+    expect(textContent(appRoot())).toContain(QUESTION);
+    expect(nativeCalls()[call]).toBeUndefined();
+
+    await press(`${call}-question.accept`);
+    expect(isShown(`${call}-question.accept`)).toBe(false);
+    expect(nativeCalls()[call]).toStrictEqual([['m', 'w', OURS, BOB, 0]]);
+    expect(text(`${call}-status`)).toBe('ok');
+  });
+
+  test.each(paid)('should send nothing with %s after Cancel', async (call, show) => {
+    requestWaits();
+    cameAs(true);
+    await show();
+    await press(`${call}-button`);
+    await press(`${call}-question.cancel`);
+
+    expect(isShown(`${call}-question.accept`)).toBe(false);
+    expect(nativeCalls()[call]).toBeUndefined();
+    expect(output(call)).toMatchObject({
+      ok: false,
+      error: { message: NOT_AGREED_MESSAGE },
+    });
+  });
+
+  test.each(paid)(
+    'should send nothing with %s where the screen is left at the question, or the button is pressed again',
+    async (call, show) => {
+      requestWaits();
+      cameAs(true);
+      await show();
+      await press(`${call}-button`);
+      await press(`${call}-button`);
+      await press(`${call}-question.accept`);
+      expect(nativeCalls()[call]).toHaveLength(1);
+
+      await press(`${call}-button`);
+      await press('back-button');
+      expect(nativeCalls()[call]).toHaveLength(1);
+    },
+  );
+
+  test.each([
+    ['a public one', () => cameAs(false)],
+    ['one of a contact without private requests', () => {}],
+  ])('should accept %s without a question', async (_what, came) => {
+    came();
+    await onContacts('acceptContactRequest')();
+    await press('acceptContactRequest-button');
+    expect(nativeCalls().acceptContactRequest).toStrictEqual([
+      ['m', 'w', OURS, BOB, 0],
+    ]);
+  });
+
+  test('should read the private requests before it says that there is nothing to pay', async () => {
+    cameAs(false);
+    nativeModule.syncPrivateContactRequests.mockImplementationOnce(async () => {
+      cameAs(true);
+      return { complete: true };
+    });
+    await onContacts('acceptContactRequest')();
+    await press('acceptContactRequest-button');
+    expect(isShown('acceptContactRequest-question.accept')).toBe(true);
+    expect(nativeCalls().acceptContactRequest).toBeUndefined();
+  });
+
+  test('should send nothing where it cannot tell whether the accept is paid for', async () => {
+    const readings: (() => void)[] = [
+      () =>
+        nativeModule.syncPrivateContactRequests.mockRejectedValueOnce(
+          rejection(74, 'notSent'),
+        ),
+      () =>
+        nativeModule.syncPrivateContactRequests.mockResolvedValueOnce({
+          complete: false,
+        }),
+      () =>
+        nativeModule.privateContact.mockRejectedValueOnce(new Error('closed')),
+    ];
+    await onContacts('acceptContactRequest')();
+    for (const fails of readings) {
+      fails();
+      await press('acceptContactRequest-button');
+      expect(text('acceptContactRequest-status')).toBe('error');
+      expect(nativeCalls().acceptContactRequest).toBeUndefined();
+    }
+    // A network without private requests has none to answer.
+    nativeModule.syncPrivateContactRequests.mockRejectedValueOnce(
+      rejection(70, 'notSent'),
+    );
+    await press('acceptContactRequest-button');
+    expect(nativeCalls().acceptContactRequest).toHaveLength(1);
+  });
+});
+
 /** The buttons of the older calls ask nothing themselves: they go by what the app last read. */
 describe('the older calls while a request to the contact is not settled', () => {
   const calls: [string, () => Promise<void>][] = [
@@ -3942,7 +4073,7 @@ describe('the older calls while a request to the contact is not settled', () => 
       'acceptPrivateContactRequest',
       async () => {
         await openRequest();
-        await press('acceptPrivateContactRequest-button');
+        await pressPaidAccept('acceptPrivateContactRequest');
       },
     ],
   ];
@@ -4256,7 +4387,7 @@ describe('what the wallet is asked about again', () => {
     await open('contacts');
     await type(`${call}-senderIdentityId-input`, BOB);
     await type(`${call}-account-input`, '3');
-    await press(`${call}-button`);
+    await pressPaidAccept(call);
     await openRequest();
     await press('dashpay.request.syncPrivate');
     await ask('request');

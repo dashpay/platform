@@ -85,6 +85,17 @@ contest screen. What such a flow read for one manager, wallet or identity is
 not shown once the session names another (`useScoped`, `src/scoped.ts`).
 `__tests__/CrossArea.test.tsx` tests these flows.
 
+### Accepts that are paid for
+
+Every accept that is paid from the shielded balance asks "Accept privately?" first,
+whichever private kind the request is, on every screen
+(`src/screens/dashpay/AcceptQuestion.tsx`): **Accept** on a request's page,
+`acceptPrivateContactRequest`, `acceptContactRequestThroughKeyExchange`, and
+`acceptContactRequest` where the wallet answers privately. That last button asks the
+wallet first (`syncPrivateContactRequests`, then `privateContact`), and asks nothing
+for a public request. The call is made once the user agrees. After Cancel, another
+press, or once the screen is left, none is made, and the output says so.
+
 ### Requests through a key exchange
 
 Add contact, Add contact from a contact code, **Accept** on a request's page and

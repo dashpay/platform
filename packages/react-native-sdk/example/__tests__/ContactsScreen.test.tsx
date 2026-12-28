@@ -127,7 +127,16 @@ test('contact reads, accept and the payment address use the session identity as 
       ['m', 'w', 'i', 's', 2],
       ['m', 'w', 'i', 's', undefined],
     ],
-    privateContact: [['m', 'w', 'i', 'c']],
+    // Each accept reads first whether the wallet would pay for the answer.
+    syncPrivateContactRequests: [
+      ['m', 'w', null],
+      ['m', 'w', null],
+    ],
+    privateContact: [
+      ['m', 'w', 'i', 's'],
+      ['m', 'w', 'i', 's'],
+      ['m', 'w', 'i', 'c'],
+    ],
     reserveContactPaymentAddress: [['m', 'w', 'i', 't']],
   });
   expect(output('contactLists')).toStrictEqual({

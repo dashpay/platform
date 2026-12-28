@@ -835,7 +835,7 @@ class ContactRequestOutcomesTest {
      */
     @Test
     fun shouldAcceptACollisionPrivatelyWhenSendPrivatelyIsOn() {
-        val accept = CollisionAccept.of(CLASSICAL, sendPrivately = true)
+        val accept = CollisionAccept.of(CLASSICAL, repliesPrivately = false, sendPrivately = true)
         assertEquals(CollisionAccept.PrivateReply, accept)
         assertEquals("Accept privately", accept.buttonTitle)
         assertEquals(
@@ -846,11 +846,36 @@ class ContactRequestOutcomesTest {
         )
     }
 
-    /** With it off, the dialog leaves the reply to the wallet, which replies the way the request came. */
+    /** With it off, a request that came privately is answered privately all the same, and the dialog says that it costs. */
     @Test
-    fun shouldAcceptACollisionInKindWhenSendPrivatelyIsOff() {
-        val accept = CollisionAccept.of(CLASSICAL, sendPrivately = false)
-        assertEquals(CollisionAccept.ReplyInKind, accept)
+    fun shouldSayThatTheAnswerToAPrivateRequestIsPaidWhenSendPrivatelyIsOff() {
+        val private = CollisionAccept.of(CLASSICAL, repliesPrivately = true, sendPrivately = false)
+        assertEquals(CollisionAccept.of(CLASSICAL, repliesPrivately = false, sendPrivately = true), private)
+        assertEquals(CollisionAccept.PrivateReply, private)
+    }
+
+    /**
+     * The wallet found a private request only during a public accept, about which nobody
+     * was asked: it sends and pays nothing, and the next tap asks.
+     */
+    @Test
+    fun shouldSayWhyAPublicAcceptOfAPrivateRequestSentNothing() {
+        val refused = DashSdkError.PlatformWallet.PrivateContactRequestNeedsPrivateReply(
+            "raw",
+            DashSDKException(1068, "raw", null, paymentDelivery = PaymentDelivery.NOT_SENT),
+        )
+        assertEquals(
+            "Nothing was sent. ${ContactRequestSubmissionOutcome.NEEDS_PRIVATE_REPLY_MESSAGE}",
+            ContactRequestSubmissionOutcome.of(refused, sentOn = CLASSICAL).text(refused),
+        )
+    }
+
+    /** A public request answered publicly costs an ordinary document fee, so nothing is said of one. */
+    @Test
+    fun shouldAcceptACollisionPubliclyWhenTheRequestIsPublicAndSendPrivatelyIsOff() {
+        val accept = CollisionAccept.of(CLASSICAL, repliesPrivately = false)
+        assertEquals(CollisionAccept.PublicReply, accept)
+        assertFalse(accept.isPaidFromShieldedBalance)
         assertEquals("Accept", accept.buttonTitle)
         assertEquals("This person already sent you a request. Accept it instead?", accept.message)
     }
@@ -894,26 +919,23 @@ class ContactRequestOutcomesTest {
         )
         val public = submission(CLASSICAL, sendPrivately = false)
         assertEquals(ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE, public.mayHaveGoneThroughMessage)
-        assertEquals(CollisionAccept.ReplyInKind, public.collisionAccept)
+        assertEquals(CollisionAccept.PublicReply, public.collisionAccept)
     }
 
-    /**
-     * An accept that may have gone through never points at the public sync
-     * alone: an in-kind accept may have replied privately.
-     */
+    /** An accept that may have gone through names the read that shows the reply it was. */
     @Test
-    fun shouldPointAnAcceptThatMayHaveGoneThroughAtAReadOfPrivateRequests() {
-        val inKind = submission(CLASSICAL, sendPrivately = false)
+    fun shouldPointAnAcceptThatMayHaveGoneThroughAtTheReadThatShowsIt() {
+        val public = submission(CLASSICAL, sendPrivately = false)
         assertEquals(
-            "This may have gone through. It shows up once Requests is refreshed: pull to refresh on " +
-                "Requests, which reads public and private requests. Do not submit it again.",
-            inKind.acceptMayHaveGoneThroughMessage,
+            ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE,
+            public.acceptMayHaveGoneThroughMessage,
         )
-        val private = submission(CLASSICAL, sendPrivately = true)
-        assertEquals(
-            ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
-            private.acceptMayHaveGoneThroughMessage,
-        )
+        for (private in listOf(submission(CLASSICAL, sendPrivately = true), public.answering(privately = true))) {
+            assertEquals(
+                ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+                private.acceptMayHaveGoneThroughMessage,
+            )
+        }
     }
 
     /** An unconfirmed submission marks only its own contact, and a read that does not cover it leaves the mark. */
