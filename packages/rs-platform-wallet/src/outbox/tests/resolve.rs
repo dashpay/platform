@@ -32,6 +32,7 @@ use crate::outbox::resolve::{
 use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::outbox::{now, Outbox, ReserveError};
+use crate::test_support::outbox::admit_broadcasts_of;
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
 use crate::wallet::platform_wallet::WalletId;
@@ -554,6 +555,21 @@ async fn should_not_change_state_on_any_node_answer_to_a_rebroadcast() {
     let record = stored(&*fixture.store, id);
     assert_eq!(record.rebroadcasts, 2);
     assert_eq!(record.attempts, vec![attempt_claimed()]);
+
+    // A node that admits the bytes.
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    admit_broadcasts_of(&mut sdk, &record);
+    let delivery = fixture
+        .outbox
+        .rebroadcast_once(&sdk, &fixture.wallet, id)
+        .await
+        .expect("rebroadcast");
+    assert!(matches!(delivery, BroadcastDelivery::Admitted));
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
+
+    let record = stored(&*fixture.store, id);
+    assert_eq!(record.rebroadcasts, 3);
+    assert_eq!(record.attempts, vec![attempt_admitted()]);
 }
 
 /// [`attempt`] after its dispatch was claimed.
@@ -562,6 +578,93 @@ fn attempt_claimed() -> Attempt {
         dispatch: DispatchState::MaybeSent,
         ..attempt()
     }
+}
+
+/// [`attempt`] after a node admitted it.
+fn attempt_admitted() -> Attempt {
+    Attempt {
+        dispatch: DispatchState::Admitted,
+        ..attempt()
+    }
+}
+
+/// The first send left the attempt as one that may have been sent. A node
+/// that admits the same bytes later is noted on it, so the record no longer
+/// reads as one no node admitted, and a later answer does not take that back.
+#[tokio::test]
+async fn should_note_an_admission_a_rebroadcast_proved() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    assert_eq!(
+        stored(&*fixture.store, id).attempts,
+        vec![attempt_claimed()]
+    );
+    let mut admitting = dash_sdk::Sdk::new_mock();
+    admit_broadcasts_of(&mut admitting, &stored(&*fixture.store, id));
+
+    let delivery = fixture
+        .outbox
+        .rebroadcast_once(&admitting, &fixture.wallet, id)
+        .await
+        .expect("rebroadcast");
+
+    assert!(
+        matches!(delivery, BroadcastDelivery::Admitted),
+        "{delivery:?}"
+    );
+    assert_eq!(
+        stored(&*fixture.store, id).attempts,
+        vec![attempt_admitted()]
+    );
+
+    // Another node answers nothing of them.
+    let silent = dash_sdk::Sdk::new_mock();
+    let delivery = fixture
+        .outbox
+        .rebroadcast_once(&silent, &fixture.wallet, id)
+        .await
+        .expect("rebroadcast");
+    assert!(
+        matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+        "{delivery:?}"
+    );
+    assert_eq!(
+        stored(&*fixture.store, id).attempts,
+        vec![attempt_admitted()]
+    );
+}
+
+/// A resolution that closes the operation while its bytes are on their way
+/// leaves nothing to note an admission on. The send is not an error for it,
+/// and the outcome stands.
+#[tokio::test]
+async fn should_not_fail_a_rebroadcast_a_node_admitted_after_the_operation_was_resolved() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    admit_broadcasts_of(&mut sdk, &stored(&*fixture.store, id));
+    let landed = OperationState::Landed {
+        height: 40,
+        by: LandedBy::Hash,
+    };
+    fixture.store.after("note_rebroadcast", move |store| {
+        store.set_outcome(id, landed).expect("resolved");
+    });
+
+    let delivery = fixture
+        .outbox
+        .rebroadcast_once(&sdk, &fixture.wallet, id)
+        .await;
+
+    assert!(
+        matches!(delivery, Ok(BroadcastDelivery::Admitted)),
+        "{delivery:?}"
+    );
+    // The admission was offered to the record, which refused it.
+    assert_eq!(fixture.store.count("note_delivery"), 1);
+    let record = stored(&*fixture.store, id);
+    assert_eq!(record.state, landed);
+    assert_eq!(record.attempts, vec![attempt_claimed()]);
 }
 
 #[tokio::test]

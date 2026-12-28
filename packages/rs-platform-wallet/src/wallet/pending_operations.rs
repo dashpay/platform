@@ -15,6 +15,7 @@ use tokio::sync::RwLockReadGuard;
 
 use super::identity::network::{bind_to_submitted_nonces, proved_top_up};
 use super::platform_wallet::PlatformWallet;
+use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PlatformWalletError;
 use crate::outbox::kind::{AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence};
 use crate::outbox::now;
@@ -193,11 +194,27 @@ impl PlatformWallet {
             Ok(Resolution::Closed(outcome)) => Ok(Settled::Closed(outcome)),
             Ok(Resolution::StillPossible) => {
                 // Judged by when its bytes were last sent, so before they are sent again.
-                self.free_unadmitted_withdrawal_nonce(id, now);
+                let free_nonce = self.unadmitted_withdrawal_nonce(id, now);
                 let sent = self
                     .outbox()
                     .rebroadcast_if_due(self.sdk(), self, id, policy, now)
                     .await;
+                // Given only now: a withdrawal a node admitted as its bytes were sent again
+                // is expected to execute, and keeps its nonce.
+                let admitted = match &sent {
+                    Ok(Some(BroadcastDelivery::Admitted)) => true,
+                    Ok(
+                        Some(
+                            BroadcastDelivery::MaybeDelivered(_)
+                            | BroadcastDelivery::NeverDelivered(_),
+                        )
+                        | None,
+                    )
+                    | Err(_) => false,
+                };
+                if let (Some(free), false) = (free_nonce, admitted) {
+                    self.give_nonce_to_next_transition(free);
+                }
                 match sent {
                     // Whatever the node answered decides nothing.
                     Ok(_) => Ok(Settled::Open),

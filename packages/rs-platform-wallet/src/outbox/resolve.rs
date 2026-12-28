@@ -3,9 +3,10 @@
 //!
 //! Only proved answers decide. A node's own word (pending, unknown, a commit
 //! no block backs) and every error of the hash lookup are passed over, and
-//! no node's answer to a rebroadcast changes a record: a node that refuses
+//! no node's answer to a rebroadcast decides an outcome: a node that refuses
 //! the bytes it already executed answers the same as one that refuses bytes
-//! that never ran.
+//! that never ran. A node that admits them is noted on the attempt, and the
+//! record's state stays as it was.
 
 use std::time::Duration;
 
@@ -312,7 +313,10 @@ impl Outbox {
     ///
     /// The network executes the same bytes at most once, so this is always
     /// safe. Whatever the node answers, the record's state stays as it was:
-    /// only [`Self::resolve`] decides an outcome.
+    /// only [`Self::resolve`] decides an outcome. A node that admits the
+    /// bytes is noted on the attempt ([`DispatchState::Admitted`]), which
+    /// decides nothing either: it tells whoever reads the record that the
+    /// operation is expected to execute.
     async fn rebroadcast(
         &self,
         sdk: &dash_sdk::Sdk,
@@ -352,15 +356,25 @@ impl Outbox {
             stored
         };
         let check = || self.check_no_attempt_failed(id);
-        broadcast_stored_checked(sdk, &transition, &raw, None, check, version)
+        let delivery = broadcast_stored_checked(sdk, &transition, &raw, None, check, version)
             .await
-            .map(Some)
             .map_err(|DispatchStopped { error, .. }| match error {
                 OutboxStoreError::NotAllowed { .. } => ResolveError::NotDispatched(id),
                 other @ (OutboxStoreError::NotFound(_)
                 | OutboxStoreError::Unreadable(_)
                 | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
-            })
+            })?;
+        match delivery {
+            // As the first send notes it: the attempt is no longer one that
+            // no node admitted. A record that was resolved, or given up on,
+            // while the bytes were sent refuses the note, which is no error
+            // of the send.
+            BroadcastDelivery::Admitted => self.note_delivery(id, DispatchState::Admitted),
+            // Nothing to add: the attempt was marked as possibly sent before
+            // the dispatch.
+            BroadcastDelivery::MaybeDelivered(_) | BroadcastDelivery::NeverDelivered(_) => {}
+        }
+        Ok(Some(delivery))
     }
 
     fn load(
