@@ -126,8 +126,31 @@ impl<C> Platform<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query::tests::{assert_invalid_argument_status, setup_platform};
+    use crate::query::tests::{
+        assert_invalid_argument_status, quorum_secret_key, setup_platform, signed_proof,
+        NoQuorumKeysContextProvider,
+    };
+    use crate::rpc::core::MockCoreRPCLike;
+    use crate::test::helpers::setup::TempPlatform;
+    use dapi_grpc::platform::v0::{
+        get_epochs_info_request, get_epochs_info_response, GetEpochsInfoRequest,
+        GetEpochsInfoResponse,
+    };
+    use dpp::block::block_info::BlockInfo;
+    use dpp::block::epoch::Epoch;
+    use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
+    use dpp::block::extended_epoch_info::ExtendedEpochInfo;
     use dpp::dashcore::Network;
+    use dpp::data_contract::{DataContract, TokenConfiguration};
+    use dpp::identifier::Identifier;
+    use dpp::prelude::CoreBlockHeight;
+    use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
+    use drive::drive::Drive;
+    use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
+    use drive::util::batch::GroveDbOpBatch;
+    use drive_proof_verifier::types::ExtendedEpochInfos;
+    use drive_proof_verifier::{ContextProvider, ContextProviderError, FromProof};
+    use std::sync::Arc;
 
     #[test]
     fn test_query_empty_epoch_infos() {
@@ -287,5 +310,206 @@ mod tests {
             "{}",
             status.message()
         );
+    }
+
+    /// The key [`signed_proof`] is given, for the quorum hash the tests sign with.
+    struct QuorumKeyProvider;
+
+    impl ContextProvider for QuorumKeyProvider {
+        fn get_data_contract(
+            &self,
+            id: &Identifier,
+            platform_version: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            NoQuorumKeysContextProvider.get_data_contract(id, platform_version)
+        }
+
+        fn get_token_configuration(
+            &self,
+            token_id: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            NoQuorumKeysContextProvider.get_token_configuration(token_id)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            assert_eq!(quorum_hash, QUORUM_HASH);
+            Ok(quorum_secret_key().public_key().to_bytes())
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            NoQuorumKeysContextProvider.get_platform_activation_height()
+        }
+    }
+
+    const QUORUM_HASH: [u8; 32] = [5; 32];
+
+    /// A node at the latest protocol version whose last committed block is in epoch `current`,
+    /// with every epoch up to it started.
+    fn platform_in_epoch(
+        current: u16,
+    ) -> (
+        TempPlatform<MockCoreRPCLike>,
+        PlatformState,
+        &'static PlatformVersion,
+    ) {
+        let (platform, state, version) = setup_platform(None, Network::Testnet, None);
+        let mut batch = GroveDbOpBatch::new();
+        for index in 0..=current {
+            Epoch::new(index).unwrap().add_init_current_operations(
+                1000,
+                u64::from(index) + 1,
+                50,
+                1234,
+                version.protocol_version,
+                &mut batch,
+            );
+        }
+        platform
+            .drive
+            .grove_apply_batch(batch, false, None, &version.drive)
+            .unwrap();
+        let mut state = state.as_ref().clone();
+        state.set_last_committed_block_info(Some(
+            ExtendedBlockInfoV0 {
+                basic_info: BlockInfo {
+                    height: 10,
+                    epoch: Epoch::new(current).unwrap(),
+                    ..Default::default()
+                },
+                app_hash: [0; 32],
+                quorum_hash: QUORUM_HASH,
+                block_id_hash: [0; 32],
+                proposer_pro_tx_hash: [0; 32],
+                signature: [0; 96],
+                round: 0,
+            }
+            .into(),
+        ));
+        (platform, state, version)
+    }
+
+    fn root(platform: &Platform<MockCoreRPCLike>) -> [u8; 32] {
+        platform
+            .drive
+            .grove
+            .root_hash(None, &PlatformVersion::latest().drive.grove_version)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// An explorer asks for the newest epoch without naming it. A released client that knows
+    /// the current epoch verifies the answer with the rules of the version before.
+    #[test]
+    fn should_prove_the_newest_epoch_to_a_client_of_the_previous_version() {
+        let previous = PlatformVersion::get(15).unwrap();
+        for current in 0..=3 {
+            let (platform, state, version) = platform_in_epoch(current);
+            let response = platform
+                .query_epoch_infos_v0(
+                    GetEpochsInfoRequestV0 {
+                        start_epoch: None,
+                        count: 1,
+                        ascending: false,
+                        prove: true,
+                    },
+                    &state,
+                    version,
+                )
+                .expect("expected query to succeed")
+                .into_data()
+                .expect("expected data");
+            assert_eq!(
+                response.metadata.as_ref().map(|metadata| metadata.epoch),
+                Some(u32::from(current))
+            );
+            let Some(get_epochs_info_response_v0::Result::Proof(proof)) = response.result else {
+                panic!("expected a proof");
+            };
+
+            for verifier in [previous, version] {
+                let (verified_root, infos) = Drive::verify_epoch_infos(
+                    &proof.grovedb_proof,
+                    current,
+                    None,
+                    1,
+                    false,
+                    verifier,
+                )
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "epoch {current}, verified at {}: {error}",
+                        verifier.protocol_version
+                    )
+                });
+                assert_eq!(verified_root, root(&platform));
+                assert_eq!(
+                    infos.iter().map(|info| info.index()).collect::<Vec<_>>(),
+                    [current]
+                );
+            }
+        }
+    }
+
+    /// The SDK verifier refuses a descending request that names no start, so an SDK names it.
+    #[test]
+    fn should_prove_the_newest_epoch_to_an_sdk_that_names_it() {
+        let previous = PlatformVersion::get(15).unwrap();
+        for current in 0..=3 {
+            let (platform, state, version) = platform_in_epoch(current);
+            let request = GetEpochsInfoRequestV0 {
+                start_epoch: Some(u32::from(current)),
+                count: 1,
+                ascending: false,
+                prove: true,
+            };
+            let mut response = platform
+                .query_epoch_infos_v0(request.clone(), &state, version)
+                .expect("expected query to succeed")
+                .into_data()
+                .expect("expected data");
+            let Some(get_epochs_info_response_v0::Result::Proof(proof)) = response.result.take()
+            else {
+                panic!("expected a proof");
+            };
+            response.result = Some(get_epochs_info_response_v0::Result::Proof(signed_proof(
+                proof.grovedb_proof,
+                &root(&platform),
+                response.metadata.as_ref().unwrap(),
+                &quorum_secret_key(),
+                QUORUM_HASH,
+            )));
+
+            for verifier in [previous, version] {
+                let (infos, _, _) =
+                    <ExtendedEpochInfos as FromProof<GetEpochsInfoRequest>>::maybe_from_proof_with_metadata(
+                        GetEpochsInfoRequest {
+                            version: Some(get_epochs_info_request::Version::V0(request.clone())),
+                        },
+                        GetEpochsInfoResponse {
+                            version: Some(get_epochs_info_response::Version::V0(response.clone())),
+                        },
+                        Network::Testnet,
+                        verifier,
+                        &QuorumKeyProvider,
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "epoch {current}, verified at {}: {error}",
+                            verifier.protocol_version
+                        )
+                    });
+                let infos: Vec<ExtendedEpochInfo> =
+                    infos.unwrap().into_values().flatten().collect();
+                assert_eq!(
+                    infos.iter().map(|info| info.index()).collect::<Vec<_>>(),
+                    [current]
+                );
+            }
+        }
     }
 }

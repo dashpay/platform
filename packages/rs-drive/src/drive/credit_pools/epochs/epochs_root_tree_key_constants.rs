@@ -1,7 +1,13 @@
-/// Archive fee distribution pool. New root sum items must sort below 0x0100,
-/// the smallest two-byte epoch key. GroveDB returns non-tree items directly
-/// even with a subquery, so an interleaved key would shift positional storage
-/// fee reads. Reserve the 0x00 prefix for these items.
+/// Archive fee distribution pool. A new root key, item or tree, must sort below
+/// 0x0100, the smallest two-byte epoch key, never between two epochs. GroveDB
+/// returns non-tree items directly even with a subquery, so an interleaved item
+/// would shift positional storage fee reads. Any interleaved key would also take
+/// a row of the limit of a proved `getEpochsInfo` page and leave its last epoch
+/// out. The keys `l`, `p`, `s` and `u` predate this rule and keep their places.
+///
+/// A tree below 0x0100 must not hold the keys `c`, `h`, `t`, `v` or `x`: they
+/// name the epoch fields `getEpochsInfo` reads, and released clients would take
+/// them for the fields of an epoch and refuse the proof.
 pub const KEY_ARCHIVE_FEE_POOL: &[u8; 1] = &[0x00];
 /// Archive fee distribution pool key as a byte.
 pub const KEY_ARCHIVE_FEE_POOL_U8: u8 = 0x00;

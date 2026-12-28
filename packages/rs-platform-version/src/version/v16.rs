@@ -1051,9 +1051,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     their flat fee plus the archive fee as gas wanted.
 ///
 /// 33. **Epoch query bounds**. Storage pool updates match balances by two-byte epoch key.
-///     Epoch reads and proofs exclude pool root keys before applying row limits, including
-///     descending reads through epoch zero (`CREDIT_POOL_METHOD_VERSIONS_V2` and
-///     `DRIVE_VERIFY_METHOD_VERSIONS_V5`).
+///     Epoch reads and proofs of finalized epochs exclude pool root keys before applying row
+///     limits, including descending reads through epoch zero
+///     (`CREDIT_POOL_METHOD_VERSIONS_V2` and `DRIVE_VERIFY_METHOD_VERSIONS_V5`).
+///     `getEpochsInfo` proofs keep the query of every earlier version, which released clients
+///     verify them with. There a pool root key between two epochs takes a row of the limit, so
+///     a proved page across one can be an epoch short.
 ///
 /// 34. **Batch content rules and contract nonce validation 1**. Batch `revision` 1 checks
 ///     the item count before reading any identity contract nonce. Each item must fit the
