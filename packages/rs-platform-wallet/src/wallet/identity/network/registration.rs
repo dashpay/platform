@@ -75,7 +75,10 @@ impl IdentityWallet {
     ///    registration lock was built for
     ///    ([`PlatformWalletError::AssetLockRegistrationSlotMismatch`]; an
     ///    invitation lock reclaimed with `consume_invitation_voucher` registers
-    ///    at any slot), and when a key of `keys_map` is not the key the wallet
+    ///    at any slot, and a lock rebuilt from the chain, whose slot is not
+    ///    known, at any slot neither the wallet nor Platform has an identity
+    ///    at: the resume records that slot on the lock before it relays or
+    ///    signs anything), and when a key of `keys_map` is not the key the wallet
     ///    derives at `identity_index` for its key id and type
     ///    ([`PlatformWalletError::IdentityKeysNotDerivedAtSlot`], the lock held).
     ///    A resume reads the seed through `key_seed` for that check, before
@@ -283,7 +286,11 @@ impl IdentityWallet {
                 };
                 // An earlier attempt may have registered the identity with the write of it lost
                 // here: then it is taken in, and nothing is signed or sent.
-                match Box::pin(self.reconcile_unfinished_lock(out_point, Some(key_seed))).await {
+                match Box::pin(
+                    self.reconcile_unfinished_lock(out_point, Some((identity_index, key_seed))),
+                )
+                .await
+                {
                     Ok(LockReconciliation::Consumed {
                         identity: Some(identity),
                     }) => return Ok(identity),
@@ -348,6 +355,16 @@ impl IdentityWallet {
                             .funded_lock_error(error, Some(*out_point))
                             .await);
                     }
+                }
+                // Last of the checks, so that a refused resume leaves the lock for any slot.
+                if let Err(error) = self
+                    .take_slot_for_lock(out_point, identity_index, key_seed)
+                    .await
+                {
+                    return Err(self
+                        .asset_locks
+                        .funded_lock_error(error, Some(*out_point))
+                        .await);
                 }
             }
             _ => {

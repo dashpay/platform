@@ -74,7 +74,7 @@ pub use wallet::asset_lock::manager::AssetLockManager;
 pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 pub use wallet::asset_lock::{
     AssetLockBuiltObserver, AssetLockFunding, UnfinishedLock, UnfinishedLockAction,
-    UnfinishedLocksRefresh,
+    UnfinishedLocksRefresh, UNKNOWN_REGISTRATION_SLOT,
 };
 pub use wallet::core::WalletBalance;
 pub use wallet::core::{

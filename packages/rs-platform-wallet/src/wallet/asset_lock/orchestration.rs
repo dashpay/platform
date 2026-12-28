@@ -34,6 +34,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
 use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
+use crate::wallet::asset_lock::registration_slot::{refuse_a_used_slot, registration_slot};
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
 use crate::wallet::asset_lock::unfinished::LockReconciliation;
 use crate::wallet::asset_lock::AssetLockOperationContext;
@@ -573,20 +574,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// registration of another slot
     /// ([`PlatformWalletError::AssetLockRegistrationSlotMismatch`]) are refused before the
     /// registration reads the wallet's seed or asks the network anything. An invitation lock
-    /// reclaimed with `consume_invitation_voucher` registers at any slot. The resolver checks the
-    /// row it claims again.
+    /// reclaimed with `consume_invitation_voucher` registers at any slot, and a registration lock
+    /// whose slot is not known ([`registration_slot`]) at any slot that no other identity and no
+    /// other registration lock of this wallet has. The resolver checks the row it claims again.
     pub(crate) async fn refuse_a_lock_another_registration_holds(
         &self,
         out_point: &OutPoint,
         identity_index: u32,
         consume_invitation_voucher: bool,
     ) -> WalletResult<()> {
-        let lock = self
-            .tracked_resume_metadata(out_point)
-            .await
+        let info = self.core.read_info().await?;
+        let tracked = info
+            .tracked_asset_locks
+            .get(out_point)
             .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+        let lock = TrackedResumeMetadata::of(tracked);
         if lock.status.is_consumed() {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+        }
+        if lock.funding_type == AssetLockFundingType::IdentityRegistration
+            && registration_slot(tracked, &info.identity_manager, &self.core.wallet_id).is_none()
+        {
+            return refuse_a_used_slot(&info, &self.core.wallet_id, tracked, identity_index);
         }
         if authorized_invitation_reclaim(
             lock.funding_type,

@@ -5,8 +5,8 @@
 //!
 //! The slot is the lowest the wallet knows to be unused: not an identity it stores, not a
 //! registration asset lock it tracks and has not consumed (a funded registration that did not
-//! finish, which only that slot can resume), and not a slot a provisioning of this process still
-//! holds. It is picked and held under one lock, so two flows provisioning at the same moment never
+//! finish, which only that slot can resume; a lock rebuilt from the chain, whose slot is not known,
+//! keeps none), and not a slot a provisioning of this process still holds. It is picked and held under one lock, so two flows provisioning at the same moment never
 //! get the same slot, and a slot given back is taken again by the next provisioning, whose
 //! identity then fills the gap the abandoned attempt left. Giving a slot back fills nothing by
 //! itself: when six or more attempts overlap and only the last registers, a restore from the seed
@@ -25,19 +25,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use dashcore::OutPoint;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+use crate::changeset::{AssetLockChangeSet, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::asset_lock::registration_slot::{
+    is_open_registration, refuse_a_used_slot, registration_slot, used_identity_slots,
+};
 use crate::wallet::core::WalletGeneration;
+use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::{PaymentDelivery, WalletResult};
 
 use super::identity_handle::IdentityWallet;
 use super::master_key_lookup::look_up_by_seed;
 use super::new_identity_keys::{
-    append_classical_dashpay_keys, new_identity_keys_now, NewIdentityKey, NewIdentityKeys,
-    PersistedNewIdentityKey,
+    append_classical_dashpay_keys, new_identity_keys_now, IdentityKeySeedResolver, NewIdentityKey,
+    NewIdentityKeys, PersistedNewIdentityKey,
 };
 
 /// The highest identity index the wallet derives keys at: a hardened child index is below 2^31.
@@ -69,15 +74,25 @@ impl IdentitySlotHolds {
         let identity_index = lowest_free_identity_slot(|index| {
             used.contains(&index) || state.held.contains_key(&index)
         })?;
+        Ok(self.hold(&mut state, identity_index))
+    }
+
+    /// Holds `identity_index` for a new reservation, `None` when it is held already.
+    fn reserve_at(self: &Arc<Self>, identity_index: u32) -> Option<SlotReservation> {
+        let mut state = self.lock();
+        (!state.held.contains_key(&identity_index)).then(|| self.hold(&mut state, identity_index))
+    }
+
+    fn hold(self: &Arc<Self>, state: &mut HeldSlots, identity_index: u32) -> SlotReservation {
         let id = state.next_reservation;
         state.next_reservation = state.next_reservation.wrapping_add(1);
         state.held.insert(identity_index, id);
-        Ok(SlotReservation {
+        SlotReservation {
             holds: Arc::clone(self),
             identity_index,
             id,
             armed: true,
-        })
+        }
     }
 
     /// Ends the hold on `identity_index`, whoever took it. Returns whether there was one.
@@ -210,7 +225,8 @@ impl IdentityWallet {
             // A failure or a cancellation drops the reservation, which gives the slot back.
             if self
                 .slot_is_free_on_platform(seed, reservation.identity_index)
-                .await?
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?
             {
                 break reservation;
             }
@@ -233,16 +249,15 @@ impl IdentityWallet {
     /// Whether Platform holds no identity registered at `identity_index` of the wallet whose
     /// BIP39 seed is `seed`, by the rule identity discovery finds identities by: one proved
     /// lookup for each MASTER key type an identity registered there may carry
-    /// (`look_up_seed_identity_index`). Refused, as made before anything was dispatched, when a lookup
-    /// went unanswered and none found an identity: the slot is then not known to be free.
+    /// (`look_up_seed_identity_index`). An error when a lookup went unanswered and none found an
+    /// identity: the slot is then not known to be free.
     async fn slot_is_free_on_platform(
         &self,
         seed: &[u8; 64],
         identity_index: u32,
     ) -> WalletResult<bool> {
-        let lookup = look_up_by_seed(&self.core.sdk, seed, self.core.sdk.network, identity_index)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
+        let lookup =
+            look_up_by_seed(&self.core.sdk, seed, self.core.sdk.network, identity_index).await?;
         let registered = lookup
             .found
             .first()
@@ -268,7 +283,7 @@ impl IdentityWallet {
         }
         match lookup.unanswered.into_iter().next() {
             None => Ok(true),
-            Some((_, error)) => Err(PlatformWalletError::Sdk(error).before_dispatch()),
+            Some((_, error)) => Err(PlatformWalletError::Sdk(error)),
         }
     }
 
@@ -358,30 +373,111 @@ impl IdentityWallet {
     /// provisioning holds stays held until it is released, so a stored identity or a tracked lock
     /// that appears between the two steps is at a slot already held.
     pub(crate) async fn reserve_next_identity_slot(&self) -> WalletResult<SlotReservation> {
-        let used: BTreeSet<u32> = {
+        let used = {
             let info = self
                 .core
                 .ledger()
                 .read()
                 .await
                 .map_err(PlatformWalletError::before_dispatch)?;
-            let stored = info
-                .identity_manager
-                .wallet_identities
-                .get(&self.core.wallet_id)
-                .into_iter()
-                .flat_map(|by_index| by_index.keys().copied());
-            let funded = info
-                .tracked_asset_locks
-                .values()
-                .filter(|lock| {
-                    lock.funding_type == AssetLockFundingType::IdentityRegistration
-                        && !lock.status.is_consumed()
-                })
-                .map(|lock| lock.identity_index);
-            stored.chain(funded).collect()
+            used_identity_slots(&info, &self.core.wallet_id)
         };
         self.operations.identity_slots.reserve(&used)
+    }
+
+    /// The slot the next provisioning would try first. Holds nothing: it is where a host is offered
+    /// to resume a registration lock whose slot is not known.
+    pub(crate) fn lowest_free_slot(&self, info: &PlatformWalletInfo) -> WalletResult<u32> {
+        let used = used_identity_slots(info, &self.core.wallet_id);
+        let holds = self.operations.identity_slots.lock();
+        lowest_free_identity_slot(|index| used.contains(&index) || holds.held.contains_key(&index))
+    }
+
+    /// Records `identity_index` as the slot of the registration lock at `out_point`, for a resume
+    /// at that slot, when the wallet does not know the lock's own ([`registration_slot`]). Does
+    /// nothing to any other lock.
+    ///
+    /// Refused, with the lock as it was, when an identity is at the slot, in this wallet or on
+    /// Platform, when another registration lock is for it or a provisioning holds it, and when
+    /// Platform does not answer: Platform charges the lock for a registration with keys that are
+    /// already registered.
+    ///
+    /// Holds the slot as a provisioning does, so that none running now picks it; the hold ends as
+    /// one of those ([`Self::settle_identity_slot`]).
+    ///
+    /// Committed before it returns, so that whatever becomes of the registration, a restart too,
+    /// the next resume derives the same keys and no new identity is given the slot.
+    pub(crate) async fn take_slot_for_lock(
+        &self,
+        out_point: &OutPoint,
+        identity_index: u32,
+        key_seed: IdentityKeySeedResolver<'_>,
+    ) -> WalletResult<()> {
+        let wallet_id = &self.core.wallet_id;
+        let needs_a_slot = |info: &PlatformWalletInfo| -> WalletResult<bool> {
+            let lock = info
+                .tracked_asset_locks
+                .get(out_point)
+                .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            Ok(is_open_registration(lock)
+                && registration_slot(lock, &info.identity_manager, wallet_id).is_none())
+        };
+        if !needs_a_slot(&*self.core.ledger().read().await?)? {
+            return Ok(());
+        }
+        let Some(reservation) = self.operations.identity_slots.reserve_at(identity_index) else {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "identity slot {identity_index} is held for another new identity: resume asset \
+                 lock {out_point} at a free slot"
+            )));
+        };
+        let seed = key_seed()?;
+        if !self.slot_is_free_on_platform(&seed, identity_index).await? {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "identity slot {identity_index} is already registered on Platform: discover this \
+                 wallet's identities, then resume asset lock {out_point} at a free slot"
+            )));
+        }
+
+        let (previous, changes) = {
+            let mut info = self.core.ledger().write().await?;
+            // Another resume may have taken a slot for it meanwhile: the resolver, which checks the
+            // recorded slot, then refuses this one unless it is the same.
+            if !needs_a_slot(&info)? {
+                return Ok(());
+            }
+            refuse_a_used_slot(
+                &info,
+                wallet_id,
+                &info.tracked_asset_locks[out_point],
+                identity_index,
+            )?;
+            let lock = info
+                .tracked_asset_locks
+                .get_mut(out_point)
+                .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            let previous = std::mem::replace(&mut lock.identity_index, identity_index);
+            let mut changes = AssetLockChangeSet::default();
+            changes.asset_locks.insert(*out_point, (&*lock).into());
+            (previous, changes)
+        };
+        let stored = self.persister.store(PlatformWalletChangeSet {
+            asset_locks: Some(changes),
+            ..Default::default()
+        });
+        if let Err(error) = stored {
+            if let Ok(mut info) = self.core.ledger().write().await {
+                if let Some(lock) = info.tracked_asset_locks.get_mut(out_point) {
+                    lock.identity_index = previous;
+                }
+            }
+            return Err(PlatformWalletError::Persistence(format!(
+                "the identity slot of asset lock {out_point} was not stored, so its registration \
+                 was not resumed: {error}"
+            )));
+        }
+        reservation.keep();
+        Ok(())
     }
 
     /// Ends the hold a provisioning keeps on `identity_index` when `result`, the outcome of the

@@ -24,6 +24,7 @@ use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use super::manager::AssetLockManager;
+use super::registration_slot::registration_slot;
 use super::tracked::AssetLockStatus;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::PlatformWalletChangeSet;
@@ -251,12 +252,13 @@ impl IdentityWallet {
     /// Only a lock of type `IdentityRegistration` is looked up by its identity: an invitation's
     /// identity belongs to the invitee.
     ///
-    /// `key_seed` is read only when an identity was found; failing to read it, or a seed of another
-    /// wallet, is an error that changes nothing. An identity the wallet does not hold yet is taken
-    /// in only when the seed derives one of its keys at the lock's slot: a registration lock
-    /// rebuilt from the chain records slot 0 whatever slot it paid for.
+    /// `resume` is the slot a registration is resumed at, with the wallet's seed. The seed is read
+    /// only when an identity was found; failing to read it, or a seed of another wallet, is an
+    /// error that changes nothing. An identity the wallet does not hold yet is taken in only when
+    /// the seed derives one of its keys at that slot: a registration lock rebuilt from the chain
+    /// does not say which slot it paid for.
     ///
-    /// Without `key_seed` no identity is taken in. A lock whose identity a resume could still take
+    /// Without `resume` no identity is taken in. A lock whose identity a resume could still take
     /// in or store is then `Consumed` with its row as it was, so that the resume, which has the
     /// seed, finds it.
     ///
@@ -266,30 +268,36 @@ impl IdentityWallet {
     pub(crate) async fn reconcile_unfinished_lock(
         &self,
         out_point: &OutPoint,
-        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        resume: Option<(u32, IdentityKeySeedResolver<'_>)>,
     ) -> WalletResult<LockReconciliation> {
-        let lock = self
-            .asset_locks
-            .tracked_resume_metadata(out_point)
-            .await
-            .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
-        if lock.status.is_consumed() {
-            return Ok(LockReconciliation::Consumed { identity: None });
-        }
-        if lock.funding_type != AssetLockFundingType::IdentityRegistration {
+        let (funding_type, recorded_slot) = {
+            let info = self.core.ledger().read().await?;
+            let lock = info
+                .tracked_asset_locks
+                .get(out_point)
+                .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            if lock.status.is_consumed() {
+                return Ok(LockReconciliation::Consumed { identity: None });
+            }
+            (
+                lock.funding_type,
+                registration_slot(lock, &info.identity_manager, &self.core.wallet_id),
+            )
+        };
+        if funding_type != AssetLockFundingType::IdentityRegistration {
             return self.asset_locks.reconcile_with_outpoint(out_point).await;
         }
         let read = self.asset_locks.read_outpoint(out_point).await;
-        self.settle_registration_lock(out_point, lock.identity_index, read, key_seed)
+        self.settle_registration_lock(out_point, recorded_slot, read, resume)
             .await
     }
 
     async fn settle_registration_lock(
         &self,
         out_point: &OutPoint,
-        identity_index: u32,
+        recorded_slot: Option<u32>,
         read: OutpointRead,
-        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        resume: Option<(u32, IdentityKeySeedResolver<'_>)>,
     ) -> WalletResult<LockReconciliation> {
         // `not_served`: the lock's use is known only from its identity.
         let (consumed_at, not_served) = match read {
@@ -307,8 +315,8 @@ impl IdentityWallet {
             OutpointRead::NotServed => (0, true),
         };
         let identity = match self.registered_identity(out_point, consumed_at).await {
-            RegisteredIdentity::Found(identity, block_time) => match key_seed {
-                Some(key_seed) => {
+            RegisteredIdentity::Found(identity, block_time) => match resume {
+                Some((identity_index, key_seed)) => {
                     match self
                         .adopt_registered_identity(
                             out_point,
@@ -329,7 +337,7 @@ impl IdentityWallet {
                     }
                 }
                 None if self
-                    .a_resume_may_take_in(&identity.id(), identity_index)
+                    .a_resume_may_take_in(&identity.id(), recorded_slot)
                     .await? =>
                 {
                     return Ok(LockReconciliation::Consumed { identity: None })
@@ -357,19 +365,20 @@ impl IdentityWallet {
     }
 
     /// Whether a resume with the seed has something left to do for `identity_id`, which the lock of
-    /// the slot `identity_index` registered: store it, when the wallet holds it only in memory, or
-    /// take it in, when the wallet does not hold it and no other identity is in the slot.
+    /// the slot `recorded_slot` registered: store it, when the wallet holds it only in memory, or
+    /// take it in, when the wallet does not hold it and no other identity is in the slot. A lock
+    /// whose slot is not known (`None`) may be resumed at the identity's.
     async fn a_resume_may_take_in(
         &self,
         identity_id: &Identifier,
-        identity_index: u32,
+        recorded_slot: Option<u32>,
     ) -> WalletResult<bool> {
         let info = self.core.ledger().read().await?;
         let (manager, wallet_id) = (&info.identity_manager, &self.core.wallet_id);
         if manager.is_done_with_its_lock(wallet_id, identity_id) {
             return Ok(false);
         }
-        let at_slot = manager.identity_id_at_index(wallet_id, identity_index);
+        let at_slot = recorded_slot.and_then(|slot| manager.identity_id_at_index(wallet_id, slot));
         Ok(manager.wallet_identity(wallet_id, identity_id).is_some() || at_slot.is_none())
     }
 
