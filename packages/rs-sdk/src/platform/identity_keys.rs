@@ -8,8 +8,8 @@
 //! which every wallet follows, so one mnemonic gives the same keys in every client. This module
 //! only decides which keys a new identity registers and how its identities are found again:
 //! which MASTER keys an identity index is looked up by (`master_key_types`,
-//! `master_key_hashes`), and when the index counts as empty
-//! (`look_up_identity_index`). The Rust wallet (`rs-platform-wallet`) and the
+//! `master_key_hashes`, then `hash_only_master_key_hashes`), and when the index counts as empty
+//! (`look_up_seed_identity_index`). The Rust wallet (`rs-platform-wallet`) and the
 //! JavaScript SDK both find identities through these, so they agree on which identity indices
 //! a seed has used.
 //!
@@ -369,18 +369,23 @@ mod derivation {
         SeedDerivationTree,
     };
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::{Identity, IdentityPublicKey, KeyType};
+    use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose};
     use dpp::key_wallet::bip32::{
         ChildIndex, DerivationPath, Error as Bip32Error, ExtendedPrivKey, ExtendedPubKey,
         KeyDerivationType,
     };
+    use dpp::prelude::Identifier;
+    use dpp::prelude::TimestampMillis;
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use dpp::util::ml_kem_768_ecdh_p384;
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
     use futures::future::join_all;
+    use std::cmp::Reverse;
+    use std::collections::BTreeSet;
     use zeroize::Zeroizing;
 
     use super::{
@@ -396,11 +401,16 @@ mod derivation {
         key_exchange_recipient_public_key, key_exchange_signing_public_key,
     };
     use crate::platform::proto::ResponseMetadata;
-    use crate::platform::types::identity::PublicKeyHash;
+    use crate::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
     use crate::platform::Fetch;
     use crate::{Error, Sdk};
     #[cfg(feature = "key-exchange-contract")]
     use dpp::identity::KeyID;
+
+    /// How many identities holding the same hash a lookup reads, one query each. Anyone can
+    /// register an identity naming a hash, in any role, so every one read counts: the limit is on
+    /// the queries.
+    pub(super) const HASH_ONLY_MASTER_KEY_MAX_IDENTITIES: usize = 100;
 
     /// The path of the sender recovery secret of the identity at `identity_index` on `network`:
     /// `m/9'/coin_type'/5'/8'/identity_index'`, every level hardened, the coin type 5 on
@@ -506,13 +516,27 @@ mod derivation {
         pub found: Vec<IdentityFoundByMasterKey>,
         /// The hashes Platform gave no answer for, by key type, each with its error.
         pub unanswered: Vec<(KeyType, Error)>,
+        /// Identities whose hash-only MASTER key the seed gives, but which hold another key the
+        /// seed does not give and that can sign for them. Anyone can register an
+        /// identity naming the hash of someone else's key, so such an identity is not taken for
+        /// the seed's ([`look_up_seed_identity_index`]).
+        pub unverified: Vec<Identifier>,
+        /// Whether more identities hold a hash-only MASTER key of the seed than a lookup reads.
+        /// Those it read are in `found` and `unverified`. The index is not known to be empty and,
+        /// unlike one with a hash among the `unanswered`, asking again does not tell.
+        pub too_many_holders: bool,
     }
 
     impl IdentityIndexLookup {
         /// Whether the index holds no identity: every hash was answered, and none found one.
-        /// An index with a hash that went unanswered is not known to be empty.
+        /// An index with a hash that went unanswered is not known to be empty, nor is one with
+        /// an identity that could not be verified as the seed's or with more identities than were
+        /// read.
         pub fn is_empty_index(&self) -> bool {
-            self.found.is_empty() && self.unanswered.is_empty()
+            self.found.is_empty()
+                && self.unanswered.is_empty()
+                && self.unverified.is_empty()
+                && !self.too_many_holders
         }
     }
 
@@ -918,32 +942,41 @@ mod derivation {
         Ok(key_types)
     }
 
-    /// The data of the secp256k1 MASTER key of DIP-9's BIP32 path at `identity_index`
-    /// (`m/9'/coin_type'/5'/0'/0'/identity_index'/0'`, key-wallet's
-    /// `DerivationPath::identity_authentication_path`): the compressed public key. An identity
-    /// index of 2^31 or more is refused as [`Error::InvalidRequest`].
-    fn bip32_master_public_key_data(
+    /// The secp256k1 key of DIP-9's BIP32 path at `key_index` of `identity_index`
+    /// (`m/9'/coin_type'/5'/0'/0'/identity_index'/key_index'`, key-wallet's
+    /// `DerivationPath::identity_authentication_path`). An index of 2^31 or more is refused as
+    /// [`Error::InvalidRequest`]. The private key wipes itself when dropped.
+    fn bip32_identity_key(
         seed: &[u8; 64],
         network: Network,
         identity_index: u32,
-    ) -> Result<Vec<u8>, Error> {
+        key_index: u32,
+    ) -> Result<ExtendedPrivKey, Error> {
         let invalid = |error: Bip32Error| {
             Error::InvalidRequest(format!(
-                "the secp256k1 master key at identity index {identity_index} cannot be derived: \
-                 {error}"
+                "the secp256k1 key {key_index} at identity index {identity_index} cannot be \
+                 derived: {error}"
             ))
         };
         let path = DerivationPath::identity_authentication_path(
             network,
             KeyDerivationType::ECDSA,
             ChildIndex::new(identity_index).map_err(invalid)?,
-            ChildIndex::new(MASTER_KEY_ID).map_err(invalid)?,
+            ChildIndex::new(key_index).map_err(invalid)?,
         );
-        // The master key and the derived private key exist for the length of this call and
-        // wipe their secret when dropped; only the public key leaves it.
-        let derived = ExtendedPrivKey::new_master(network, seed)
+        ExtendedPrivKey::new_master(network, seed)
             .and_then(|master| master.derive_priv(&path))
-            .map_err(invalid)?;
+            .map_err(invalid)
+    }
+
+    /// The data of the secp256k1 MASTER key of DIP-9's BIP32 path at `identity_index`
+    /// ([`bip32_identity_key`]): the compressed public key.
+    fn bip32_master_public_key_data(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+    ) -> Result<Vec<u8>, Error> {
+        let derived = bip32_identity_key(seed, network, identity_index, MASTER_KEY_ID)?;
         Ok(ExtendedPubKey::from_priv(&derived)
             .public_key
             .to_compressed()
@@ -1021,6 +1054,43 @@ mod derivation {
             .collect()
     }
 
+    /// The hash-only MASTER keys an identity registered at `identity_index` may carry instead of
+    /// one of the [`master_key_hashes`]:
+    ///
+    /// - `ECDSA_HASH160`, the hash of the secp256k1 key of DIP-9's BIP32 path, which older versions
+    ///   of Dash Evo Tool registered;
+    /// - `ML_DSA_65_ECDSA_P384_HASH256`, the hashed form of the key a new identity registers, which
+    ///   Platform takes as a MASTER key from protocol version 16.
+    ///
+    /// Several identities may hold the same hash-only key (`KeyType::is_unique_key_type` is
+    /// false), and holding one does not prove whose the identity is.
+    ///
+    /// Not looked up: `ML_DSA_65_HASH256` and a secp256k1 key registered in its uncompressed form,
+    /// which no known client registers as a MASTER key.
+    pub fn hash_only_master_key_hashes(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+    ) -> Result<Vec<MasterKeyHash>, Error> {
+        let hashed_composite = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+        Ok(vec![
+            MasterKeyHash {
+                key_type: KeyType::ECDSA_HASH160,
+                // The hash of the compressed key is also the one the key itself is indexed by
+                hash: master_key_hash_of_type(
+                    seed,
+                    network,
+                    KeyType::ECDSA_SECP256K1,
+                    identity_index,
+                )?,
+            },
+            MasterKeyHash {
+                key_type: hashed_composite,
+                hash: master_key_hash_of_type(seed, network, hashed_composite, identity_index)?,
+            },
+        ])
+    }
+
     /// The key types a seed can prove the index of `identity` by, so that a proof makes only
     /// the key pairs of those types ([`master_key_hash_of_type`]): those the identity carries as
     /// an AUTHENTICATION key at MASTER, the [`master_key_types`] first and in their order, then
@@ -1060,10 +1130,13 @@ mod derivation {
     /// (`KeyType::is_unique_key_type`): a hash-only key's data is its hash, which several
     /// identities may hold, so a key of such a type carries nothing whatever its hash.
     pub fn carries_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
+        asked.key_type.is_unique_key_type() && names_master_key(identity, asked)
+    }
+
+    /// Whether `identity` has an AUTHENTICATION key at MASTER of the type and hash `asked`,
+    /// which for a hash-only key does not prove that its holder registered the identity.
+    fn names_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
         let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
-        if !asked.key_type.is_unique_key_type() {
-            return false;
-        }
         identity.public_keys().values().any(|key| {
             key.key_type() == asked.key_type
                 && key.purpose() == purpose
@@ -1096,6 +1169,8 @@ mod derivation {
         let mut lookup = IdentityIndexLookup {
             found: Vec::new(),
             unanswered: Vec::new(),
+            unverified: Vec::new(),
+            too_many_holders: false,
         };
         for (asked, answer) in answers {
             match answer {
@@ -1120,10 +1195,187 @@ mod derivation {
         lookup
     }
 
+    /// Looks up the identity index of a wallet whose BIP39 seed is `seed`: by the
+    /// [`master_key_hashes`] first ([`look_up_identity_index`]), and only when all of them are
+    /// answered and none finds an identity, by the [`hash_only_master_key_hashes`].
+    ///
+    /// An identity found by a hash-only MASTER key counts as the seed's only when the seed gives
+    /// every key that can sign for it ([`IdentityIndexLookup::unverified`] has
+    /// the others). Of several found that way, the one with the most credits comes first, since a
+    /// wallet that holds one identity at an index takes the first and anyone can register one
+    /// more. For the same reason none is taken while one of the hash-only keys went unanswered: the
+    /// identity that comes first may be one that key finds. Those found by the
+    /// [`master_key_hashes`], which only the seed's holder can register, stay in the order of the
+    /// key types.
+    pub async fn look_up_seed_identity_index(
+        sdk: &Sdk,
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+    ) -> Result<IdentityIndexLookup, Error> {
+        let hashes = master_key_hashes(seed, network, identity_index)?;
+        let lookup = look_up_identity_index(sdk, &hashes).await;
+        if !lookup.is_empty_index() {
+            return Ok(lookup);
+        }
+        let hash_only = hash_only_master_key_hashes(seed, network, identity_index)?;
+        let mut lookup = IdentityIndexLookup {
+            found: Vec::new(),
+            unanswered: Vec::new(),
+            unverified: Vec::new(),
+            too_many_holders: false,
+        };
+        let answers = join_all(
+            hash_only
+                .iter()
+                .map(|asked| identities_naming_master_key(sdk, asked)),
+        )
+        .await;
+        for (asked, (holders, error)) in hash_only.iter().zip(answers) {
+            if holders.go_on {
+                lookup.too_many_holders = true;
+                tracing::warn!(
+                    identity_index,
+                    key_type = %asked.key_type,
+                    read = HASH_ONLY_MASTER_KEY_MAX_IDENTITIES + 1,
+                    "more identities hold a key of the seed than a lookup reads"
+                );
+            }
+            for (identity, metadata) in holders.identities {
+                if gives_every_signing_key(
+                    seed,
+                    network,
+                    identity_index,
+                    &identity,
+                    metadata.time_ms,
+                ) {
+                    lookup.found.push(IdentityFoundByMasterKey {
+                        key_type: asked.key_type,
+                        identity,
+                        metadata,
+                    });
+                } else if !lookup.unverified.contains(&identity.id()) {
+                    lookup.unverified.push(identity.id());
+                }
+            }
+            lookup
+                .unanswered
+                .extend(error.map(|error| (asked.key_type, error)));
+        }
+        if !lookup.unanswered.is_empty() {
+            lookup.found.clear();
+        }
+        lookup
+            .found
+            .sort_by_key(|found| Reverse(found.identity.balance()));
+        let mut seen = BTreeSet::new();
+        lookup
+            .found
+            .retain(|found| seen.insert(found.identity.id()));
+        Ok(lookup)
+    }
+
+    /// The identities read that name a hash-only key as their MASTER key.
+    #[derive(Default)]
+    struct HashOnlyHolders {
+        identities: Vec<(Identity, ResponseMetadata)>,
+        /// Whether there are more holders than a lookup reads.
+        go_on: bool,
+    }
+
+    /// The identities that name the hash-only key `asked` as their MASTER key, read one proved
+    /// query after the other, and the error that ended the reading early, if one did.
+    async fn identities_naming_master_key(
+        sdk: &Sdk,
+        asked: &MasterKeyHash,
+    ) -> (HashOnlyHolders, Option<Error>) {
+        let mut holders = HashOnlyHolders::default();
+        let mut after = None;
+        // One query more than the identities read: it tells the last one from a list that goes on
+        for _ in 0..=HASH_ONLY_MASTER_KEY_MAX_IDENTITIES {
+            let query = NonUniquePublicKeyHashQuery {
+                key_hash: asked.hash,
+                after,
+            };
+            match Identity::fetch_with_metadata(sdk, query, None).await {
+                Ok((Some(identity), metadata)) => {
+                    after = Some(identity.id().to_buffer());
+                    if names_master_key(&identity, asked) {
+                        holders.identities.push((identity, metadata));
+                    }
+                }
+                Ok((None, _)) => return (holders, None),
+                // Which of several holders comes first is known only once all are read
+                Err(error) => return (HashOnlyHolders::default(), Some(error)),
+            }
+        }
+        // Reading again would not end either, so those read are kept: dropping them would let
+        // anyone hide an identity for good by registering more with its hash
+        holders.go_on = true;
+        (holders, None)
+    }
+
+    /// Whether the seed gives, at `identity_index`, every key of `identity` that can sign for it
+    /// at `now_ms`, the time of the block that proves it. A budget or contract bounds do not excuse
+    /// a key: its holder chose them, and can spend what the wallet adds to the identity by buying
+    /// from a contract of their own. Nor does `read_only`, which Platform does not enforce. Only a
+    /// disabled or expired key and one that encrypts or decrypts are left out. No
+    /// foreign key can come back later, or be added: that takes a MASTER or CRITICAL key, and the
+    /// seed gives them all.
+    pub(super) fn gives_every_signing_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        identity: &Identity,
+        now_ms: TimestampMillis,
+    ) -> bool {
+        identity
+            .public_keys()
+            .values()
+            .filter(|key| {
+                key.disabled_at().is_none()
+                    && !key.is_expired_at(now_ms)
+                    && !matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION)
+            })
+            .all(|key| gives_identity_key(seed, network, identity_index, key))
+    }
+
+    /// Whether `key` is the one the seed gives at its id of `identity_index`: on DIP-9's BIP32
+    /// path for a secp256k1 key or its hash, in the seed's trees for the types they derive.
+    fn gives_identity_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        key: &IdentityPublicKey,
+    ) -> bool {
+        let private_key = match key.key_type() {
+            KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => {
+                bip32_identity_key(seed, network, identity_index, key.id())
+                    .map(|derived| Zeroizing::new(derived.private_key.to_bytes().to_vec()))
+            }
+            key_type => derive_identity_key(seed, network, key_type, identity_index, key.id())
+                .map(|derived| derived.private_key),
+        };
+        // A key type or id the seed derives no key for: the key is from elsewhere.
+        let Ok(private_key) = private_key else {
+            return false;
+        };
+        key.validate_private_key_slice(&private_key, network)
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    key_id = key.id(),
+                    key_type = %key.key_type(),
+                    %error,
+                    "could not compare an identity key with the seed's"
+                );
+                false
+            })
+    }
+
     /// The identities a wallet's seed registered, found by the hash of their MASTER key, a
     /// unique key Platform indexes, from identity index `start_index` on, in index order. An
     /// index is looked up by the MASTER key of each type an identity may carry there
-    /// ([`master_key_types`], [`look_up_identity_index`]), so an identity registered with
+    /// ([`master_key_types`], [`look_up_seed_identity_index`]), so an identity registered with
     /// [`derive_new_identity_keys`] is found, and so are one registered with a MASTER key of
     /// the other post-quantum type Platform takes and one a wallet registered before protocol
     /// version 16 with the secp256k1 key of DIP-9's BIP32 path. The search stops after `gap_limit` indices in a
@@ -1139,12 +1391,17 @@ mod derivation {
     /// is returned so that its index is known to be used: a search that took it for empty
     /// would stop short of the identities after it, and a registration would reuse it.
     ///
+    /// An index at which only an identity was found that could not be verified as the seed's
+    /// ([`IdentityIndexLookup::unverified`]) counts as used, and that identity is not returned.
+    ///
     /// Each index costs the key pairs of [`master_key_hashes`] and one proved query for each
-    /// of them, sent together. The search looks up every index from `start_index` to the end
+    /// of them, sent together, and an index where these find nothing at least one more for the
+    /// [`hash_only_master_key_hashes`]. The search looks up every index from `start_index` to the end
     /// of the first run of `gap_limit` empty indices, the empty indices between identities
     /// included. A caller that wants shorter calls passes a small gap limit and goes on from
     /// the index after the last identity found. A query that fails ends the search with its
-    /// error.
+    /// error. An index whose hash-only key more identities hold than a lookup reads
+    /// ([`IdentityIndexLookup::too_many_holders`]) counts as used and does not end it.
     ///
     /// Proofs authenticate the answers, not the questions: the nodes answering learn the
     /// hashes of the master keys asked for, the empty indices at the end included, so they can
@@ -1167,12 +1424,20 @@ mod derivation {
         let mut empty_in_a_row = 0;
         let mut identity_index = start_index;
         while empty_in_a_row < gap_limit {
-            let hashes = master_key_hashes(seed, sdk.network, identity_index)?;
-            let lookup = look_up_identity_index(sdk, &hashes).await;
+            let lookup =
+                look_up_seed_identity_index(sdk, seed, sdk.network, identity_index).await?;
+            let is_empty_index = lookup.is_empty_index();
             if let Some((_, error)) = lookup.unanswered.into_iter().next() {
                 return Err(error);
             }
-            if lookup.found.is_empty() {
+            for identity_id in &lookup.unverified {
+                tracing::warn!(
+                    identity_index,
+                    %identity_id,
+                    "an identity names the seed's master key but holds keys the seed does not give"
+                );
+            }
+            if is_empty_index {
                 empty_in_a_row += 1;
             } else {
                 empty_in_a_row = 0;
@@ -2081,14 +2346,21 @@ mod tests {
         feature = "mocks"
     ))]
     mod search {
+        use super::super::derivation::{
+            gives_every_signing_key, HASH_ONLY_MASTER_KEY_MAX_IDENTITIES,
+        };
         use super::super::*;
-        use crate::platform::types::identity::PublicKeyHash;
+        use crate::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
         use crate::SdkBuilder;
         use dpp::dashcore::Network;
         use dpp::identity::accessors::IdentityGettersV0;
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+        use dpp::identity::contract_bounds::ContractBounds;
+        use dpp::identity::identity_public_key::accessors::v0::{
+            IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+        };
         use dpp::identity::v0::IdentityV0;
         use dpp::identity::Identity;
+        use dpp::key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
         use dpp::key_wallet::Mnemonic;
         use dpp::prelude::Identifier;
 
@@ -2123,7 +2395,6 @@ mod tests {
         /// The data of the MASTER key of `key_type` the seed derives at `identity_index`.
         fn master_key_data(identity_index: u32, key_type: KeyType) -> Vec<u8> {
             if key_type == KeyType::ECDSA_SECP256K1 {
-                use dpp::key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
                 use std::str::FromStr;
                 let path =
                     DerivationPath::from_str(&format!("m/9'/1'/5'/0'/0'/{identity_index}'/0'"))
@@ -2189,6 +2460,9 @@ mod tests {
             identity_index: u32,
             at_index: &[(KeyType, Identity)],
         ) {
+            if at_index.is_empty() {
+                expect_hash160_holders(sdk, identity_index, &[]).await;
+            }
             for MasterKeyHash { key_type, hash } in
                 master_key_hashes(&seed(), Network::Testnet, identity_index).expect("derives")
             {
@@ -2201,6 +2475,386 @@ mod tests {
                     .await
                     .expect("expect the lookup");
             }
+        }
+
+        /// Answers the lookups of `identity_index` by its hash-only MASTER keys: the one by the
+        /// hash of its secp256k1 key by `holders`, in the order of their ids, and the other by no
+        /// identity.
+        async fn expect_hash160_holders(
+            sdk: &mut crate::Sdk,
+            identity_index: u32,
+            holders: &[Identity],
+        ) {
+            let hashes = hash_only_master_key_hashes(&seed(), Network::Testnet, identity_index)
+                .expect("derives");
+            for asked in hashes {
+                let holders = match asked.key_type {
+                    KeyType::ECDSA_HASH160 => holders,
+                    _ => &[],
+                };
+                expect_hash_only_holders(sdk, asked.hash, holders).await;
+            }
+        }
+
+        /// Answers the lookup by the hash-only key `key_hash` by `holders`, one to a query.
+        async fn expect_hash_only_holders(
+            sdk: &mut crate::Sdk,
+            key_hash: [u8; 20],
+            holders: &[Identity],
+        ) {
+            let mut after = None;
+            for answer in holders.iter().map(Some).chain([None]) {
+                let query = NonUniquePublicKeyHashQuery { key_hash, after };
+                sdk.mock()
+                    .expect_fetch(query, answer.cloned())
+                    .await
+                    .expect("expect the lookup");
+                after = answer.map(|identity| identity.id().to_buffer());
+            }
+        }
+
+        /// Answers every [`master_key_hashes`] lookup of index 0 by no identity and the one by the
+        /// hash-only key by `holders`.
+        async fn sdk_with_hash160_holders(holders: Vec<Identity>) -> crate::Sdk {
+            let mut sdk = sdk_without_unique_holders().await;
+            expect_hash160_holders(&mut sdk, 0, &holders).await;
+            sdk
+        }
+
+        /// The hash of the secp256k1 key the seed gives at `key_id` of index 0, as a key.
+        fn hash160_key(key_id: u32, level: SecurityLevel) -> IdentityPublicKey {
+            use dpp::util::hash::ripemd160_sha256;
+            let path: DerivationPath = format!("m/9'/1'/5'/0'/0'/0'/{key_id}'")
+                .parse()
+                .expect("a path");
+            let private_key = ExtendedPrivKey::new_master(Network::Testnet, &seed())
+                .and_then(|master| master.derive_priv(&path))
+                .expect("derives");
+            let public_key = ExtendedPubKey::from_priv(&private_key).public_key;
+            let data = ripemd160_sha256(&public_key.to_compressed()).to_vec();
+            super::key(key_id, KeyType::ECDSA_HASH160, level, data)
+        }
+
+        fn identity_of(id: u8, balance: u64, keys: Vec<IdentityPublicKey>) -> Identity {
+            Identity::V0(IdentityV0 {
+                id: Identifier::new([id; 32]),
+                public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+                balance,
+                revision: 0,
+            })
+        }
+
+        /// A MASTER and a HIGH key as Dash Evo Tool registered them: hashes of the seed's keys.
+        fn hash160_identity(id: u8, balance: u64) -> Identity {
+            identity_of(
+                id,
+                balance,
+                vec![
+                    hash160_key(0, SecurityLevel::MASTER),
+                    hash160_key(1, SecurityLevel::HIGH),
+                ],
+            )
+        }
+
+        fn foreign_key(key_id: u32) -> IdentityPublicKey {
+            super::key(
+                key_id,
+                KeyType::ECDSA_HASH160,
+                SecurityLevel::CRITICAL,
+                vec![0x99; 20],
+            )
+        }
+
+        async fn look_up_index_0(sdk: &crate::Sdk) -> IdentityIndexLookup {
+            look_up_seed_identity_index(sdk, &seed(), Network::Testnet, 0)
+                .await
+                .expect("the hashes derive")
+        }
+
+        fn found_ids(lookup: &IdentityIndexLookup) -> Vec<Identifier> {
+            lookup
+                .found
+                .iter()
+                .map(|found| found.identity.id())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn should_find_an_identity_that_holds_the_hash_of_the_seeds_master_key() {
+            let identity = hash160_identity(0x12, 0);
+            let sdk = sdk_with_hash160_holders(vec![identity.clone()]).await;
+            let lookup = look_up_index_0(&sdk).await;
+            assert_eq!(found_ids(&lookup), vec![identity.id()]);
+            assert_eq!(lookup.found[0].key_type, KeyType::ECDSA_HASH160);
+            assert!(lookup.unanswered.is_empty() && lookup.unverified.is_empty());
+        }
+
+        /// An identity found by one of the main MASTER keys ends the lookup: the mock would fail
+        /// a query by the hash-only one.
+        #[tokio::test]
+        async fn should_not_ask_by_a_hash_only_key_where_a_main_one_finds_an_identity() {
+            let mut sdk = mock_sdk();
+            let at_index = [(NEW_IDENTITY_MASTER_KEY_TYPE, identity_at(0))];
+            expect_lookups(&mut sdk, 0, &at_index).await;
+            let lookup = look_up_index_0(&sdk).await;
+            assert_eq!(found_ids(&lookup), vec![identity_at(0).id()]);
+            assert!(lookup.unanswered.is_empty());
+        }
+
+        /// Anyone can register an identity naming the hash of the wallet's MASTER key and add
+        /// keys of their own. It is not taken for the wallet's, wherever it stands among the
+        /// identities with the hash, and its index is not free.
+        #[tokio::test]
+        async fn should_not_take_an_identity_with_a_foreign_key_for_the_seeds() {
+            let mut planted = hash160_identity(0x01, 1_000_000);
+            planted.public_keys_mut().insert(2, foreign_key(2));
+            let own = hash160_identity(0x02, 5);
+
+            let sdk = sdk_with_hash160_holders(vec![planted.clone(), own.clone()]).await;
+            let lookup = look_up_index_0(&sdk).await;
+            assert_eq!(found_ids(&lookup), vec![own.id()]);
+            assert_eq!(lookup.unverified, vec![planted.id()]);
+
+            let mut sdk = sdk_with_hash160_holders(vec![planted.clone()]).await;
+            let lookup = look_up_index_0(&sdk).await;
+            assert!(lookup.found.is_empty() && !lookup.is_empty_index());
+            expect_lookups(&mut sdk, 1, &[]).await;
+            assert!(find_identities_from_seed(&sdk, &seed(), 0, Some(1))
+                .await
+                .expect("index 0 counts as used, index 1 is empty")
+                .is_empty());
+        }
+
+        /// A foreign key that can no longer sign, or that only encrypts or decrypts, does not
+        /// speak against the identity.
+        #[tokio::test]
+        async fn should_find_an_identity_whose_foreign_keys_cannot_sign() {
+            let mut disabled = foreign_key(2);
+            disabled.set_disabled_at(1);
+            let mut own = hash160_identity(0x02, 5);
+            own.public_keys_mut().insert(2, disabled);
+            for (key_id, purpose) in [(3, Purpose::ENCRYPTION), (4, Purpose::DECRYPTION)] {
+                let mut key = foreign_key(key_id);
+                key.set_purpose(purpose);
+                own.public_keys_mut().insert(key_id, key);
+            }
+            let sdk = sdk_with_hash160_holders(vec![own.clone()]).await;
+            assert_eq!(found_ids(&look_up_index_0(&sdk).await), vec![own.id()]);
+
+            let expired = foreign_key(5).with_limits(None, Some(10));
+            own.public_keys_mut().insert(5, expired);
+            let gives_all_at =
+                |now_ms| gives_every_signing_key(&seed(), Network::Testnet, 0, &own, now_ms);
+            assert!(gives_all_at(10));
+            assert!(!gives_all_at(9));
+        }
+
+        /// Whoever planted the identity chose the key's limits, bounds and flags, so none of them
+        /// excuses it.
+        #[tokio::test]
+        async fn should_not_excuse_a_foreign_key_for_its_limits_bounds_or_read_only_flag() {
+            let limited = foreign_key(2).with_limits(Some(u64::MAX), Some(u64::MAX));
+            let mut bound = foreign_key(2);
+            let IdentityPublicKey::V0(key) = &mut bound else {
+                panic!("the fixture builds version 0 keys");
+            };
+            key.contract_bounds = Some(ContractBounds::SingleContract {
+                id: Identifier::new([9; 32]),
+            });
+            let mut read_only = foreign_key(2);
+            read_only.set_read_only(true);
+            for foreign in [limited, bound, read_only] {
+                let mut planted = hash160_identity(0x01, 0);
+                planted.public_keys_mut().insert(2, foreign);
+                let id = planted.id();
+                let sdk = sdk_with_hash160_holders(vec![planted]).await;
+                let lookup = look_up_index_0(&sdk).await;
+                assert!(lookup.found.is_empty());
+                assert_eq!(lookup.unverified, vec![id]);
+            }
+        }
+
+        #[tokio::test]
+        async fn should_put_the_identity_with_the_most_credits_first() {
+            let poor = hash160_identity(0x01, 5);
+            let rich = hash160_identity(0x02, 1_000);
+            let sdk = sdk_with_hash160_holders(vec![poor.clone(), rich.clone()]).await;
+            assert_eq!(
+                found_ids(&look_up_index_0(&sdk).await),
+                vec![rich.id(), poor.id()]
+            );
+        }
+
+        /// The mock answers no query after the first identity, so the reading ends early. Another
+        /// holder may come before it, so none is taken, and the type is reported as unanswered.
+        #[tokio::test]
+        async fn should_report_a_hash_whose_identities_were_not_all_read() {
+            let own = hash160_identity(0x02, 5);
+            let mut sdk = sdk_with_hash160_holders(vec![own.clone()]).await;
+            let hash =
+                hash_only_master_key_hashes(&seed(), Network::Testnet, 0).expect("derives")[0];
+            sdk.mock()
+                .remove_fetch_expectation::<Identity, _>(NonUniquePublicKeyHashQuery {
+                    key_hash: hash.hash,
+                    after: Some(own.id().to_buffer()),
+                })
+                .await;
+            let lookup = look_up_index_0(&sdk).await;
+            assert!(lookup.found.is_empty() && !lookup.is_empty_index());
+            assert_eq!(lookup.unanswered[0].0, KeyType::ECDSA_HASH160);
+        }
+
+        /// As many identities as a lookup reads are all found; with one more, the reading is
+        /// reported as unfinished.
+        #[tokio::test]
+        async fn should_tell_a_full_list_of_holders_from_one_that_goes_on() {
+            let holders = |count: usize| -> Vec<Identity> {
+                (0..count).map(|id| hash160_identity(id as u8, 0)).collect()
+            };
+            let max = HASH_ONLY_MASTER_KEY_MAX_IDENTITIES;
+            for (count, too_many) in [(max, false), (max + 1, true)] {
+                let sdk = sdk_with_hash160_holders(holders(count)).await;
+                let lookup = look_up_index_0(&sdk).await;
+                assert_eq!(lookup.found.len(), count);
+                assert!(lookup.unanswered.is_empty());
+                assert_eq!(lookup.too_many_holders, too_many);
+            }
+        }
+
+        /// The MASTER key of index 0 in its hashed composite form, the key the seed derives in the
+        /// branch of that type.
+        fn hashed_composite_identity(id: u8) -> Identity {
+            let key_type = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+            let derived =
+                derive_identity_key(&seed(), Network::Testnet, key_type, 0, 0).expect("derives");
+            let master = super::key(0, key_type, SecurityLevel::MASTER, derived.public_key_data);
+            identity_of(id, 0, vec![master])
+        }
+
+        fn hash_of(key_type: KeyType) -> [u8; 20] {
+            hash_only_master_key_hashes(&seed(), Network::Testnet, 0)
+                .expect("derives")
+                .into_iter()
+                .find(|asked| asked.key_type == key_type)
+                .expect("a hash-only key type the index is looked up by")
+                .hash
+        }
+
+        /// An sdk that answers the [`master_key_hashes`] lookups of index 0 by no identity.
+        async fn sdk_without_unique_holders() -> crate::Sdk {
+            let mut sdk = mock_sdk();
+            for hash in master_key_hashes(&seed(), Network::Testnet, 0).expect("derives") {
+                sdk.mock()
+                    .expect_fetch(PublicKeyHash(hash.hash), None::<Identity>)
+                    .await
+                    .expect("expect the lookup");
+            }
+            sdk
+        }
+
+        #[tokio::test]
+        async fn should_find_an_identity_by_its_hashed_composite_master_key() {
+            let own = hashed_composite_identity(0x0E);
+            let mut sdk = sdk_without_unique_holders().await;
+            expect_hash_only_holders(&mut sdk, hash_of(KeyType::ECDSA_HASH160), &[]).await;
+            let hashed = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+            expect_hash_only_holders(&mut sdk, hash_of(hashed), std::slice::from_ref(&own)).await;
+            let lookup = look_up_index_0(&sdk).await;
+            assert_eq!(found_ids(&lookup), vec![own.id()]);
+            assert_eq!(lookup.found[0].key_type, hashed);
+            assert!(lookup.unanswered.is_empty() && lookup.unverified.is_empty());
+        }
+
+        /// An identity that names both hash-only keys and cannot be verified is reported once.
+        #[tokio::test]
+        async fn should_report_an_unverified_identity_that_both_hashes_find_once() {
+            let mut planted = hashed_composite_identity(0x0E);
+            let mut second_master = hash160_key(0, SecurityLevel::MASTER);
+            second_master.set_id(1);
+            planted.public_keys_mut().insert(1, second_master);
+            planted.public_keys_mut().insert(2, foreign_key(2));
+            let mut sdk = sdk_without_unique_holders().await;
+            for key_type in [
+                KeyType::ECDSA_HASH160,
+                KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            ] {
+                let holders = std::slice::from_ref(&planted);
+                expect_hash_only_holders(&mut sdk, hash_of(key_type), holders).await;
+            }
+            let lookup = look_up_index_0(&sdk).await;
+            assert!(lookup.found.is_empty());
+            assert_eq!(lookup.unverified, vec![planted.id()]);
+        }
+
+        /// Anyone can register an identity naming one of the hashes. It is not taken while the other
+        /// hash, which may find the wallet's own, went unanswered.
+        #[tokio::test]
+        async fn should_take_no_identity_found_by_one_hash_while_the_other_went_unanswered() {
+            for (answered, holder, failed) in [
+                (
+                    KeyType::ECDSA_HASH160,
+                    hash160_identity(0x01, 5),
+                    KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+                ),
+                (
+                    KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+                    hashed_composite_identity(0x0E),
+                    KeyType::ECDSA_HASH160,
+                ),
+            ] {
+                let mut sdk = sdk_without_unique_holders().await;
+                expect_hash_only_holders(&mut sdk, hash_of(answered), &[holder]).await;
+                let lookup = look_up_index_0(&sdk).await;
+                assert!(lookup.found.is_empty() && !lookup.is_empty_index());
+                assert_eq!(lookup.unanswered[0].0, failed);
+            }
+        }
+
+        /// Too many holders of one key do not hide that the query by the other failed: the search
+        /// ends with its error, since the identity may be the one that key finds.
+        #[tokio::test]
+        async fn should_report_a_failed_query_beside_a_key_too_many_identities_hold() {
+            let holders: Vec<Identity> = (0..=HASH_ONLY_MASTER_KEY_MAX_IDENTITIES)
+                .map(|id| hash160_identity(id as u8, 0))
+                .collect();
+            let mut sdk = sdk_without_unique_holders().await;
+            expect_hash_only_holders(&mut sdk, hash_of(KeyType::ECDSA_HASH160), &holders).await;
+            let lookup = look_up_index_0(&sdk).await;
+            assert!(lookup.too_many_holders);
+            assert_eq!(
+                lookup.unanswered[0].0,
+                KeyType::ML_DSA_65_ECDSA_P384_HASH256
+            );
+            assert!(find_identities_from_seed(&sdk, &seed(), 0, Some(1))
+                .await
+                .is_err());
+        }
+
+        /// Anyone can register more identities with the hash of the seed's key than a lookup
+        /// reads, in any role. The search goes on past that index and finds the ones after it.
+        #[tokio::test]
+        async fn should_search_on_past_an_index_whose_hash_too_many_identities_hold() {
+            let elsewhere = |id: u8| {
+                let mut key = hash160_key(0, SecurityLevel::HIGH);
+                key.set_id(1);
+                identity_of(id, 0, vec![key])
+            };
+            let holders = (0..=HASH_ONLY_MASTER_KEY_MAX_IDENTITIES)
+                .map(|id| elsewhere(id as u8))
+                .collect();
+            let mut sdk = sdk_with_hash160_holders(holders).await;
+            let own = identity_at(1);
+            expect_lookups(&mut sdk, 1, &[(NEW_IDENTITY_MASTER_KEY_TYPE, own.clone())]).await;
+            expect_lookups(&mut sdk, 2, &[]).await;
+
+            let found = find_identities_from_seed(&sdk, &seed(), 0, Some(1))
+                .await
+                .expect("searches");
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                (found[0].identity_index, found[0].identity.id()),
+                (1, own.id())
+            );
         }
 
         fn mock_sdk() -> crate::Sdk {
@@ -2264,6 +2918,7 @@ mod tests {
             )
             .await;
             expect_lookups(&mut sdk, 2, &[(KeyType::ML_DSA_65, ml_dsa_65)]).await;
+            expect_hash160_holders(&mut sdk, 2, &[]).await;
 
             let found = find_identities_from_seed(&sdk, &seed(), 0, Some(1))
                 .await

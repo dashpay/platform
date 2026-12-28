@@ -58,7 +58,10 @@ impl CapturingPersistence {
         *self.serve.lock().unwrap() = rows;
     }
 
-    fn serve_subwallets(&self, rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>) {
+    pub(super) fn serve_subwallets(
+        &self,
+        rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>,
+    ) {
         *self.serve_subwallets.lock().unwrap() = rows;
     }
 

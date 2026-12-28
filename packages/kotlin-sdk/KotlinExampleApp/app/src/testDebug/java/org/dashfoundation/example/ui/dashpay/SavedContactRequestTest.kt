@@ -40,7 +40,7 @@ class SavedContactRequestTest(private val path: Path) {
         SEND(true, Request(Kind.FIRST, "bob")),
         SCANNED_CODE(true, Request(Kind.FIRST, "bob", Way.PUBLIC)),
         SCANNED_CODE_CONFIRMED(false, Request(Kind.FIRST, "bob", code = "dash:?du=bob&dapk=x")),
-        ACCEPT(true, Request(Kind.REPLY, "bob", Way.IN_KIND)),
+        ACCEPT(true, Request(Kind.REPLY, "bob", Way.PUBLIC)),
         ACCEPT_CONFIRMED(false, Request(Kind.REPLY, "bob")),
         ACCEPT_IN_ADD_CONTACT(false, Request(Kind.REPLY, "bob", Way.PUBLIC)),
         INVITED(false, Request(Kind.FIRST, "bob", Way.PUBLIC)),

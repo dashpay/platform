@@ -59,6 +59,7 @@ impl<C: CoreRPCLike> Platform<C> {
         };
         let mut trial = Trial {
             tx,
+            entry_depth: tx.undo_scope_depth(),
             drive: &self.drive,
             owner: batch.owner_id(),
             proposer: phase.proposing(),
@@ -75,7 +76,7 @@ impl<C: CoreRPCLike> Platform<C> {
         };
         trial.check()?;
         if block_info.height == self.config.abci.genesis_height {
-            return Ok(Outcome::UnpaidConsensusError(
+            return trial.exit(Outcome::UnpaidConsensusError(
                 MaxDocumentsTransitionsExceededError::new(1).into(),
             ));
         }
@@ -88,7 +89,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 < 2
                 || trial.rewinds.owners.contains(&trial.owner)
             {
-                return Ok(Outcome::NotExecuted(
+                return trial.exit(Outcome::NotExecuted(
                     NotExecutedReason::ProposerRewindCapReached,
                 ));
             }
@@ -166,8 +167,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 trial.rewind()?;
             }
         }
-        trial.check()?;
-        Ok(result)
+        trial.exit(result)
     }
 
     #[allow(clippy::too_many_arguments)]

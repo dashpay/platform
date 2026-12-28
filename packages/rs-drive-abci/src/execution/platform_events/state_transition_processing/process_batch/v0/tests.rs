@@ -84,6 +84,8 @@ thread_local! {
     pub(super) static FAIL_REFUSAL: Cell<bool> = const { Cell::new(false) };
     pub(super) static REPORT_POISON: Cell<bool> = const { Cell::new(false) };
     pub(super) static FAIL_INNER_REWIND: Cell<bool> = const { Cell::new(false) };
+    pub(super) static SKIP_FINISH: Cell<bool> = const { Cell::new(false) };
+    pub(super) static EXTRA_FINISH: Cell<bool> = const { Cell::new(false) };
     /// Extra raw processing measured on the next applied batch member.
     static BATCH_ITEM_PROCESSING_OVERRUN: Cell<Option<Credits>> = const { Cell::new(None) };
 }
@@ -332,6 +334,26 @@ impl Fixture {
             )
             .unwrap()
             .unwrap_or_default()
+    }
+
+    fn trial<'a>(
+        &'a self,
+        tx: &'a Transaction<'a>,
+        rewinds: &'a mut BatchRewinds,
+        v: &PlatformVersion,
+    ) -> Trial<'a> {
+        Trial {
+            tx,
+            entry_depth: tx.undo_scope_depth(),
+            drive: &self.platform.drive,
+            proposer: false,
+            witness_budget_exceeded: false,
+            owner: self.owner,
+            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
+            rewinds,
+            inner: false,
+            clean: true,
+        }
     }
 
     fn run(
@@ -664,6 +686,77 @@ async fn should_abort_before_a_trial_when_the_transaction_reports_poison() {
         ));
         assert_eq!(REWINDS.get(), 0);
         assert_eq!(before, f.root(&tx));
+    }
+}
+
+#[tokio::test]
+async fn should_reject_excess_undo_scope_depth_after_a_missing_close() {
+    let f = Fixture::new();
+    let raw = [f.batch([1, 2], 2).await];
+    // On an apply error the proposer finishes its outer scope after rewinding the inner one.
+    for (proposer, fail_apply) in [(false, false), (true, false), (true, true)] {
+        let tx = f.platform.drive.grove.start_transaction();
+        FAIL_APPLY.set(fail_apply);
+        SKIP_FINISH.set(true);
+        let result = f.run(&raw, &tx, proposer.into(), &version());
+        assert_eq!(tx.undo_scope_depth(), 1);
+        assert!(!tx.is_poisoned());
+        assert!(
+            matches!(
+                result,
+                Err(Error::Execution(
+                    ExecutionError::CandidateStateUnrecoverable
+                ))
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_reject_reduced_undo_scope_depth_after_an_extra_close() {
+    let f = Fixture::new();
+    let raw = [f.batch([1, 2], 2).await];
+    for proposer in [false, true] {
+        let tx = f.platform.drive.grove.start_transaction();
+        f.trial(&tx, &mut BatchRewinds::default(), &version())
+            .begin()
+            .unwrap();
+        assert_eq!(tx.undo_scope_depth(), 1);
+        EXTRA_FINISH.set(true);
+        let result = f.run(&raw, &tx, proposer.into(), &version());
+        assert_eq!(tx.undo_scope_depth(), 0);
+        assert!(!tx.is_poisoned());
+        assert!(
+            matches!(
+                result,
+                Err(Error::Execution(
+                    ExecutionError::CandidateStateUnrecoverable
+                ))
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_the_callers_undo_scope_depth() {
+    let f = Fixture::new();
+    let raw = [f.batch([1, 2], 2).await];
+    for proposer in [false, true] {
+        let tx = f.platform.drive.grove.start_transaction();
+        let mut rewinds = BatchRewinds::default();
+        let outer = f.trial(&tx, &mut rewinds, &version());
+        outer.begin().unwrap();
+        assert_eq!(tx.undo_scope_depth(), 1);
+        let results = f.run(&raw, &tx, proposer.into(), &version()).unwrap();
+        assert!(matches!(
+            results.as_slice(),
+            [Outcome::SuccessfulExecution { .. }]
+        ));
+        assert_eq!(tx.undo_scope_depth(), 1);
+        assert!(!tx.is_poisoned());
+        outer.finish().unwrap();
     }
 }
 
@@ -1311,17 +1404,8 @@ async fn should_charge_shared_overhead_to_a_sole_sponsor_only_when_fully_covered
         };
         let opening = 2 * metered + overhead - shortfall;
         let tx = f.platform.drive.grove.start_transaction();
-        let mut trial = Trial {
-            tx: &tx,
-            drive: &f.platform.drive,
-            proposer: false,
-            witness_budget_exceeded: false,
-            owner: f.owner,
-            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
-            rewinds: &mut BatchRewinds::default(),
-            inner: false,
-            clean: true,
-        };
+        let mut rewinds = BatchRewinds::default();
+        let mut trial = f.trial(&tx, &mut rewinds, &v);
         let mut context =
             StateTransitionExecutionContext::default_for_platform_version(&v).unwrap();
         context.set_archive_bytes(bytes);
@@ -1397,17 +1481,8 @@ async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
     for (shortfall, fixed) in [(0, fixed), (1, fixed), (1, 0)] {
         let opening = fixed + 2 * metered - shortfall;
         let tx = f.platform.drive.grove.start_transaction();
-        let mut trial = Trial {
-            tx: &tx,
-            drive: &f.platform.drive,
-            proposer: false,
-            witness_budget_exceeded: false,
-            owner: f.owner,
-            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
-            rewinds: &mut BatchRewinds::default(),
-            inner: false,
-            clean: true,
-        };
+        let mut rewinds = BatchRewinds::default();
+        let mut trial = f.trial(&tx, &mut rewinds, &v);
         let first = item(opening, Some(fixed));
         let ExecutionEvent::Paid { identity, .. } = &first else {
             panic!()

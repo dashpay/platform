@@ -186,6 +186,7 @@ export const cases: ForwardCase[] = [
     [{ ownerIdentityId: I, ignoredSenderId: C, ignoredAtMs: '1765000000000' }],
   ),
   forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0], undefined),
+  forward('acceptPublicContactRequest', [M, W, I, C], 'acceptPublicContactRequest', [M, W, I, C], undefined),
   forward(
     'privateContactReadiness',
     [M, W, I],

@@ -95,6 +95,12 @@ pub struct DataContractMethodVersions {
     /// Registration and update require each property to appear once per index.
     /// `None` leaves the contract unchanged.
     pub validate_distinct_index_properties: OptionalFeatureVersion,
+    /// `DataContract::validate_added_tokens`: holds the tokens a contract update adds to the
+    /// rules of a new token that a stored token may not meet. The state validation of an update
+    /// runs it, with basic structure 3, which leaves those rules out. `None` on versions that
+    /// predate it, where basic structure holds every token to them: the method refuses nothing
+    /// there, so the shipped state validation that calls it is inert.
+    pub validate_added_tokens: OptionalFeatureVersion,
     /// `DataContract::validate_gained_requirements`: refuses a contract that gains an object
     /// (in a type it has, in a type an update adds, or anywhere in a contract being registered)
     /// with a `required` list no document could meet, or a type whose parsed requiredness

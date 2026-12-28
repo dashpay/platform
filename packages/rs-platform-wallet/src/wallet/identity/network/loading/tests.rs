@@ -4,7 +4,10 @@ use super::super::{
     },
     master_key_lookup::{
         test_support as lookup_support,
-        test_support::{expect_index_lookups, expect_one_index_lookup},
+        test_support::{
+            expect_hash160_holders_at_index, expect_index_lookups, expect_one_index_lookup,
+            too_many_hash160_holders,
+        },
     },
 };
 use super::{FoldStoreFailure, IdentityKeySeedResolver};
@@ -221,6 +224,22 @@ async fn should_report_an_empty_index_only_when_every_lookup_found_no_identity()
         .load_identity_by_index_from_seed(1, &SEED)
         .await;
     assert_matches!(unanswered, Err(PlatformWalletError::InvalidIdentityData(_)));
+}
+
+/// An index whose hash more identities hold than the wallet reads is not reported as empty, though
+/// none of those it read is the wallet's.
+#[tokio::test]
+async fn should_not_report_an_index_whose_hash_too_many_identities_hold_as_empty() {
+    let holders = too_many_hash160_holders(&SEED, NETWORK, 0);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_hash160_holders_at_index(&mut sdk, &SEED, NETWORK, 0, &holders).await;
+    let (wallet, _) = restored_wallet(sdk).await;
+    let loaded = wallet
+        .identity()
+        .load_identity_by_index_from_seed(0, &SEED)
+        .await;
+    assert_matches!(loaded, Err(PlatformWalletError::InvalidIdentityData(message))
+        if message.contains("more identities hold a master key"));
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 mod apply_token_configuration_item;
 mod authorized_action_takers_for_configuration_item;
 mod can_apply_token_configuration_item;
+mod validate_new_tokens_recipient;
 mod validate_token_configuration_groups_exist;
 mod validate_token_configuration_update;

@@ -54,6 +54,8 @@ enum PlatformRefusalText {
         case platformAddressTypeRetired
         /// This build has no tables for the network's protocol version.
         case networkVersionUnsupported
+        /// Other shielded notes are held by an unsettled payment (FFI 130).
+        case shieldedBalanceHeld
         /// No spendable shielded notes to pay for a key exchange (FFI 120).
         case keyExchangeNoShieldedFunds
         /// The shielded balance is not scanned yet (FFI 121).
@@ -86,6 +88,8 @@ enum PlatformRefusalText {
                 return .classicalDashPayKeys
             case .networkProtocolVersionUnsupported:
                 return .networkVersionUnsupported
+            case .shieldedBalanceHeld:
+                return .shieldedBalanceHeld
             case .keyExchangeNoShieldedFunds:
                 return .keyExchangeNoShieldedFunds
             case .keyExchangeShieldedBalanceNotKnown:
@@ -255,9 +259,11 @@ enum PlatformRefusalText {
                 + "Use a post-quantum address instead."
         case .networkVersionUnsupported:
             return "The network runs a protocol version this build does not support. Update the app."
+        case .shieldedBalanceHeld:
+            return "Your free shielded funds do not cover this payment. Others are held by an earlier "
+                + "payment that is not settled yet. Let the shielded sync settle it, then try again."
         case .keyExchangeNoShieldedFunds:
-            return "This wallet has no shielded funds to pay with. Shield some funds, or wait until "
-                + "pending ones settle, then try again."
+            return "This wallet has no shielded funds to pay with. Shield some funds, then try again."
         case .keyExchangeShieldedBalanceNotKnown:
             return "This wallet's shielded balance has not been read yet. Let the shielded sync finish, "
                 + "then try again."

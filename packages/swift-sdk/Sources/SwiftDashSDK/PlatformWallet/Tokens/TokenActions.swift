@@ -257,10 +257,10 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// language code and its decimals. The change replaces all of them at
     /// once, so it carries the localizations that stay as well as the ones
     /// that change. Platform decides whether the signing identity may change
-    /// the conventions. On a configuration update at protocol version 16 it
-    /// does not check the names, the language codes or the decimals, which
-    /// it checks when a contract is created or updated as a whole: what is
-    /// sent here is what the token gets.
+    /// the conventions. From protocol version 16 it also refuses names,
+    /// language codes and decimals that a new token may not have. Earlier
+    /// versions do not check them on a configuration update: what is sent
+    /// here is what the token gets.
     case conventions(TokenConventions)
 
     /// FFI tag for `change_item_tag`. Must agree with the constants in
