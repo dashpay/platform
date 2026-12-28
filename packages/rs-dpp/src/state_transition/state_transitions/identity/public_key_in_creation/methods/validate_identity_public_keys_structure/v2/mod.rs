@@ -31,7 +31,8 @@ pub(super) fn may_be_added(
 ///
 /// A master key replaces every other key of its identity, itself included, so it is held to
 /// more than the other keys: it must hold even if the lattice problem under ML-DSA is broken.
-/// - ML_DSA_65_ECDSA_P384 needs both of its halves broken;
+/// - ML_DSA_65_ECDSA_P384 needs both of its halves broken, and so does
+///   ML_DSA_65_ECDSA_P384_HASH256, the hash of such a key;
 /// - SLH_DSA_SHA2_128S rests on its hash function alone.
 ///
 /// A key that rests on ML-DSA alone may be added at every level below MASTER, and one already on
@@ -41,7 +42,9 @@ pub(super) fn may_be_added(
 /// whether it may be a master key.
 fn may_be_a_master_key(key_type: KeyType) -> bool {
     match key_type {
-        KeyType::ML_DSA_65_ECDSA_P384 | KeyType::SLH_DSA_SHA2_128S => true,
+        KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
+        | KeyType::SLH_DSA_SHA2_128S => true,
         // ML-DSA alone.
         KeyType::ML_DSA_65 | KeyType::ML_DSA_65_HASH256 | KeyType::ML_DSA_44 => false,
         // A key to encrypt to signs nothing.
@@ -87,6 +90,7 @@ fn is_quantum_exposure_accepted(
         | KeyType::ML_DSA_65_HASH256
         // Post-quantum while its ML-DSA-65 half holds, whatever becomes of its P-384 half.
         | KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::ML_DSA_44
         // Post-quantum while its ML-KEM-768 half holds, whatever becomes of its P-384 half.
         | KeyType::ML_KEM_768_ECDH_P384 => true,
@@ -734,7 +738,9 @@ mod tests {
             )]);
             let codes: Vec<u32> = result.errors.iter().map(ErrorWithCode::code).collect();
             let expected: &[u32] = match key_type {
-                KeyType::ML_DSA_65_ECDSA_P384 | KeyType::SLH_DSA_SHA2_128S => &[],
+                KeyType::ML_DSA_65_ECDSA_P384
+                | KeyType::ML_DSA_65_ECDSA_P384_HASH256
+                | KeyType::SLH_DSA_SHA2_128S => &[],
                 KeyType::ML_DSA_65 | KeyType::ML_DSA_65_HASH256 | KeyType::ML_DSA_44 => &[10543],
                 KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
                     &[10540]
@@ -769,7 +775,11 @@ mod tests {
         }
         assert_eq!(
             accepted,
-            [KeyType::SLH_DSA_SHA2_128S, KeyType::ML_DSA_65_ECDSA_P384]
+            [
+                KeyType::SLH_DSA_SHA2_128S,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                KeyType::ML_DSA_65_ECDSA_P384_HASH256
+            ]
         );
     }
 
@@ -783,6 +793,7 @@ mod tests {
             KeyType::ML_DSA_65_HASH256,
             KeyType::ML_DSA_65_ECDSA_P384,
             KeyType::ML_DSA_44,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
         ] {
             for (purpose, security_level) in [
                 (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),

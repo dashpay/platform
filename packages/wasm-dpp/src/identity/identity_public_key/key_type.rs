@@ -18,6 +18,7 @@ pub enum KeyTypeWasm {
     ML_DSA_65_ECDSA_P384 = 11,
     ML_DSA_44 = 12,
     ML_KEM_768_ECDH_P384 = 13,
+    ML_DSA_65_ECDSA_P384_HASH256 = 14,
 }
 
 impl From<KeyType> for KeyTypeWasm {
@@ -37,6 +38,7 @@ impl From<KeyType> for KeyTypeWasm {
             KeyType::ML_DSA_65_ECDSA_P384 => Self::ML_DSA_65_ECDSA_P384,
             KeyType::ML_DSA_44 => Self::ML_DSA_44,
             KeyType::ML_KEM_768_ECDH_P384 => Self::ML_KEM_768_ECDH_P384,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => Self::ML_DSA_65_ECDSA_P384_HASH256,
         }
     }
 }

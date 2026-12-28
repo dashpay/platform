@@ -79,6 +79,16 @@ describe('identity keys', () => {
         .to.deep.equal(testnet);
     });
 
+    it('should refuse the hashed composite key type, which the hardened tree has no branch for', () => {
+      expect(() => deriveHardenedIdentityPrivateKey(
+        seed,
+        'testnet',
+        TYPES.ML_DSA_65_ECDSA_P384_HASH256,
+        0,
+        0,
+      )).to.throw();
+    });
+
     it('should refuse a key type that is not derived in the hardened tree', () => {
       expect(() => deriveHardenedIdentityPrivateKey(seed, 'testnet', TYPES.ECDSA_SECP256K1, 0, 0))
         .to.throw('ECDSA_SECP256K1 identity keys are not derived in the hardened tree');
@@ -140,6 +150,8 @@ describe('identity keys', () => {
     it('should give the protocol version each key type exists from', () => {
       expect(getKeyTypeInitialProtocolVersion(TYPES.ECDSA_SECP256K1)).to.equal(1);
       expect(getKeyTypeInitialProtocolVersion(TYPES.ML_DSA_65)).to.equal(16);
+      expect(TYPES.ML_DSA_65_ECDSA_P384_HASH256).to.equal(14);
+      expect(getKeyTypeInitialProtocolVersion(TYPES.ML_DSA_65_ECDSA_P384_HASH256)).to.equal(16);
     });
   });
 
@@ -151,6 +163,7 @@ describe('identity keys', () => {
       expect(isUniqueKeyType(TYPES.SLH_DSA_SHA2_128S)).to.equal(true);
       expect(isUniqueKeyType(TYPES.ECDSA_HASH160)).to.equal(false);
       expect(isUniqueKeyType(TYPES.ML_DSA_65_HASH256)).to.equal(false);
+      expect(isUniqueKeyType(TYPES.ML_DSA_65_ECDSA_P384_HASH256)).to.equal(false);
       expect(isUniqueKeyType(TYPES.ML_KEM_768)).to.equal(false);
       expect(isUniqueKeyType(TYPES.ML_KEM_768_ECDH_P384)).to.equal(false);
     });

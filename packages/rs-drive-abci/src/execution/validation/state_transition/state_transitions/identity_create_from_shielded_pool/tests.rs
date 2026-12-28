@@ -1330,7 +1330,8 @@ fn should_refuse_a_key_with_limits_before_verifying_the_proof() {
 /// An identity created from the shielded pool is held to the same rule on its master key as any
 /// other: from protocol version 16 one that rests on ML-DSA alone is refused before the proofs of
 /// possession and the bundle are verified, so before any note is spent. One of an allowed type
-/// gets past the check and the transition fails later, on its placeholder proof of possession.
+/// gets past the check and the transition fails later: on its missing proof of possession, or, for
+/// the hashed key, which has none to give, on the placeholder bundle.
 #[test]
 fn should_refuse_an_ml_dsa_master_key_before_verifying_the_proof() {
     use crate::execution::validation::state_transition::processor::traits::shielded_proof::StateTransitionShieldedProofValidationV0;
@@ -1377,6 +1378,13 @@ fn should_refuse_an_ml_dsa_master_key_before_verifying_the_proof() {
             "{key_type}"
         );
     }
+    let errors = errors_for(KeyType::ML_DSA_65_ECDSA_P384_HASH256);
+    assert_matches!(
+        errors.as_slice(),
+        [ConsensusError::StateError(
+            StateError::InvalidShieldedProofError(_)
+        )]
+    );
 }
 
 /// A hash key's data is the hash itself, so from protocol version 14 `validate_shielded_proof`

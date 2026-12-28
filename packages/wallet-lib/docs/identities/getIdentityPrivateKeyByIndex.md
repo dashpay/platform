@@ -11,7 +11,7 @@ A secp256k1 key (`ECDSA_SECP256K1`, `ECDSA_HASH160`) is derived with BIP32 at th
 | `ML_DSA_65_ECDSA_P384` | 80 bytes, the ML-DSA-65 seed followed by the P-384 scalar |
 | `ML_KEM_768_ECDH_P384` | 112 bytes, the ML-KEM seed `d \|\| z` followed by the P-384 scalar; it decrypts and never signs |
 
-A standalone `ECDSA_P384` key is derived in another tree, which this method does not reach: it rejects that key type, as it rejects BLS.
+A standalone `ECDSA_P384` key is derived in another tree, which this method does not reach: it rejects that key type, as it rejects BLS. It rejects `ML_DSA_65_ECDSA_P384_HASH256` as well, which the wallet's hardened tree has no branch for.
 
 A wallet made from an HD private key has no BIP39 seed: it derives secp256k1 keys only, and this method rejects every other key type for it. `identities.hasBIP39Seed()` tells whether the wallet has one.
 

@@ -10,7 +10,7 @@ use thiserror::Error;
 
 /// A key added at the MASTER security level whose key type may not be a master key. From protocol
 /// version 16 a new master key is of a type that holds even if ML-DSA is broken: a composite of
-/// ML-DSA-65 and ECDSA P-384, or SLH-DSA. A key of another post-quantum type (ML_DSA_65,
+/// ML-DSA-65 and ECDSA P-384, the hash of one, or SLH-DSA. A key of another post-quantum type (ML_DSA_65,
 /// ML_DSA_65_HASH256, ML_DSA_44) is refused with this error and may still be added below MASTER;
 /// a classical key at MASTER is refused with `ClassicalIdentityPublicKeyNotAllowedError`.
 #[derive(

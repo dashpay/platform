@@ -130,8 +130,8 @@ class KeystoreSignerInstrumentedTest {
             }
 
             // ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ECDSA_P384,
-            // ML_DSA_65_ECDSA_P384, ML_DSA_44.
-            for (keyType in listOf(5, 8, 9, 10, 11, 12)) {
+            // ML_DSA_65_ECDSA_P384, ML_DSA_44, ML_DSA_65_ECDSA_P384_HASH256.
+            for (keyType in listOf(5, 8, 9, 10, 11, 12, 14)) {
                 assertTrue("key type $keyType", signer.canSignWith(publicKey, keyType))
             }
             // Signing decrypts the auth-gated entry, which the CI emulator allows only within
@@ -473,6 +473,42 @@ class KeystoreSignerInstrumentedTest {
             assertArrayEquals(
                 publicKey,
                 MessageDigest.getInstance("SHA-256").digest(signature.copyOfRange(0, 1952)),
+            )
+        }
+        deviceBound.deletePrivateKey(publicKeyHex)
+    }
+
+    /**
+     * The same for an ML-DSA-65 ECDSA P-384 Hash256 key (type 14), whose private key is 80
+     * bytes, the ML-DSA-65 seed and then the P-384 scalar: the 2,001-byte public key goes in
+     * front of the 3,405-byte signature, 5,406 bytes in all, and hashes to the key's data.
+     */
+    @Test
+    fun signsAStoredMlDsa65EcdsaP384Hash256KeyWithThePublicKeyInFront() = runBlocking {
+        val deviceBound = deviceBoundStorage()
+        val keyType = 14
+        // `KeyType::ML_DSA_65_ECDSA_P384_HASH256.public_key_data_from_private_key_data` of
+        // these 80 bytes.
+        val publicKeyHex = "1e9637140bcc5282447a1bba62c46fab92f1edbca47f9f341978d051366b6a8a"
+        val publicKey = ByteArray(32) { index ->
+            publicKeyHex.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
+        deviceBound.storePrivateKey(publicKeyHex, ByteArray(80) { 0x2a })
+
+        KeystoreSigner(
+            storage = deviceBound,
+            network = Network.TESTNET,
+            biometricGate = null,
+            platformAddressDao = database.platformAddressDao(),
+        ).use { signer ->
+            assertTrue(signer.canSignWith(publicKey, keyType))
+            val signed = signer.signWithStoredKeyForTesting(publicKey, keyType, ByteArray(40) { 3 })
+            val signature = signed.signature
+            assertNotNull("no signature: ${signed.message}", signature)
+            assertEquals(5406, signature!!.size)
+            assertArrayEquals(
+                publicKey,
+                MessageDigest.getInstance("SHA-256").digest(signature.copyOfRange(0, 2001)),
             )
         }
         deviceBound.deletePrivateKey(publicKeyHex)

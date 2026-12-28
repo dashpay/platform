@@ -13,7 +13,8 @@ import Foundation
 /// `ECDSA_HASH160`, 96 bytes for `ECDSA_P384` (from its 48 byte scalar),
 /// 2,420 bytes for `ML_DSA_44`, 3,309 bytes for `ML_DSA_65`,
 /// 3,405 bytes for `ML_DSA_65_ECDSA_P384` (from its 80 byte private key, the
-/// ML-DSA-65 seed then the P-384 scalar), 5,261 bytes for `ML_DSA_65_HASH256`
+/// ML-DSA-65 seed then the P-384 scalar), 5,261 bytes for `ML_DSA_65_HASH256`,
+/// 5,406 bytes for `ML_DSA_65_ECDSA_P384_HASH256` (from the same 80 bytes)
 /// and 7,856 bytes for `SLH_DSA_SHA2_128S`. This type only marshals the bytes
 /// in and the signature or Rust's error out.
 enum IdentityPrivateKeySigner {

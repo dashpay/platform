@@ -165,9 +165,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      fee schedule, when the cost is estimated and when the key is written. Generation 0
 ///      built that operation and left it out of what it returned, which cost nothing while
 ///      the data of every key of a type that is not unique was its hash already. An
-///      ML_DSA_65_HASH256 key (note 8) is found by a hash of its 32 bytes and pays for it the
-///      same way, 11,000 credits. A key of the three hash key types, whose data is the hash,
-///      pays nothing for one, as before.
+///      ML_DSA_65_HASH256 key (note 8) or an ML_DSA_65_ECDSA_P384_HASH256 key (note 55) is
+///      found by a hash of its 32 bytes and pays for it the same way, 11,000 credits. A key of
+///      the three hash key types, whose data is the hash, pays nothing for one, as before.
 ///    - Each type has its own emergency switch, `KeyTypeMlKem768` (10) and `KeyTypeMlKem1024`
 ///      (11) (note 2). As for the hash key types, which sign nothing either, the switch
 ///      refuses adding a key of the type. Keys already registered stay readable, and
@@ -503,9 +503,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange
 ///       until a post-quantum one replaces it.
 ///     - A key added at MASTER is held to more: its type must hold even if ML-DSA is broken,
-///       so it is ML_DSA_65_ECDSA_P384 (note 16) or SLH_DSA_SHA2_128S (note 7). Key structure
-///       validation 2 refuses a MASTER key of another post-quantum type that signs
-///       (ML_DSA_65, ML_DSA_65_HASH256, ML_DSA_44) with
+///       so it is ML_DSA_65_ECDSA_P384 (note 16), its hash ML_DSA_65_ECDSA_P384_HASH256
+///       (note 55) or SLH_DSA_SHA2_128S (note 7). Key structure validation 2 refuses a MASTER
+///       key of another post-quantum type that signs (ML_DSA_65, ML_DSA_65_HASH256, ML_DSA_44) with
 ///       `IdentityPublicKeyTypeNotAllowedForMasterError` (10543, a new error appended to
 ///       `BasicError`), charged as the refusal of a classical key is. A classical MASTER key
 ///       keeps 10541. Below MASTER nothing changes, and a MASTER key already on an identity
@@ -1279,6 +1279,40 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     document over the limit is refused with `DocumentGeneratedPropertiesTooLargeError`
 ///     (10435) and nothing written; in a block it pays the nonce bump, as any refused
 ///     document transition does. A value the document sends itself is not counted.
+///
+/// 55. **ML_DSA_65_ECDSA_P384_HASH256 identity keys**: the hashed form of the composite key of
+///     note 16, as ML_DSA_65_HASH256 (note 8) is of an ML_DSA_65 key, for a key that seldom
+///     signs, exists from this version
+///     (`ML_DSA_65_ECDSA_P384_HASH256_KEY_INITIAL_PROTOCOL_VERSION`). Like note 4 it names no
+///     table of its own: the key type is refused while a transition is decoded before this
+///     version.
+///     - `KeyType::ML_DSA_65_ECDSA_P384_HASH256` is 14. Its data is 32 bytes, the SHA-256 of
+///       the 2,001 byte composite public key with no domain tag. It is not unique to an
+///       identity and is registered without a proof of possession; one that carries a
+///       signature is refused (`SignatureShouldNotBePresentError`, 20008). It is found by
+///       `RIPEMD160(SHA256(data))`, which is not the hash the full key of the same key pair is
+///       found by, and pays 11,000 credits for that hash (note 5).
+///     - A transition signed with one carries the public key in front of the signature: a
+///       signature field of 5,406 bytes, 2,001 of key and 3,405 of signature. The size is
+///       checked, then the hash of the carried key, then both halves of the signature, under
+///       the context string `ML_DSA_65_ECDSA_P384_HASH256` as the `ctx` of the composite. The
+///       full key signs under the empty one, so a signature made for either form of a key pair
+///       is refused under the other. Any other size, another key and a signature either half of
+///       which does not verify are `InvalidStateTransitionSignatureError` (20002), unpaid.
+///     - Key structure validation 1 refuses key data that is not 32 bytes
+///       (`InvalidIdentityPublicKeyDataError`, 10511) and a key of the type registered for
+///       ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`, 10540).
+///       It is a post-quantum key, which key structure validation 2 (note 15) allows wherever
+///       the composite key may be added, a MASTER key included.
+///     - Checking one signature costs `verify_signature_ml_dsa_65_ecdsa_p384_hash256`, 505,000
+///       credits, a new entry of the signature fee table that no earlier version reads. Adding
+///       a key of the type checks no signature and is charged none
+///       (`KeyType::proof_of_possession_verify_cost`).
+///     - In the split form (note 48) its entry has the same 5,406 bytes and is verified by the
+///       same rules.
+///     - The key type has its own emergency switch, `KeyTypeMlDsa65EcdsaP384Hash256`, id 18
+///       (note 2); the switches of ML_DSA_65_ECDSA_P384 and ML_DSA_65_HASH256 do not reach it.
+///     - It is not a key type of platform addresses (note 12), which are hashes already.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

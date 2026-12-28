@@ -414,6 +414,7 @@ pub fn signing_key_types() -> HashSet<KeyType> {
         KeyType::ECDSA_P384,
         KeyType::ML_DSA_65_ECDSA_P384,
         KeyType::ML_DSA_44,
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256,
     ])
 }
 

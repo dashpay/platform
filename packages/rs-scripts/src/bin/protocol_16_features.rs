@@ -324,14 +324,15 @@ fn parse_witness_form(s: &str) -> Result<WitnessForm, String> {
 }
 
 /// The bytes the private key of `key_type` takes: the 64 byte seed of an ML-KEM key, the 48
-/// byte scalar of an ECDSA_P384 key, the 80 bytes of an ML_DSA_65_ECDSA_P384 key (a 32 byte
-/// seed and a 48 byte scalar), the 112 bytes of an ML_KEM_768_ECDH_P384 key (a 64 byte seed
-/// and a 48 byte scalar), and 32 bytes for every other type.
+/// byte scalar of an ECDSA_P384 key, the 80 bytes of an ML_DSA_65_ECDSA_P384 or an
+/// ML_DSA_65_ECDSA_P384_HASH256 key (a 32 byte seed and a 48 byte scalar), the 112 bytes of an
+/// ML_KEM_768_ECDH_P384 key (a 64 byte seed and a 48 byte scalar), and 32 bytes for every other
+/// type.
 fn private_key_size(key_type: KeyType) -> usize {
     match key_type {
         KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => 64,
         KeyType::ECDSA_P384 => 48,
-        KeyType::ML_DSA_65_ECDSA_P384 => 80,
+        KeyType::ML_DSA_65_ECDSA_P384 | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => 80,
         KeyType::ML_KEM_768_ECDH_P384 => 112,
         _ => 32,
     }
@@ -1538,6 +1539,10 @@ mod tests {
         assert!(parse_witness_form("keep").is_err());
         assert_eq!(parse_key_type(12), Ok(KeyType::ML_DSA_44));
         assert_eq!(parse_key_type(13), Ok(KeyType::ML_KEM_768_ECDH_P384));
+        assert_eq!(
+            parse_key_type(14),
+            Ok(KeyType::ML_DSA_65_ECDSA_P384_HASH256)
+        );
         assert!(parse_key_type(200).is_err());
         assert!(matches!(parse_network("local"), Ok(Network::Regtest)));
         assert!(parse_dapi_addresses(" , ").is_err());
