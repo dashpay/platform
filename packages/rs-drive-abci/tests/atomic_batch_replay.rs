@@ -46,6 +46,7 @@ use drive_abci::abci::app::FullAbciApplication;
 use drive_abci::config::{PlatformConfig, PlatformTestConfig};
 use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
 use drive_abci::rpc::core::MockCoreRPCLike;
+use drive_abci::test::helpers::block_schedule::store_schedule;
 use drive_abci::test::helpers::execution_proofs::{
     register_state_transition_execution_proof, state_transition_execution_proof, ProofsAroundBlock,
 };
@@ -137,6 +138,8 @@ fn setup(
         .drive
         .grove_apply_batch(ops, false, None, &platform_version.drive)
         .unwrap();
+
+    store_schedule(&platform, &state, GENESIS_MS + 3000, platform_version);
 
     // Anchor the committed Drive state before running the first proposal.
     state.set_last_committed_block_info(Some(

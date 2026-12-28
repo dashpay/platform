@@ -1,3 +1,5 @@
+/// The schedule that a block stores
+pub mod block_schedule;
 /// Chain lock quorum fixtures
 #[cfg(test)]
 pub mod chain_lock_quorums;
