@@ -48,7 +48,7 @@ use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransit
 use dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
 use dpp::state_transition::unshield_transition::UnshieldTransition;
 use dpp::state_transition::StateTransition;
-use dpp::util::ml_dsa_65;
+use dpp::util::slh_dsa_sha2_128s;
 use dpp::version::{PlatformVersion, LATEST_VERSION};
 use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
@@ -131,7 +131,10 @@ impl Signer<IdentityPublicKey> for FixedSigner {
         _key: &IdentityPublicKey,
         _data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
-        Ok(BinaryData::new(vec![0x5A; ml_dsa_65::SIGNATURE_SIZE]))
+        Ok(BinaryData::new(vec![
+            0x5A;
+            slh_dsa_sha2_128s::SIGNATURE_SIZE
+        ]))
     }
 
     async fn sign_create_witness(
@@ -156,9 +159,9 @@ fn identity_keys() -> Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)> {
         purpose: Purpose::AUTHENTICATION,
         security_level: SecurityLevel::MASTER,
         contract_bounds: None,
-        key_type: KeyType::ML_DSA_65,
+        key_type: KeyType::SLH_DSA_SHA2_128S,
         read_only: false,
-        data: ml_dsa_65::public_key_from_seed(&[3; 32]).into(),
+        data: slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]).into(),
         disabled_at: None,
     });
     let in_creation = IdentityPublicKeyInCreation::from(&public);
