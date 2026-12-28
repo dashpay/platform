@@ -327,6 +327,10 @@ impl MovingNetwork {
         patience: Duration,
     ) -> Result<Duration, String> {
         let start = Instant::now();
+        // Nobody takes a transaction before it answers.
+        while start.elapsed() < patience && nodes.iter().all(|node| self.height(*node).is_none()) {
+            sleep(Duration::from_millis(20));
+        }
         self.offer(height);
         for index in nodes {
             while self.height(*index).is_none_or(|reached| reached < height) {

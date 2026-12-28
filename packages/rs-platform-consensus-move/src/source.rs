@@ -105,7 +105,7 @@ pub(crate) struct Responses {
 type Params = (Arc<Vec<u8>>, Arc<ConsensusParams>);
 
 impl Tenderdash {
-    /// Opens the databases in `data`. `scratch` is a directory for what LevelDB writes.
+    /// Opens the databases in `data`. `scratch` is a directory for what is written on top of them.
     pub(crate) fn open(data: &Path, scratch: &Path) -> Result<Self, MoveError> {
         for name in [BLOCKS, STATES] {
             if !is_there(&data.join(name)) {
@@ -255,7 +255,7 @@ impl Tenderdash {
             .transpose()?;
         let mut lookup = |kind| {
             let entries = self.blocks.entries(kind, first)?;
-            Ok::<_, MoveError>(Lookup::new(entries))
+            Lookup::new(entries)
         };
         let (metas, commits, seen) = (
             lookup(keys::BLOCK_META)?,
@@ -267,12 +267,12 @@ impl Tenderdash {
             last,
             metas,
             parts: self.blocks.entries(keys::BLOCK_PART, first)?,
-            witness_parts: Lookup::new(self.blocks.entries(keys::WITNESS_PART, first)?),
-            witness_status: Lookup::new(self.blocks.entries(keys::WITNESS_STATUS, first)?),
+            witness_parts: Lookup::new(self.blocks.entries(keys::WITNESS_PART, first)?)?,
+            witness_status: Lookup::new(self.blocks.entries(keys::WITNESS_STATUS, first)?)?,
             commits,
             seen,
             last_commit,
-            responses: Lookup::new(self.states.entries(keys::RESPONSE, first)?),
+            responses: Lookup::new(self.states.entries(keys::RESPONSE, first)?)?,
             sets: Sets::new(self, first)?,
             previous,
         })
@@ -318,7 +318,8 @@ impl Tenderdash {
             return Ok(Vec::new());
         };
         let entries = evidence.entries(keys::COMMITTED_EVIDENCE, 0)?;
-        let read = entries.map(|(key, note)| {
+        let read = entries.map(|entry| {
+            let (key, note) = entry?;
             let (height, hash) = read_text_key(&key)
                 .ok_or_else(|| MoveError::refused("evidence with an odd key"))?;
             Ok(CommittedEvidence { height, hash, note })
@@ -332,7 +333,8 @@ impl Tenderdash {
             return Ok(Vec::new());
         };
         let mut pending = Vec::new();
-        for (key, bytes) in evidence.entries(keys::PENDING_EVIDENCE, 0)? {
+        for entry in evidence.entries(keys::PENDING_EVIDENCE, 0)? {
+            let (key, bytes) = entry?;
             let height = height_in(&key).unwrap_or_default();
             let piece: pb::Evidence = decode(height, "evidence", &bytes)?;
             if let Some(pb::evidence::Sum::DuplicateVoteEvidence(piece)) = piece.sum {
@@ -428,8 +430,8 @@ impl Sets {
             None => (None, None),
         };
         Ok(Self {
-            validators: Lookup::new(source.states.entries(keys::VALIDATORS, first)?),
-            params: Lookup::new(source.states.entries(keys::PARAMS, first)?),
+            validators: Lookup::new(source.states.entries(keys::VALIDATORS, first)?)?,
+            params: Lookup::new(source.states.entries(keys::PARAMS, first)?)?,
             current,
             current_params,
         })
@@ -476,7 +478,7 @@ impl Sets {
     /// The validators and the parameters of the next height.
     fn next(&mut self, height: i64) -> Result<(Arc<ValidatorSet>, Params), MoveError> {
         let damaged = at(height);
-        let bytes = self.validators.get(&key(&[keys::VALIDATORS, height]));
+        let bytes = self.validators.get(&key(&[keys::VALIDATORS, height]))?;
         let bytes = bytes.ok_or_else(|| damaged("the validators are missing"))?;
         let info: ValidatorsInfo = decode(height, "validators", &bytes)?;
         match (&self.current, &info.validator_set) {
@@ -491,7 +493,7 @@ impl Sets {
                 ))
             }
         }
-        let bytes = self.params.get(&key(&[keys::PARAMS, height]));
+        let bytes = self.params.get(&key(&[keys::PARAMS, height]))?;
         let bytes = bytes.ok_or_else(|| damaged("the parameters are missing"))?;
         let info: ParamsInfo = decode(height, "parameters", &bytes)?;
         match &self.current_params {
@@ -572,7 +574,7 @@ impl Blocks {
 
     fn read(&mut self, height: i64) -> Result<Kept, MoveError> {
         let damaged = at(height);
-        let meta = self.metas.get(&key(&[keys::BLOCK_META, height]));
+        let meta = self.metas.get(&key(&[keys::BLOCK_META, height]))?;
         let meta = meta.ok_or_else(|| damaged("the block is missing"))?;
         let meta = read_meta(height, &meta)?;
         let id = BlockId::from_proto(meta.block_id.as_ref()).map_err(at(height))?;
@@ -583,6 +585,7 @@ impl Blocks {
             let (part_key, bytes) = self
                 .parts
                 .next()
+                .transpose()?
                 .ok_or_else(|| damaged("a part of the block is missing"))?;
             let index = i64::from(parts.count());
             let is_next = part_key == key(&[keys::BLOCK_PART, height, index]);
@@ -627,7 +630,7 @@ impl Blocks {
         }
 
         // The node's own commit comes first: its round is the one in the block meta.
-        let commit = self.seen.get(&key(&[keys::SEEN_COMMIT_AT, height]));
+        let commit = self.seen.get(&key(&[keys::SEEN_COMMIT_AT, height]))?;
         let commit = commit
             .map(|bytes| Commit::decode(&bytes).map_err(at(height)))
             .transpose()?;
@@ -638,7 +641,7 @@ impl Blocks {
         let commit = match commit.or_else(|| last_commit.cloned()) {
             Some(commit) => commit,
             None => {
-                let bytes = self.commits.get(&key(&[keys::COMMIT, height]));
+                let bytes = self.commits.get(&key(&[keys::COMMIT, height]))?;
                 let bytes = bytes.ok_or_else(|| damaged("the block has no commit"))?;
                 Commit::decode(&bytes).map_err(at(height))?
             }
@@ -649,7 +652,7 @@ impl Blocks {
             "the commit is for another block",
         )?;
 
-        let response = self.responses.get(&key(&[keys::RESPONSE, height]));
+        let response = self.responses.get(&key(&[keys::RESPONSE, height]))?;
         let response = response
             .map(|bytes| decode::<Responses>(height, "application's answer", &bytes))
             .transpose()?
@@ -669,7 +672,7 @@ impl Blocks {
         };
         let status = self
             .witness_status
-            .get(&key(&[keys::WITNESS_STATUS, height]));
+            .get(&key(&[keys::WITNESS_STATUS, height]))?;
         let omits_witnesses =
             block.witnesses.is_some() && omits_witnesses(status.as_deref()).map_err(at(height))?;
         self.previous = Some(named_next(height, &meta)?);
@@ -695,7 +698,7 @@ impl Blocks {
         for index in 0..i64::from(header.total) {
             let bytes = self
                 .witness_parts
-                .get(&key(&[keys::WITNESS_PART, height, index]));
+                .get(&key(&[keys::WITNESS_PART, height, index]))?;
             match bytes {
                 Some(bytes) => add_part(&mut parts, height, &bytes)?,
                 None => return Ok(None),
