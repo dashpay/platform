@@ -647,6 +647,28 @@ impl Drive {
                     let index_operations = if leaving {
                         batch_operations.drain(leaving_operations_start..).collect()
                     } else {
+                        // The draw of protocol version 17 writes through this generation: the
+                        // windows it creates join the queue the block end removes expired
+                        // windows from. Its fee result is dropped with the others of the draw,
+                        // which the creation prepaid. Added in place: the method is `None` in
+                        // the tables of every protocol version whose changes select this
+                        // generation, where the call returns without reading or changing
+                        // anything. No estimate reaches this line.
+                        if let Some(transform) = current_index_level.time_range() {
+                            self.add_time_range_ttl_write_operations(
+                                contract.id_ref().as_bytes(),
+                                document_type.name(),
+                                &index_path,
+                                current_index_level,
+                                transform,
+                                &mut ephemeral_local_operations,
+                                previous_batch_operations,
+                                &mut None,
+                                transaction,
+                                &mut batch_operations,
+                                platform_version,
+                            )?;
+                        }
                         ephemeral_local_operations
                     };
                     batch_operations.extend(
