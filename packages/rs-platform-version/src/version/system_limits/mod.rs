@@ -973,7 +973,7 @@ mod tests {
     /// Exercise every default upgrade fixture without initializing the shared mock registry.
     #[cfg(feature = "mock-versions")]
     #[test]
-    fn should_keep_mock_platform_versions_at_one_item_without_a_batch_executor() {
+    fn should_give_mock_platform_versions_batches_only_with_a_batch_executor() {
         use crate::version::protocol_version::DEFAULT_PLATFORM_TEST_VERSIONS;
 
         let versions = DEFAULT_PLATFORM_TEST_VERSIONS;
@@ -982,21 +982,18 @@ mod tests {
             "the mock version registry is empty; this test would assert nothing"
         );
         for platform_version in versions {
+            let limit = platform_version
+                .system_limits
+                .max_transitions_in_documents_batch;
+            let processing = &platform_version
+                .drive_abci
+                .methods
+                .state_transition_processing;
             assert_eq!(
-                platform_version
-                    .system_limits
-                    .max_transitions_in_documents_batch,
-                1,
+                limit > 1,
+                processing.process_batch.is_some(),
                 "mock protocol version {}",
                 platform_version.protocol_version
-            );
-            assert_eq!(
-                platform_version
-                    .drive_abci
-                    .methods
-                    .state_transition_processing
-                    .process_batch,
-                None
             );
         }
     }
