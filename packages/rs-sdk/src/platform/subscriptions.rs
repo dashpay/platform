@@ -536,8 +536,6 @@ struct Source {
     key_probe: Option<KeyProbe>,
     /// The height that read was proved at.
     later_proved_at: Option<u64>,
-    /// The height of the refusal that read was started for.
-    probed_refusal: Option<u64>,
     /// Why this source has given up on the missing key. The subscription ends once all have.
     gave_up: Option<String>,
 }
@@ -923,7 +921,6 @@ impl Source {
             missing_key_since: None,
             key_probe: None,
             later_proved_at: None,
-            probed_refusal: None,
             gave_up: None,
         }
     }
@@ -1385,19 +1382,19 @@ impl Source {
         self.missing_key_since = None;
         self.key_probe = None;
         self.later_proved_at = None;
-        self.probed_refusal = None;
         self.gave_up = None;
     }
 
     /// After the block at `height` was refused for a missing key: give up on the key once such
     /// refusals have gone on for [`MISSING_KEY_GRACE`], a read made since then was proved above
-    /// every block refused, and the block that read was made for has been tried again. The key
-    /// source has the key of a later quorum and had time to get this one, so waiting on is
-    /// unlikely to help, and the read shows the app where it can go on from.
+    /// every block refused, and the highest of them, or a later one, is refused after that read.
+    /// The key source has the key of a later quorum and had time to get this one, so waiting on
+    /// is unlikely to help, and the read shows the app where it can go on from.
     ///
-    /// Until then each refusal starts such a read. A node that is behind can start the stream at
-    /// an earlier block whose key is missing too: that refusal says nothing of the block the
-    /// read was made for, so it starts another.
+    /// Until there is such a read, each refusal starts one. A node that is behind can start the
+    /// stream at an earlier block whose key is missing too: however often that one is refused,
+    /// it does not say whether the key of the highest has come, so the source goes on until a
+    /// node offers that block again.
     fn give_up_on_the_key(&mut self, height: u64) {
         let since = self.missing_key_since.get_or_insert_with(Clock::now);
         if self.gave_up.is_some()
@@ -1407,11 +1404,13 @@ impl Source {
             return;
         }
         let refused = self.highest_refused_height.unwrap_or(height);
-        let tried_again = self.probed_refusal.is_some_and(|probed| height >= probed);
         if let Some(proved_at) = self
             .later_proved_at
-            .filter(|proved_at| tried_again && *proved_at > refused)
+            .filter(|proved_at| *proved_at > refused)
         {
+            if height < refused {
+                return;
+            }
             self.gave_up = Some(format!(
                 "height {} is too old for this client to verify: the key of the quorum that \
                  signed a block it has to read (up to height {refused}) has not been available \
@@ -1422,7 +1421,6 @@ impl Source {
             ));
             return;
         }
-        self.probed_refusal = Some(height);
         let sdk = self.sdk.clone();
         let settings = self.config.request_settings;
         self.key_probe = Some(Box::pin(async move {
@@ -3970,34 +3968,46 @@ mod tests {
         );
     }
 
-    /// After the read, a node that is behind starts the stream at an earlier block whose key is
-    /// missing too. The block the read was made for was not tried again, so that alone does not
-    /// end the subscription: the next refusal of either block does.
+    /// After the read, nodes that are behind start the stream at an earlier block whose key is
+    /// missing too. However often that one is refused, the block that is stuck was not tried
+    /// again: the subscription ends only once it was, and goes on when its key has come.
     #[tokio::test(start_paused = true)]
-    async fn should_not_end_for_a_missing_key_of_an_earlier_block_before_the_last_try() {
-        let earlier = || ending(vec![Ok(Responses::Checkpoint(subscription_checkpoint(41)))]);
-        let same = || {
-            ending(vec![
-                unproved_checkpoint(41),
-                Ok(Responses::Checkpoint(subscription_checkpoint(45))),
-            ])
-        };
-        for last in [earlier(), same()] {
+    async fn should_not_end_before_the_stuck_block_is_tried_again() {
+        for key_comes in [false, true] {
             let (mut subscription, _) = stalled_on_a_missing_key(Some(9_000)).await;
             while subscription.sources[0].later_proved_at.is_none() {
                 let waited =
                     tokio::time::timeout(Duration::from_secs(1), subscription.next()).await;
                 assert!(waited.is_err(), "{waited:?}");
             }
+            // Only the key of the earlier block's quorum stays missing, or both do.
+            if key_comes {
+                subscription.sources[0]
+                    .sdk
+                    .set_context_provider(TestQuorum::new())
+                    .unwrap();
+            }
+            let earlier = || Ok((ending(vec![other_quorum_checkpoint(41)]), node()));
+            let stuck = ending(vec![
+                unproved_checkpoint(41),
+                Ok(Responses::Checkpoint(subscription_checkpoint(45))),
+            ]);
             let recorded = Opens::default();
             subscription.sources[0].open = opener(
                 Duration::ZERO,
-                vec![Ok((earlier(), node())), Ok((last, node()))],
+                vec![earlier(), earlier(), earlier(), Ok((stuck, node()))],
                 recorded.clone(),
             );
-            let error = subscription.next().await.expect_err("both were refused");
-            assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
-            assert_eq!(opens(&recorded).len(), 2);
+            if key_comes {
+                assert_eq!(
+                    events(&mut subscription, 2).await,
+                    ["resumed", "checkpoint 45"]
+                );
+            } else {
+                let error = subscription.next().await.expect_err("the key did not come");
+                assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+            }
+            assert_eq!(opens(&recorded).len(), 4);
         }
     }
 
