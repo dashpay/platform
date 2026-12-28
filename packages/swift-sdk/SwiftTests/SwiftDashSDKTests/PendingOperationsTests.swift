@@ -57,6 +57,19 @@ final class PendingOperationsTests: XCTestCase {
         XCTAssertEqual(operation.status, .dispatched)
     }
 
+    func testShouldCarryTheSenderAndTheRecipientOfACreditTransfer() throws {
+        var ffi = row(kind: PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER)
+        withUnsafeMutableBytes(of: &ffi.counterparty_id) {
+            $0.copyBytes(from: [UInt8](repeating: 6, count: 32))
+        }
+
+        let operation = try XCTUnwrap(PendingOperation.decode(ffi))
+
+        XCTAssertEqual(operation.kind, .identityCreditTransfer(
+            identityId: Data(repeating: 5, count: 32),
+            recipientId: Data(repeating: 6, count: 32)))
+    }
+
     func testShouldCarryTheHeightAndCodeOfEachKnownOutcome() throws {
         func status(_ status: PendingOperationStatusFFI) throws -> PendingOperationStatus {
             var ffi = row(status: status)

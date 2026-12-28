@@ -1,0 +1,495 @@
+//! A credit transfer to another identity as a pending operation, against a mock SDK and
+//! scripted proved reads. What it shares with a withdrawal is tested there.
+
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::version::v15::PROTOCOL_VERSION_15;
+
+use super::*;
+use crate::error::PaymentDelivery;
+use crate::outbox::kind::OperationKind;
+use crate::outbox::now;
+use crate::outbox::policy::ResumePolicy;
+use crate::outbox::record::{
+    CannotLandReason, DispatchState, OperationId, OperationState, OperationSummary,
+};
+use crate::outbox::resolve::{Resolution, ATTRIBUTION_WINDOW};
+use crate::outbox::view::{PendingOperationInfo, PendingOperationKind};
+use crate::test_support::outbox::{consumed_by, still_possible, ScriptedReads};
+use crate::test_support::prelude::*;
+use crate::wallet::identity::network::{
+    signed_credit_transfer, signed_withdrawal, WaitedResult, UNADMITTED_SETTLE_TIME,
+};
+use crate::wallet::platform_wallet::identity_credit_spend::fixture::*;
+
+/// The nonce the first transition of [`Fixture`] signs.
+const FIRST_NONCE: u64 = NONCE_ON_PLATFORM + 1;
+
+/// The result wait answering with the balances of the sender and of `recipient`, in a block of
+/// a network at `protocol_version`.
+fn waited_for_transfer(
+    fixture: &Fixture,
+    recipient: Identifier,
+    protocol_version: u32,
+) -> WaitedResult {
+    WaitedResult {
+        result: StateTransitionProofResult::VerifiedBalanceTransfer(
+            proved_identity(fixture.identity_id, Some(BALANCE_AFTER)),
+            proved_identity(recipient, Some(AMOUNT)),
+        ),
+        metadata: ResponseMetadata {
+            protocol_version,
+            ..Default::default()
+        },
+    }
+}
+
+fn timed_out() -> dash_sdk::Error {
+    dash_sdk::Error::Generic("the wait timed out".to_string())
+}
+
+/// A wallet started again: the SDK has forgotten every nonce it handed out, and `sent` is what
+/// the store kept.
+async fn restarted_with(sent: PendingOperation) -> (Fixture, OperationId) {
+    let fixture = Fixture::new().await;
+    assert_eq!(sent.wallet_id, fixture.wallet.wallet_id());
+    let id = fixture.wallet.recorded_ago(sent, 0);
+    (fixture, id)
+}
+
+#[test]
+fn should_store_a_credit_transfer_as_its_sender_and_recipient_under_its_own_tag() {
+    let kind = OperationKind::IdentityCreditTransfer(IdentityCreditTransfer {
+        identity_id: Identifier::from([5; 32]),
+        recipient_id: Identifier::from([6; 32]),
+    });
+
+    assert_eq!(kind.tag(), 16);
+    assert_eq!(kind.payload(), [vec![1], vec![5; 32], vec![6; 32]].concat());
+    assert_eq!(OperationKind::decode(16, &kind.payload()), Some(kind));
+    // A payload of another version or length is one this build cannot read.
+    for unreadable in [
+        [vec![2], vec![5; 64]].concat(),
+        [vec![1], vec![5; 63]].concat(),
+        [vec![1], vec![5; 65]].concat(),
+        [vec![1], vec![5; 31]].concat(),
+        vec![],
+    ] {
+        assert_eq!(OperationKind::decode(16, &unreadable), None);
+    }
+}
+
+/// A transfer every node refuses for its structure is refused by the same rules before
+/// anything is recorded: a record of it would hold the sender's next transfer.
+#[tokio::test]
+async fn should_leave_no_record_of_a_transfer_the_network_refuses_for_its_structure() {
+    let fixture = Fixture::new().await;
+    fixture
+        .wallet
+        .outbox()
+        .on_stage(|stage| panic!("unexpected outbox stage {stage:?}"));
+
+    for (recipient, amount) in [(RECIPIENT, 99_999), (fixture.identity_id, AMOUNT)] {
+        let error = fixture
+            .wallet
+            .transfer_identity_credits(
+                &fixture.identity_id,
+                &recipient,
+                amount,
+                &fixture.signer,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+    }
+    assert!(fixture.signer.asked().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// A transfer that was sent and not confirmed stays recorded with the exact bytes it signed,
+/// under the sender's intent key.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_an_unconfirmed_transfer_recorded_with_its_signed_bytes() {
+    let fixture = Fixture::new().await;
+
+    let error = fixture.transfer().await.unwrap_err();
+
+    assert_matches!(
+        &error,
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(fixture.signer.asked().len(), 1);
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(
+        record.kind,
+        OperationKind::IdentityCreditTransfer(IdentityCreditTransfer {
+            identity_id: fixture.identity_id,
+            recipient_id: RECIPIENT,
+        })
+    );
+    assert_eq!(
+        record.intent_key,
+        transfer_of(fixture.identity_id).intent_key()
+    );
+    assert!(record.gates.is_empty());
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(record.attempts.len(), 1);
+    assert_ne!(record.attempts[0].dispatch, DispatchState::NotYet);
+    let signed = signed_credit_transfer(&record).expect("the stored bytes are the transfer");
+    assert_eq!(signed.identity_id(), fixture.identity_id);
+    assert_eq!(signed.recipient_id(), RECIPIENT);
+    assert_eq!(signed.nonce(), FIRST_NONCE);
+    assert_eq!(signed.amount(), AMOUNT);
+    // What a host is shown.
+    let shown =
+        PendingOperationInfo::of(&OperationSummary::of(&record), &ResumePolicy::DEFAULT).kind;
+    assert_eq!(
+        shown,
+        PendingOperationKind::IdentityCreditTransfer {
+            identity_id: fixture.identity_id,
+            recipient_id: RECIPIENT,
+        }
+    );
+    assert_eq!(shown.stored_tag(), 16);
+}
+
+/// One transfer of a sender is in flight at a time, whoever it is to. A withdrawal of the same
+/// identity is another payment, and is not held.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_transfer_of_the_sender_and_no_withdrawal() {
+    let fixture = Fixture::new().await;
+    fixture.transfer().await.unwrap_err();
+    let first = fixture.wallet.pending_operation().id;
+
+    for recipient in [RECIPIENT, Identifier::from([7; 32])] {
+        let refused = fixture
+            .wallet
+            .transfer_identity_credits(
+                &fixture.identity_id,
+                &recipient,
+                AMOUNT,
+                &fixture.signer,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert_matches!(
+            &refused,
+            PlatformWalletError::PendingOperationInProgress { operation } if *operation == first.to_string()
+        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+    assert_eq!(fixture.signer.asked().len(), 1);
+
+    let withdrawal = fixture.withdraw().await.unwrap_err();
+    assert_eq!(withdrawal.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(fixture.signer.asked().len(), 2);
+    assert_eq!(fixture.wallet.open_operations().len(), 2);
+}
+
+/// A proved block holding the transfer closes it, over the sender's proved balance.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_succeed_when_a_proved_block_holds_the_transfer() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+
+    fixture
+        .transfer_with(&ScriptedReads::in_block(0, 0), Err(timed_out()))
+        .await
+        .expect("the transfer executed");
+
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// A proved block holding the transfer with an error fails the call as a paid failure, and
+/// closes the record over the balance less the fee.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_fail_when_a_proved_block_holds_the_transfer_with_an_error() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+
+    let error = fixture
+        .transfer_with(&ScriptedReads::in_block(40_000, 0), Err(timed_out()))
+        .await
+        .unwrap_err();
+
+    let message = error.to_string();
+    assert!(
+        message.contains("the credit transfer was included in block 0 with error code 40000")
+            && message.contains("nothing was transferred"),
+        "{message}"
+    );
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// A caller asking again after an earlier transfer that turns out to have executed is told so
+/// once, and nothing is signed: asking once more is a new transfer.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_report_an_earlier_transfer_that_executed_instead_of_transferring_again() {
+    let mut fixture = Fixture::new().await;
+    fixture.transfer().await.unwrap_err();
+    let earlier = fixture.wallet.pending_operation().id;
+    fixture.expect_balance_on_platform().await;
+
+    let error = fixture
+        .transfer_with(&ScriptedReads::in_block(0, 0), Err(timed_out()))
+        .await
+        .unwrap_err();
+
+    assert_matches!(
+        error,
+        PlatformWalletError::EarlierOperationExecuted { operation, .. } if operation == earlier.to_string()
+    );
+    assert_eq!(fixture.signer.asked().len(), 1);
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+
+    fixture
+        .transfer_with(&ScriptedReads::in_block(0, 0), Err(timed_out()))
+        .await
+        .expect("a new transfer");
+    assert_eq!(fixture.signer.asked().len(), 2);
+}
+
+/// The nonce is used, no block is found by the transfer's hash, and no record tells what used
+/// it. The transfer may be what did: the record stays open, and past the window it closes as
+/// one whose outcome is not known, which is not the same as not executed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_call_a_transfer_executed_or_not_when_nothing_tells_what_used_its_nonce() {
+    let fixture = Fixture::new().await;
+    fixture.transfer().await.unwrap_err();
+    let sent = fixture.wallet.pending_operation();
+    let reads = ScriptedReads::answering(consumed_by(9));
+
+    assert_matches!(
+        fixture.resolve(&sent, &reads).await,
+        Resolution::NotYetAttributed {
+            consumed_by_height: 9
+        }
+    );
+    assert_eq!(fixture.wallet.open_operations().len(), 1);
+
+    let id = fixture
+        .wallet
+        .recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+    let old = fixture.wallet.stored_operation(id);
+    assert_matches!(
+        fixture.resolve(&old, &reads).await,
+        Resolution::Closed(OperationState::Unattributed { .. })
+    );
+}
+
+/// A node refuses a transfer, the identity's withdrawal signs over its nonce, and a proved read
+/// shows the withdrawal in a block, executed or failed and paid. The nonce is used once, so the
+/// transfer did not execute and never will: its record closes, and the sender is free at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_close_a_refused_transfer_whose_nonce_the_wallets_withdrawal_used() {
+    for code in [0, 40_000] {
+        let mut fixture = Fixture::new().await;
+        fixture
+            .transfer_with(
+                &ScriptedReads::answering(still_possible()),
+                Err(insufficient_balance()),
+            )
+            .await
+            .unwrap_err();
+        let refused = fixture.wallet.pending_operation();
+        fixture.withdraw().await.unwrap_err();
+        let withdrawal = fixture
+            .wallet
+            .open_operations()
+            .into_iter()
+            .find(|open| open.id != refused.id)
+            .expect("the withdrawal");
+        assert_eq!(signed_withdrawal(&withdrawal).unwrap().nonce(), FIRST_NONCE);
+
+        // The nonce is used, and the withdrawal is not known yet to be what used it.
+        let reads = ScriptedReads::answering(consumed_by(0));
+        assert_matches!(
+            fixture.resolve(&refused, &reads).await,
+            Resolution::NotYetAttributed { .. }
+        );
+
+        fixture.expect_balance_on_platform().await;
+        assert_matches!(
+            fixture
+                .resolve(&withdrawal, &ScriptedReads::in_block(code, 0))
+                .await,
+            Resolution::Closed(_)
+        );
+        assert_matches!(
+            fixture.resolve(&refused, &reads).await,
+            Resolution::Closed(OperationState::CannotLand {
+                reason: CannotLandReason::EffectAbsent
+            }),
+            "withdrawal result {code}"
+        );
+        assert!(fixture.wallet.open_operations().is_empty());
+    }
+}
+
+/// An operation on another nonce says nothing of the transfer's.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_take_an_operation_on_another_nonce_for_what_used_the_transfers() {
+    let mut fixture = Fixture::new().await;
+    fixture.transfer().await.unwrap_err();
+    let transfer = fixture.wallet.pending_operation();
+    fixture.expect_balance_on_platform().await;
+
+    fixture
+        .withdraw_with(&ScriptedReads::in_block(0, 0), Ok(None))
+        .await
+        .expect("the withdrawal executed");
+
+    assert_matches!(
+        fixture
+            .resolve(&transfer, &ScriptedReads::answering(consumed_by(0)))
+            .await,
+        Resolution::NotYetAttributed { .. }
+    );
+}
+
+/// The proof of the result wait shows balances, not that the transfer executed. Where the
+/// network serves the lookup by hash, it decides nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_take_the_result_wait_for_a_proof_where_the_lookup_by_hash_is_served() {
+    for protocol_version in [
+        PROTOCOL_VERSION_15,
+        PlatformVersion::latest().protocol_version,
+    ] {
+        let fixture = Fixture::new().await;
+
+        let error = fixture
+            .transfer_with(
+                &ScriptedReads::answering(consumed_by(0)),
+                Ok(waited_for_transfer(&fixture, RECIPIENT, protocol_version)),
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        // The balance it proves is stored all the same.
+        assert_eq!(fixture.balance().await, BALANCE_AFTER);
+        assert_eq!(fixture.wallet.open_operations().len(), 1);
+    }
+}
+
+/// A network below protocol version 15 serves no lookup by hash, so nothing better than the
+/// result wait will ever tell. A transfer it answers for succeeds, as before it was recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_take_the_result_wait_where_the_network_serves_no_lookup_by_hash() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+
+    fixture
+        .transfer_with(
+            &ScriptedReads::answering(consumed_by(0)),
+            Ok(waited_for_transfer(
+                &fixture,
+                RECIPIENT,
+                PROTOCOL_VERSION_15 - 1,
+            )),
+        )
+        .await
+        .expect("the transfer executed");
+
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+    assert!(fixture.wallet.open_operations().is_empty());
+
+    // The balances of another transfer are not this one's result.
+    let error = fixture
+        .transfer_with(
+            &ScriptedReads::answering(consumed_by(0)),
+            Ok(waited_for_transfer(
+                &fixture,
+                Identifier::from([7; 32]),
+                PROTOCOL_VERSION_15 - 1,
+            )),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+}
+
+/// A signer that does not sign leaves nothing sent, and its record is withdrawn: the next
+/// transfer is free to go.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_no_record_when_the_signer_does_not_sign() {
+    let fixture = Fixture::new().await;
+
+    let error = fixture
+        .wallet
+        .transfer_identity_credits(
+            &fixture.identity_id,
+            &RECIPIENT,
+            AMOUNT,
+            &DecliningSigner,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error:?}"
+    );
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// After a restart the SDK hands out the nonce the open transfer was signed with. The next
+/// transition passes it over: on the same nonce only one of the two would execute.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pass_over_the_nonce_of_an_open_transfer_after_a_restart() {
+    let before = Fixture::new().await;
+    before.transfer().await.unwrap_err();
+    let (after, transfer) = restarted_with(before.wallet.pending_operation()).await;
+
+    after.withdraw().await.unwrap_err();
+
+    let withdrawal = after
+        .wallet
+        .open_operations()
+        .into_iter()
+        .find(|open| open.id != transfer)
+        .expect("the withdrawal");
+    assert_eq!(
+        signed_withdrawal(&withdrawal).unwrap().nonce(),
+        FIRST_NONCE + 1
+    );
+}
+
+/// The same with a transfer no node admitted, long after its last send: the wallet offers its
+/// nonce to the identity's next transition, and that one signs over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_sign_over_the_nonce_of_a_transfer_no_node_admitted() {
+    let before = Fixture::new().await;
+    before.transfer().await.unwrap_err();
+    let (after, transfer) = restarted_with(before.wallet.pending_operation()).await;
+    after
+        .look_at(
+            &ScriptedReads::answering(still_possible()),
+            now() + UNADMITTED_SETTLE_TIME.as_secs(),
+        )
+        .await;
+
+    after.withdraw().await.unwrap_err();
+
+    let withdrawal = after
+        .wallet
+        .open_operations()
+        .into_iter()
+        .find(|open| open.id != transfer)
+        .expect("the withdrawal");
+    assert_eq!(signed_withdrawal(&withdrawal).unwrap().nonce(), FIRST_NONCE);
+}

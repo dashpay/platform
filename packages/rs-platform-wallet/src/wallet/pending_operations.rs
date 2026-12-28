@@ -194,12 +194,12 @@ impl PlatformWallet {
             Ok(Resolution::Closed(outcome)) => Ok(Settled::Closed(outcome)),
             Ok(Resolution::StillPossible) => {
                 // Judged by when its bytes were last sent, so before they are sent again.
-                let free_nonce = self.unadmitted_withdrawal_nonce(id, now);
+                let free_nonce = self.identity().unadmitted_nonce(id, now);
                 let sent = self
                     .outbox()
                     .rebroadcast_if_due(self.sdk(), self, id, policy, now)
                     .await;
-                // Given only now: a withdrawal a node admitted as its bytes were sent again
+                // Offered only now: an operation a node admitted as its bytes were sent again
                 // is expected to execute, and keeps its nonce.
                 let admitted = match &sent {
                     Ok(Some(BroadcastDelivery::Admitted)) => true,
@@ -213,7 +213,7 @@ impl PlatformWallet {
                     | Err(_) => false,
                 };
                 if let (Some(free), false) = (free_nonce, admitted) {
-                    self.give_nonce_to_next_transition(free);
+                    self.identity().offer_nonce_to_next_transition(free);
                 }
                 match sent {
                     // Whatever the node answered decides nothing.
