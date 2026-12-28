@@ -1957,10 +1957,10 @@ async fn should_write_the_spent_address_again_after_a_durable_write_that_failed(
 }
 
 /// The signed nonces are used up and the node tells nothing by the hash:
-/// the identity's proved balance decides. Above what it was before signing,
-/// the top-up is taken to have executed, and a second one is refused.
+/// the identity's proved balance rose by exactly the signed top-up amount,
+/// so the first top-up is taken to have executed and a second one is refused.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_take_a_risen_balance_as_the_first_top_up_once_its_nonces_are_used() {
+async fn should_take_an_exact_balance_rise_as_the_first_top_up_once_its_nonces_are_used() {
     let mut fixture = Fixture::new(true).await;
     let record = fixture.unconfirmed_top_up().await;
     fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
