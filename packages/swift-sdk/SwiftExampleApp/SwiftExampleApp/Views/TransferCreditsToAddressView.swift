@@ -13,7 +13,7 @@ struct TransferCreditsToAddressView: View {
     @EnvironmentObject private var walletManager: PlatformWalletManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var transfers = IdentityToAddressTransfers.shared
+    @ObservedObject private var transfers = IdentityPaymentSlots.transfersToAddress
 
     @State private var input = IdentityToAddressTransferInput()
     @State private var isLoadingOwnAddress = false
@@ -204,7 +204,7 @@ struct TransferCreditsToAddressView: View {
 
     private var canSubmit: Bool {
         request != nil && managedWallet != nil && !isLoadingOwnAddress
-            && transfers.permitsTransfer(from: identity.identityId)
+            && transfers.permitsPayment(from: identity.identityId)
     }
 
     // MARK: - Actions
