@@ -212,7 +212,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
           empty={
             received === null || !received.isEstablished
               ? null
-              : 'No private payments to the address of this contact.'
+              : 'No private payments to the address of this contact, as far as the shielded sync has read.'
           }
         />
       </Section>

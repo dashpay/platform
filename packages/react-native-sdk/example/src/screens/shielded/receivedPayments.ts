@@ -43,7 +43,7 @@ export function originText(paidTo: PaidShieldedAddress): string {
     case 'contact':
       return `at the private address given to ${paidTo.contactId}`;
     case 'unknownContact':
-      return 'at a private address given to a contact; read the contact requests to see which';
+      return 'at a private address given to a contact; the contact requests read so far do not say which';
     default:
       return "at the identity's own private address";
   }
