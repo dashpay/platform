@@ -270,7 +270,7 @@ pub fn contacts(owner: Identifier, platform_version: &PlatformVersion) -> Result
                     "contentMediaType": "application/x.dash.dpp.identifier",
                     "minItems": 32, "maxItems": 32, "position": 0
                 },
-                "publicKey": {"type": "array", "byteArray": true, "maxItems": 1952, "position": 1}
+                "publicKey": {"type": "array", "byteArray": true, "maxItems": 2001, "position": 1}
             },
             "required": ["toUserId", "publicKey"],
             "additionalProperties": false

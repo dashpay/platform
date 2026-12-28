@@ -357,9 +357,10 @@ impl IdentityWallet {
 
                 if lookup.found.is_empty() {
                     match lookup.unanswered.into_iter().next() {
-                        // Asking again would read no further, so it is no failed probe
-                        Some(_) if lookup.too_many_holders => tally.record_used_by_another(),
-                        None if !lookup.unverified.is_empty() => tally.record_used_by_another(),
+                        // Asking again would read no further, so that is no failed probe
+                        None if lookup.too_many_holders || !lookup.unverified.is_empty() => {
+                            tally.record_used_by_another()
+                        }
                         None => tally.record_miss(),
                         Some((_, e)) => tally.record_failure(identity_index, e),
                     }

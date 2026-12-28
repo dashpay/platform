@@ -31,11 +31,7 @@ fn should_derive_identity_key_bytes_only_for_the_key_types_the_wallet_derives() 
             assert_eq!(private_key.len(), key_type.private_key_size());
         }
     }
-    for key_type in [
-        KeyType::BLS12_381,
-        KeyType::BIP13_SCRIPT_HASH,
-        KeyType::ML_DSA_65_ECDSA_P384_HASH256,
-    ] {
+    for key_type in [KeyType::BLS12_381, KeyType::BIP13_SCRIPT_HASH] {
         assert_eq!(identity_key_derivation(key_type), None);
     }
 }
@@ -195,11 +191,7 @@ fn should_derive_an_ecdsa_identity_key_from_the_seed_as_the_master_helper_does()
             .unwrap();
     assert_eq!(&*derived.private_key, &expected.private_key[..]);
     assert_eq!(derived.public_key_data, expected.public_key.to_vec());
-    for key_type in [
-        KeyType::BLS12_381,
-        KeyType::BIP13_SCRIPT_HASH,
-        KeyType::ML_DSA_65_ECDSA_P384_HASH256,
-    ] {
+    for key_type in [KeyType::BLS12_381, KeyType::BIP13_SCRIPT_HASH] {
         assert!(
             derive_identity_key_from_seed(&seed, network, key_type, 0, 0).is_err(),
             "{key_type}"
@@ -260,6 +252,11 @@ fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
             KeyType::ML_DSA_44,
             "m/9'/1'/5'/0'/12'/1'/2'",
         ),
+        (
+            Network::Mainnet,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            "m/9'/5'/5'/0'/14'/1'/2'",
+        ),
     ] {
         let derived = identity_key_derivation_path(network, key_type, 1, 2).unwrap();
         assert_eq!(derived.to_string(), path, "{key_type}");
@@ -308,11 +305,7 @@ fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
         );
     }
 
-    for key_type in [
-        KeyType::BLS12_381,
-        KeyType::BIP13_SCRIPT_HASH,
-        KeyType::ML_DSA_65_ECDSA_P384_HASH256,
-    ] {
+    for key_type in [KeyType::BLS12_381, KeyType::BIP13_SCRIPT_HASH] {
         assert!(
             identity_key_derivation_path(Network::Testnet, key_type, 0, 0).is_err(),
             "{key_type}"

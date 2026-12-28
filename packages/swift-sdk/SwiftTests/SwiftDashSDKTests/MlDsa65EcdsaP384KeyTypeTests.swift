@@ -265,17 +265,20 @@ final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
 
     /// Rust signs the hashed form from the stored 80-byte private key of the
     /// composite: the 2,001-byte public key in front of the 3,405-byte
-    /// signature. The resolver does not derive-sign it: the wallet derives no
-    /// key of the type, so it has no path and no derived key.
-    func testSignerSignsAnMlDsa65EcdsaP384Hash256KeyOnlyWithItsStoredPrivateKey() throws {
+    /// signature. The wallet derives keys of the type too, in the type's own
+    /// branch.
+    func testSignerSignsAnMlDsa65EcdsaP384Hash256KeyWithItsStoredPrivateKey() throws {
         let hashed = KeyType.mlDsa65EcdsaP384Hash256
         XCTAssertTrue(IdentityPrivateKeySigner.signsKeyType(hashed.rawValue))
-        XCTAssertFalse(KeychainSigner.resolverCanDeriveSign(keyType: hashed.rawValue))
-        XCTAssertThrowsError(try KeyDerivation.identityKeyDerivationPath(
-            network: .testnet, keyType: hashed.rawValue, identityIndex: 0, keyIndex: 0))
-        XCTAssertThrowsError(
-            try ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId).deriveIdentityAuthKeyAtSlot(
-                identityIndex: 0, keyId: 0, keyType: hashed, network: .testnet, storage: FixedMnemonicStorage()))
+        XCTAssertTrue(KeychainSigner.resolverCanDeriveSign(keyType: hashed.rawValue))
+        XCTAssertEqual(
+            try KeyDerivation.identityKeyDerivationPath(
+                network: .testnet, keyType: hashed.rawValue, identityIndex: 0, keyIndex: 0),
+            "m/9'/1'/5'/0'/14'/0'/0'")
+        let derived = try ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+            .deriveIdentityAuthKeyAtSlot(
+                identityIndex: 0, keyId: 0, keyType: hashed, network: .testnet, storage: FixedMnemonicStorage())
+        XCTAssertEqual(derived.publicKeyData.count, 32)
 
         let publicKey = try identityKeyData(privateKey: compositePrivateKey, keyType: hashed)
         XCTAssertEqual(publicKey.count, 32)
