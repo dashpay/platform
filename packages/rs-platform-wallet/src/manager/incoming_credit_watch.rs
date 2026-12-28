@@ -58,7 +58,11 @@
 //! - a wallet whose store keeps failing rejoins the subscription after each backoff at its own
 //!   durable heights, so every rejoin replays the others from there, and a node that refuses
 //!   that start (one keeping fewer blocks than the window) holds the others back with it,
-//!   until the failing wallet's heights fall behind the window and it is placed.
+//!   until the failing wallet's heights fall behind the window and it is placed;
+//! - an owed row holds its identity's height at its block while every node serves that start
+//!   and leaves the row out, and pulls the subscription's start down for the others, until
+//!   the start falls behind the window or the nodes refuse it, and a placement's gap covers
+//!   the row.
 //!
 //! # Own senders
 //!
@@ -122,9 +126,12 @@
 //!   not streamed until it is durable. A placement's store the driver drops is armed again; a
 //!   row or raise it drops is streamed again. Turning the watch off drops every pending write
 //!   and starts the waits over: what was not durable comes again from the durable heights. So
-//!   does a new watch thread after one that died. A row first served below its identity's
-//!   durable height (in a gap, or one a node left out) whose store fails, or that a restart
-//!   drops, comes again only if a lower start covers it again.
+//!   does a new watch thread after one that died. A row dropped at or above its identity's
+//!   durable height is owed: no raise passes its block, whichever node serves the stream,
+//!   until it is stored or a placement's gap covers it; turning recording off keeps it owed,
+//!   a crash or a new generation does not. A row first served below its identity's durable
+//!   height (in a gap, or one a node left out) whose store fails, or that a restart drops,
+//!   comes again only if a lower start covers it again.
 //! - **Starts.** An identity without a durable height (the first time the watch is turned on,
 //!   an identity added later) starts at the beginning of the
 //!   replay window, 45,000 blocks below the proved tip, with a gap before it. A subscription
