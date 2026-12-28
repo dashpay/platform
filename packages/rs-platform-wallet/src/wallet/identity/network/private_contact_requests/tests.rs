@@ -3025,6 +3025,72 @@ async fn should_return_the_unconfirmed_request_a_retry_finds_on_platform() {
     .await;
 }
 
+/// A private request asked for while a public one to the contact had no proved outcome: the read
+/// the send starts with finds the public request on Platform. The wallet records it as sent and
+/// refuses the private send, nothing signed or paid, saying the relationship is public already.
+/// The pair is free after that: nothing holds it for the public or for a private request.
+#[tokio::test]
+async fn should_refuse_a_private_send_that_finds_the_unconfirmed_public_request_delivered() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let signed = Arc::new(AtomicUsize::new(0));
+    let alice_signer = CountingSigner {
+        inner: signer(ALICE_PHRASE, &alice),
+        signed: Arc::clone(&signed),
+    };
+    let (_manager, alice_wallet, transition, reference) =
+        unconfirmed_public_request(&alice, &bob, &alice_signer, &alice_crypto).await;
+    expect_sent_request(
+        &alice_wallet,
+        &alice,
+        &bob,
+        reference,
+        Some(sent_request_document(&alice, &bob, reference)),
+    )
+    .await;
+    let signatures = signed.load(Ordering::SeqCst);
+    let broadcasts = broadcasts_of(&alice_wallet, &transition).await;
+
+    let paid = Arc::new(Mutex::new(Vec::new()));
+    let refused = alice_wallet
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
+            &alice_signer,
+            &alice_crypto,
+            keep_entry(&paid),
+        )
+        .await;
+    assert_matches!(
+        &refused,
+        Err(PlatformWalletError::PublicContactRequestAlreadyDelivered(recipient))
+            if *recipient == bob.id()
+    );
+    let refusal = refused.as_ref().unwrap_err();
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert!(!refusal.is_retryable());
+    assert!(paid.lock().unwrap().is_empty(), "nothing is paid");
+    assert_eq!(
+        signed.load(Ordering::SeqCst),
+        signatures,
+        "nothing is signed"
+    );
+    assert_eq!(broadcasts_of(&alice_wallet, &transition).await, broadcasts);
+
+    assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+    assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
+    managed(&alice_wallet, ALICE, |managed| {
+        let recorded = managed
+            .dashpay()
+            .outgoing_request(&bob.id())
+            .expect("the public request is recorded as sent");
+        assert_eq!(recorded.account_reference, reference);
+        assert!(!recorded.came_privately());
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn should_record_nothing_from_a_settle_whose_hold_was_settled_meanwhile() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
