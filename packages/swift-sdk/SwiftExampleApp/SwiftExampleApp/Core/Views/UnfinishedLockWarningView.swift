@@ -170,7 +170,7 @@ struct UnfinishedLockWarningView: View {
         .disabled(isPaying || !hasRead)
         .accessibilityIdentifier("unfinishedWarning.payAnyway")
         if let payError {
-            Text("Nothing was paid: \(payError)")
+            Text("No new payment was made: \(payError)")
                 .font(.footnote)
                 .foregroundColor(.red)
                 .accessibilityIdentifier("unfinishedWarning.error")
