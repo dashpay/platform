@@ -5,6 +5,7 @@ use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::version::v15::PROTOCOL_VERSION_15;
 
 use super::*;
@@ -27,17 +28,13 @@ use crate::wallet::platform_wallet::identity_credit_spend::fixture::*;
 /// The nonce the first transition of [`Fixture`] signs.
 const FIRST_NONCE: u64 = NONCE_ON_PLATFORM + 1;
 
-/// The result wait answering with the balances of the sender and of `recipient`, in a block of
-/// a network at `protocol_version`.
-fn waited_for_transfer(
-    fixture: &Fixture,
-    recipient: Identifier,
-    protocol_version: u32,
-) -> WaitedResult {
+/// The result wait answering with the balances of the sender and of the recipient, in a block
+/// of a network at `protocol_version`.
+fn waited_for_transfer(fixture: &Fixture, protocol_version: u32) -> WaitedResult {
     WaitedResult {
         result: StateTransitionProofResult::VerifiedBalanceTransfer(
             proved_identity(fixture.identity_id, Some(BALANCE_AFTER)),
-            proved_identity(recipient, Some(AMOUNT)),
+            proved_identity(RECIPIENT, Some(AMOUNT)),
         ),
         metadata: ResponseMetadata {
             protocol_version,
@@ -268,7 +265,7 @@ async fn should_succeed_on_the_receipt_of_the_result_wait_when_no_node_answers_a
                     code: 0,
                     gas_used: 0,
                 }),
-                ..waited_for_transfer(&fixture, RECIPIENT, latest)
+                ..waited_for_transfer(&fixture, latest)
             }),
         )
         .await
@@ -472,7 +469,7 @@ async fn should_not_take_the_result_wait_for_a_proof_where_the_lookup_by_hash_is
         let error = fixture
             .transfer_with(
                 &ScriptedReads::answering(consumed_by(0)),
-                Ok(waited_for_transfer(&fixture, RECIPIENT, protocol_version)),
+                Ok(waited_for_transfer(&fixture, protocol_version)),
             )
             .await
             .unwrap_err();
@@ -484,41 +481,34 @@ async fn should_not_take_the_result_wait_for_a_proof_where_the_lookup_by_hash_is
     }
 }
 
-/// A network below protocol version 15 serves no lookup by hash, so nothing better than the
-/// result wait will ever tell. A transfer it answers for succeeds, as before it was recorded.
+/// A network below protocol version 15 serves no lookup by hash, so nothing proves that a
+/// transfer executed, the balances of the result wait included. It stays open and holds the
+/// sender's next one, and past the window it closes as one whose outcome is not known.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_take_the_result_wait_where_the_network_serves_no_lookup_by_hash() {
-    let mut fixture = Fixture::new().await;
-    fixture.expect_balance_on_platform().await;
+async fn should_end_an_answered_transfer_as_not_known_below_protocol_version_15() {
+    let fixture = Fixture::new().await;
+    let reads = ScriptedReads::answering(consumed_by(9)).without_lookup_by_hash();
+    let waited = || Ok(waited_for_transfer(&fixture, PROTOCOL_VERSION_15 - 1));
 
-    fixture
-        .transfer_with(
-            &ScriptedReads::answering(consumed_by(0)),
-            Ok(waited_for_transfer(
-                &fixture,
-                RECIPIENT,
-                PROTOCOL_VERSION_15 - 1,
-            )),
-        )
-        .await
-        .expect("the transfer executed");
+    let error = fixture.transfer_with(&reads, waited()).await.unwrap_err();
 
-    assert_eq!(fixture.balance().await, BALANCE_AFTER);
-    assert!(fixture.wallet.open_operations().is_empty());
-
-    // The balances of another transfer are not this one's result.
-    let error = fixture
-        .transfer_with(
-            &ScriptedReads::answering(consumed_by(0)),
-            Ok(waited_for_transfer(
-                &fixture,
-                Identifier::from([7; 32]),
-                PROTOCOL_VERSION_15 - 1,
-            )),
-        )
-        .await
-        .unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+    let sent = fixture.wallet.pending_operation();
+    assert_matches!(
+        fixture.transfer_with(&reads, waited()).await.unwrap_err(),
+        PlatformWalletError::PendingOperationInProgress { .. }
+    );
+    assert_eq!(fixture.signer.asked().len(), 1);
+
+    let id = fixture
+        .wallet
+        .recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+    let old = fixture.wallet.stored_operation(id);
+    assert_matches!(
+        fixture.resolve(&old, &reads).await,
+        Resolution::Closed(OperationState::Unattributed { .. })
+    );
 }
 
 /// A signer that does not sign leaves nothing sent, and its record is withdrawn: the next

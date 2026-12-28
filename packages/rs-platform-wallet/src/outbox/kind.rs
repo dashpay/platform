@@ -533,9 +533,9 @@ impl OperationKind {
                 .wallet
                 .attribute_asset_lock_identity_create(create, record, evidence)
                 .await),
-            OperationKind::IdentityCreditTransfer(transfer) => context
+            OperationKind::IdentityCreditTransfer(_) => context
                 .wallet
-                .attribute_identity_credit_transfer(transfer, record, evidence),
+                .attribute_identity_credit_transfer(record, evidence),
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => Ok(probe.attribution),
         }

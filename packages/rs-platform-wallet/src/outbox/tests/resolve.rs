@@ -32,7 +32,7 @@ use crate::outbox::resolve::{
 use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::outbox::{now, Outbox, ReserveError};
-use crate::test_support::outbox::admit_broadcasts_of;
+use crate::test_support::outbox::{admit_broadcasts_of, lookup_refused};
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
 use crate::wallet::platform_wallet::WalletId;
@@ -426,17 +426,6 @@ fn lookup_version_unconfirmed() -> Result<Option<VerifiedTransactionReceipt>, da
 /// version before the one that serves it, does not serve it.
 fn lookup_not_served() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
     Err(lookup_refused(None))
-}
-
-fn lookup_refused(cause: Option<dash_sdk::Error>) -> dash_sdk::Error {
-    dash_sdk::Error::ProtocolVersionNotActive {
-        method: "get_recent_state_transition_status",
-        required: 15,
-        feature: None,
-        network: if cause.is_some() { 0 } else { 14 },
-        pinned: false,
-        cause: cause.map(Box::new),
-    }
 }
 
 /// An SDK that does not verify proofs is refused the lookup, whenever it asks.

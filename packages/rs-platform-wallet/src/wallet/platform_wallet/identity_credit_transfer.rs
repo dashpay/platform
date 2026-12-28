@@ -1,12 +1,9 @@
 //! A transfer of an identity's credits to another identity, sent as a pending operation: the
 //! composite a host calls, and what tells the transfer's own outcome.
 
-use dpp::state_transition::proof_result::StateTransitionProofResult;
-
 use super::*;
 use crate::outbox::kind::{Attribution, Evidence, IdentityCreditTransfer};
 use crate::outbox::record::PendingOperation;
-use crate::outbox::resolve::serves_lookup_by_hash;
 use crate::wallet::identity::network::{signed_identity_nonce, CreditSpend};
 use crate::WalletResult;
 
@@ -74,28 +71,16 @@ impl PlatformWallet {
     /// Without such an operation the nonce may have been used by this transfer or by a
     /// transition the wallet keeps no record of, and nothing tells which.
     ///
-    /// A network that does not serve the lookup by hash yet has no better answer than the
-    /// result wait of the process that sent the transfer, whose proof shows both balances. It is
-    /// taken there: every transfer that executes would otherwise end as one nothing is known of.
+    /// A network below protocol version 15 does not serve the lookup by hash, so there a
+    /// transfer that executed ends as one whose outcome is not known, too.
     pub(crate) fn attribute_identity_credit_transfer(
         &self,
-        transfer: &IdentityCreditTransfer,
         record: &PendingOperation,
         evidence: Evidence<'_>,
     ) -> WalletResult<Attribution> {
         match evidence {
-            Evidence::WaitProof {
-                result: StateTransitionProofResult::VerifiedBalanceTransfer(sender, recipient),
-                metadata,
-            } if sender.id == transfer.identity_id
-                && recipient.id == transfer.recipient_id
-                && !serves_lookup_by_hash(metadata.protocol_version) =>
-            {
-                return Ok(Attribution::Landed {
-                    height: metadata.height,
-                })
-            }
-            // The nonce always gives a generic answer.
+            // The wait's proof shows the balances, not that this transition ran, and the nonce
+            // always gives a generic answer.
             Evidence::WaitProof { .. } | Evidence::NoGenericAnswer => {
                 return Ok(Attribution::Unknown)
             }

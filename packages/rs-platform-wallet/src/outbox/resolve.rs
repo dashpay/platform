@@ -10,11 +10,7 @@
 
 use std::time::Duration;
 
-use dash_sdk::dapi_grpc::platform::v0::get_recent_state_transition_status_request::{
-    GetRecentStateTransitionStatusRequestV0, Version as RequestVersion,
-};
-use dash_sdk::dapi_grpc::platform::v0::{GetRecentStateTransitionStatusRequest, ResponseMetadata};
-use dash_sdk::platform::query::ProtocolRequirement;
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dash_sdk::platform::transition::outcome::{
@@ -745,18 +741,6 @@ fn lookup_cannot_answer(error: &dash_sdk::Error) -> bool {
         dash_sdk::Error::Config(_) => true,
         _ => false,
     }
-}
-
-/// Whether every node of a network at `protocol_version` serves the lookup by hash of
-/// [`OutcomeSource::receipt`]. Where it is not served, no proof ever names an operation.
-pub(crate) fn serves_lookup_by_hash(protocol_version: u32) -> bool {
-    let lookup = GetRecentStateTransitionStatusRequest {
-        version: Some(RequestVersion::V0(
-            GetRecentStateTransitionStatusRequestV0::default(),
-        )),
-    };
-    ProtocolRequirement::of_request(&lookup)
-        .is_none_or(|needs| needs.protocol_version <= protocol_version)
 }
 
 /// The transition of the operation's latest attempt, from its stored bytes.

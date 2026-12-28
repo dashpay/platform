@@ -49,9 +49,8 @@ impl PlatformWallet {
         let SentCreditSpend { operation, waited } = send(signed).await?;
 
         // The same proved reads a restart resolves the record from. The proof of the result
-        // wait shows the identity's balance, not that this transition executed: the kind says
-        // whether it decides anything all the same. The receipt that can come with it does
-        // show that.
+        // wait decides nothing: it shows the identity's balance, not that this transition
+        // executed. The receipt that can come with it does show that.
         let proof = waited.as_ref().ok().map(|waited| WaitProof {
             result: &waited.result,
             metadata: &waited.metadata,
