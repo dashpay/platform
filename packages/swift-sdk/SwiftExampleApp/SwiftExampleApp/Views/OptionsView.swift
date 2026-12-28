@@ -672,7 +672,8 @@ struct OptionsView: View {
     /// SDK and its network, through `AppState.rebuildSdk`: `.busy`, with
     /// nothing done, while another rebuild runs from any window, and
     /// `.fundingInFlight`, with nothing done and the reason shown, while
-    /// the active manager runs a funding or an identity registration. See
+    /// the active manager runs a funding, an identity registration or an
+    /// identity top-up. See
     /// `rebuildSdkAndMoveWalletManager` for the order and the rollback:
     /// `prepare` writes the settings the build reads, `rollBack` restores them
     /// if the build or the move fails, and `beforePublish` runs just before a
@@ -693,6 +694,7 @@ struct OptionsView: View {
                 walletManager.shieldedFundFromAssetLockCoordinator.hasInFlightFundings
                     || walletManager.addressFundFromAssetLockCoordinator.hasInFlightFundings
                     || walletManager.registrationCoordinator.hasInFlightRegistrations
+                    || walletManager.identityTopUpCoordinator.hasInFlightTopUps
             },
             stopSpv: { await stopSpvForReconfiguration(failurePrefix: failurePrefix) },
             prepare: prepare,

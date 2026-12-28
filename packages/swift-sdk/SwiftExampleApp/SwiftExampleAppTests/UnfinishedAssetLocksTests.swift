@@ -1,0 +1,347 @@
+import XCTest
+import SwiftDashSDK
+@testable import SwiftExampleApp
+
+/// How the Identities tab shows the unfinished asset locks Rust lists
+/// (TEST_PLAN ID-40 and ID-49): every row reaches a section, only the locks
+/// of flows this app runs are held back, and the list follows the newest
+/// answer.
+@MainActor
+final class UnfinishedAssetLocksTests: XCTestCase {
+    private typealias Row = UnfinishedAssetLocksModel.Row
+
+    private let walletA = Data(repeating: 0xA1, count: 32)
+    private let walletB = Data(repeating: 0xB2, count: 32)
+    private let identity = Data(repeating: 0x42, count: 32)
+
+    private func outPoint(_ byte: UInt8) -> AssetLockBuiltOutPoint {
+        AssetLockBuiltOutPoint(rawBytes: Data(repeating: byte, count: 36))!
+    }
+
+    private func lock(
+        _ byte: UInt8,
+        _ action: UnfinishedAssetLock.Action,
+        status: ManagedAssetLockManager.AssetLockStatus = .broadcast
+    ) -> UnfinishedAssetLock {
+        UnfinishedAssetLock(
+            outPoint: outPoint(byte),
+            fundingType: .identityRegistration,
+            status: status,
+            amountDuffs: 1_000_000,
+            action: action
+        )
+    }
+
+    // MARK: - sections
+
+    /// Swift filters nothing by status or funding type: what Rust lists is
+    /// shown, a lock that was never sent among them.
+    func testShouldShowEveryListedLockWhateverItsStatus() {
+        for status: ManagedAssetLockManager.AssetLockStatus in [
+            .built, .broadcast, .instantSendLocked, .chainLocked, .recoveredFromChain,
+        ] {
+            let rows = [
+                Row(walletId: walletA, lock: lock(1, .registerIdentity(identityIndex: 0), status: status)),
+                Row(walletId: walletA, lock: lock(2, .topUpIdentity(identityId: identity), status: status)),
+            ]
+            let sections = UnfinishedAssetLocksModel.sections(of: rows, runningRegistrations: [])
+            XCTAssertEqual(sections.registrations, [rows[0]], "\(status)")
+            XCTAssertEqual(sections.topUps, [rows[1]], "\(status)")
+        }
+    }
+
+    func testShouldSplitTheLocksByWhatTheyAreFor() {
+        let registrations = [
+            Row(walletId: walletA, lock: lock(1, .registerIdentity(identityIndex: 0))),
+            Row(walletId: walletA, lock: lock(2, .registrationSlotTaken(identityIndex: 1))),
+        ]
+        let topUps = [
+            Row(walletId: walletA, lock: lock(3, .topUpIdentity(identityId: identity))),
+            Row(walletId: walletA, lock: lock(4, .loadIdentity(identityIndex: 2))),
+            Row(walletId: walletB, lock: lock(5, .assignRecipient)),
+        ]
+        let sections = UnfinishedAssetLocksModel.sections(
+            of: registrations + topUps,
+            runningRegistrations: []
+        )
+        XCTAssertEqual(sections.registrations, registrations)
+        XCTAssertEqual(sections.topUps, topUps)
+    }
+
+    /// Rust lists the lock a running registration pays with too. Only that
+    /// wallet's slot is held back: the same slot of another wallet, and a
+    /// top-up at the same slot, are not this registration.
+    func testShouldLeaveOutOnlyTheRegistrationsThisAppRuns() {
+        let running = Row(walletId: walletA, lock: lock(1, .registerIdentity(identityIndex: 3)))
+        let otherWallet = Row(walletId: walletB, lock: lock(2, .registerIdentity(identityIndex: 3)))
+        let otherSlot = Row(walletId: walletA, lock: lock(3, .registerIdentity(identityIndex: 4)))
+        let topUp = Row(walletId: walletA, lock: lock(4, .loadIdentity(identityIndex: 3)))
+        let sections = UnfinishedAssetLocksModel.sections(
+            of: [running, otherWallet, otherSlot, topUp],
+            runningRegistrations: [.init(walletId: walletA, identityIndex: 3)]
+        )
+        XCTAssertEqual(sections.registrations, [otherWallet, otherSlot])
+        XCTAssertEqual(sections.topUps, [topUp])
+    }
+
+    // MARK: - rows
+
+    /// Submitting a lock whose slot is taken costs a penalty, so its row has
+    /// no button and says why.
+    func testShouldOfferNothingForATakenSlot() {
+        XCTAssertNil(UnfinishedAssetLockRow.button(for: .registrationSlotTaken(identityIndex: 3)))
+        let text = UnfinishedAssetLockRow.explanation(
+            lock(1, .registrationSlotTaken(identityIndex: 3)),
+            identityLabel: { _ in "" }
+        )
+        XCTAssertTrue(text.contains("Cannot be resumed"), text)
+        XCTAssertTrue(text.contains("#3"), text)
+    }
+
+    /// Core finality is proven for such a lock, its use on Platform is not.
+    func testShouldSayThatALockFoundOnTheChainMayBeUsed() {
+        for (status, expected): (ManagedAssetLockManager.AssetLockStatus, Bool) in [
+            (.recoveredFromChain, true), (.chainLocked, false),
+        ] {
+            let text = UnfinishedAssetLockRow.explanation(
+                lock(1, .topUpIdentity(identityId: identity), status: status),
+                identityLabel: { _ in "alice.dash" }
+            )
+            XCTAssertTrue(text.contains("Tops up alice.dash"), text)
+            XCTAssertEqual(text.contains("may already have used it"), expected, text)
+        }
+    }
+
+    func testShouldOfferTheStepRustNames() {
+        let expected: [(UnfinishedAssetLock.Action, String)] = [
+            (.registerIdentity(identityIndex: 0), "resume"),
+            (.topUpIdentity(identityId: identity), "resume"),
+            (.loadIdentity(identityIndex: 0), "rescan"),
+            (.assignRecipient, "assign"),
+        ]
+        for (action, identifier) in expected {
+            XCTAssertEqual(UnfinishedAssetLockRow.button(for: action)?.identifier, identifier, "\(action)")
+        }
+    }
+
+    func testShouldSayWhatPlatformGaveNoAnswerAbout() {
+        XCTAssertTrue(UnfinishedAssetLocksNotes.notes(for: .init(readFailed: 0, notServed: 0)).isEmpty)
+        let notes = UnfinishedAssetLocksNotes.notes(for: .init(readFailed: 2, notServed: 1))
+        XCTAssertEqual(notes.count, 2)
+        XCTAssertTrue(notes[0].contains("did not answer for 2"), notes[0])
+        XCTAssertTrue(notes[1].contains("cannot tell yet"), notes[1])
+    }
+
+    // MARK: - model
+
+    /// A wallet's answers, which the test can hold back.
+    private actor Source: UnfinishedAssetLocksSource {
+        nonisolated let walletId: Data
+        private var locks: [UnfinishedAssetLock]
+        private var readError: Error?
+        private let afterRefresh: [UnfinishedAssetLock]?
+        private let answer: Result<UnfinishedAssetLocksRefresh, Error>
+        private var gate: CheckedContinuation<Void, Never>?
+        private var holdsNextRefresh: Bool
+        private(set) var refreshes = 0
+
+        init(
+            walletId: Data,
+            locks: [UnfinishedAssetLock],
+            afterRefresh: [UnfinishedAssetLock]? = nil,
+            answer: Result<UnfinishedAssetLocksRefresh, Error> = .success(.init(readFailed: 0, notServed: 0)),
+            holdsFirstRefresh: Bool = false
+        ) {
+            self.walletId = walletId
+            self.locks = locks
+            self.afterRefresh = afterRefresh
+            self.answer = answer
+            self.holdsNextRefresh = holdsFirstRefresh
+        }
+
+        func unfinishedAssetLocks() async throws -> [UnfinishedAssetLock] {
+            if let readError { throw readError }
+            return locks
+        }
+
+        func refreshUnfinishedAssetLocks() async throws -> UnfinishedAssetLocksRefresh {
+            refreshes += 1
+            if holdsNextRefresh {
+                holdsNextRefresh = false
+                await withCheckedContinuation { gate = $0 }
+            }
+            if let afterRefresh { locks = afterRefresh }
+            return try answer.get()
+        }
+
+        func failReads(_ error: Error) { readError = error }
+        var isHeld: Bool { gate != nil }
+        func release() {
+            gate?.resume()
+            gate = nil
+        }
+    }
+
+    private struct Unreachable: LocalizedError {
+        var errorDescription: String? { "no connection" }
+    }
+
+    private func waitUntil(_ condition: () async -> Bool) async throws {
+        for _ in 0..<500 {
+            if await condition() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("condition not met in time")
+    }
+
+    /// The user sees what the wallet holds while Platform is still asked,
+    /// then only what is left.
+    func testShouldShowTheLocksBeforePlatformAnswersAndDropTheUsedOnesAfter() async throws {
+        let used = lock(1, .registerIdentity(identityIndex: 0), status: .built)
+        let open = lock(2, .topUpIdentity(identityId: identity))
+        let source = Source(
+            walletId: walletA, locks: [used, open], afterRefresh: [open], holdsFirstRefresh: true
+        )
+        let model = UnfinishedAssetLocksModel()
+        let refresh = Task { await model.refresh(from: [source]) }
+        try await waitUntil { await source.isHeld }
+        XCTAssertEqual(model.rows.map(\.lock), [used, open])
+        XCTAssertTrue(model.isChecking)
+        await source.release()
+        await refresh.value
+        XCTAssertEqual(model.rows.map(\.lock), [open])
+        XCTAssertFalse(model.isChecking)
+    }
+
+    func testShouldAddUpWhatNoWalletGotAnAnswerAbout() async {
+        let model = UnfinishedAssetLocksModel()
+        await model.refresh(from: [
+            Source(walletId: walletA, locks: [], answer: .success(.init(readFailed: 1, notServed: 2))),
+            Source(walletId: walletB, locks: [], answer: .success(.init(readFailed: 3, notServed: 0))),
+        ])
+        XCTAssertEqual(model.unanswered, .init(readFailed: 4, notServed: 2))
+        XCTAssertNil(model.checkError)
+    }
+
+    /// A check that failed as a whole hides nothing.
+    func testShouldKeepTheLocksWhenTheCheckFails() async {
+        let open = lock(1, .registerIdentity(identityIndex: 0))
+        let model = UnfinishedAssetLocksModel()
+        await model.refresh(from: [Source(walletId: walletA, locks: [open], answer: .failure(Unreachable()))])
+        XCTAssertEqual(model.rows.map(\.lock), [open])
+        XCTAssertEqual(model.checkError, "no connection")
+    }
+
+    /// One wallet's failed read neither empties its rows nor touches another
+    /// wallet's.
+    func testShouldKeepAWalletsRowsWhenItsReadFails() async {
+        let first = Source(walletId: walletA, locks: [lock(1, .registerIdentity(identityIndex: 0))])
+        let second = Source(walletId: walletB, locks: [lock(2, .assignRecipient)])
+        let model = UnfinishedAssetLocksModel()
+        await model.reload(from: [first, second])
+        let rows = model.rows
+        XCTAssertEqual(rows.map(\.walletId), [walletA, walletB])
+        await first.failReads(Unreachable())
+        await model.reload(from: [first, second])
+        XCTAssertEqual(model.rows, rows)
+        XCTAssertEqual(model.readError, "no connection")
+        // A wallet that is gone takes its rows with it.
+        await model.reload(from: [second])
+        XCTAssertEqual(model.rows.map(\.walletId), [walletB])
+        XCTAssertNil(model.readError)
+    }
+
+    /// Requests made while a check runs share one more check after it, with
+    /// the latest wallets: none is lost, and they do not pile up.
+    func testShouldRunOneMoreCheckForRequestsMadeDuringOne() async throws {
+        let source = Source(walletId: walletA, locks: [], holdsFirstRefresh: true)
+        let added = Source(walletId: walletB, locks: [lock(1, .assignRecipient)])
+        let model = UnfinishedAssetLocksModel()
+        let first = Task { await model.refresh(from: [source]) }
+        try await waitUntil { await source.isHeld }
+        let second = Task { await model.refresh(from: [source]) }
+        let third = Task { await model.refresh(from: [source, added]) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await source.release()
+        await first.value
+        await second.value
+        await third.value
+        let refreshes = await source.refreshes
+        XCTAssertEqual(refreshes, 2)
+        XCTAssertEqual(model.rows.map(\.walletId), [walletB])
+    }
+
+    // MARK: - running top-ups
+
+    private func result(_ balance: UInt64 = 5) -> ManagedPlatformWallet.IdentityTopUpResult {
+        .init(identityId: identity, newBalance: balance)
+    }
+
+    func testShouldResumeALockOnceAtATime() async throws {
+        let coordinator = IdentityTopUpCoordinator()
+        let row = Row(walletId: walletA, lock: lock(1, .topUpIdentity(identityId: identity)))
+        let expected = result()
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        var toppedUp: [ManagedPlatformWallet.IdentityTopUpResult] = []
+        let task = try XCTUnwrap(coordinator.resume(row.id) {
+            for await _ in gate { break }
+            return expected
+        } onToppedUp: { toppedUp.append($0) })
+        XCTAssertTrue(coordinator.isRunning(row))
+        XCTAssertTrue(coordinator.hasInFlightTopUps)
+        XCTAssertNil(coordinator.resume(row.id) { expected } onToppedUp: { _ in })
+        do {
+            _ = try await coordinator.run(.resume(row.id)) { 1 }
+            XCTFail("the manual resume must not run beside the first")
+        } catch is IdentityTopUpCoordinator.AlreadyResuming {}
+        open.yield()
+        await task.value
+        XCTAssertEqual(toppedUp, [expected])
+        XCTAssertFalse(coordinator.hasInFlightTopUps)
+        let outcome = try XCTUnwrap(coordinator.outcomes.first)
+        XCTAssertEqual(coordinator.outcomes.count, 1)
+        XCTAssertEqual(outcome.outPoint, row.lock.outPoint)
+        coordinator.acknowledge(outcome.id)
+        XCTAssertTrue(coordinator.outcomes.isEmpty)
+        // An outpoint pays once, so an ended resume never blocks another.
+        XCTAssertNotNil(coordinator.resume(row.id) { expected } onToppedUp: { _ in })
+    }
+
+    /// The SDK does not name the lock a new top-up builds, so every lock for
+    /// the same identity of the same wallet waits for it, and no other.
+    func testShouldHoldTheLocksOfAnIdentityANewTopUpPays() async throws {
+        let coordinator = IdentityTopUpCoordinator()
+        let same = Row(walletId: walletA, lock: lock(1, .topUpIdentity(identityId: identity)))
+        let otherWallet = Row(walletId: walletB, lock: lock(1, .topUpIdentity(identityId: identity)))
+        let otherIdentity = Row(
+            walletId: walletA, lock: lock(2, .topUpIdentity(identityId: Data(repeating: 9, count: 32)))
+        )
+        let balance = try await coordinator.run(.newLock(walletId: walletA, identityId: identity)) {
+            XCTAssertTrue(coordinator.isRunning(same))
+            XCTAssertFalse(coordinator.isRunning(otherWallet))
+            XCTAssertFalse(coordinator.isRunning(otherIdentity))
+            return 7
+        }
+        XCTAssertEqual(balance, 7)
+        XCTAssertFalse(coordinator.isRunning(same))
+        XCTAssertTrue(coordinator.outcomes.isEmpty)
+    }
+
+    /// A failed resume tells the user what Rust's class allows, and that the
+    /// same lock can be resumed when it may have gone through.
+    func testShouldKeepAFailedResumeUntilItIsSeen() async throws {
+        let coordinator = IdentityTopUpCoordinator()
+        let row = Row(walletId: walletA, lock: lock(1, .topUpIdentity(identityId: identity)))
+        let task = coordinator.resume(row.id) {
+            throw PlatformWalletError.transactionBroadcastUnconfirmed(
+                "no answer", payment: PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+            )
+        } onToppedUp: { _ in XCTFail("nothing was topped up") }
+        await task?.value
+        let outcome = try XCTUnwrap(coordinator.outcomes.first)
+        XCTAssertFalse(coordinator.isRunning(row))
+        XCTAssertEqual(UnfinishedAssetLocksUpdates.title(of: outcome), "May have gone through")
+        let message = UnfinishedAssetLocksUpdates.message(of: outcome, identityLabel: { _ in "" })
+        XCTAssertTrue(message.contains("pays only once"), message)
+    }
+}

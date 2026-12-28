@@ -104,7 +104,7 @@ Do not wait for `ZISCONFIRMED`: a payment with only an InstantSend lock already 
 The full list of flows, with pass criteria, is [TEST_PLAN.md](../../../packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md).
 
 - **Register an identity**: Identities → "Create Identity" (once one exists, "Add" → "Create Identity") → "Source Wallet", "Funding Source", "Amount" → "Create Identity" at the bottom. An interrupted one is under "Resumable Registrations" with "Resume". On protocol version 16 a registration at the minimum amount waits for a ChainLock on purpose (`registration_proof` in `rs-platform-wallet`), so give it a few minutes before you call it stuck.
-- **Identity**: open its row for keys ("Identity Keys" → "Add Identity Key"), names ("Register a name" → "Register Name") and "Top Up Balance", which spends Platform addresses. A top-up from Core funds is Settings → "State Transitions" → "Top Up Identity".
+- **Identity**: open its row for keys ("Identity Keys" → "Add Identity Key"), names ("Register a name" → "Register Name") and "Top Up Balance", which spends Platform addresses. A top-up from Core funds is Settings → "State Transitions" → "Top Up Identity". An interrupted one is on the Identities tab under "Unfinished Top-Ups".
 - **Wallet**: "Platform Balance Actions" holds "Top Up from Core", "Transfer Credits", "Withdraw to Core" and "Post-Quantum Addresses". "Pending Operations" lists writes that were interrupted.
 - **Ask Platform directly**: Settings → "Queries" → a query → "Execute Query".
 - **See or reset stored data**: Settings → "Storage Explorer", "Manage Local Data"; Sync → "Rescan", "Clear".

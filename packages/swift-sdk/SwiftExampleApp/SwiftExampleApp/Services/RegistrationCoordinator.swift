@@ -70,10 +70,14 @@ final class RegistrationCoordinator: ObservableObject {
     /// (same as the dismissal gate): an `.unconfirmed` row blocks network
     /// switching until it becomes dismissable (the identity row arrives
     /// via sync) or the app restarts.
-    var hasInFlightRegistrations: Bool {
-        controllers.contains { _, controller in
-            controller.phase.isActive
-        }
+    var hasInFlightRegistrations: Bool { !runningSlots.isEmpty }
+
+    /// The slots that hold themselves against a fresh registration
+    /// (`controller.phase.isActive`). Their asset locks are left out of the
+    /// Identities tab's Resumable Registrations, which lists what no flow of
+    /// this app is running.
+    var runningSlots: Set<SlotKey> {
+        Set(controllers.filter { $1.phase.isActive }.keys)
     }
 
     /// Look up the controller for a slot if one exists. Returns
@@ -120,12 +124,7 @@ final class RegistrationCoordinator: ObservableObject {
     /// overwrites `phase`; without a phase check before that call, a
     /// second tap on the same slot during the FFI window would set
     /// `.inFlight → .preparingKeys → .inFlight`, racing two FFI calls
-    /// for the same asset lock. The Resumable Registrations section
-    /// surfaces orphan locks based on the absence of a
-    /// `PersistentIdentity` row, which only lands after the FFI
-    /// returns — so during the lock-broadcast-to-identity-write
-    /// window, the same slot was visible in both Pending and
-    /// Resumable surfaces and could be double-tapped.
+    /// for the same asset lock.
     ///
     /// `resuming` names the asset lock `body` resumes, `nil` for a fresh
     /// registration. A failed slot restarts only as its payment class

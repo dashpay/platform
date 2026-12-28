@@ -29,7 +29,7 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     // MARK: - Types
 
     /// Funding type for asset lock transactions.
-    public enum FundingType: UInt32 {
+    public enum FundingType: UInt32, Sendable {
         case identityRegistration = 0
         case identityTopUp = 1
         case identityTopUpNotBound = 2
@@ -42,7 +42,7 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     /// `AssetLockStatus` enum in `rs-platform-wallet`; any new case
     /// added here must land in lockstep with the Rust variant so the
     /// FFI round-trip stays unambiguous.
-    public enum AssetLockStatus: UInt32 {
+    public enum AssetLockStatus: UInt32, Sendable {
         case built = 0
         case broadcast = 1
         case instantSendLocked = 2

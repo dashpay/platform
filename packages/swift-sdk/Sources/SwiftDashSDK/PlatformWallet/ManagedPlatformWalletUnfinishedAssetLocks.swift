@@ -1,0 +1,159 @@
+import Foundation
+import DashSDKFFI
+
+/// An asset lock for an identity's registration or top-up that nothing says
+/// Platform used up, with what takes it further. Every field is Rust's; Swift
+/// derives nothing from them and leaves no row out.
+public struct UnfinishedAssetLock: Sendable, Equatable, Identifiable {
+    /// What takes the lock further, as Rust decided it.
+    public enum Action: Sendable, Equatable {
+        /// Resume the registration at `identityIndex` with
+        /// `ManagedPlatformWallet.resumeIdentityWithAssetLock`. When the lock
+        /// already registered its identity, the resume returns that one and
+        /// sends nothing.
+        case registerIdentity(identityIndex: UInt32)
+        /// Nothing: another identity is at `identityIndex`, the slot the lock
+        /// registers. Do not resume it: Platform would refuse the registration
+        /// and charge the lock for it.
+        case registrationSlotTaken(identityIndex: UInt32)
+        /// Resume the top-up, which pays `identityId` (32 bytes), with
+        /// `ManagedPlatformWallet.resumeTopUpToRecordedRecipient`.
+        case topUpIdentity(identityId: Data)
+        /// Load the identity at `identityIndex` first: the lock tops it up,
+        /// and the wallet does not hold it.
+        case loadIdentity(identityIndex: UInt32)
+        /// Assign the identity the top-up pays first, with
+        /// `ManagedPlatformWallet.assignTopUpRecipient`: the lock records none.
+        case assignRecipient
+    }
+
+    public let outPoint: AssetLockBuiltOutPoint
+    public let fundingType: ManagedAssetLockManager.FundingType
+    /// With `.recoveredFromChain` Platform may have used the lock, and no read
+    /// has proved yet whether it did.
+    public let status: ManagedAssetLockManager.AssetLockStatus
+    public let amountDuffs: UInt64
+    public let action: Action
+
+    public var id: AssetLockBuiltOutPoint { outPoint }
+
+    public init(
+        outPoint: AssetLockBuiltOutPoint,
+        fundingType: ManagedAssetLockManager.FundingType,
+        status: ManagedAssetLockManager.AssetLockStatus,
+        amountDuffs: UInt64,
+        action: Action
+    ) {
+        self.outPoint = outPoint
+        self.fundingType = fundingType
+        self.status = status
+        self.amountDuffs = amountDuffs
+        self.action = action
+    }
+}
+
+/// What a refresh of the unfinished asset locks got no answer about. Both are
+/// 0 when Platform answered for every lock.
+public struct UnfinishedAssetLocksRefresh: Sendable, Equatable {
+    /// Locks whose read failed, for a reason that can pass, such as no
+    /// connection.
+    public let readFailed: Int
+    /// Locks whose state the network does not serve yet: its protocol version
+    /// is below 16.
+    public let notServed: Int
+
+    public init(readFailed: Int, notServed: Int) {
+        self.readFailed = readFailed
+        self.notServed = notServed
+    }
+}
+
+extension UnfinishedAssetLock {
+    /// Copies a native row into Swift values. Returns `nil` for a funding
+    /// type, a status or an action this build of the Swift layer has no case
+    /// for, and for an all-zero outpoint.
+    nonisolated static func decode(_ ffi: UnfinishedAssetLockFFI) -> UnfinishedAssetLock? {
+        guard let outPoint = AssetLockBuiltOutPoint(reported: ffi.out_point),
+              let fundingType = ManagedAssetLockManager.FundingType(rawValue: ffi.funding_type),
+              let status = ManagedAssetLockManager.AssetLockStatus(rawValue: ffi.status)
+        else { return nil }
+        let action: Action
+        switch ffi.action {
+        case UNFINISHED_ASSET_LOCK_ACTION_FFI_REGISTER_IDENTITY:
+            action = .registerIdentity(identityIndex: ffi.identity_index)
+        case UNFINISHED_ASSET_LOCK_ACTION_FFI_REGISTRATION_SLOT_TAKEN:
+            action = .registrationSlotTaken(identityIndex: ffi.identity_index)
+        case UNFINISHED_ASSET_LOCK_ACTION_FFI_TOP_UP_IDENTITY:
+            action = .topUpIdentity(identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
+        case UNFINISHED_ASSET_LOCK_ACTION_FFI_LOAD_IDENTITY:
+            action = .loadIdentity(identityIndex: ffi.identity_index)
+        case UNFINISHED_ASSET_LOCK_ACTION_FFI_ASSIGN_RECIPIENT:
+            action = .assignRecipient
+        default:
+            return nil
+        }
+        return UnfinishedAssetLock(
+            outPoint: outPoint,
+            fundingType: fundingType,
+            status: status,
+            amountDuffs: ffi.amount,
+            action: action
+        )
+    }
+}
+
+extension ManagedPlatformWallet {
+    /// The wallet's unfinished asset locks for an identity's registration or
+    /// top-up, in the order of their outpoints, each with what takes it
+    /// further. Wraps `platform_wallet_unfinished_asset_locks`: Rust decides
+    /// which locks are listed, and it reads only what the wallet holds. Call
+    /// `refreshUnfinishedAssetLocks` first to leave out the ones Platform has
+    /// used.
+    ///
+    /// A lock that a registration or top-up running in this process is paying
+    /// with is listed too, so an app leaves out the ones it is running.
+    /// Throws `PlatformWalletError.deserialization` for a row this build
+    /// cannot read, rather than leaving a lock out silently.
+    public func unfinishedAssetLocks() async throws -> [UnfinishedAssetLock] {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { () -> [UnfinishedAssetLock] in
+            var rows: UnsafeMutablePointer<UnfinishedAssetLockFFI>?
+            var count: UInt = 0
+            try platform_wallet_unfinished_asset_locks(handle, &rows, &count).check()
+            defer { platform_wallet_unfinished_asset_locks_free(rows, count) }
+            guard let rows, count > 0 else { return [] }
+            return try UnsafeBufferPointer(start: rows, count: Int(count)).map { row in
+                guard let lock = UnfinishedAssetLock.decode(row) else {
+                    throw PlatformWalletError.deserialization(
+                        "Unknown unfinished asset lock funding type, status or action"
+                    )
+                }
+                return lock
+            }
+        }.value
+    }
+
+    /// Asks Platform about every unfinished asset lock of the wallet and
+    /// stores what it proves: a used one leaves the list, and a
+    /// `.recoveredFromChain` one that still holds value becomes
+    /// `.chainLocked`. Wraps
+    /// `platform_wallet_refresh_unfinished_asset_locks`, which sends no
+    /// transition and needs no signer, so a used registration lock whose
+    /// identity the wallet does not hold stays listed: its resume takes the
+    /// identity in.
+    ///
+    /// It waits for the network, for as long as the SDK's timeouts when
+    /// Platform does not answer. Success with a count in the result means that
+    /// Platform gave no answer for that many locks, which stay as they were.
+    public func refreshUnfinishedAssetLocks() async throws -> UnfinishedAssetLocksRefresh {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { () -> UnfinishedAssetLocksRefresh in
+            var refresh = UnfinishedAssetLocksRefreshFFI()
+            try platform_wallet_refresh_unfinished_asset_locks(handle, &refresh).check()
+            return UnfinishedAssetLocksRefresh(
+                readFailed: Int(refresh.read_failed),
+                notServed: Int(refresh.not_served)
+            )
+        }.value
+    }
+}

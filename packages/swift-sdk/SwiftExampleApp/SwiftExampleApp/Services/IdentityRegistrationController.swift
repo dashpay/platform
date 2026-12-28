@@ -103,8 +103,8 @@ final class IdentityRegistrationController: ObservableObject {
         ///
         /// `.completed` is NOT active here: by the time the
         /// controller flips to `.completed` the persister has
-        /// (or is about to) write a `PersistentIdentity` row,
-        /// which the identity-slot anti-join already covers.
+        /// (or is about to) write a `PersistentIdentity` row, and
+        /// Rust no longer lists the used lock as unfinished.
         /// `.failed` is NOT active either: its lock resurfaces for
         /// selection, and what may run on the slot again is decided by
         /// `permitsSubmit` from the failure's payment class.
