@@ -1252,7 +1252,7 @@ mod derivation {
                         identity,
                         metadata,
                     });
-                } else {
+                } else if !lookup.unverified.contains(&identity.id()) {
                     lookup.unverified.push(identity.id());
                 }
             }
@@ -2758,6 +2758,27 @@ mod tests {
             assert_eq!(found_ids(&lookup), vec![own.id()]);
             assert_eq!(lookup.found[0].key_type, hashed);
             assert!(lookup.unanswered.is_empty() && lookup.unverified.is_empty());
+        }
+
+        /// An identity that names both hash-only keys and cannot be verified is reported once.
+        #[tokio::test]
+        async fn should_report_an_unverified_identity_that_both_hashes_find_once() {
+            let mut planted = hashed_composite_identity(0x0E);
+            let mut second_master = hash160_key(0, SecurityLevel::MASTER);
+            second_master.set_id(1);
+            planted.public_keys_mut().insert(1, second_master);
+            planted.public_keys_mut().insert(2, foreign_key(2));
+            let mut sdk = sdk_without_unique_holders().await;
+            for key_type in [
+                KeyType::ECDSA_HASH160,
+                KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            ] {
+                let holders = std::slice::from_ref(&planted);
+                expect_hash_only_holders(&mut sdk, hash_of(key_type), holders).await;
+            }
+            let lookup = look_up_index_0(&sdk).await;
+            assert!(lookup.found.is_empty());
+            assert_eq!(lookup.unverified, vec![planted.id()]);
         }
 
         /// Too many holders of one key do not hide that the query by the other failed: the search
