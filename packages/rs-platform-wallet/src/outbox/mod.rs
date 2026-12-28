@@ -42,6 +42,7 @@ use dash_sdk::platform::transition::broadcast_request::{
     checked_raw_broadcast_request, decode_submission, BroadcastRequestForStateTransition,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::consensus::ConsensusError;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
@@ -59,7 +60,9 @@ use self::record::{
 };
 use self::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use self::view::{PendingOperationInfo, PendingOperationStoreStatus};
-use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery, DispatchStopped};
+use crate::broadcast_outcome::{
+    broadcast_stored_tracked, BroadcastDelivery, DispatchStopped, TrackedBroadcast,
+};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -183,6 +186,13 @@ pub(crate) struct Sent {
     pub(crate) hash: [u8; 32],
     /// What the dispatches proved.
     pub(crate) delivery: SentDelivery,
+    /// Platform's refusal, when it is the reason the send ended: the first node a dispatch
+    /// reached answered with it, and no dispatch of these bytes before it may have delivered
+    /// them ([`TrackedBroadcast::refusal`]). It is that node's word and not a proof, so
+    /// `delivery` stays [`SentDelivery::MaybeDelivered`] and the record stays as it is. It
+    /// says nothing of an earlier attempt of the operation, signed as other bytes
+    /// ([`Outbox::send_further_attempt`]).
+    pub(crate) refusal: Option<Box<ConsensusError>>,
 }
 
 /// What the dispatches of a sent operation proved.
@@ -753,7 +763,7 @@ impl Outbox {
         // it inside the check, so a send cancelled while a dispatch is in
         // flight leaves the record dispatched.
         let unclaimed = &mut reservation.withdraw_on_drop;
-        let delivery = broadcast_stored_checked(
+        let broadcast = broadcast_stored_tracked(
             sdk,
             &state_transition,
             &raw,
@@ -771,6 +781,10 @@ impl Outbox {
         )
         .await;
         let claimed = !reservation.withdraw_on_drop;
+        let (delivery, refusal) = match broadcast {
+            Ok(TrackedBroadcast { delivery, refusal }) => (Ok(delivery), refusal),
+            Err(stopped) => (Err(stopped), None),
+        };
         if claimed && !matches!(delivery, Ok(BroadcastDelivery::NeverDelivered(_))) {
             self.reached(Stage::Dispatched);
         }
@@ -782,6 +796,7 @@ impl Outbox {
                     id,
                     hash,
                     delivery: SentDelivery::Admitted,
+                    refusal: None,
                 })
             }
             Ok(BroadcastDelivery::MaybeDelivered(error)) => {
@@ -790,6 +805,7 @@ impl Outbox {
                     id,
                     hash,
                     delivery: SentDelivery::MaybeDelivered(error),
+                    refusal,
                 })
             }
             Ok(BroadcastDelivery::NeverDelivered(never_sent)) => {
@@ -912,7 +928,7 @@ impl Outbox {
         self.reached(Stage::DispatchClaimed);
         drop(recording);
 
-        let delivery = broadcast_stored_checked(
+        let TrackedBroadcast { delivery, refusal } = broadcast_stored_tracked(
             sdk,
             &submission.transition,
             &submission.raw,
@@ -929,9 +945,10 @@ impl Outbox {
             DispatchStopped {
                 error,
                 may_have_been_delivered: true,
-            } => Ok(BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(
-                error.to_string(),
-            ))),
+            } => Ok(
+                BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string()))
+                    .into(),
+            ),
         })?;
         match delivery {
             BroadcastDelivery::Admitted => {
@@ -941,6 +958,7 @@ impl Outbox {
                     id,
                     hash: submission.hash,
                     delivery: SentDelivery::Admitted,
+                    refusal: None,
                 })
             }
             BroadcastDelivery::MaybeDelivered(error) => {
@@ -949,6 +967,7 @@ impl Outbox {
                     id,
                     hash: submission.hash,
                     delivery: SentDelivery::MaybeDelivered(error),
+                    refusal,
                 })
             }
             BroadcastDelivery::NeverDelivered(never_sent) => {
