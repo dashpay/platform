@@ -1141,6 +1141,10 @@ fn spend_result_code(
         // privately, which the in-kind accept can raise.
         Err(e @ PlatformWalletError::PrivateContactRequestPending(..))
         | Err(e @ PlatformWalletError::PublicContactRequestUnconfirmed(..))
+        // A public request the send found delivered: recorded, and nothing
+        // signed or paid, with its own code so a host can say the pair is
+        // linked on chain already.
+        | Err(e @ PlatformWalletError::PublicContactRequestAlreadyDelivered(..))
         | Err(e @ PlatformWalletError::PrivateContactStoreNotRead(..))
         | Err(e @ PlatformWalletError::PrivateContactRequestNeedsPrivateReply(..))
         | Err(e @ PlatformWalletError::PrivateContactPaymentsNotRestored)

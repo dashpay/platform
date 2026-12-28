@@ -153,6 +153,7 @@ impl PlatformWalletError {
             | Self::AddressFeeAboveLimit { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
             | Self::PrivateContactRequestNeedsPrivateReply(_)
+            | Self::PublicContactRequestAlreadyDelivered(_)
             | Self::PrivateContactPaymentsNotRestored
             | Self::PrivateContactRecoveryUnsupported
             | Self::DpnsNameNotFound { .. }

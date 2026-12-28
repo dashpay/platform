@@ -244,7 +244,7 @@ pub unsafe extern "C" fn platform_wallet_refresh_unfinished_asset_locks(
 
 /// Record that the user agreed to pay with a new lock although the one at
 /// `out_point` is unfinished: a new registration or top-up is then no longer
-/// refused for this lock (`ErrorUnfinishedAssetLocks`, 131). When the lock
+/// refused for this lock (`ErrorUnfinishedAssetLocks`, 132). When the lock
 /// executes after all, both pay, so call this only after a warning that names
 /// it. The lock stays in the list, with `acknowledged` set, and can still be
 /// resumed.
