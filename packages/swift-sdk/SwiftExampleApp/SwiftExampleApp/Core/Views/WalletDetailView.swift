@@ -453,8 +453,13 @@ struct WalletInfoView: View {
     @State private var openPendingOperationsAtDelete: Int? = 0
 
     /// The Delete Wallet confirmation. With open pending operations it also
-    /// says that deleting only removes their records.
-    static func deleteWalletMessage(openPendingOperations: Int?) -> String {
+    /// says that deleting only removes their records. Rust lists no shielded
+    /// transfer among them, so one that the app holds (`ShieldedTransfers`)
+    /// counts beside them.
+    static func deleteWalletMessage(
+        openPendingOperations listed: Int?, holdsShieldedTransfer: Bool = false
+    ) -> String {
+        let openPendingOperations = listed.map { $0 + (holdsShieldedTransfer ? 1 : 0) }
         let base = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
         if openPendingOperations == 0 { return base }
         let subject: String
@@ -788,7 +793,9 @@ struct WalletInfoView: View {
                     }
                 }
             } message: {
-                Text(Self.deleteWalletMessage(openPendingOperations: openPendingOperationsAtDelete))
+                Text(Self.deleteWalletMessage(
+                    openPendingOperations: openPendingOperationsAtDelete,
+                    holdsShieldedTransfer: ShieldedTransfers.shared.failure(of: wallet.walletId) != nil))
             }
             .sheet(
                 isPresented: Binding(
@@ -1127,6 +1134,15 @@ struct WalletInfoView: View {
         } catch {
             SDKLogger.error(
                 "Wallet deleted, but its Max transfer markers were not removed: \(error.localizedDescription)"
+            )
+        }
+        // App-side too, and it names who was paid.
+        do {
+            try ShieldedTransfers.shared.forget(walletId)
+        } catch {
+            SDKLogger.error(
+                "Wallet deleted, but the record of its shielded transfer was not removed: "
+                    + error.localizedDescription
             )
         }
 

@@ -93,13 +93,14 @@ struct KeyExchangeRotationSection: View {
 
     /// Reads the requests, which ends the hold of one that landed. The same read as
     /// **Read now** on this page and the refresh of the lists, so whichever of them ran,
-    /// this section and **Pay privately** go by it.
+    /// this section and **Pay privately** go by it. This one needs the private requests
+    /// alone, and says nothing of a public read that failed.
     private func syncRequests() {
         Task { @MainActor in
             let start = activity.moment
-            let read = await refreshContactRequests(of: identity, walletManager: walletManager)
+            let failure = await refreshContactRequests(of: identity, walletManager: walletManager)
             activity.keep(
-                read.text(isListEmpty: false).map { .init(text: $0, asksForSync: true, isOfRead: true) },
+                failure.map { .init(text: $0, asksForSync: true, isOfRead: true) },
                 of: pair, at: .contactPage, readAt: start)
         }
     }

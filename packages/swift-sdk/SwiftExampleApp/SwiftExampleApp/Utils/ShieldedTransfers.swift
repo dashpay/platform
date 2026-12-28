@@ -58,6 +58,9 @@ struct ShieldedTransferNotRecorded: LocalizedError {
 ///
 /// The app keeps the record itself. The wallet's own (`PersistentShieldedActivity`)
 /// settles by a sync, and so would end the hold without the user.
+///
+/// The wallet's id alone says whose transfer it is. It names one wallet of one network:
+/// the network is part of it, and of an older id without one the store has one row too.
 @MainActor
 final class ShieldedTransfers: ObservableObject {
     static let shared = ShieldedTransfers(
@@ -76,6 +79,10 @@ final class ShieldedTransfers: ObservableObject {
     /// there from before the wallet is called until the transfer is known to be over,
     /// or released. Nil keeps none, for a test of one run of the app.
     private let directory: URL?
+
+    /// The wallets whose transfer is over or released, and whose file could not be
+    /// removed: it holds nothing any more, and the next transfer writes over it.
+    private var leftOver: Set<Data> = []
 
     init(directory: URL? = nil) {
         self.directory = directory
@@ -107,12 +114,21 @@ final class ShieldedTransfers: ObservableObject {
         guard let directory, let file = recordURL(of: walletId) else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(record).write(to: file, options: .atomic)
+        leftOver.remove(walletId)
     }
 
-    /// A file that stays although this fails costs the user one more release.
-    private func forget(_ walletId: Data) {
+    /// Drops what is known of the wallet's transfer: it is over, released, or the wallet
+    /// was deleted. Throws where the file stays. That holds nothing in this run of the
+    /// app, and after a restart it costs the user one more release.
+    func forget(_ walletId: Data) throws {
         states[walletId] = nil
-        if let file = recordURL(of: walletId) { try? FileManager.default.removeItem(at: file) }
+        guard let file = recordURL(of: walletId), FileManager.default.fileExists(atPath: file.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: file)
+        } catch {
+            leftOver.insert(walletId)
+            throw error
+        }
     }
 
     func isRunning(_ walletId: Data) -> Bool {
@@ -142,7 +158,8 @@ final class ShieldedTransfers: ObservableObject {
         _ record: ShieldedTransferRecord, from walletId: Data, _ transfer: () async throws -> Void
     ) async throws -> Bool {
         guard permitsTransfer(from: walletId) else { return false }
-        if let file = recordURL(of: walletId), FileManager.default.fileExists(atPath: file.path) {
+        if !leftOver.contains(walletId), let file = recordURL(of: walletId),
+           FileManager.default.fileExists(atPath: file.path) {
             // Of an earlier run, which could not be listed then
             states[walletId] = Self.held(by: file)
             return false
@@ -158,7 +175,7 @@ final class ShieldedTransfers: ObservableObject {
             try await transfer()
         } catch {
             guard let failure = PaymentFailure.ofPayment(error), failure.holdsSlot else {
-                forget(walletId)
+                try? forget(walletId)
                 throw error
             }
             var record = record
@@ -170,13 +187,13 @@ final class ShieldedTransfers: ObservableObject {
             states[walletId] = .held(failure, record)
             throw error
         }
-        forget(walletId)
+        try? forget(walletId)
         return true
     }
 
     /// The user checked the transfer that may have gone through.
     func release(_ walletId: Data) {
         guard failure(of: walletId) != nil else { return }
-        forget(walletId)
+        try? forget(walletId)
     }
 }

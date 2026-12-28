@@ -26,6 +26,16 @@ final class DeleteWalletMessageTests: XCTestCase {
         }
     }
 
+    /// Rust lists none for it, and the record goes with the wallet.
+    func testShouldCountAShieldedTransferThatMayHaveGoneThrough() {
+        for (listed, said) in [(0, "1 pending operation "), (2, "3 pending operations ")] {
+            let message = WalletInfoView.deleteWalletMessage(
+                openPendingOperations: listed, holdsShieldedTransfer: true)
+            XCTAssertTrue(message.contains(said), message)
+            XCTAssertTrue(message.contains("may already have executed or may still execute"), message)
+        }
+    }
+
     func testShouldKeepTheWarningWhenThePendingOperationsCouldNotBeRead() {
         let message = WalletInfoView.deleteWalletMessage(openPendingOperations: nil)
         XCTAssertTrue(message.contains("cannot be undone"), message)
