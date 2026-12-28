@@ -410,6 +410,10 @@ export interface ReceivedShieldedPayments {
    * What a shielded transfer of all the account can send now would deliver, its
    * fee taken: `"0"` when the fee takes all of it, when pending spends hold the
    * notes, and while the account is not proved.
+   *
+   * Priced, as `loneTransferFee` is, at the protocol version the SDK builds at.
+   * While the network is verified to run another one (a pinned SDK, or a network
+   * newer than this SDK), a transfer of it is refused with nothing sent.
    */
   movableCredits: Credits;
   /** The listed payments to an address given to a contact that are not spent. */
