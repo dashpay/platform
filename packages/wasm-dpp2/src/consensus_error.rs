@@ -388,6 +388,10 @@ pub enum DocumentGeneratedFromErrorCodeWasm {
     /// Shorten the source text, or send some of the generated values, which
     /// are not counted, while the transition stays within its own size limit.
     DocumentGeneratedPropertiesTooLarge = 10435,
+    /// The documents a batch creates ask the next block for more draw work than
+    /// a block may ask for (protocol version 17+). Create them in several
+    /// batches.
+    RandomDrawWorkExceeded = 10436,
 }
 
 impl DocumentGeneratedFromErrorCodeWasm {
@@ -396,6 +400,7 @@ impl DocumentGeneratedFromErrorCodeWasm {
         match code {
             10424 => Some(Self::DocumentPropertyNotGenerated),
             10435 => Some(Self::DocumentGeneratedPropertiesTooLarge),
+            10436 => Some(Self::RandomDrawWorkExceeded),
             _ => None,
         }
     }
@@ -621,8 +626,8 @@ impl ConsensusErrorWasm {
         DocumentPropertyConstraintErrorCodeWasm::from_code(self.0.code())
     }
 
-    /// The generatedFrom error this is, or `undefined` when it is neither code
-    /// 10424 nor 10435.
+    /// The generatedFrom error this is, or `undefined` when it is none of the
+    /// codes 10424, 10435 and 10436.
     #[wasm_bindgen(getter = "documentGeneratedFromErrorCode")]
     pub fn document_generated_from_error_code(&self) -> Option<DocumentGeneratedFromErrorCodeWasm> {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())
@@ -1002,6 +1007,7 @@ mod tests {
         use dpp::consensus::basic::BasicError;
         use dpp::consensus::basic::document::{
             DocumentGeneratedPropertiesTooLargeError, DocumentPropertyNotGeneratedError,
+            RandomDrawWorkExceededError,
         };
 
         let error: ConsensusError =
@@ -1043,6 +1049,18 @@ mod tests {
         assert_eq!(
             ConsensusErrorWasm(too_large).document_generated_from_error_code(),
             Some(DocumentGeneratedFromErrorCodeWasm::DocumentGeneratedPropertiesTooLarge)
+        );
+
+        let too_much_work: ConsensusError =
+            BasicError::RandomDrawWorkExceededError(RandomDrawWorkExceededError::new(160, 128))
+                .into();
+        assert_eq!(
+            DocumentGeneratedFromErrorCodeWasm::RandomDrawWorkExceeded as u32,
+            too_much_work.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(too_much_work).document_generated_from_error_code(),
+            Some(DocumentGeneratedFromErrorCodeWasm::RandomDrawWorkExceeded)
         );
     }
 
