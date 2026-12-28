@@ -8,8 +8,10 @@ use dash_sdk::platform::transition::outcome::TransitionOutcome;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
 
-use crate::outbox::record::{OperationId, PendingOperation};
+use crate::outbox::now;
+use crate::outbox::record::{Attempt, DispatchState, NewOperation, OperationId, PendingOperation};
 use crate::outbox::resolve::OutcomeSource;
+use crate::outbox::store::InsertOutcome;
 use crate::wallet::platform_wallet::PlatformWallet;
 
 /// Proved reads that answer what the test tells them to, for whatever transition they are
@@ -134,6 +136,38 @@ impl PlatformWallet {
         let mut open = self.open_operations();
         assert_eq!(open.len(), 1, "one open operation: {open:?}");
         open.remove(0)
+    }
+
+    /// The dispatched operation `sent` recorded again as if `age` seconds ago, in place of the
+    /// original: the same kind, intent key, gates and bytes under a new id.
+    pub(crate) fn recorded_ago(&self, sent: PendingOperation, age: u64) -> OperationId {
+        let store = self.outbox().store();
+        store.purge_wallet(sent.wallet_id).expect("purged");
+        let inserted = store
+            .insert(NewOperation {
+                wallet_id: sent.wallet_id,
+                kind: sent.kind,
+                intent_key: sent.intent_key,
+                gates: sent.gates,
+                created_at: now() - age,
+            })
+            .expect("inserted");
+        let InsertOutcome::Inserted(id) = inserted else {
+            panic!("the aged operation was not recorded: {inserted:?}");
+        };
+        for attempt in sent.attempts {
+            store
+                .record_attempt(
+                    id,
+                    Attempt {
+                        dispatch: DispatchState::NotYet,
+                        ..attempt
+                    },
+                )
+                .expect("attempt recorded");
+        }
+        store.claim_dispatch(id, now()).expect("claimed");
+        id
     }
 
     /// The operation `id` as the store holds it now, open or closed.

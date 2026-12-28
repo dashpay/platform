@@ -414,6 +414,180 @@ async fn should_keep_an_unattributed_operation_open_until_a_later_read_proves_it
     assert!(fixture.is_closed_as(id, landed));
 }
 
+/// The lookup by hash is refused because the network's protocol version could
+/// not be learned, which may pass.
+fn lookup_version_unconfirmed() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
+    Err(lookup_refused(Some(dash_sdk::Error::Generic(
+        "no node answered".to_string(),
+    ))))
+}
+
+/// The lookup by hash is refused because the network, proved at a protocol
+/// version before the one that serves it, does not serve it.
+fn lookup_not_served() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
+    Err(lookup_refused(None))
+}
+
+fn lookup_refused(cause: Option<dash_sdk::Error>) -> dash_sdk::Error {
+    dash_sdk::Error::ProtocolVersionNotActive {
+        method: "get_recent_state_transition_status",
+        required: 15,
+        feature: None,
+        network: if cause.is_some() { 0 } else { 14 },
+        pinned: false,
+        cause: cause.map(Box::new),
+    }
+}
+
+/// An SDK that does not verify proofs is refused the lookup, whenever it asks.
+fn lookup_without_proofs() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
+    Err(dash_sdk::Error::Config(
+        "a transaction receipt requires proof verification".to_string(),
+    ))
+}
+
+/// The wait is measured from when the operation was recorded, so a record
+/// first looked at a day later (the process stopped after sending) is past it
+/// at once. A lookup by hash that failed then says nothing of whether the
+/// operation is in a block: the record stays open and keeps its intent key,
+/// whichever read showed its inputs consumed, until a look whose lookup
+/// answered.
+#[tokio::test]
+async fn should_keep_a_record_open_when_the_receipt_lookup_failed_after_the_wait_is_over() {
+    type Lookup = fn() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error>;
+    type Inputs = fn() -> Result<TransitionOutcome, dash_sdk::Error>;
+    let no_generic_read: Inputs =
+        || Err(dash_sdk::Error::InvalidRequest("an asset lock".to_string()));
+    let failures: [Lookup; 2] = [unreachable_read, lookup_version_unconfirmed];
+    let consumed_inputs: [(Attribution, Inputs, u64); 2] = [
+        (Attribution::Unknown, consumed, 60),
+        (
+            Attribution::InputConsumed { by_height: 70 },
+            no_generic_read,
+            70,
+        ),
+    ];
+    for failure in failures {
+        for (attribution, inputs, height) in consumed_inputs {
+            let fixture = Fixture::new().await;
+            let id = fixture.dispatched_ago(probe(attribution), ATTRIBUTION_WINDOW.as_secs() + 1);
+
+            let resolution = fixture
+                .resolve(&ScriptedSource::answering(failure, inputs), id)
+                .await
+                .expect("resolved");
+
+            assert!(
+                matches!(
+                    resolution,
+                    Resolution::NotYetAttributed { consumed_by_height } if consumed_by_height == height
+                ),
+                "{attribution:?}: {resolution:?}"
+            );
+            assert!(fixture.is_open_as(id, OperationState::Dispatched));
+            assert_eq!(
+                fixture
+                    .store
+                    .insert(operation(fixture.wallet_id, "intent", &[]))
+                    .expect("insert"),
+                InsertOutcome::IntentHeld { by: id }
+            );
+
+            // The lookup answers, and no node holds a receipt: the wait is over.
+            let unattributed = OperationState::Unattributed {
+                consumed_by_height: height,
+            };
+            let resolution = fixture
+                .resolve(&ScriptedSource::inputs(inputs), id)
+                .await
+                .expect("resolved");
+            assert!(
+                matches!(resolution, Resolution::Closed(outcome) if outcome == unattributed),
+                "{attribution:?}: {resolution:?}"
+            );
+            assert!(fixture.is_closed_as(id, unattributed));
+        }
+    }
+}
+
+/// A network that does not serve the lookup by hash never answers it, and
+/// neither does an SDK that verifies no proofs: that refusal is all the
+/// answer there is, so the wait ends as it does when no node holds a receipt.
+/// Otherwise such a record would keep its intent key forever.
+#[tokio::test]
+async fn should_close_as_unattributed_when_the_network_does_not_serve_the_receipt_lookup() {
+    type Lookup = fn() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error>;
+    let refusals: [Lookup; 2] = [lookup_not_served, lookup_without_proofs];
+    let unattributed = OperationState::Unattributed {
+        consumed_by_height: 60,
+    };
+    for refusal in refusals {
+        // While the wait lasts the record is asked about again, as before.
+        let fixture = Fixture::new().await;
+        let id = fixture.dispatched_ago(probe(Attribution::Unknown), 0);
+        let resolution = fixture
+            .resolve(&ScriptedSource::answering(refusal, consumed), id)
+            .await
+            .expect("resolved");
+        assert!(
+            matches!(resolution, Resolution::NotYetAttributed { .. }),
+            "{resolution:?}"
+        );
+        assert!(fixture.is_open_as(id, OperationState::Dispatched));
+
+        let fixture = Fixture::new().await;
+        let id = fixture.dispatched_ago(
+            probe(Attribution::Unknown),
+            ATTRIBUTION_WINDOW.as_secs() + 1,
+        );
+        let resolution = fixture
+            .resolve(&ScriptedSource::answering(refusal, consumed), id)
+            .await
+            .expect("resolved");
+        assert!(
+            matches!(resolution, Resolution::Closed(outcome) if outcome == unattributed),
+            "{resolution:?}"
+        );
+        assert!(fixture.is_closed_as(id, unattributed));
+    }
+}
+
+/// A kind whose proved read came from a node behind the block that consumed
+/// the inputs saw nothing of the operation either way. That is not a look
+/// the wait may end on, though every lookup by hash answered: the record
+/// stays open at any age, and is read back as the same kind.
+#[tokio::test]
+async fn should_keep_a_record_open_when_the_kind_read_state_from_before_the_consuming_block() {
+    let fixture = Fixture::over(Arc::new(HostOutboxStore::new(
+        Arc::new(MemoryRows::default()) as Arc<dyn OperationRowStore>,
+    )))
+    .await;
+    let id = fixture.dispatched_ago(
+        probe(Attribution::ReadBehind),
+        ATTRIBUTION_WINDOW.as_secs() + 1,
+    );
+    assert_eq!(
+        stored(&*fixture.store, id).kind,
+        probe(Attribution::ReadBehind)
+    );
+
+    let resolution = fixture
+        .resolve(&ScriptedSource::inputs(consumed), id)
+        .await
+        .expect("resolved");
+
+    assert!(
+        matches!(
+            resolution,
+            Resolution::NotYetAttributed {
+                consumed_by_height: 60
+            }
+        ),
+        "{resolution:?}"
+    );
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
+}
+
 #[tokio::test]
 async fn should_ask_the_handler_alone_when_no_generic_read_judges_the_transition() {
     let refused = || Err(dash_sdk::Error::InvalidRequest("an asset lock".to_string()));
