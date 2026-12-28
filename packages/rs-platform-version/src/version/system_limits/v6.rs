@@ -82,6 +82,9 @@ use crate::version::system_limits::SystemLimits;
 ///   values the platform writes into one document that leaves them out take at most 65,535
 ///   bytes together, the size of the largest transition, so what the platform adds to a
 ///   document is never more than a transition could have carried.
+/// * Referenced contracts (`max_referenced_contracts_per_document`, `None` before): the
+///   references of one document write read at most 16 different contracts, and a document
+///   type names at most 16 other contracts in its references and roles.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_transfer_keys_read_for_withdrawal: Some(256), // changed: bound the TRANSFER keys considered for a withdrawal without an output script
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
@@ -104,5 +107,6 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_transitions_in_documents_batch: 1,
     max_paid_rewinds_per_block: Some(4),
     max_document_generated_bytes: Some(65_535), // changed: the platform writes at most 65,535 bytes of generated text into one document
+    max_referenced_contracts_per_document: Some(16), // changed: the references of one document write read at most 16 different contracts
     ..SYSTEM_LIMITS_V5
 };

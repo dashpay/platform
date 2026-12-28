@@ -278,4 +278,5 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
     max_temporary_classical_key_budget: None, // read only from protocol version 16
     max_document_generated_bytes: None,  // read only from protocol version 16
+    max_referenced_contracts_per_document: None, // read only from protocol version 16
 };

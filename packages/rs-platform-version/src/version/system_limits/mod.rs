@@ -878,6 +878,14 @@ pub struct SystemLimits {
     /// protocol version 16; `None` in the earlier tables, where generation 0 writes every
     /// left-out value.
     pub max_document_generated_bytes: Option<u32>,
+    /// Most different contracts the references of one document write read. A referenced
+    /// contract is read from state and built, once for a write however many of its references
+    /// name it. A write whose references reach one contract more is refused. Registration
+    /// holds a document type to the same number of other contracts named by its references and
+    /// by the roles its permission rules name. Read by the batch
+    /// `document_reference_validation` 2 and by `validate_other_contracts_named` 0, from
+    /// protocol version 16; `None` in the earlier tables, which select neither.
+    pub max_referenced_contracts_per_document: Option<u16>,
 }
 
 #[cfg(test)]
@@ -1015,6 +1023,35 @@ mod tests {
                 "protocol version {}: checks selected {selected:?}, limits set {has_limits:?}",
                 platform_version.protocol_version
             );
+        }
+    }
+
+    /// The generations holding a document write and a document type to a number of referenced
+    /// contracts read it from the limits, and hold them to nothing without it. They come
+    /// together.
+    #[test]
+    fn should_set_the_referenced_contracts_limit_wherever_its_checks_are_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limited = platform_version
+                .system_limits
+                .max_referenced_contracts_per_document
+                .is_some();
+            let write_check = platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .batch_state_transition
+                .document_reference_validation
+                >= 2;
+            let registration_check = platform_version
+                .dpp
+                .contract_versions
+                .methods
+                .validate_other_contracts_named
+                .is_some();
+            let version = platform_version.protocol_version;
+            assert_eq!(write_check, limited, "protocol version {version}");
+            assert_eq!(registration_check, limited, "protocol version {version}");
         }
     }
 
