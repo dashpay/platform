@@ -563,14 +563,14 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (
             E::UnfinishedAssetLocks {
                 out_points: vec![out_point()],
-                resumable: Some(out_point()),
+                top_up_to_resume: Some(out_point()),
             },
             LockHeld(out_point()),
         ),
         (
             E::UnfinishedAssetLocks {
                 out_points: vec![out_point()],
-                resumable: None,
+                top_up_to_resume: None,
             },
             NotSent,
         ),

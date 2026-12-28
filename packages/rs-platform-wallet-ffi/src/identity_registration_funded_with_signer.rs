@@ -19,9 +19,10 @@
 //!   derivation breadcrumb by type alone (`ML_DSA_65` among them) takes one
 //!   when the wallet derives it from that seed at its slot. A registration
 //!   from wallet balance reads the seed then, only when such a key was
-//!   registered; a resume from a tracked lock reads it once before
-//!   submitting, to refuse keys not derived at the lock's slot. It is wiped
-//!   after.
+//!   registered, and before the lock is built for each earlier registration
+//!   lock Platform proves used, to take its identity into the wallet; a
+//!   resume from a tracked lock reads it once before submitting, to refuse
+//!   keys not derived at the lock's slot. It is wiped after.
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
@@ -59,6 +60,14 @@ fn existing_asset_lock_funding(
 /// contribute, so the UI must not present it as an account-scoped
 /// funding or privacy choice. CoinJoin funding remains drain-only and
 /// is not reachable here.
+///
+/// Refused with `ErrorUnfinishedAssetLocks` (132) while any registration lock
+/// of the wallet is unfinished, whatever its slot, before anything is built:
+/// the earlier registration may still execute, and then both pay. The slot
+/// `identity_index` names is free again then. To pay anyway, after the user
+/// agreed to a warning that names those locks, pass each to
+/// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`], provision a slot and its
+/// keys again, and call with those: a new payment.
 ///
 /// # Safety
 /// - `signer_handle` must be a valid, non-destroyed `*mut SignerHandle`

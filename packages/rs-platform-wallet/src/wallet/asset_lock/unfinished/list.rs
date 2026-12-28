@@ -17,7 +17,7 @@ use crate::wallet::asset_lock::registration_slot::{registration_slot, slot_to_re
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet};
 use crate::wallet::identity::state::manager::IdentityManager;
-use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::WalletResult;
 
 /// How many locks a refresh asks about at once: enough that a Platform that does not answer costs
@@ -145,7 +145,15 @@ impl IdentityWallet {
     /// paying with is among them.
     pub async fn unfinished_locks(&self) -> WalletResult<Vec<UnfinishedLock>> {
         let info = self.core.ledger().read().await?;
-        let free_slot = self.lowest_free_slot(&info)?;
+        self.unfinished_locks_of(&info)
+    }
+
+    /// [`Self::unfinished_locks`] of this wallet's `info`.
+    pub(super) fn unfinished_locks_of(
+        &self,
+        info: &PlatformWalletInfo,
+    ) -> WalletResult<Vec<UnfinishedLock>> {
+        let free_slot = self.lowest_free_slot(info)?;
         let acknowledged = self.acknowledged_locks();
         Ok(info
             .tracked_asset_locks

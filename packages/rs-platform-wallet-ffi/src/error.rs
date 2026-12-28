@@ -1488,17 +1488,26 @@ pub enum PlatformWalletFFIResultCode {
     /// wallet for the same purpose are unfinished: any registration lock for a
     /// registration, the locks that pay the same identity for a top-up. A new
     /// lock beside one that may still execute can pay twice. Refused before
-    /// anything was built, signed or sent; not retryable as it is. The class is
-    /// `LockHeld`, with the first lock a resume pays with in
-    /// `held_asset_lock`, or `NotSent` when none of them is known to be
-    /// resumable.
+    /// anything was built, signed or sent; not retryable as it is.
+    ///
+    /// For a registration the class is always `NotSent`, and the slot the call
+    /// named is free again: a new attempt provisions one first, and never
+    /// reuses the index. For a top-up it is `LockHeld`, with the first lock a
+    /// resume pays the same identity with in `held_asset_lock`, or `NotSent`
+    /// when none of them is known to be resumable.
     ///
     /// `platform_wallet_unfinished_asset_locks` lists every lock named here,
     /// with what takes it further. The host shows them and lets the user
     /// resume one, or pay with a new lock after a warning that both may be
     /// paid: it then passes each lock to
     /// `platform_wallet_acknowledge_unfinished_asset_lock` and calls again.
-    /// No export returns this code yet.
+    /// That call is a new payment. It is refused again for a lock that became
+    /// unfinished meanwhile.
+    ///
+    /// Returned by `platform_wallet_register_identity_with_funding_signer`,
+    /// `platform_wallet_top_up_identity_with_funding_signer` and
+    /// `platform_wallet_top_up_external_identity_with_funding_signer`. A
+    /// resume never returns it.
     ///
     /// Message: a STABLE JSON detail object,
     /// `{"outPoints":["<txid>:<vout>",...]}` (every blocking lock, in the
@@ -4242,10 +4251,10 @@ mod tests {
     }
 
     /// A payment refused beside unfinished locks crosses with its own code and every one of them
-    /// as a JSON detail object. The lock a resume pays with is held; with none the refusal is not
-    /// sent. Never retryable. Code 132 is ABI, mirrored by hand in the host enums.
+    /// as a JSON detail object. The top-up lock a resume pays with is held; with none the refusal is
+    /// not sent. Never retryable. Code 132 is ABI, mirrored by hand in the host enums.
     #[test]
-    fn should_carry_every_unfinished_lock_as_json_and_hold_the_resumable_one() {
+    fn should_carry_every_unfinished_lock_as_json_and_hold_the_top_up_to_resume() {
         let (out_point, rendered_out_point) = registration_lock_out_point();
         let mut first = out_point;
         first.vout = 1;
@@ -4254,7 +4263,7 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorUnfinishedAssetLocks as i32,
             132
         );
-        for (resumable, delivery, held) in [
+        for (top_up_to_resume, delivery, held) in [
             (
                 Some(out_point),
                 PlatformWalletFFIPaymentDelivery::LockHeld,
@@ -4268,7 +4277,7 @@ mod tests {
         ] {
             let mut result: PlatformWalletFFIResult = PlatformWalletError::UnfinishedAssetLocks {
                 out_points: vec![first, out_point],
-                resumable,
+                top_up_to_resume,
             }
             .into();
             assert_eq!(

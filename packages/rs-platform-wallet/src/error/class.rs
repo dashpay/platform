@@ -366,15 +366,15 @@ impl PlatformWalletError {
             | Self::AssetLockIdentityNotLoaded { out_point, .. } => {
                 ErrorClass::lock_held(*out_point)
             }
-            // An earlier payment holds these locks, and resuming one is the way on. With none a
-            // resume is known to take on, the caller acknowledges them first, so the same call
-            // meets the same refusal.
+            // Resuming the earlier top-up pays the same identity. Without one to resume the caller
+            // acknowledges the locks first, so the same call meets the same refusal.
             Self::UnfinishedAssetLocks {
-                resumable: Some(out_point),
+                top_up_to_resume: Some(out_point),
                 ..
             } => ErrorClass::lock_held(*out_point),
             Self::UnfinishedAssetLocks {
-                resumable: None, ..
+                top_up_to_resume: None,
+                ..
             } => ErrorClass::not_sent(),
             Self::AssetLockNotChainLocked {
                 after_broadcast: false,

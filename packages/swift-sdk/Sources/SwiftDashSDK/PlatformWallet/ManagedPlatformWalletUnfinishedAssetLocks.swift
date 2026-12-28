@@ -38,6 +38,10 @@ public struct UnfinishedAssetLock: Sendable, Equatable, Identifiable {
     public let status: ManagedAssetLockManager.AssetLockStatus
     public let amountDuffs: UInt64
     public let action: Action
+    /// The user agreed to pay with a new lock although this one is unfinished
+    /// (`ManagedPlatformWallet.acknowledgeUnfinishedAssetLock`), so it refuses
+    /// no new payment until the wallet is loaded again.
+    public let acknowledged: Bool
 
     public var id: AssetLockBuiltOutPoint { outPoint }
 
@@ -46,13 +50,15 @@ public struct UnfinishedAssetLock: Sendable, Equatable, Identifiable {
         fundingType: ManagedAssetLockManager.FundingType,
         status: ManagedAssetLockManager.AssetLockStatus,
         amountDuffs: UInt64,
-        action: Action
+        action: Action,
+        acknowledged: Bool = false
     ) {
         self.outPoint = outPoint
         self.fundingType = fundingType
         self.status = status
         self.amountDuffs = amountDuffs
         self.action = action
+        self.acknowledged = acknowledged
     }
 }
 
@@ -101,7 +107,8 @@ extension UnfinishedAssetLock {
             fundingType: fundingType,
             status: status,
             amountDuffs: ffi.amount,
-            action: action
+            action: action,
+            acknowledged: ffi.acknowledged
         )
     }
 }
@@ -178,5 +185,32 @@ extension ManagedPlatformWallet {
         }.result
         await manager?.finishNativeOp()
         return try outcome.get()
+    }
+
+    /// Records that the user agreed to pay with a new asset lock although the
+    /// one at `outPoint` is unfinished: a new registration or top-up is then
+    /// no longer refused for this lock
+    /// (`PlatformWalletError.unfinishedAssetLocks`). Wraps
+    /// `platform_wallet_acknowledge_unfinished_asset_lock`.
+    ///
+    /// When the lock executes after all, both pay, so call this only after a
+    /// warning that names it. The lock stays listed, with `acknowledged` set,
+    /// and can still be resumed. It holds for this lock only, until the wallet
+    /// is loaded again; nothing is stored or sent.
+    ///
+    /// Throws, with nothing recorded: `assetLockNotTracked` for a lock the
+    /// wallet does not track; `assetLockAlreadyConsumed` for one that was used
+    /// meanwhile, whose payment may have gone through, so read the wallet's
+    /// identities again before paying; `invalidParameter` for one that funds
+    /// no registration or top-up of an identity.
+    public func acknowledgeUnfinishedAssetLock(outPoint: AssetLockBuiltOutPoint) async throws {
+        let handle = self.handle
+        try await Task.detached(priority: .userInitiated) { [self] in
+            var native = Self.outPointFFI(txid: outPoint.txid, vout: outPoint.vout)
+            // Keep the wallet alive: its `deinit` destroys `handle`.
+            try withExtendedLifetime(self) {
+                try platform_wallet_acknowledge_unfinished_asset_lock(handle, &native).check()
+            }
+        }.value
     }
 }

@@ -493,8 +493,10 @@ pub enum PlatformWalletError {
     ///
     /// Each lock is one [`IdentityWallet::unfinished_locks`] lists, with what takes it further. A
     /// caller that wants to pay with a new lock anyway acknowledges every one of them first
-    /// ([`IdentityWallet::acknowledge_unfinished_lock`]).
+    /// ([`IdentityWallet::acknowledge_unfinished_lock`]). A registration then starts over from
+    /// [`IdentityWallet::provision_new_identity_keys`]: the refusal gave its slot back.
     ///
+    /// [`IdentityWallet::provision_new_identity_keys`]: crate::IdentityWallet::provision_new_identity_keys
     /// [`IdentityWallet::unfinished_locks`]: crate::IdentityWallet::unfinished_locks
     /// [`IdentityWallet::acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
     #[error(
@@ -505,10 +507,11 @@ pub enum PlatformWalletError {
     UnfinishedAssetLocks {
         /// Every lock that blocks the payment, in the order of the list.
         out_points: Vec<dashcore::OutPoint>,
-        /// The first of them a resume pays with, reported as the held lock. `None` when no resume
-        /// is known to take any of them on: another identity is in the slot a registration lock
-        /// registers, or Platform may already have used the lock.
-        resumable: Option<dashcore::OutPoint>,
+        /// For a refused top-up, the first of them a resume pays the same identity with, reported as
+        /// the held lock. `None` when no resume is known to take any of them on (Platform may
+        /// already have used the lock), and always for a refused registration: its slot holds
+        /// nothing, and the earlier lock is not its own.
+        top_up_to_resume: Option<dashcore::OutPoint>,
     },
 
     /// A tracked outpoint belongs to another funding family or identity
@@ -2433,8 +2436,8 @@ pub enum PaymentDelivery {
     /// The payment holds the tracked asset lock at this outpoint: the lock may be on the network
     /// and its funds have left the spendable balance. The payment goes on by resuming this lock,
     /// never by funding a new one, so the failed operation is not retryable: the resume is the way
-    /// on. For a new payment refused beside unfinished locks
-    /// ([`PlatformWalletError::UnfinishedAssetLocks`]) it is the earlier payment's lock.
+    /// on. For a new top-up refused beside unfinished locks
+    /// ([`PlatformWalletError::UnfinishedAssetLocks`]) it is the earlier top-up's lock.
     LockHeld(dashcore::OutPoint),
 }
 
