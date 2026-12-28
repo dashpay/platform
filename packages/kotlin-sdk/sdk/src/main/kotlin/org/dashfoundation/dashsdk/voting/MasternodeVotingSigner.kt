@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.voting
 
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.security.KeystoreSigner
 import org.dashfoundation.dashsdk.wallet.TeardownGate
 
@@ -21,6 +22,8 @@ import org.dashfoundation.dashsdk.wallet.TeardownGate
 class MasternodeVotingSigner private constructor(
     votingAddress: ByteArray,
     private val dedicatedSigner: KeystoreSigner,
+    private val network: Network,
+    private val checkedHash: ByteArray?,
 ) {
     private val address = votingAddress.copyOf()
 
@@ -47,10 +50,18 @@ class MasternodeVotingSigner private constructor(
      * @throws IllegalStateException once the voter's call has ended.
      */
     @JvmSynthetic
-    internal suspend fun <T> withSignerHandle(block: suspend (signerHandle: Long) -> T): T {
+    internal suspend fun <T> withSignerHandle(
+        voteNetwork: Network,
+        proTxHash: ByteArray,
+        block: suspend (signerHandle: Long, checkedProTxHash: ByteArray) -> T,
+    ): T {
         check(!ended) { ENDED_MESSAGE }
+        if (network != voteNetwork || (checkedHash != null && !checkedHash.contentEquals(proTxHash))) {
+            throw MasternodeVotingKeyRefusedException("The vote is for a different masternode or network.")
+        }
+        val voteHash = (checkedHash ?: proTxHash).copyOf()
         return try {
-            gate.withOp { block(dedicatedSigner.nativeHandle) }
+            gate.withOp { block(dedicatedSigner.nativeHandle, voteHash) }
         } catch (e: IllegalStateException) {
             // The gate closed between the check above and the op: report it as the voter's.
             if (ended && e.message == TeardownGate.CLOSED_MESSAGE) {
@@ -74,7 +85,11 @@ class MasternodeVotingSigner private constructor(
 
         /** The voter over [signer] for [votingAddress]; the caller owns and frees [signer]. */
         @JvmSynthetic
-        internal fun create(votingAddress: ByteArray, signer: KeystoreSigner): MasternodeVotingSigner =
-            MasternodeVotingSigner(votingAddress, signer)
+        internal fun create(
+            votingAddress: ByteArray,
+            signer: KeystoreSigner,
+            network: Network,
+            proTxHash: ByteArray?,
+        ): MasternodeVotingSigner = MasternodeVotingSigner(votingAddress, signer, network, proTxHash?.copyOf())
     }
 }

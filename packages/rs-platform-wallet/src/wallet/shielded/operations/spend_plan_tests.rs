@@ -1850,12 +1850,14 @@ async fn should_cancel_archive_document_creation_when_the_anchor_read_moves_the_
         WALLET_ID,
         &fixtures::orchard_keys(&[0x42; 32], 0),
         0,
-        Identifier::default(),
-        "note",
-        None,
-        vec![BinaryData::from(vec![1; 1024])],
+        PrivateDocumentAppend::ToType {
+            data_contract_id: Identifier::default(),
+            document_type_name: "note".to_string(),
+            entries: vec![BinaryData::from(vec![1; 1024])],
+        },
         PrivateDocumentPurpose::Entry,
         &PaymentStarted::default(),
+        None,
         &UnreachableProver,
     )
     .await
@@ -1902,4 +1904,129 @@ async fn should_cancel_a_confirmed_archive_plan_that_now_needs_seventeen_notes()
         );
         assert_eq!(unspent(&store).await, notes.len());
     }
+}
+
+#[tokio::test]
+async fn should_plan_a_spend_at_the_network_s_version_before_any_other_proved_read() {
+    let latest = PlatformVersion::latest();
+    let store = store_with(&[note(0, 10 * NOTE)]).await;
+    let plan_on = |sdk: Arc<dash_sdk::Sdk>| {
+        let store = &store;
+        async move {
+            plan_spend(
+                &sdk,
+                store,
+                WALLET_ID,
+                0,
+                ShieldedSpendKind::Unshield,
+                ShieldedSpendAmount::Exact(NOTE),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let behind = fixtures::sdk_behind_its_network(14, latest.protocol_version).await;
+    let planned = plan_on(Arc::new(behind)).await;
+
+    assert_eq!(planned, plan_on(Arc::new(fixtures::latest_sdk())).await);
+}
+
+/// The user's case: the only large note of the account pays for a request a node refused, and is
+/// held. The next payment says so, planned or not, instead of reading as a nearly empty wallet.
+#[tokio::test]
+async fn should_say_that_a_payment_holds_the_credits_the_free_notes_lack() {
+    let sdk = crate::test_support::fixtures::mock_sdk();
+    let store = Arc::new(RwLock::new(
+        crate::wallet::shielded::store::InMemoryShieldedStore::new(),
+    ));
+    let wallet_id = [0x4A; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let (small, large) = (12_168_000, 199_777_000_000);
+    {
+        let mut store = store.write().await;
+        for (n, value) in [(1u8, small), (2, large)] {
+            store
+                .save_note(
+                    id,
+                    &ShieldedNote {
+                        position: u64::from(n),
+                        ..crate::test_support::fixtures::note([n; 32], [n; 32], value, vec![])
+                    },
+                )
+                .unwrap();
+        }
+        store.mark_pending(id, &[2; 32]).unwrap();
+    }
+    let reserve = |amount| {
+        let (store, version) = (Arc::clone(&store), sdk.version());
+        async move {
+            reserve_notes_covering(&store, id, amount, 2, ShieldedFeeKind::Base, version)
+                .await
+                .map(drop)
+                .unwrap_err()
+        }
+    };
+    let plan = |amount| {
+        plan_spend(
+            &sdk,
+            &store,
+            wallet_id,
+            0,
+            ShieldedSpendKind::Transfer,
+            ShieldedSpendAmount::Exact(amount),
+        )
+    };
+
+    for refusal in [reserve(small).await, plan(small).await.unwrap_err()] {
+        assert_matches!(
+            refusal,
+            PlatformWalletError::ShieldedBalanceHeld {
+                available,
+                held,
+                required: Some(required),
+            } if available == small && held == large && required > small
+        );
+    }
+
+    store.write().await.mark_pending(id, &[1; 32]).unwrap();
+    for refusal in [reserve(small).await, plan(small).await.unwrap_err()] {
+        assert_matches!(
+            refusal,
+            PlatformWalletError::ShieldedBalanceHeld {
+                available: 0,
+                held,
+                required: None,
+            } if held == small + large
+        );
+    }
+
+    {
+        let mut store = store.write().await;
+        store.clear_pending(id, &[1; 32]).unwrap();
+        store.mark_spent(id, &[2; 32]).unwrap();
+    }
+    for refusal in [reserve(small).await, plan(small).await.unwrap_err()] {
+        assert_matches!(
+            refusal,
+            PlatformWalletError::ShieldedInsufficientBalance { available, .. }
+                if available == small,
+            "nothing is held any more"
+        );
+    }
+}
+
+#[test]
+fn should_name_the_held_credits_in_the_text_of_the_refusal() {
+    let text = |required| {
+        PlatformWalletError::ShieldedBalanceHeld {
+            available: 1,
+            held: 3,
+            required,
+        }
+        .to_string()
+    };
+    assert!(text(Some(2))
+        .starts_with("Insufficient shielded balance: available 1, required 2; 3 more is held"));
+    assert!(text(None).starts_with("Insufficient shielded balance: available 1; 3 more is held"));
 }

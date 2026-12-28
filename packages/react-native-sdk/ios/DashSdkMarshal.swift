@@ -8,6 +8,14 @@ enum DashSdkMnemonicStorage: Equatable {
     case hostHeld
 }
 
+/// `DevnetOptions` of `src/types.ts`, as given: the Swift SDK checks the name
+/// and the URL.
+struct DashSdkDevnetOptions: Equatable, Sendable {
+    let name: String
+    /// `nil`: the Swift SDK's own URL for `name`, `SDK.devnetQuorumBaseURL(name:)`.
+    let quorumURL: String?
+}
+
 /// Converts checked argument values into the Swift SDK's types, and the SDK's
 /// results back into the shapes of `src/types.ts`: bytes as lowercase hex
 /// without `0x` (a Core txid or block hash in display order, `displayHex`),
@@ -26,9 +34,30 @@ enum DashSdkMarshal {
         switch text {
         case "mainnet": return .mainnet
         case "testnet": return .testnet
+        case "devnet": return .devnet
         default:
-            throw DashSdkBridgeError("\(name) must be \"mainnet\" or \"testnet\"")
+            throw DashSdkBridgeError("\(name) must be \"mainnet\", \"testnet\" or \"devnet\"")
         }
+    }
+
+    /// `OpenManagerOptions.devnet`: required for the devnet network, refused
+    /// for every other one. Same refusal text as the Android module.
+    static func devnet(_ options: DashSdkObject, network: Network) throws -> DashSdkDevnetOptions? {
+        let given = try options.optionalObject("devnet")
+        guard network == .devnet else {
+            if given != nil {
+                throw DashSdkBridgeError("\(options.name).devnet is only for network 'devnet'")
+            }
+            return nil
+        }
+        guard let given else {
+            throw DashSdkBridgeError(
+                "\(options.name).devnet is missing: network 'devnet' needs the devnet's name")
+        }
+        return DashSdkDevnetOptions(
+            name: try DashSdkSyncArguments.cString(try given.string("name"), "\(given.name).name"),
+            quorumURL: try DashSdkSyncArguments.cString(
+                try given.optionalString("quorumUrl"), "\(given.name).quorumUrl"))
     }
 
     /// `ContextProvider`; `nil` when the option was not given.
@@ -180,6 +209,7 @@ enum DashSdkMarshal {
                 return [
                     "account": NSNumber(value: number),
                     "spendableCredits": decimal(entry.spendableCredits),
+                    "reservedCredits": decimal(entry.reservedCredits),
                     "established": entry.established,
                     "lastScannedIndex": orNull(entry.lastScannedIndex.map(decimal)),
                     "source": balanceSource(entry.source),
@@ -188,6 +218,7 @@ enum DashSdkMarshal {
             return [
                 "kind": "ready",
                 "ordinarySpendableCredits": decimal(ready.ordinarySpendableCredits),
+                "ordinaryReservedCredits": decimal(ready.ordinaryReservedCredits),
                 "ordinaryBalanceEstablished": ready.ordinaryBalanceEstablished,
                 "accounts": accounts,
             ]

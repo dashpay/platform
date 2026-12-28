@@ -329,6 +329,7 @@ The first three limits come from the meta-schema, the rest from `SystemLimits`: 
 | `max_elected_moderated_field_value_size` | 64,000 bytes (protocol version 16) | any one value of a document whose type an elected moderation team can clear, in place of `max_field_value_size` (see [Contract Moderation](data-model/contract-moderation.md#larger-values-on-elected-moderation)) |
 | `max_typed_array_items` | 1024 | a typed array's `maxItems` |
 | `max_references_per_document` | 256 | references one document carries; from protocol version 16, on a type with [`permissions`](contract-keywords/permissions.md), with the leaves of every role its rules name |
+| `max_referenced_contracts_per_document` | 16 (protocol version 16) | other contracts one type names in its references and in the roles its [`permissions`](contract-keywords/permissions.md) name; and the different contracts the references of one document write read (`DocumentReferencesTooManyContractsError`, 40157) |
 | `max_reference_operands` | 4 | operands in one `anyOf` or `allOf` of a reference or a role |
 | `max_reference_expression_depth` | 4 | nesting of reference and role expressions |
 | `max_property_constraints` | 16 | rules in one `propertyConstraints` |

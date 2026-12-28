@@ -130,7 +130,11 @@ testactivationheight=mn_rr@1000
 maxtipage=315360000
 {{? it.core.spork.address}}sporkaddr={{=it.core.spork.address}}{{?}}
 {{? it.core.spork.privateKey}}sporkkey={{=it.core.spork.privateKey}}{{?}}
-llmqtestinstantsenddip0024=llmq_test_instantsend
+{{?it.core.local.llmq.params.test}}# RS-DAPI expects string warnings in getnetworkinfo and getblockchaininfo.
+deprecatedrpc=warnings
+{{?}}{{~Object.entries(it.core.local.llmq.params) :param}}{{?param[1]}}llmq{{=param[0].toLowerCase()}}params={{=param[1]}}
+{{?}}{{~}}{{?it.core.local.llmq.dip0024QuorumsHeight !== null}}dip0024quorumsheight={{=it.core.local.llmq.dip0024QuorumsHeight}}
+{{?}}llmqtestinstantsenddip0024={{=it.core.local.llmq.instantSend}}
 
 {{?? it.network === 'devnet'}}
 devnet={{=it.core.devnet.name}}

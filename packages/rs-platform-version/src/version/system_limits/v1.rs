@@ -152,6 +152,7 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_time_range_overlap_factor: None,
     max_time_range_ttl_seconds: None,
     min_time_range_ttl_drop_operations_per_write: None,
+    max_time_range_ttl_drops_per_block: None,
     min_document_ttl_seconds: None,
     max_document_ttl_seconds: None,
     max_document_expirations_per_block: 0,
@@ -175,4 +176,6 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_temporary_classical_key_budget: None, // read only from protocol version 16
     max_random_draw_work_per_block: None, // no type draws a value before protocol version 17
     max_random_draw_work_per_document: None, // no type draws a value before protocol version 17
+    max_document_generated_bytes: None, // read only from protocol version 16
+    max_referenced_contracts_per_document: None, // read only from protocol version 16
 };

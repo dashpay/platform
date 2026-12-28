@@ -2,6 +2,9 @@ use super::super::key_selection::tests::{refused_purposes, signature_refusal_of}
 use super::*;
 use crate::test_support::fixtures::core_address;
 use crate::test_support::prelude::*;
+use dash_sdk::platform::transition::put_contract::{
+    CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS,
+};
 // These helpers used to live in this file and now live in `crate::test_support::signing`. They
 // are re-exported here so that a test file written against the old path, in a pull request
 // opened before the move, still compiles once it lands. New code imports them from
@@ -423,11 +426,11 @@ fn should_prefer_a_hash160_transfer_key_over_a_lower_id_ml_dsa_one() {
 }
 
 #[test]
-fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() {
+fn should_take_a_hash160_transfer_key_before_a_bls_one_for_a_credit_operation() {
     for ids in [[3, 4], [4, 3]] {
         let identity = transfer_keys_of_types([
-            (ids[0], KeyType::BLS12_381),
-            (ids[1], KeyType::ECDSA_HASH160),
+            (ids[0], KeyType::ECDSA_HASH160),
+            (ids[1], KeyType::BLS12_381),
         ]);
         let chosen = credit_signing_key(
             &identity,
@@ -439,6 +442,41 @@ fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() 
         .unwrap()
         .id();
         assert_eq!(chosen, ids[0]);
+        let only_bls = credit_signing_key(
+            &identity,
+            None,
+            &available(&[ids[1]]),
+            false,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .id();
+        assert_eq!(
+            only_bls, ids[1],
+            "a signer holding only the BLS12_381 key signs with it"
+        );
+    }
+}
+
+#[test]
+fn should_take_a_hash256_transfer_key_before_a_composite_one_for_a_credit_operation() {
+    for ids in [[3, 4], [4, 3]] {
+        let identity = transfer_keys_of_types([
+            (ids[0], KeyType::ML_DSA_65_HASH256),
+            (ids[1], KeyType::ML_DSA_65_ECDSA_P384),
+        ]);
+        for allow_owner in [false, true] {
+            let chosen = credit_signing_key(
+                &identity,
+                None,
+                &available(&[3, 4]),
+                allow_owner,
+                &StoppedKeyTypes::none(),
+            )
+            .unwrap()
+            .id();
+            assert_eq!(chosen, ids[0], "allow_owner: {allow_owner}");
+        }
     }
 }
 
@@ -554,6 +592,58 @@ fn should_sign_a_contract_transition_only_with_a_key_free_of_contract_bounds() {
     )
     .unwrap();
     assert_eq!(chosen.map(|key| key.id()), Some(3));
+}
+
+/// Platform refuses a contract create or update signed by a key with a budget or an expiry, so
+/// one is not taken even when it is the only key left, or the only one the signer can reach.
+#[test]
+fn should_never_sign_a_contract_with_a_key_with_limits() {
+    use super::super::key_selection::tests::{identity as identity_of, key};
+
+    let budget = || key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None);
+    let expiry = || key(2, SecurityLevel::CRITICAL).with_limits(None, Some(u64::MAX));
+    let unlimited = || key(3, SecurityLevel::CRITICAL);
+    for levels in [
+        &CONTRACT_CREATE_SIGNING_LEVELS[..],
+        &CONTRACT_UPDATE_SIGNING_LEVELS[..],
+    ] {
+        let only_limited = identity_of(vec![budget(), expiry()]);
+        assert!(contract_signing_key(
+            &only_limited,
+            &KeyFilter(|_| true),
+            levels,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .is_none());
+
+        let with_unlimited = identity_of(vec![budget(), expiry(), unlimited()]);
+        let unreachable = contract_signing_key(
+            &with_unlimited,
+            &KeyFilter(|key: &IdentityPublicKey| key.id() != 3),
+            levels,
+            &StoppedKeyTypes::none(),
+        )
+        .expect_err("the only key that may sign is out of the signer's reach");
+        assert!(
+            unreachable
+                .to_string()
+                .contains("Signing key 3 is unavailable"),
+            "{unreachable}"
+        );
+        let refusal = check_signing_key(
+            &budget(),
+            &KeyFilter(|_| true),
+            &[Purpose::AUTHENTICATION],
+            levels,
+            &WALLET_SIGNING_KEY_TYPES,
+            SigningScope::ContractWrite,
+        );
+        assert_matches!(
+            refusal.as_ref().err().and_then(signature_refusal_of),
+            Some(SignatureError::PublicKeyWithLimitsCannotSignDataContractTransitionError(_))
+        );
+    }
 }
 
 #[test]
@@ -979,7 +1069,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .withdraw_identity_credits(&owner, 1_000_000, &core_address(), &signer, None)
+        .withdraw_identity_credits(&owner, 30_000_000, &core_address(), &signer, None)
         .await
         .unwrap_err();
     // A withdrawal is a pending operation: the broadcast the mock does not answer may
@@ -1139,6 +1229,7 @@ async fn should_report_no_usable_master_key_as_a_typed_error() {
             vec![],
             &KeyFilter(|_| true),
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1159,4 +1250,35 @@ async fn should_release_profile_wallet_lock_before_signer_callback() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("available to signer"), "{error}");
+}
+
+#[tokio::test]
+async fn should_read_a_failure_as_not_sent_only_while_nothing_was_signed() {
+    use crate::test_support::signing::CancelledPrompt;
+    use crate::PaymentDelivery;
+
+    let identity = two_authentication_keys();
+    let failure = || PlatformWalletError::InvalidIdentityData("the write failed".to_string());
+
+    let host = CancelledPrompt::default();
+    let attempts = SigningAttempts::new(&host);
+    let delivery = |error: PlatformWalletError| error.payment_delivery();
+    assert_eq!(
+        delivery(attempts.before_dispatch_unless_signed(failure())),
+        PaymentDelivery::NotSent
+    );
+    attempts.sign(key(&identity, 1), b"data").await.unwrap_err();
+    assert_eq!(
+        delivery(attempts.before_dispatch_unless_signed(failure())),
+        PaymentDelivery::NotSent
+    );
+
+    let host = MismatchedStoredKeys::new(&[1]);
+    let attempts = SigningAttempts::new(&host);
+    attempts.sign(key(&identity, 1), b"data").await.unwrap_err();
+    attempts.sign(key(&identity, 2), b"data").await.unwrap();
+    assert_eq!(
+        delivery(attempts.before_dispatch_unless_signed(failure())),
+        PaymentDelivery::MaybeSent
+    );
 }

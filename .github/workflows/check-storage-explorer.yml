@@ -13,7 +13,12 @@ on:
 jobs:
   check:
     name: Verify explorer covers all SwiftData models
-    runs-on: ubuntu-latest
+    # Same fork policy as `changes` in tests.yml: this runs the pull request's script.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
+      && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v4
 

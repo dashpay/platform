@@ -120,8 +120,9 @@ pub unsafe extern "C" fn dash_sdk_signer_from_private_key_supports_key_type(key_
 /// secret, instead of keeping a list of key types of its own. Returns `true` exactly for the
 /// key types `KeyType::signs_with_private_key` accepts: `ECDSA_SECP256K1`, `ECDSA_HASH160`,
 /// `ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_44`, `ECDSA_P384` (10, from
-/// its 48 byte scalar) and `ML_DSA_65_ECDSA_P384` (11, from its 80 byte private key: the
-/// ML-DSA-65 seed, then the P-384 scalar). Every other key type, and a byte that is no key
+/// its 48 byte scalar), `ML_DSA_65_ECDSA_P384` (11, from its 80 byte private key: the
+/// ML-DSA-65 seed, then the P-384 scalar) and `ML_DSA_65_ECDSA_P384_HASH256` (14, from the same
+/// 80 bytes). Every other key type, and a byte that is no key
 /// type, is `false`; that includes the key types that sign nothing (`ML_KEM_768_ECDH_P384`,
 /// 13, among them), so a signer refuses them.
 ///
@@ -137,8 +138,10 @@ pub unsafe extern "C" fn dash_sdk_identity_private_key_signs_key_type(key_type: 
 /// scheme of the key's type: a 65 byte ECDSA signature for `ECDSA_SECP256K1` and
 /// `ECDSA_HASH160` (a 32 byte secp256k1 scalar), 2,420 bytes for `ML_DSA_44`, 3,309 bytes for
 /// `ML_DSA_65`, 5,261 bytes for `ML_DSA_65_HASH256` (the public key and the signature) and
-/// 7,856 bytes for `SLH_DSA_SHA2_128S` (each a 32 byte seed). `IdentityPublicKey::sign_with_private_key` does
-/// the work.
+/// 7,856 bytes for `SLH_DSA_SHA2_128S` (each a 32 byte seed), 96 bytes for `ECDSA_P384` (its 48
+/// byte scalar), and, from the 80 byte seed and scalar, 3,405 bytes for `ML_DSA_65_ECDSA_P384`
+/// and 5,406 bytes for `ML_DSA_65_ECDSA_P384_HASH256` (the public key and the signature).
+/// `IdentityPublicKey::sign_with_private_key` does the work.
 ///
 /// `key_type` is the DPP `KeyType` byte and `public_key_data` the key's data as the identity
 /// holds it (`IdentityPublicKey::data()`). The private key must be that key's: a private key
@@ -584,7 +587,7 @@ pub unsafe extern "C" fn dash_sdk_sign_with_mnemonic_and_path(
 mod tests {
     use super::*;
     use crate::dash_sdk_error_free;
-    use dash_sdk::dpp::util::{ml_dsa_44, ml_dsa_65, slh_dsa_sha2_128s};
+    use dash_sdk::dpp::util::{ml_dsa_44, ml_dsa_65, ml_dsa_65_ecdsa_p384, slh_dsa_sha2_128s};
 
     /// The single key signer signs ECDSA, so the predicate a storing signer asks before it
     /// signs is true for the two ECDSA key types and false for every other key type, the
@@ -623,6 +626,7 @@ mod tests {
             KeyType::ML_DSA_65,
             KeyType::ML_DSA_65_HASH256,
             KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
         ] {
             assert!(unsafe { dash_sdk_identity_private_key_signs_key_type(key_type as u8) });
         }
@@ -724,6 +728,30 @@ mod tests {
         assert_eq!(signature.len(), slh_dsa_sha2_128s::SIGNATURE_SIZE);
         slh_dsa_sha2_128s::verify_data_signature(data, &signature, &slh_dsa_data)
             .expect("expected the SLH-DSA-SHA2-128s signature to verify");
+
+        // The 80 byte seed and scalar of the composite key the data is the hash of.
+        let hashed_composite = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+        let composite_private_key = [0x21u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        let hashed_composite_data = hashed_composite
+            .public_key_data_from_private_key_slice(&composite_private_key, Network::Testnet)
+            .expect("expected the key data of the private key");
+        let signature = sign_through_ffi(
+            hashed_composite,
+            &hashed_composite_data,
+            &composite_private_key,
+            data,
+        )
+        .expect("expected a composite signature with its public key");
+        assert_eq!(
+            signature.len(),
+            ml_dsa_65_ecdsa_p384::SIGNATURE_WITH_PUBLIC_KEY_SIZE
+        );
+        ml_dsa_65_ecdsa_p384::verify_data_signature_with_public_key(
+            data,
+            &signature,
+            &hashed_composite_data,
+        )
+        .expect("expected the hashed composite signature to verify");
     }
 
     /// A private key stored under another key's public key, or of the wrong size for its type

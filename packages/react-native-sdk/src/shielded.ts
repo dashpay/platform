@@ -108,7 +108,7 @@ export type ShieldedIdentityKeyBounds =
  * One public key of an identity to register: Swift
  * `ManagedPlatformWallet.IdentityPubkey`, Kotlin `IdentityPubkey`. The
  * numbers are the protocol's: `keyType` as rs-dpp numbers `KeyType`
- * (0 ECDSA_SECP256K1 ... 13 ML_KEM_768_ECDH_P384), `purpose` (0 AUTHENTICATION ...
+ * (0 ECDSA_SECP256K1 ... 14 ML_DSA_65_ECDSA_P384_HASH256), `purpose` (0 AUTHENTICATION ...
  * 6 OWNER) and `securityLevel` (0 MASTER ... 3 MEDIUM).
  */
 export interface ShieldedIdentityKey {
@@ -527,7 +527,12 @@ export function warmUpShieldedProver(): Promise<void> {
 /**
  * The consensus fee, in credits, of a pool-paid shielded transition with
  * `numActions` Orchard actions (a single-note spend with change is 2), at
- * the protocol version the manager's network runs. No network request.
+ * the protocol version the manager's network runs. No network request:
+ * `configureShielded` learns that version in the background, and an
+ * estimate read before that, or offline, is priced at the version the SDK
+ * starts from and can be lower. The fee is the network's when
+ * `verifiedVersion` of `protocolVersionInfo` is not `null` and equals
+ * `effectiveVersion`.
  * iOS: `estimateShieldedFee(kind:numActions:)`.
  * Android: `estimateShieldedFee(kind, numActions)`.
  */
@@ -861,7 +866,9 @@ export function shieldedTokenPoolUnwatch(managerId: ManagerId, walletId: WalletI
 
 /**
  * The notes a token pool spend of `amount` would use and its fee, as Rust
- * picks them now. Nothing is reserved or sent.
+ * picks them now. Nothing is reserved or sent. The fee is that of the
+ * network's protocol version, which one proved read learns first when it is
+ * not known yet.
  * iOS: `shieldedTokenSpendPreview(walletId:account:dataContractId:tokenContractPosition:kind:amount:)`.
  * Android: `shieldedTokenSpendPreview(walletId, contractId, tokenPosition, kind, amount, account)`.
  */

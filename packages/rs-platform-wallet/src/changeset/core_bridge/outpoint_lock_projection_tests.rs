@@ -107,11 +107,11 @@ async fn should_store_the_lock_of_a_tracked_collateral_with_the_block_that_bring
     };
     let incoming = Transaction::dummy(&address, 9..10, &[MASTERNODE_COLLATERAL_DUFFS]);
     let collateral = OutPoint::new(incoming.txid(), 0);
-    assert!(
-        track_masternode_collaterals(&manager, &BTreeSet::from([collateral]))
-            .await
-            .is_empty()
-    );
+    assert!(track_masternode_collaterals(
+        &mut *manager.write().await,
+        &BTreeSet::from([collateral])
+    )
+    .is_empty());
 
     let block = Block::dummy(2, vec![incoming]);
     manager

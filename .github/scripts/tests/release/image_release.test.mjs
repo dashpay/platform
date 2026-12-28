@@ -1,3 +1,4 @@
+import { protocolVersion, releaseMetadata } from '../../../../scripts/release/release_metadata.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,7 +7,7 @@ import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKeyPairSync, sign, verify } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { compareVersion, checkEntries, payloadFor, predecessor, resolveReleaseSeed, seedTrack, selectSeed, verifyPredecessorSeed } from '../../../../scripts/release/image_lock.mjs';
+import { generate, compareVersion, checkEntries, payloadFor, predecessor, resolveReleaseSeed, seedTrack, selectSeed, verifyPredecessorSeed } from '../../../../scripts/release/image_lock.mjs';
 import {
   checkApproval, cosignVerifyArgs, images, reconcile, signWithDiskKey, signWithPiv,
 } from '../../../../scripts/release/image_approvals.mjs';
@@ -443,5 +444,48 @@ test('the release workflows sign in to Docker Hub with OIDC and pass no stored D
   assert.doesNotMatch(finalizeJob, /docker\/login-action/, 'the finalize job only reads Docker Hub');
   for (const name of ['release.yml', 'release-docker-image.yml', 'release-finalize.yml']) {
     assert.doesNotMatch(workflow(name), /DOCKERHUB_(?!OIDC_CONNECTIONID)[A-Z_]*/, `${name} names a stored Docker Hub secret`);
+  }
+});
+
+test('release metadata checks all protocol declarations and exact attended versions', () => {
+  const files = {
+    'mod.rs': 'pub const LATEST_VERSION: ProtocolVersion = PROTOCOL_VERSION_17;',
+    'protocol_version.rs': 'pub const PLATFORM_VERSIONS: &[PlatformVersion] = &[PLATFORM_V16, PLATFORM_V17,];',
+    'v17.rs': 'pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;\npub const PLATFORM_V17: PlatformVersion = PlatformVersion {\n    protocol_version: PROTOCOL_VERSION_17,\n};',
+  };
+  const read = (name) => files[path.basename(name)];
+  assert.equal(protocolVersion(read), 17);
+  for (const source of ['VERSION_17;', 'V17,', '= 17;', 'VERSION_17,']) {
+    assert.throws(() => protocolVersion((name) => read(name)?.replace(source, source.replace('17', '18'))));
+  }
+  assert.equal(releaseMetadata('5.3.0', 17, ['5.2', '5.3.1']).toString(), '{"version":"5.3.0","protocolVersion":17}\n');
+  for (const entry of ['5.3', '5.3.0']) {
+    assert.equal(releaseMetadata('5.3.0', 17, [entry]).toString(), '{"version":"5.3.0","protocolVersion":17,"unattended":false}\n');
+  }
+});
+
+test('a restored image bundle regenerates the exact signed metadata', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-metadata-'));
+  const metadata = releaseMetadata(version, 17, ['5.2']);
+  const seed = { digest, evidence: [{ payload: 'AA==', signature: 'seed' }] };
+  const services = {
+    metadataAt: () => metadata,
+    resolveReleaseSeed: async () => seed,
+    expandSeed: () => ({ seed }),
+    checkEntries: async () => {},
+  };
+  try {
+    const file = path.join(dir, 'dashmate-release.json');
+    const build = () => generate(version, dir, [digest, digest, digest], services);
+    await build();
+    const lock = JSON.parse(fs.readFileSync(path.join(dir, 'image-lock.json')));
+    assert.equal(lock.protocolVersion, 17);
+    assert.equal(lock.unattended, false);
+    assert.deepEqual(fs.readFileSync(file), metadata);
+    fs.unlinkSync(file);
+    await build();
+    assert.deepEqual(fs.readFileSync(file), metadata);
+  } finally {
+    fs.rmSync(dir, { recursive: true });
   }
 });

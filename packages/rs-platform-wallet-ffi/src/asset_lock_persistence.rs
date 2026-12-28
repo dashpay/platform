@@ -52,7 +52,10 @@ pub struct AssetLockEntryFFI {
     /// 3 = IdentityInvitation, 4 = AssetLockAddressTopUp,
     /// 5 = AssetLockShieldedAddressTopUp.
     pub funding_type: u8,
-    /// Identity index used during creation.
+    /// Identity index used during creation. `u32::MAX` when it is not known
+    /// (`platform_wallet::UNKNOWN_REGISTRATION_SLOT`): a registration lock
+    /// rebuilt from the chain that no resume took a slot for yet. Store it and
+    /// give it back unchanged.
     pub identity_index: u32,
     /// Locked amount in duffs (1 DASH = 1e8 duffs).
     pub amount_duffs: u64,

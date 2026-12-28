@@ -62,11 +62,8 @@ impl IdentityCreateFromAddressesTransitionMethodsV0 for IdentityCreateFromAddres
                 ..Default::default()
             };
 
-        let public_keys = identity
-            .public_keys()
-            .values()
-            .map(|public_key| public_key.clone().into())
-            .collect();
+        let public_keys =
+            IdentityPublicKeyInCreation::from_enabled_keys(identity.public_keys().values())?;
         identity_create_from_addresses_transition.set_public_keys(public_keys);
 
         // Get signable bytes for the state transition

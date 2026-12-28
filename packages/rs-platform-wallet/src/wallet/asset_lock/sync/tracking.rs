@@ -10,10 +10,11 @@ use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::changeset::ShieldedRecipientRaw;
 use crate::changeset::PersistenceCapabilities;
+use crate::changeset::PersistenceErrorKind;
 use crate::changeset::PlatformAddressRecipients;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::persister::NotDurable;
+use crate::wallet::platform_wallet::PlatformWalletInfo;
 use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -156,7 +157,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// recipient (it refuses to overwrite one). An error after the commit (the
     /// lock swept, consumed, or recording another recipient by then) leaves
     /// the recipient stored. After any error the caller reads the tracked lock
-    /// before offering another identity.
+    /// before offering another identity. One write leaves it open: when the
+    /// store could not settle its commit
+    /// ([`PersistenceErrorKind::Unsettled`](crate::changeset::PersistenceErrorKind::Unsettled)),
+    /// the message says so, and a restart may find this recipient until the
+    /// same or another one is assigned.
     ///
     /// `generation` is the caller's handle's wallet generation. A wallet
     /// removed, or re-created under its id, since the handle was taken is
@@ -198,9 +203,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self.persister
             .assign_asset_lock_identity_recipient(*out_point, identity)
             .map_err(|error| {
+                let left = if error.kind() == Some(PersistenceErrorKind::Unsettled) {
+                    "a restart may still find it, so assign the identity again"
+                } else {
+                    "nothing of it was stored"
+                };
                 PlatformWalletError::Persistence(format!(
-                    "asset-lock identity recipient was not assigned, and nothing of it was \
-                     stored: {error}"
+                    "asset-lock identity recipient was not assigned, and {left}: {error}"
                 ))
             })?;
         // The backend has committed the recipient, so it is published even if
@@ -344,6 +353,29 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
+    /// Mark the lock at `out_point`, which Platform proved used, as [`AssetLockStatus::Consumed`]
+    /// in `info`, the wallet's state the caller holds for writing. Returns the row for the caller
+    /// to store, also when it was consumed already: the store of an earlier call may have failed.
+    ///
+    /// `None` when there is nothing to store: the wallet does not track the lock (an invitation's
+    /// belongs to the wallet that made it), or the row ends in its own flow (a drain's, a refund's).
+    pub(crate) fn consume_used_lock(
+        &self,
+        info: &mut PlatformWalletInfo,
+        out_point: &OutPoint,
+    ) -> Option<AssetLockChangeSet> {
+        let entry = info.tracked_asset_locks.get_mut(out_point)?;
+        if entry.operation_id.is_some() || entry.status.is_completion_receipt() {
+            return None;
+        }
+        entry.status = AssetLockStatus::Consumed;
+        entry.proof = None;
+        let mut changes = AssetLockChangeSet::default();
+        changes.asset_locks.insert(*out_point, (&*entry).into());
+        self.release_resume_dispatch_claims(out_point);
+        Some(changes)
+    }
+
     /// End the lock at `out_point` as [`AssetLockStatus::Refunded`] and make that durable. Called
     /// once a verified receipt shows that its refund executed, or again for a refund whose record
     /// did not reach the store ([`Self::refund_awaits_storage`]).
@@ -369,7 +401,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             changes.asset_locks.insert(*out_point, (&*entry).into());
         }
         self.release_resume_dispatch_claims(out_point);
-        let stored = self.persister.store_durably(PlatformWalletChangeSet {
+        let stored = self.persister.store_or_owe(PlatformWalletChangeSet {
             asset_locks: Some(changes),
             ..Default::default()
         });
@@ -444,31 +476,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             (previous, candidate, cs)
         };
 
-        let refusal_stages_nothing = self.persister.offers_store_and_commit();
-        let persist_failure = match self.persister.store_durably(PlatformWalletChangeSet {
+        if let Err(error) = self.persister.store(PlatformWalletChangeSet {
             asset_locks: Some(cs.clone()),
             ..Default::default()
         }) {
-            Err(not_durable) => {
-                let may_rollback = match &not_durable {
-                    NotDurable::Store(error) => refusal_stages_nothing || !error.is_transient(),
-                    NotDurable::Flush(error) => !error.is_transient(),
-                    NotDurable::Lost => true,
-                    NotDurable::OtherFlushUnsettled => false,
-                };
-                Some((not_durable.to_string(), may_rollback))
-            }
-            Ok(()) if self.persister.store_commits_inline() => self
-                .persister
-                .flush()
-                .err()
-                .map(|error| (error.to_string(), false)),
-            Ok(()) => None,
-        };
-        if let Some((error, may_rollback)) = persist_failure {
-            if !may_rollback {
-                return Err(PlatformWalletError::Persistence(error));
-            }
             let mut state = self.core.write_info().await;
             if let Some(current) = state
                 .as_mut()
@@ -481,7 +492,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     *current = previous;
                 }
             }
-            return Err(PlatformWalletError::Persistence(error));
+            return Err(PlatformWalletError::Persistence(error.to_string()));
         }
 
         Ok(cs)
@@ -511,16 +522,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> WalletResult<Option<AssetLockChangeSet>> {
         self.advance_asset_lock_status_with(
             out_point,
-            |current| expected(current).then_some(new_status),
+            |row| expected(&row.status).then_some(new_status),
             proof,
         )
         .await
     }
 
     /// Record the proof a flow obtained for the lock it has driven since it read the row at
-    /// `seen`, and queue the row for persistence. The row's status follows
+    /// `seen`, and store the row. The row's status follows
     /// [`AssetLockStatus::after_proof_in_flow`]; a row that moved on meanwhile is left as it is
-    /// and nothing is queued. A consumed row is the error it always was.
+    /// and nothing is stored. A consumed row is the error it always was.
     pub(crate) async fn record_flow_proof(
         &self,
         out_point: &OutPoint,
@@ -530,7 +541,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let advanced = self
             .advance_asset_lock_status_with(
                 out_point,
-                |current| current.after_proof_in_flow(seen, proof),
+                |row| row.status.after_proof_in_flow(seen, proof),
                 Some(proof.clone()),
             )
             .await?;
@@ -540,13 +551,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(())
     }
 
-    /// Move the row to the status `decide` derives from its current one, attaching `proof` when
-    /// there is one. `decide` runs under the write that applies its answer, so the status it reads
-    /// cannot change before the write. `None` leaves the row as it is and returns `Ok(None)`.
+    /// Move the row to the status `decide` derives from the current row, attaching `proof` when
+    /// there is one; a row that becomes consumed holds no proof any longer. `decide` runs under
+    /// the write that applies its answer, so the row it reads cannot change before the write.
+    /// `None` leaves the row as it is and returns `Ok(None)`.
     pub(crate) async fn advance_asset_lock_status_with(
         &self,
         out_point: &OutPoint,
-        decide: impl FnOnce(&AssetLockStatus) -> Option<AssetLockStatus>,
+        decide: impl FnOnce(&TrackedAssetLock) -> Option<AssetLockStatus>,
         proof: Option<AssetLockProof>,
     ) -> WalletResult<Option<AssetLockChangeSet>> {
         let mut info = self.core.write_info().await?;
@@ -569,12 +581,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if entry.status != AssetLockStatus::Built {
             self.release_resume_dispatch_claims(out_point);
         }
-        let Some(new_status) = decide(&entry.status) else {
+        let Some(new_status) = decide(entry) else {
             tracing::info!(
                 outpoint = %out_point,
                 current = ?entry.status,
-                "advance_asset_lock_status: the row moved on while this \
-                 transition was in flight; leaving it where it is"
+                "advance_asset_lock_status: the row's current status takes no \
+                 change from this transition; leaving it where it is"
             );
             return Ok(None);
         };
@@ -586,7 +598,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ));
         }
         entry.status = new_status;
-        if proof.is_some() {
+        if entry.status.is_consumed() {
+            entry.proof = None;
+        } else if proof.is_some() {
             entry.proof = proof;
         }
 

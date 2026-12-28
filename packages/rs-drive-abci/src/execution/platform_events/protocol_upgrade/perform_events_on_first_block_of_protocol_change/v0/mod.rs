@@ -1022,7 +1022,8 @@ where
 
     /// When transitioning to version 16 we replace the DashPay contract with its v4 (v16 note
     /// 22), insert the key exchange contract (v16 note 25), replace the keyword search contract
-    /// with its v2 (v16 note 51) and add the emergency switches
+    /// with its v2 (v16 note 51), list the masternode identities by their owner and payout
+    /// keys (v16 note 53) and add the emergency switches
     /// branch of the votes tree (v16 note 2) and the tree of the public keys stored for
     /// platform addresses (v16 note 12). The token marketplace
     /// is not part of version 16 (v16 note 1): its escrow trees and the token market contract
@@ -1041,6 +1042,15 @@ where
             block_platform_state,
             block_platform_state.last_committed_core_height(),
             block_info,
+            transaction,
+            platform_version,
+        )?;
+
+        // Owner and payout keys in the lookup by key hash (v16 note 53): new masternode
+        // identities are listed as they are created, and this lists those that exist. After the
+        // reconciliation above, so the payout keys it added are there already.
+        self.list_masternode_identities_by_key_hash(
+            block_platform_state,
             transaction,
             platform_version,
         )?;
@@ -1134,6 +1144,15 @@ where
 
         self.drive
             .insert_archive_fee_pool(Some(transaction), platform_version)?;
+
+        // The queue of the windows of `timeRange` indexes with a `ttl` (v16 note 58), empty,
+        // under `Misc`. The same helper builds it at genesis
+        // (`create_initial_state_structure_v5`), right after the archive fee pool as here,
+        // so both node populations build the same `[Misc]` subtree. A window created before
+        // this block has no entry in it until a write adds a tree to it, and is also removed
+        // with a later window of its grid that expires.
+        self.drive
+            .insert_time_range_ttl_windows_tree(Some(transaction), platform_version)?;
 
         // Contracts stored as typed definitions (v16 note 6): from this version a contract
         // registered or updated is stored as its definitions alone, and this rewrites every
@@ -5564,6 +5583,95 @@ mod tests {
             committed_subtree_hash(&platform_b, root, platform_version_16),
             "CONSENSUS FORK: [AddressBalances] authenticates to a different hash on a fresh \
              genesis-v16 node and an in-place-upgraded one"
+        );
+    }
+
+    /// The queue of the windows of `timeRange` indexes with a `ttl` exists from protocol
+    /// version 16 (v16 note 58). A chain born at 16 builds it at genesis and a chain upgraded
+    /// to 16 builds it on the first block of that version, both through
+    /// `Drive::insert_time_range_ttl_windows_tree`, and the two must hold the same `[Misc]`
+    /// subtree where the queue is.
+    #[test]
+    fn test_genesis_v16_and_upgrade_to_v16_build_identical_time_range_ttl_windows_tree() {
+        use drive::drive::document::time_range_ttl_windows::paths::TIME_RANGE_TTL_WINDOWS_KEY;
+
+        let platform_version_16 = PlatformVersion::get(16).expect("expected v16");
+        let grove_version = &platform_version_16.drive.grove_version;
+        let root = RootTree::Misc as u8;
+
+        let platform_a = TestPlatformBuilder::new()
+            .with_initial_protocol_version(16)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let platform_b = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .with_no_core_masternodes()
+            .set_genesis_state();
+
+        let queue = |platform: &crate::platform_types::platform::Platform<
+            crate::rpc::core::MockCoreRPCLike,
+        >,
+                     txn: drive::grovedb::TransactionArg| {
+            let root_path: [&[u8]; 1] = [&[root]];
+            platform
+                .drive
+                .grove
+                .get(
+                    SubtreePath::from(&root_path[..]),
+                    TIME_RANGE_TTL_WINDOWS_KEY,
+                    txn,
+                    grove_version,
+                )
+                .value
+        };
+        // A genuine v15 genesis has no such tree, and a v16 genesis has it, empty.
+        assert!(queue(&platform_b, None).is_err());
+        assert!(queue(&platform_a, None)
+            .expect("expected the queue at a v16 genesis")
+            .is_any_tree());
+
+        // Through the dispatcher a block runs on the first block of a version, so the test
+        // fails if the ladder stops reaching the rung for 16.
+        let txn_b = platform_b.drive.grove.start_transaction();
+        platform_b
+            .perform_events_on_first_block_of_protocol_change(
+                &platform_b.state.load(),
+                &mut PlatformState::clone(&platform_b.state.load()),
+                &BlockInfo::default(),
+                &txn_b,
+                15,
+                platform_version_16,
+            )
+            .expect("upgrade: the protocol change from 15 to 16 should succeed");
+        assert!(queue(&platform_b, Some(&txn_b))
+            .expect("expected the queue after the upgrade")
+            .is_any_tree());
+
+        let diffs = collect_subtree_diffs(&platform_a, &platform_b, &txn_b, vec![vec![root]]);
+        assert!(
+            diffs.is_empty(),
+            "CONSENSUS FORK: the [Misc] subtree differs between a fresh genesis-v16 node and \
+             an in-place-upgraded v16 node.\n{}",
+            diffs.join("\n"),
+        );
+
+        // The walk compares decoded keys and elements, not the Merk hash of `[Misc]`, which
+        // also depends on the order its keys went in. GroveDB proves only committed state, so
+        // the upgrade is committed first.
+        platform_b
+            .drive
+            .grove
+            .commit_transaction(txn_b)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+        assert_eq!(
+            committed_subtree_hash(&platform_a, root, platform_version_16),
+            committed_subtree_hash(&platform_b, root, platform_version_16),
+            "CONSENSUS FORK: [Misc] authenticates to a different hash on a fresh genesis-v16 \
+             node and an in-place-upgraded one"
         );
     }
 

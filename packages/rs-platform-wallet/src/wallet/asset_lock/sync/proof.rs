@@ -417,7 +417,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let advanced = self
             .advance_asset_lock_status_with(
                 out_point,
-                |current| current.after_proof(&chain_proof),
+                |row| row.status.after_proof(&chain_proof),
                 Some(chain_proof.clone()),
             )
             .await?;

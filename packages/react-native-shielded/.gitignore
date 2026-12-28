@@ -1,0 +1,18 @@
+# Installed with npm from this folder; never part of the monorepo's Yarn install.
+node_modules/
+
+# TypeScript output, built by `npm run build` before packing.
+lib/
+
+# Placed by scripts/build-android.sh and scripts/build-ios.sh: libdashshielded for each platform.
+android/src/main/jniLibs/
+ios/vendor/
+# What each was built from, recorded by the same scripts.
+.native/
+
+# Android build output.
+android/build/
+android/.gradle/
+android/.cxx/
+
+*.tgz

@@ -121,7 +121,6 @@ where
     P: PlatformWalletPersistence + ?Sized,
 {
     persister.stores_dashpay_backfill()
-        && persister.store_commits_inline()
         && persister.persistence_capabilities().contains(
             PersistenceCapabilities::ATOMIC_CHANGESETS
                 .union(PersistenceCapabilities::ACCOUNT_ADDRESS_POOLS),

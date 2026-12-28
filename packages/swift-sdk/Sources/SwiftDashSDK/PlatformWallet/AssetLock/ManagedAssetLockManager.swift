@@ -66,6 +66,12 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         case recoveredFromChain = 5
         /// The wallet drain was proven and its owned output recorded durably.
         case drainCompleted = 6
+        /// An external Platform-address funding whose recorded recipients were
+        /// not paid: the network could no longer credit them, and
+        /// `ManagedPlatformAddressWallet.refundUnpayableExternalFunding` gave
+        /// the whole lock, less the fee, back to this wallet. Final, and never
+        /// to be shown as paid: `consumed` is what a paid lock ends as.
+        case refunded = 7
     }
 
     /// A tracked asset lock.
@@ -74,6 +80,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         public let vout: UInt32
         public let accountIndex: UInt32
         public let fundingType: FundingType
+        /// The identity slot as the lock records it: `UInt32.max` on a
+        /// registration lock rebuilt from the chain that no resume took a slot
+        /// for. `PlatformWalletManager.trackedAssetLocks(for:)` gives the slot
+        /// to resume it at.
         public let identityIndex: UInt32
         public let amount: UInt64
         public let status: AssetLockStatus
@@ -104,7 +114,9 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`;
         /// a resume to anyone else, the wallet included, is refused with
         /// `assetLockRecipientMismatch`. Never offer it as a top-up of the
-        /// wallet's own address.
+        /// wallet's own address. Only a payment the network can no longer make
+        /// goes back to the wallet
+        /// (`ManagedPlatformAddressWallet.refundUnpayableExternalFunding`).
         public let hasPlatformAddressRecipients: Bool
     }
 

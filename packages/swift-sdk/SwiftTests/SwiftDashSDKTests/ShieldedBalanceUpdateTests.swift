@@ -12,11 +12,13 @@ final class ShieldedBalanceUpdateTests: XCTestCase {
     private func row(
         _ account: UInt32,
         credits: UInt64 = 0,
+        reserved: UInt64 = 0,
         established: Bool = true,
         source: ShieldedBalanceSourceFFI = SHIELDED_BALANCE_SOURCE_FFI_RESTORED
     ) -> ShieldedBalanceAccountFFI {
         ShieldedBalanceAccountFFI(
-            account_index: account, spendable_credits: credits, established: established,
+            account_index: account, spendable_credits: credits, reserved_credits: reserved,
+            established: established,
             last_scanned_index: 5, has_last_scanned_index: true, source: source)
     }
 
@@ -26,6 +28,7 @@ final class ShieldedBalanceUpdateTests: XCTestCase {
         revision: UInt64 = 1,
         status: ShieldedLocalBalanceStatusFFI = SHIELDED_LOCAL_BALANCE_STATUS_FFI_READY,
         ordinary: UInt64 = 0,
+        ordinaryReserved: UInt64 = 0,
         established: Bool = true,
         rows: [ShieldedBalanceAccountFFI] = [],
         countOverride: UInt? = nil,
@@ -39,6 +42,7 @@ final class ShieldedBalanceUpdateTests: XCTestCase {
             update.revision = revision
             update.status = status
             update.ordinary_spendable_credits = ordinary
+            update.ordinary_reserved_credits = ordinaryReserved
             update.ordinary_balance_established = established
             update.accounts = rows.isEmpty ? nil : buffer.baseAddress
             update.accounts_count = countOverride ?? UInt(rows.count)
@@ -93,6 +97,19 @@ final class ShieldedBalanceUpdateTests: XCTestCase {
         // The decoded flag, not the source, decides each account.
         XCTAssertEqual(decoded.accountBalance(0), 150)
         XCTAssertNil(decoded.accountBalance(0x4000_0000))
+    }
+
+    func testShouldDecodeTheCreditsAnUnsettledPaymentHolds() throws {
+        let decoded = try withNativeUpdate(
+            ordinary: 12, ordinaryReserved: 1_000,
+            rows: [row(0, credits: 12, reserved: 1_000), row(0x4000_0000, credits: 5, reserved: 900)]
+        ) { try ShieldedBalanceUpdate.decode($0.pointee) }
+        XCTAssertEqual(decoded.ordinaryBalance, 12)
+        XCTAssertEqual(decoded.ordinaryReservedCredits, 1_000)
+        XCTAssertEqual(decoded.accountReservedCredits(0), 1_000)
+        XCTAssertEqual(decoded.accountReservedCredits(0x4000_0000), 900)
+        XCTAssertEqual(decoded.accountReservedCredits(7), 0)
+        XCTAssertEqual(update(revision: 1, .restoreIncomplete).ordinaryReservedCredits, 0)
     }
 
     func testShouldDecodeAReadyUpdateWhoseBalanceIsZero() throws {

@@ -431,6 +431,106 @@ fn should_answer_what_could_be_sent_when_the_amount_cannot_be() {
     assert_eq!(too_much.max_sendable, FUNDED - fits.fee_reserve);
 }
 
+/// A recipient of a type the network no longer credits is an error that carries the network's
+/// consensus code and says that nothing was sent, and leaves `out` as it was.
+#[test]
+fn should_carry_the_consensus_code_of_a_recipient_type_no_longer_credited() {
+    let sdk = sdk_at(SINCE);
+    let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+    let own = own_addresses(&wallet);
+    fund(&sdk, &own, &own[..1], &[]);
+    let signer = HostSigner::default();
+
+    for retired in [
+        PlatformAddress::P2pkh([0xEE; 20]),
+        PlatformAddress::P2sh([0xEE; 20]),
+    ] {
+        let (result, untouched) = preflight(&wallet, retired, FUNDED / 2, &[DEDUCT], &signer);
+
+        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(result.consensus_code, 10830, "{}", message(&result));
+        assert_eq!(
+            result.consensus_kind,
+            PlatformWalletFFIConsensusErrorKind::Basic
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        assert_eq!(untouched.max_sendable, UNTOUCHED.max_sendable);
+    }
+    assert!(signer.asked().is_empty());
+}
+
+/// A recipient of a type the network does not have yet keeps its own codes, as not sent.
+#[test]
+fn should_carry_the_code_of_a_recipient_type_the_network_does_not_have_yet() {
+    for (pinned, code) in [
+        (
+            false,
+            PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
+        ),
+        (
+            true,
+            PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion,
+        ),
+    ] {
+        let mut out = UNTOUCHED;
+        let refused = Ok(TransferPreflight {
+            plan: Err(PlatformWalletError::Sdk(
+                dash_sdk::Error::ProtocolVersionNotActive {
+                    method: "broadcast_state_transition",
+                    required: SINCE,
+                    feature: None,
+                    network: SINCE - 1,
+                    pinned,
+                    cause: None,
+                },
+            )),
+            max_sendable: 0,
+        });
+        let result = unsafe { write_transfer_preflight(refused, &mut out) };
+
+        assert_eq!(result.code, code);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(out.max_sendable, UNTOUCHED.max_sendable);
+    }
+}
+
+/// An amount below the smallest output is an answer, as one above the funds is: the rule's
+/// text, and what could be sent.
+#[test]
+fn should_answer_what_could_be_sent_when_the_amount_is_below_the_minimum() {
+    let sdk = sdk_at(SINCE);
+    let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+    let own = own_addresses(&wallet);
+    fund(&sdk, &own, &own[..1], &[]);
+    let minimum = PlatformVersion::get(SINCE)
+        .expect("a known version")
+        .dpp
+        .state_transitions
+        .address_funds
+        .min_output_amount;
+
+    let (result, too_little) = preflight(
+        &wallet,
+        recipient(SINCE),
+        minimum - 1,
+        &[DEDUCT],
+        &HostSigner::default(),
+    );
+
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    let reason = message(&result);
+    assert!(reason.starts_with("Output amount"), "{reason}");
+    assert!(!too_little.can_transfer);
+    assert!(too_little.max_sendable > minimum);
+}
+
 /// A plan refused for a reason that is not the account's funds, such as a store that could not
 /// be read, is an error and not an answer, and leaves `out` as it was.
 #[test]

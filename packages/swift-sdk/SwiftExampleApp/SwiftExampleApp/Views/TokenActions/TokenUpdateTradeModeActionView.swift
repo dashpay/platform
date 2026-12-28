@@ -169,7 +169,12 @@ struct TokenUpdateTradeModeActionView: View {
                     }
                 }
             } catch let error where PaymentFailure.holdsSubmission(after: error) {
-                let detail = error.localizedDescription
+                let message = PlatformRefusalText.maybeSentMessage(
+                    "The update may have been sent, and its result is not confirmed. "
+                        + "It may have taken effect. Refresh the contract and check the token's "
+                        + "trade mode before sending another update.",
+                    for: error
+                )
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
@@ -178,15 +183,13 @@ struct TokenUpdateTradeModeActionView: View {
                     self.submissionMayHaveLanded = true
                     self.formAlert = FormAlert(
                         title: "Update not confirmed",
-                        message: "The update may have been sent, and its result is not confirmed (\(detail)). "
-                            + "It may have taken effect. Refresh the contract and check the token's "
-                            + "trade mode before sending another update."
+                        message: message
                     )
                 }
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.formAlert = FormAlert(title: "Update failed", message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Update failed", message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }

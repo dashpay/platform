@@ -105,9 +105,10 @@ extension PlatformWalletManager {
     /// Every tracked masternode (`source == .tracked`), status resolved
     /// against the CURRENT masternode list, sorted by when they were
     /// tracked. Empty when nothing is tracked or the manager isn't
-    /// configured. Same record shape as `masternodes(for:)`, so list UIs
+    /// configured. Throws when the stored list cannot be read, which is not
+    /// an empty one. Same record shape as `masternodes(for:)`, so list UIs
     /// render both with one code path.
-    public func trackedMasternodes() -> [PlatformMasternode] {
+    public func trackedMasternodes() throws -> [PlatformMasternode] {
         guard isConfigured, handle != NULL_HANDLE else { return [] }
         var outEntries: UnsafePointer<MasternodeEntryV2FFI>?
         var outCount: UInt = 0
@@ -115,8 +116,7 @@ extension PlatformWalletManager {
             handle, &outEntries, &outCount)
         let result = PlatformWalletResult(ffiResult)
         guard result.isSuccess else {
-            recordLastError(PlatformWalletError(result: result))
-            return []
+            throw PlatformWalletError(result: result)
         }
         guard let entries = outEntries, outCount > 0 else { return [] }
         defer {
@@ -127,7 +127,9 @@ extension PlatformWalletManager {
     }
 
     /// Refresh everything the wallet layer can learn about a tracked
-    /// masternode — its list entry, its Platform owner / operator
+    /// masternode — its list entry (only while the masternode list follows
+    /// the chain; while SPV catches up the cached entry stays and the
+    /// returned status is Unknown (`3`)), its Platform owner / operator
     /// identities (owner + payout key hashes, claimable balance) and, once,
     /// its ProRegTx (registration height, collateral). Network; runs on a
     /// detached task. Partial results are kept even when a step fails (the

@@ -243,7 +243,7 @@ async fn should_judge_an_items_key_level_and_bounds_with_that_item() {
 }
 
 #[tokio::test]
-async fn should_keep_protocol_version_16_at_cap_one_inert() {
+async fn should_admit_multi_item_batches_only_with_both_cap_and_executor() {
     let f = Fixture::new();
     let mut capped = version();
     capped.system_limits.max_transitions_in_documents_batch = 1;
@@ -257,12 +257,16 @@ async fn should_keep_protocol_version_16_at_cap_one_inert() {
     let st = StateTransition::deserialize_from_bytes_untrusted(&raw).unwrap();
     let pair =
         RawStateTransition::split(&sign(st, &f.signer, &f.key).await, None, &version()).unwrap();
-    for v in [
-        PlatformVersion::get(15).unwrap(),
-        PlatformVersion::latest(),
-        &capped,
-        &unset,
-    ] {
+    for level in [FirstTimeCheck, Recheck] {
+        for (tx, witness) in [
+            (&raw, &[][..]),
+            (&pair.transaction, pair.witness.as_deref().unwrap()),
+        ] {
+            let result = check(&f.platform, tx, witness, level, PlatformVersion::latest()).unwrap();
+            assert!(result.is_valid(), "{level:?}: {result:?}");
+        }
+    }
+    for v in [PlatformVersion::get(15).unwrap(), &capped, &unset] {
         for level in [FirstTimeCheck, Recheck] {
             ITEM_HEIGHTS.take();
             let split = check(

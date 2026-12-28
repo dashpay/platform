@@ -52,10 +52,8 @@ impl IdentityUpdateTransitionMethodsV0 for IdentityUpdateTransitionV0 {
         _platform_version: &PlatformVersion,
         _version: Option<FeatureVersion>,
     ) -> Result<StateTransition, ProtocolError> {
-        let add_public_keys_in_creation = add_public_keys
-            .iter()
-            .map(|public_key| public_key.into())
-            .collect();
+        let add_public_keys_in_creation =
+            IdentityPublicKeyInCreation::from_enabled_keys(&add_public_keys)?;
 
         let mut identity_update_transition = IdentityUpdateTransitionV0 {
             signature: Default::default(),

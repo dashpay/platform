@@ -11,7 +11,10 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.identity.IdentityKeyLimitsUpdatePreview
+import org.dashfoundation.example.testing.consensusRefusal
+import org.dashfoundation.example.testing.nativeWalletError
 import org.dashfoundation.example.ui.identity.UpdateKeyLimitsViewModel.Gate
 import org.dashfoundation.example.ui.identity.UpdateKeyLimitsViewModel.InputPreview
 import org.junit.After
@@ -27,7 +30,8 @@ import org.dashfoundation.example.util.PaymentMayHaveGoneThroughTest
 /**
  * The Update Limits screen's state (port of `UpdateKeyLimitsView.swift`): it starts from a
  * proved refresh, offers the update only for a preview of exactly what the form shows, hands
- * that preview back unchanged, locks after any failed submission, and comes back locked when
+ * that preview back unchanged, locks after any failed submission that may have been sent,
+ * reviews again after one that was not, and comes back locked when
  * the process died while an update was being sent.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -60,6 +64,7 @@ class UpdateKeyLimitsViewModelTest {
         override val walletHandle: Long = 1L,
         val refreshError: Exception? = null,
         val previewError: ((ULong?) -> Exception?) = { null },
+        val latest: () -> ULong? = { null },
         val answer: (ULong?) -> IdentityKeyLimitsUpdatePreview,
     ) : KeyLimitsWallet {
         val calls = mutableListOf<String>()
@@ -76,6 +81,8 @@ class UpdateKeyLimitsViewModelTest {
             previewError(addBudget)?.let { throw it }
             return answer(addBudget)
         }
+
+        override suspend fun latestExpiry(): ULong? = latest()
 
         override suspend fun update(reviewed: IdentityKeyLimitsUpdatePreview) {
             calls += "update"
@@ -198,7 +205,7 @@ class UpdateKeyLimitsViewModelTest {
     }
 
     @Test
-    fun shouldLockAfterAnyFailedSubmission() = runTest(dispatcher) {
+    fun shouldLockAfterAnyFailureTheWalletDoesNotClassAsNotSent() = runTest(dispatcher) {
         for (failure in listOf(
             DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed("broadcast unconfirmed"),
             PaymentMayHaveGoneThroughTest.preparedFallback(),
@@ -230,6 +237,128 @@ class UpdateKeyLimitsViewModelTest {
             advanceUntilIdle()
             assertEquals(1, wallet.submitted.size)
         }
+    }
+
+    /**
+     * Another device raised the key between the review and the submission (#7869): the wallet
+     * signs nothing and says so. The reviewed preview is gone; the same inputs are previewed on
+     * the limits the key has now.
+     */
+    @Test
+    fun shouldReviewAgainAfterAFailureThatSentNothing() = runTest(dispatcher) {
+        val message = "the limits of key 2 changed since they were reviewed; nothing was signed, review the update again"
+        var total = 1_000uL
+        val wallet = FakeWallet(answer = { add ->
+            IdentityKeyLimitsUpdatePreview(identityId, 2, 0, total, null, add?.let { total + it }, null)
+        })
+        wallet.updateResult = CompletableDeferred()
+        val saved = SavedStateHandle()
+        val state = UpdateKeyLimitsViewModel(saved)
+        state.load { Result.success(wallet) }
+        advanceUntilIdle()
+        state.onAddBudgetText("0.00000000005")
+        advanceUntilIdle()
+        val reviewed = state.matchingPreview!!
+        state.submit()
+        advanceUntilIdle()
+
+        total = 3_000uL
+        val failure = nativeWalletError(6, message, PaymentDelivery.NOT_SENT)
+        wallet.updateResult.completeExceptionally(failure)
+        advanceUntilIdle()
+
+        assertEquals("the wallet's sentence alone", failure.message, state.submitError)
+        assertFalse(state.locked)
+        assertFalse(state.isSubmitting)
+        assertEquals("0.00000000005", state.addBudgetText)
+        assertEquals(3_000uL, (state.gate as Gate.Ready).opening.currentTotalBudget)
+        assertEquals(3_005uL, state.matchingPreview!!.newTotalBudget)
+        assertEquals(listOf(reviewed), wallet.submitted)
+
+        // Nothing was sent, so a process death now restores the draft, not a lock.
+        val restored = UpdateKeyLimitsViewModel(SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }))
+        assertFalse(restored.locked)
+        assertNull(restored.submitError)
+
+        wallet.updateResult = CompletableDeferred(Unit)
+        assertTrue(state.canSubmit)
+        state.submit()
+        advanceUntilIdle()
+        assertTrue(state.finished)
+        assertEquals(3_005uL, wallet.submitted.last().newTotalBudget)
+    }
+
+    /** The key can no longer be raised: Rust's reason shows, and nothing is offered. */
+    @Test
+    fun shouldOfferNothingWhenTheFreshReviewIsRefused() = runTest(dispatcher) {
+        var disabled = false
+        val wallet = FakeWallet(
+            previewError = { if (disabled) IllegalStateException("key 2 is disabled") else null },
+            answer = ::preview,
+        )
+        wallet.updateResult = CompletableDeferred()
+        val state = UpdateKeyLimitsViewModel(SavedStateHandle())
+        state.load { Result.success(wallet) }
+        advanceUntilIdle()
+        state.onAddBudgetText("0.00000000005")
+        advanceUntilIdle()
+        state.submit()
+        advanceUntilIdle()
+        disabled = true
+        wallet.updateResult.completeExceptionally(nativeWalletError(6, "nothing was signed", PaymentDelivery.NOT_SENT))
+        advanceUntilIdle()
+
+        assertEquals("key 2 is disabled", (state.inputPreview as InputPreview.Refused).reason)
+        assertFalse(state.locked)
+        assertFalse(state.canSubmit)
+    }
+
+    /** Another device moved the expiry past what the picker can show: the edit goes, and it is said. */
+    @Test
+    fun shouldSayThatTheFreshReviewDroppedTheExpiryEdit() = runTest(dispatcher) {
+        var expiresAt = 1_800_000_000_000uL
+        val wallet = FakeWallet(answer = { add ->
+            IdentityKeyLimitsUpdatePreview(identityId, 2, 0, 1_000uL, expiresAt, add?.let { 1_000uL + it }, null)
+        })
+        wallet.updateResult = CompletableDeferred()
+        val state = UpdateKeyLimitsViewModel(SavedStateHandle())
+        state.load { Result.success(wallet) }
+        advanceUntilIdle()
+        state.onAddBudgetText("0.00000000005")
+        state.onExtendExpiry(true)
+        advanceUntilIdle()
+        state.submit()
+        advanceUntilIdle()
+        assertFalse(state.restoredExpiryDropped)
+
+        expiresAt = ULong.MAX_VALUE
+        wallet.updateResult.completeExceptionally(nativeWalletError(6, "nothing was signed", PaymentDelivery.NOT_SENT))
+        advanceUntilIdle()
+
+        assertFalse(state.extendExpiry)
+        assertTrue(state.restoredExpiryDropped)
+        assertNull(state.inputs.expiresAt)
+        assertEquals("the budget is still offered", 1_005uL, state.matchingPreview!!.newTotalBudget)
+    }
+
+    /** A refusal Rust marked is possibly sent by its class, and is still told as a refusal. */
+    @Test
+    fun shouldSayThatPlatformRefusedAnUpdateRustMarkedAsRefused() = runTest(dispatcher) {
+        val wallet = FakeWallet(answer = ::preview)
+        val refusal = consensusRefusal("key 2 is expired", 40219, PaymentDelivery.MAYBE_SENT, platformRefusal = true)
+        wallet.updateResult = CompletableDeferred<Unit>().apply { completeExceptionally(refusal) }
+        val state = UpdateKeyLimitsViewModel(SavedStateHandle())
+        state.load { Result.success(wallet) }
+        advanceUntilIdle()
+        state.onAddBudgetText("0.00000000005")
+        advanceUntilIdle()
+        state.submit()
+        advanceUntilIdle()
+
+        assertTrue(state.submitError!!.contains("Platform refused this update."))
+        assertFalse(state.submitError!!.contains("may have landed"))
+        assertEquals(40219, state.submitConsensusCode)
+        assertTrue(state.locked)
     }
 
     @Test
@@ -289,6 +418,38 @@ class UpdateKeyLimitsViewModelTest {
         advanceUntilIdle()
         assertFalse(restored.canSubmit)
         assertTrue(reopened.submitted.isEmpty())
+    }
+
+    /**
+     * From protocol version 16 the network bounds the expiry of a temporary classical key, so
+     * the picker starts at what Rust says it takes. Without a bound, or when it cannot be
+     * read, the form works as before.
+     */
+    @Test
+    fun shouldStartTheExpiryPickerNoLaterThanTheNetworkTakes() = runTest(dispatcher) {
+        val day = 24L * 60 * 60 * 1000
+        val now = System.currentTimeMillis()
+        val expiresAt = now + 5 * day
+        val latest = now + 14 * day
+        suspend fun opened(latestExpiry: () -> ULong?): UpdateKeyLimitsViewModel {
+            val opening = IdentityKeyLimitsUpdatePreview(identityId, 2, 0, null, expiresAt.toULong(), null, null)
+            val state = UpdateKeyLimitsViewModel(SavedStateHandle())
+            state.load { Result.success(FakeWallet(latest = latestExpiry, answer = { opening })) }
+            advanceUntilIdle()
+            assertTrue(state.gate is Gate.Ready)
+            assertTrue(state.expiryPickable)
+            return state
+        }
+
+        val bounded = opened { latest.toULong() }
+        assertEquals(latest.toULong(), bounded.latestExpiry)
+        assertEquals(latest / 60_000 * 60_000, bounded.pickedExpiryMillis)
+
+        assertEquals(expiresAt + 30 * day, opened { null }.pickedExpiryMillis)
+
+        val unread = opened { throw IllegalStateException("no block time was proved") }
+        assertNull(unread.latestExpiry)
+        assertEquals(expiresAt + 30 * day, unread.pickedExpiryMillis)
     }
 
     @Test
@@ -384,6 +545,36 @@ class UpdateKeyLimitsViewModelTest {
         advanceUntilIdle()
         assertFalse(kept.restoredExpiryReset)
         assertEquals(1_900_000_000_000L, kept.pickedExpiryMillis)
+    }
+
+    /** A draft may hold a pick made while the network's bound was not known. */
+    @Test
+    fun shouldResetARestoredPickPastTheLatestExpiryTheNetworkTakes() = runTest(dispatcher) {
+        val day = 24L * 60 * 60 * 1000
+        val now = System.currentTimeMillis()
+        suspend fun restored(pick: Long, current: Long, latest: Long): UpdateKeyLimitsViewModel {
+            val opening = IdentityKeyLimitsUpdatePreview(identityId, 2, 0, null, current.toULong(), null, null)
+            val state = UpdateKeyLimitsViewModel(
+                SavedStateHandle(mapOf("keyLimits.extendExpiry" to true, "keyLimits.pickedExpiry" to pick)),
+            )
+            state.load { Result.success(FakeWallet(latest = { latest.toULong() }, answer = { opening })) }
+            advanceUntilIdle()
+            return state
+        }
+
+        val latest = now + 14 * day
+        val past = restored(pick = now + 35 * day, current = now + 5 * day, latest = latest)
+        assertTrue(past.restoredExpiryReset)
+        assertEquals(latest / 60_000 * 60_000, past.pickedExpiryMillis)
+
+        val within = restored(pick = latest, current = now + 5 * day, latest = latest)
+        assertFalse(within.restoredExpiryReset)
+        assertEquals(latest, within.pickedExpiryMillis)
+
+        // A key that already expires later than the bound: the picker starts at its expiry.
+        val beyond = restored(pick = now + 20 * day, current = now + 20 * day, latest = latest)
+        assertFalse(beyond.restoredExpiryReset)
+        assertEquals(now + 20 * day, beyond.pickedExpiryMillis)
     }
 
     @Test

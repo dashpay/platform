@@ -112,8 +112,12 @@ pub async fn build_split_shield_from_identity_transition<
 ) -> Result<RawStateTransition, ProtocolError> {
     require_split_form(platform_version)?;
     check_pool_amount("shield amount", shield_amount)?;
-    let identity_public_key =
-        shield_from_identity_signing_key(identity, signer, signing_transfer_key_to_use)?;
+    let identity_public_key = shield_from_identity_signing_key(
+        identity,
+        signer,
+        signing_transfer_key_to_use,
+        platform_version,
+    )?;
     let identity_id = identity.id();
     let signature_public_key_id = identity_public_key.id();
     // The unproved bundle is not `Send`; it ends with this block, before the signer is

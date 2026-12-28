@@ -257,6 +257,15 @@ struct SendTransactionView: View {
                     unit: .credits,
                     color: .purple
                 )
+                if heldShieldedCredits > 0 {
+                    BalanceInfoRow(
+                        label: "Shielded, held by an unsettled payment:",
+                        amount: heldShieldedCredits,
+                        unit: .credits,
+                        color: .orange
+                    )
+                    .accessibilityIdentifier("send.shieldedHeld")
+                }
                 BalanceInfoRow(
                     label: "Platform:",
                     amount: platformBalance,
@@ -531,6 +540,7 @@ struct SendTransactionView: View {
     /// The "Send" button's action. Everything before the `Task` runs
     /// synchronously at the tap.
     private func sendTapped() {
+        Keyboard.close()
         // The estimator reads the SDK's live platform
         // version on every call, and the SDK can ratchet
         // that version from ANY proof-verified query's
@@ -815,6 +825,12 @@ struct SendTransactionView: View {
     /// balance row shows nil as not known rather than as a zero.
     private var knownShieldedBalance: UInt64? {
         walletManager.spendableShieldedCredits(walletId: wallet.walletId, account: 0)
+    }
+
+    /// Account 0's credits held by payments that are not settled yet, which
+    /// `knownShieldedBalance` leaves out.
+    private var heldShieldedCredits: UInt64 {
+        walletManager.heldShieldedCredits(walletId: wallet.walletId, account: 0)
     }
 
     /// Mirrors `WalletDetailView.platformBalance`: BLAST-synced

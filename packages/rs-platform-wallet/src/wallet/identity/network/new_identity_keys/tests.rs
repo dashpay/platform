@@ -14,8 +14,7 @@ use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_ke
 /// derive a key there, and otherwise the lowest ids below 2^31 the identity does not hold.
 #[test]
 fn should_take_a_key_exchange_key_id_the_wallet_can_derive() {
-    let key_exchange_key_id =
-        |identity: &Identity| key_exchange_key_ids(identity, 1).map(|ids| ids[0]);
+    let key_exchange_key_id = |identity: &Identity| added_key_ids(identity, 1).map(|ids| ids[0]);
     use dpp::identity::v0::IdentityV0;
     let with_ids = |ids: &[KeyID]| {
         Identity::V0(IdentityV0 {
@@ -53,12 +52,9 @@ fn should_take_a_key_exchange_key_id_the_wallet_can_derive() {
     );
     assert_eq!(key_exchange_key_id(&with_ids(&[0, KeyID::MAX])), Some(1));
     // Two keys: the next two ids, or the lowest two free ones.
+    assert_eq!(added_key_ids(&with_ids(&[0, 1, 2, 3]), 2), Some(vec![4, 5]));
     assert_eq!(
-        key_exchange_key_ids(&with_ids(&[0, 1, 2, 3]), 2),
-        Some(vec![4, 5])
-    );
-    assert_eq!(
-        key_exchange_key_ids(&with_ids(&[0, 2, DERIVABLE_KEY_IDS - 1]), 2),
+        added_key_ids(&with_ids(&[0, 2, DERIVABLE_KEY_IDS - 1]), 2),
         Some(vec![1, 3])
     );
     assert!(

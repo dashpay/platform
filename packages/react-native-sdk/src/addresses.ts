@@ -19,13 +19,25 @@
  * `PlatformWalletManager.signerHandle` (and `mnemonicResolverHandle`).
  *
  * Addresses come in two byte forms. A stored row and a balance carry the
- * address type (0 P2PKH, 1 P2SH) and the 20-byte hash. A destination and
+ * address type (0 P2PKH, 1 P2SH) and the 20-byte hash; an entry of the
+ * balance history carries them for all four types. A destination and
  * the address queries take the address's storage bytes: the type byte then
  * the hash, 21 bytes for P2PKH (`00…`) or P2SH (`01…`), 33 for P2PQKH
  * (`02…`) or P2PQSH (`03…`); {@link platformAddressStorageBytes} reads them
  * from the bech32m text (`tdash1…`, `dash1…`). From protocol version 16 no
  * P2PKH or P2SH address may be credited: pay through the
  * `…ToDestinations` calls then.
+ *
+ * {@link transferPlatformCreditsToDestinations}, both withdrawals and their
+ * preflights spend from the account's P2PKH and post-quantum addresses
+ * alike. Rust picks the inputs and signs for the post-quantum ones with keys
+ * derived from the wallet's mnemonic, which it reads only when the account
+ * has such addresses and the network has the type (protocol version 16). A
+ * wallet whose mnemonic is not there then (a `hostHeld` one before
+ * `unlockWalletWithMnemonic`) rejects with `domain` `wallet`, `code` 6, and
+ * nothing is sent; the preflights read no mnemonic. A wallet has
+ * post-quantum addresses only on a manager opened with
+ * `storesPostQuantumAddresses`.
  *
  * Two calls of the sync area (`sync.ts`) come first:
  *
@@ -113,9 +125,9 @@ export type PlatformAddressBalanceChange =
 /** One balance change of a wallet address in Platform's recent (not yet compacted) zone. */
 export interface PlatformAddressBalanceHistoryEntry {
   blockHeight: UInt64String;
-  /** 0 P2PKH, 1 P2SH. */
+  /** 0 P2PKH, 1 P2SH, 2 P2PQKH, 3 P2PQSH. */
   addressType: number;
-  /** The 20-byte address hash. */
+  /** The address hash: 20 bytes for P2PKH and P2SH, 32 for P2PQKH and P2PQSH. */
   hash: Hex;
   /** The bech32m form on the wallet's network, written by Rust. */
   address: string;
@@ -141,9 +153,9 @@ export type PlatformAddressCompactedChange =
 export interface PlatformAddressCompactedHistoryEntry {
   startBlockHeight: UInt64String;
   endBlockHeight: UInt64String;
-  /** 0 P2PKH, 1 P2SH. */
+  /** 0 P2PKH, 1 P2SH, 2 P2PQKH, 3 P2PQSH. */
   addressType: number;
-  /** The 20-byte address hash. */
+  /** The address hash: 20 bytes for P2PKH and P2SH, 32 for P2PQKH and P2PQSH. */
   hash: Hex;
   /** The bech32m form on the wallet's network, written by Rust. */
   address: string;
@@ -161,10 +173,12 @@ export interface PlatformAddressBalanceHistory {
 }
 
 /**
- * An address balance a transfer, withdrawal or funding changed, as Rust's
- * changeset reports it. `nonce`, `accountIndex` and `addressIndex` are
- * reported by the Swift SDK only: `null` on Android, whose `UpdatedBalance`
- * carries the type, hash and balance alone.
+ * A P2PKH address balance a transfer, withdrawal or funding changed, as
+ * Rust's changeset reports it. A post-quantum address is never listed, so
+ * the list of a call that changed only such addresses is empty: read
+ * {@link postQuantumAddresses} after it. `nonce`, `accountIndex` and
+ * `addressIndex` are reported by the Swift SDK only: `null` on Android, whose
+ * `UpdatedBalance` carries the type, hash and balance alone.
  */
 export interface PlatformAddressUpdatedBalance {
   addressType: number;
@@ -238,10 +252,7 @@ export interface PlatformWithdrawalPreflight {
   netWithdrawable: Credits;
   /** The Platform transition fee. */
   estimatedFee: Credits;
-  /**
-   * iOS: Rust's explanation when `canWithdraw` is `false`, `null` otherwise.
-   * Android: always `null`; read it with {@link preflightPlatformWithdrawalReason}.
-   */
+  /** Rust's explanation when `canWithdraw` is `false`, `null` otherwise. */
   reason: string | null;
   /** How many addresses the withdrawal draws from: {@link preflightPlatformWithdrawalAmount} only, `null` otherwise. */
   inputCount: number | null;
@@ -560,11 +571,12 @@ export function platformAddressMinAmounts(
 }
 
 /**
- * The balance changes of the wallet's P2PKH Platform addresses, every page
- * proof-verified, so the call goes through the network. `includeCompacted`
- * reads the compacted zone too. `minProvedHeight` is the `provedHeight` of
- * the history already shown (`"0"` for a first read). A read that cannot get
- * a page at that height rejects with wallet code 83.
+ * The balance changes of the wallet's Platform addresses, its own
+ * post-quantum (P2PQKH) ones included, every page proof-verified, so the
+ * call goes through the network. `includeCompacted` reads the compacted zone
+ * too. `minProvedHeight` is the `provedHeight` of the history already shown
+ * (`"0"` for a first read). A read that cannot get a page at that height
+ * rejects with wallet code 83.
  * iOS: `platformAddressWallet().balanceHistory(includeCompacted:minProvedHeight:)`.
  * Android: `ManagedPlatformWallet.platformAddressBalanceHistory(includeCompacted, minProvedHeight)`.
  */
@@ -605,11 +617,14 @@ export function transferPlatformCredits(
 }
 
 /**
- * {@link transferPlatformCredits} to addresses of any type, each named by
- * its storage bytes. Rust decodes every destination and decides which types
- * may be credited.
- * iOS: `platformAddressWallet().transfer(accountIndex:destinations:signer:)`.
- * Android: `ManagedPlatformWallet.transferCreditsToDestinations(destinations, signerHandle, accountIndex)`.
+ * Sends credits from the account's addresses, P2PKH and post-quantum, to
+ * addresses of any type, each named by its storage bytes. Rust decodes every
+ * destination, decides which types may be credited, picks the inputs, pays
+ * the fee and signs. Resolves with the P2PKH balances the transfer changed:
+ * an empty list when only post-quantum ones did
+ * ({@link postQuantumAddresses} has those).
+ * iOS: `platformAddressWallet().transferWithP2pqkh(accountIndex:destinations:signer:)`.
+ * Android: `ManagedPlatformWallet.transferWithP2pqkh(accountIndex, null, destinations, signerHandle, mnemonicResolverHandle)`.
  */
 export function transferPlatformCreditsToDestinations(
   managerId: ManagerId,
@@ -654,13 +669,12 @@ export function nextCoreReceiveAddress(
 }
 
 /**
- * Plans a withdrawal of the account's whole withdrawable balance without
- * signing anything: one proof query reads the on-chain balances. A balance
- * that cannot fund one, and a failed query, are results with `canWithdraw`
- * `false`, not rejections. Pass the `coreFeePerByte` the withdrawal will use.
- * iOS: `platformAddressWallet().preflightWithdrawal(accountIndex:coreFeePerByte:)`.
- * Android: `ManagedPlatformWallet.preflightWithdrawal(accountIndex, coreFeePerByte)`,
- * whose result carries no `reason`.
+ * Plans a withdrawal of the account's whole withdrawable balance, its
+ * post-quantum addresses included, without signing anything: one proof query
+ * reads the on-chain balances. A balance that cannot fund one, and a failed
+ * query, are results with `canWithdraw` `false`, not rejections. Pass the `coreFeePerByte` the withdrawal will use.
+ * iOS: `platformAddressWallet().preflightWithdrawalWithP2pqkh(accountIndex:coreFeePerByte:signer:)`.
+ * Android: `ManagedPlatformWallet.preflightWithdrawalWithP2pqkh(accountIndex, coreFeePerByte, signerHandle)`.
  */
 export function preflightPlatformWithdrawal(
   managerId: ManagerId,
@@ -677,11 +691,11 @@ export function preflightPlatformWithdrawal(
 }
 
 /**
- * Plans a withdrawal of exactly `amount` from the account, without signing
- * anything, and reports the fee, the number of inputs and the range Rust
- * computed.
- * iOS: `platformAddressWallet().preflightWithdrawal(accountIndex:amountCredits:coreFeePerByte:)`.
- * Android: `ManagedPlatformWallet.preflightWithdrawal(accountIndex, amountCredits, coreFeePerByte)`.
+ * Plans a withdrawal of exactly `amount` from the account, its post-quantum
+ * addresses included, without signing anything, and reports the fee, the
+ * number of inputs and the range Rust computed.
+ * iOS: `platformAddressWallet().preflightWithdrawalWithP2pqkh(accountIndex:amountCredits:coreFeePerByte:signer:)`.
+ * Android: `ManagedPlatformWallet.preflightWithdrawalWithP2pqkh(accountIndex, amountCredits, coreFeePerByte, signerHandle)`.
  */
 export function preflightPlatformWithdrawalAmount(
   managerId: ManagerId,
@@ -701,11 +715,11 @@ export function preflightPlatformWithdrawalAmount(
 
 /**
  * Why the account cannot fund a withdrawal at `coreFeePerByte`, as Rust
- * says it; `null` when it can, or when no reason was recorded.
- * iOS: not available, as the Swift SDK has no separate reason call; its
- * {@link preflightPlatformWithdrawal} result carries `reason`. The call
+ * says it; `null` when it can, or when no reason was recorded. The same text
+ * as the `reason` of {@link preflightPlatformWithdrawal}.
+ * iOS: not available, as the Swift SDK has no separate reason call. The call
  * rejects with a `bridge` error once its arguments are read.
- * Android: `ManagedPlatformWallet.preflightWithdrawalReason(accountIndex, coreFeePerByte)`.
+ * Android: the `reason` of `ManagedPlatformWallet.preflightWithdrawalWithP2pqkh(accountIndex, coreFeePerByte, signerHandle)`.
  */
 export function preflightPlatformWithdrawalReason(
   managerId: ManagerId,
@@ -722,12 +736,13 @@ export function preflightPlatformWithdrawalReason(
 }
 
 /**
- * Withdraws the account's whole withdrawable balance, less the transition
- * fee, to the base58 Core address `coreAddress`, which Rust parses and
- * network-checks. `coreFeePerByte` is the rate the preflight checked.
- * Resolves with the balances the withdrawal changed.
- * iOS: `platformAddressWallet().withdraw(accountIndex:coreAddress:coreFeePerByte:signer:)`.
- * Android: `ManagedPlatformWallet.withdrawCredits(coreAddress, coreFeePerByte, signerHandle, accountIndex)`.
+ * Withdraws the account's whole withdrawable balance, that of its
+ * post-quantum addresses included, less the transition fee, to the base58 Core
+ * address `coreAddress`, which Rust parses and network-checks. `coreFeePerByte` is the rate the preflight checked.
+ * Resolves with the P2PKH balances the withdrawal changed, as
+ * {@link transferPlatformCreditsToDestinations} does.
+ * iOS: `platformAddressWallet().withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:signer:)`.
+ * Android: `ManagedPlatformWallet.withdrawWithP2pqkh(accountIndex, coreAddress, coreFeePerByte, signerHandle, mnemonicResolverHandle)`.
  */
 export function withdrawPlatformCredits(
   managerId: ManagerId,
@@ -747,10 +762,11 @@ export function withdrawPlatformCredits(
 
 /**
  * Withdraws exactly `args.amount` from the account to a Core address, Rust
- * choosing the inputs. An amount the account cannot meet rejects before
- * anything is signed.
- * iOS: `platformAddressWallet().withdraw(accountIndex:coreAddress:amountCredits:coreFeePerByte:signer:)`.
- * Android: `ManagedPlatformWallet.withdrawCredits(coreAddress, amountCredits, coreFeePerByte, signerHandle, accountIndex)`.
+ * choosing the inputs among its P2PKH and post-quantum addresses. An amount
+ * the account cannot meet rejects before anything is signed. Resolves as
+ * {@link withdrawPlatformCredits}.
+ * iOS: `platformAddressWallet().withdrawWithP2pqkh(accountIndex:coreAddress:amountCredits:coreFeePerByte:signer:)`.
+ * Android: `ManagedPlatformWallet.withdrawWithP2pqkh(accountIndex, coreAddress, amountCredits, coreFeePerByte, signerHandle, mnemonicResolverHandle)`.
  */
 export function withdrawPlatformCreditsAmount(
   managerId: ManagerId,

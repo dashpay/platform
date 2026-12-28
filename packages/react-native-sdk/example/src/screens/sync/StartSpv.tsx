@@ -27,7 +27,7 @@ export function StartSpv({
   /** The manager the screen's calls use. */
   managerId: string;
 }) {
-  const { filesDirectory, managerNetworks } = useSession();
+  const { filesDirectory, managerStoreNames } = useSession();
   return (
     <Section
       title="SPV"
@@ -37,8 +37,8 @@ export function StartSpv({
         name={`${name}-startSpv`}
         title="Start SPV"
         run={async () => {
-          const network = managerNetworks[managerId];
-          if (network === undefined || filesDirectory === '') {
+          const store = managerStoreNames[managerId];
+          if (store === undefined || filesDirectory === '') {
             throw new Error(
               'the SPV folder for this manager is not known: start SPV on Sync tab > Core (SPV)',
             );
@@ -47,7 +47,7 @@ export function StartSpv({
             return 'already running';
           }
           await startSpv(managerId, {
-            dataDir: suggestedSpvDataDir(filesDirectory, network),
+            dataDir: suggestedSpvDataDir(filesDirectory, store),
             peers: [],
             restrictToConfiguredPeers: false,
           });

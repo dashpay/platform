@@ -93,16 +93,17 @@ function callsOf(name: string): unknown[][] {
   return nativeCalls()[name] ?? [];
 }
 
-function sdkError(delivery: string | null, message = 'refused') {
+function sdkError(delivery: string | null, message = 'refused', platformRefusal = false) {
   return Object.assign(new Error(message), {
     code: NATIVE_ERROR_CODE,
     userInfo: {
       domain: 'wallet',
       code: 1,
-      consensusCode: null,
-      consensusKind: null,
+      consensusCode: platformRefusal ? 40706 : null,
+      consensusKind: platformRefusal ? 'state' : null,
       delivery,
       retryable: false,
+      platformRefusal,
       message,
     },
   });
@@ -553,14 +554,20 @@ describe('the DashPay status under the home list', () => {
 });
 
 describe('DashPay links and addresses', () => {
-  test('should draw the Add me link as a QR code, of the identity it was built for only', async () => {
-    nativeModule.buildAutoAcceptQr.mockResolvedValue('dash:?du=alice&dapk=x');
+  test('should draw the contact code as a QR code, of the identity that shows it only', async () => {
+    nativeModule.showContactCode.mockResolvedValue({
+      code: 'dash:?du=alice&dapk=x',
+      kind: 'olderRequest',
+      validUntil: 1798243200,
+      recorded: false,
+    });
     await open('dashpay-profile');
-    expect(shown('buildAutoAcceptQr-qr')).toBe(false);
-    await press('buildAutoAcceptQr-button');
-    expect(shown('buildAutoAcceptQr-qr')).toBe(true);
+    expect(shown('dashpay.profile.qr')).toBe(false);
+    await press('showContactCode-button');
+    expect(shown('dashpay.profile.qr')).toBe(true);
+    expect(qrLabel('dashpay.profile.qr')).toBe('QR code of your contact code');
     await type('session-identityId-input', W2);
-    expect(shown('buildAutoAcceptQr-qr')).toBe(false);
+    expect(shown('dashpay.profile.qr')).toBe(false);
   });
 
   test('should draw the invitation QR code only when asked, and never name the link in it', async () => {
@@ -589,10 +596,15 @@ describe('DashPay links and addresses', () => {
   });
 
   test('should say so when a link is too long for a QR code', async () => {
-    nativeModule.buildAutoAcceptQr.mockResolvedValue('x'.repeat(3000));
+    nativeModule.showContactCode.mockResolvedValue({
+      code: 'x'.repeat(3000),
+      kind: 'olderRequest',
+      validUntil: 1798243200,
+      recorded: false,
+    });
     await open('dashpay-profile');
-    await press('buildAutoAcceptQr-button');
-    expect(text('buildAutoAcceptQr-qr')).toContain('too long for a QR code');
+    await press('showContactCode-button');
+    expect(text('dashpay.profile.qr')).toContain('too long for a QR code');
   });
 
   test("should set the profile's Core address to the wallet's, on the manager's network, asking for one address only", async () => {
@@ -827,6 +839,21 @@ describe('top-up inputs', () => {
     expect(topUpInputs(balances, 0n)).toBeNull();
   });
 
+  test('should leave the choice of the addresses to Rust, and an empty fee reserve out', async () => {
+    await open('identity-top-up');
+    await type('topUpIdentityFromAccountAddresses-amountCredits-input', '1000');
+    await press('topUpIdentityFromAccountAddresses-button');
+    await type('topUpIdentityFromAccountAddresses-accountIndex-input', '1');
+    await type('topUpIdentityFromAccountAddresses-feeReserveCredits-input', '50');
+    await press('topUpIdentityFromAccountAddresses-button');
+
+    expect(callsOf('topUpIdentityFromAccountAddresses')).toStrictEqual([
+      ['m', W, I, { accountIndex: 0, amountCredits: '1000' }],
+      ['m', W, I, { accountIndex: 1, amountCredits: '1000', feeReserveCredits: '50' }],
+    ]);
+    expect(callsOf('platformAddressBalances')).toStrictEqual([]);
+  });
+
   test('should fill the inputs the top-up sends, and keep them when the balances do not cover the amount', async () => {
     nativeModule.platformAddressBalances.mockResolvedValue(balances);
     await open('identity-top-up');
@@ -983,6 +1010,23 @@ describe('sync cards', () => {
 
     await type('masternodeDetail-proTxHash-input', '12'.repeat(32));
     expect(text('masternodeDetail-claimable')).toBe('-');
+  });
+
+  test('should say Platform refused a withdrawal the package marked, and keep its warning', async () => {
+    await open('masternodeDetail');
+    nativeModule.masternodeWithdraw.mockRejectedValueOnce(
+      sdkError('maybeSent', 'refused', true),
+    );
+    await press('masternodeWithdraw-button');
+    expect(shown('masternodeDetail-unconfirmed')).toBe(true);
+    expect(text('masternodeDetail-unconfirmed')).toContain(
+      'Platform refused this (consensus error code 40706). Check before trying again.',
+    );
+    expect(text('masternodeDetail-unconfirmed')).not.toContain('may have gone through');
+
+    nativeModule.masternodeWithdraw.mockRejectedValueOnce(sdkError('maybeSent'));
+    await press('masternodeWithdraw-button');
+    expect(text('masternodeDetail-unconfirmed')).toContain('may have gone through');
   });
 
   test('should keep the warning of a withdrawal that ended while the balance was being read', async () => {

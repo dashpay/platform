@@ -33,10 +33,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&self.spv_manager),
             self.sdk.network,
         ));
-        let readiness = Arc::clone(&source);
+        let published = Arc::clone(&source);
         lease.publish(
             source as Arc<dyn ContextProvider>,
-            Arc::new(move || readiness.is_ready()),
+            Arc::new(move || published.readiness()),
         );
         *self
             .spv_quorum_lease

@@ -1,18 +1,12 @@
 #!/bin/sh
-if [ -n "${DPKG_ROOT:-}" ]; then
-  exit 0
-fi
-
-disable_timers() {
-  directory=$1
-  shift
-  for enabled in "$directory"/timers.target.wants/dashmate-auto-update@*.timer; do
+# Leave enablement intact until purge. During upgrades the service can be running dpkg.
+[ -z "${DPKG_ROOT:-}" ] || exit 0
+if [ "${1:-}" = remove ] && [ -d /run/systemd/system ]; then
+  deb-systemd-invoke stop dashmate-auto-update.timer || true
+  for enabled in /etc/systemd/system/timers.target.wants/dashmate-auto-update@*.timer \
+                 /run/systemd/system/timers.target.wants/dashmate-auto-update@*.timer; do
     [ -L "$enabled" ] || continue
-    systemctl disable --now --no-reload "$@" "${enabled##*/}" || true
+    deb-systemd-invoke stop "${enabled##*/}" || true
   done
-}
-
-if [ "$1" = remove ]; then
-  disable_timers /etc/systemd/system
-  disable_timers /run/systemd/system --runtime
 fi
+exit 0

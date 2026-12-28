@@ -243,6 +243,7 @@ fn possession_error(key: &IdentityPublicKeyInCreation) -> SignatureError {
         }
         KeyType::ECDSA_HASH160
         | KeyType::ML_DSA_65_HASH256
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::BIP13_SCRIPT_HASH
         | KeyType::EDDSA_25519_HASH160
         | KeyType::ML_KEM_768

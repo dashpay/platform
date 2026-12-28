@@ -8,11 +8,34 @@ import Foundation
 // key the `KeyExchangeSecretStore` keeps; neither it nor the exchange's id is
 // handed to Swift.
 
-/// What one key exchange sync found, as Rust counted it.
-///
-/// The sync saw every entry it counted when `deferredEntries`,
-/// `entriesNotServed` and `identitiesReplacedCount` are all 0. Otherwise a
-/// later sync reads what this one left.
+/// Whether a read of key exchanges, or of what is written under them, is
+/// complete, and whether reading again can get further
+/// (`KEY_EXCHANGE_READ_*`). Rust decides it for the read as a whole. Decide from
+/// this alone what to do next: the counts beside it only say why.
+public enum KeyExchangeReadDisposition: Sendable, Equatable {
+    /// Everything the network held for the wallet's identities is read.
+    case complete
+    /// Something is left that another read right now would stop at again.
+    /// Something else has to change first: the secure store is unlocked, a node
+    /// that was behind catches up, or a secret that could not be opened can be.
+    case blocked
+    /// Something is left that another read may reach. Rust read a second time by
+    /// itself where that helps, so do not loop.
+    case readAgain
+
+    init(ffi disposition: UInt8) throws {
+        switch disposition {
+        case UInt8(KEY_EXCHANGE_READ_COMPLETE): self = .complete
+        case UInt8(KEY_EXCHANGE_READ_BLOCKED): self = .blocked
+        case UInt8(KEY_EXCHANGE_READ_AGAIN): self = .readAgain
+        default:
+            throw PlatformWalletError.deserialization("Unknown read disposition \(disposition)")
+        }
+    }
+}
+
+/// What one key exchange sync found, as Rust counted it. `disposition` says
+/// whether exchanges may be missing.
 public struct KeyExchangeSyncResult: Equatable, Sendable {
     /// Entries processed, over all pages.
     public let entriesRead: UInt64
@@ -30,8 +53,10 @@ public struct KeyExchangeSyncResult: Equatable, Sendable {
     /// Whether an exchange was left for later because the secure store was
     /// locked. Sync again once the device is unlocked.
     public let wrappingKeyUnavailable: Bool
+    /// Whether the sync is complete, and whether another one can get further.
+    public let disposition: KeyExchangeReadDisposition
 
-    init(ffi: KeyExchangeSyncReportFFI) {
+    init(ffi: KeyExchangeSyncReportFFI) throws {
         self.entriesRead = ffi.entries_read
         self.exchangesOpened = ffi.exchanges_opened
         self.deferredEntries = ffi.deferred_entries
@@ -39,6 +64,7 @@ public struct KeyExchangeSyncResult: Equatable, Sendable {
         self.bucketsReadCount = ffi.buckets_read_count
         self.identitiesReplacedCount = ffi.identities_replaced_count
         self.wrappingKeyUnavailable = ffi.wrapping_key_unavailable
+        self.disposition = try KeyExchangeReadDisposition(ffi: ffi.disposition)
     }
 }
 
@@ -152,7 +178,7 @@ extension ManagedPlatformWallet {
                     &report
                 ).check()
             }
-            return KeyExchangeSyncResult(ffi: report)
+            return try KeyExchangeSyncResult(ffi: report)
         }.result
         await manager?.finishNativeOp()
         return try outcome.get()
@@ -200,7 +226,8 @@ extension PlatformWalletManager {
     /// `.notSent`: `.keyExchangeAlreadyEstablished`, `.keyExchangePending`,
     /// `.keyExchangeSigningKeyMissing`, `.keyExchangeRecipientUnavailable`,
     /// `.keyExchangeNoShieldedFunds`, `.keyExchangeShieldedBalanceNotKnown`
-    /// (run the shielded sync first), `.keyExchangeSigningTurnedOff`, and
+    /// (run the shielded sync first), `.keyExchangeSigningTurnedOff`,
+    /// `.identityLookupFailed` (retry the signing key lookup by sending again), and
     /// `.keyExchangeReadNotSettled`, whose `payment.isRetryable` says whether
     /// to call again. `.shieldedSpendUnconfirmed` means the payment may
     /// already be on chain: do not send again.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::Error;
 use dapi_grpc::platform::v0::get_documents_request::{
     DocumentFieldValue as ProtoDocumentFieldValue, WhereClause as ProtoWhereClause,
     WhereOperator as ProtoWhereOperator,
@@ -1025,7 +1026,163 @@ fn should_refuse_to_send_an_integer_wider_than_64_bits() {
     );
     resolve(vec![filter.clone()], &contract).expect("resolves natively, as a float");
     let error = filter.to_proto().expect_err("no wire form");
-    assert!(error.to_string().contains("64 bits"), "{error}");
+    assert!(
+        matches!(&error, Error::InvalidRequest(message) if message.contains("64 bits")),
+        "{error:?}"
+    );
+}
+
+/// Every rule that reads no data contract: the client refuses the request before it sends
+/// anything, with the words a node refuses it with.
+#[test]
+fn should_refuse_to_request_what_a_node_refuses_without_reading_the_contract() {
+    let contract = contract();
+    let action = DocumentActionMatch::new;
+    let on_type = |action| nice_documents(&contract, action);
+    let clauses = |count: usize| vec![name_equals("bob"); count];
+    let price = ValueClause {
+        operator: WhereOperator::Equal,
+        value: Value::U64(1),
+    };
+    let without_type = |action| {
+        StateTransitionFilter::Documents(DocumentFilter::new(contract.id()).with_action(action))
+    };
+    let addresses = |count: usize| StateTransitionFilter::Addresses {
+        addresses: vec![address(1); count],
+        role: Role::Any,
+    };
+    let identities = |count: usize| identity_filter(&vec![id(1); count], Role::Any);
+    let too_many_actions = (0..=MAX_ACTIONS_PER_DOCUMENT_FILTER)
+        .fold(DocumentFilter::new(contract.id()), |filter, _| {
+            filter.with_action(action(DocumentAction::Create))
+        });
+
+    for (malformed, reason) in [
+        (
+            without_type(
+                action(DocumentAction::Create).with_new_document_where(name_equals("bob")),
+            ),
+            "action clauses need a document type",
+        ),
+        (
+            without_type(action(DocumentAction::Transfer).with_owner_ids([id(1)])),
+            "action clauses need a document type",
+        ),
+        (
+            without_type(action(DocumentAction::UpdatePrice).with_price(price.clone())),
+            "action clauses need a document type",
+        ),
+        (
+            without_type(DocumentActionMatch::default()),
+            "must name its action",
+        ),
+        (
+            on_type(DocumentActionMatch::default()),
+            "must name its action",
+        ),
+        (
+            StateTransitionFilter::Documents(too_many_actions),
+            "at most 12 actions",
+        ),
+        (
+            on_type(DocumentActionMatch {
+                new_document_where: clauses(MAX_CLAUSES_PER_ACTION + 1),
+                ..action(DocumentAction::Create)
+            }),
+            "at most 16 new document clauses",
+        ),
+        (
+            on_type(DocumentActionMatch {
+                original_document_where: clauses(MAX_CLAUSES_PER_ACTION + 1),
+                ..action(DocumentAction::Delete)
+            }),
+            "at most 16 original document clauses",
+        ),
+        (
+            on_type(action(DocumentAction::Transfer).with_owner_ids(vec![
+                id(1);
+                MAX_OWNER_IDS_PER_ACTION
+                    + 1
+            ])),
+            "at most 64 owner ids",
+        ),
+        (
+            on_type(action(DocumentAction::Delete).with_new_document_where(name_equals("bob"))),
+            "apply only to create and replace",
+        ),
+        (
+            on_type(
+                action(DocumentAction::Create).with_original_document_where(name_equals("bob")),
+            ),
+            "a create has no original document",
+        ),
+        (
+            on_type(action(DocumentAction::Create).with_owner_ids([id(1)])),
+            "apply only to transfer and purchase",
+        ),
+        (
+            on_type(action(DocumentAction::Purchase).with_price(price)),
+            "applies only to update price",
+        ),
+        (addresses(0), "takes 1 to 256 addresses, got 0"),
+        (
+            addresses(MAX_ADDRESSES_PER_FILTER + 1),
+            "takes 1 to 256 addresses, got 257",
+        ),
+        (identities(0), "takes 1 to 64 identities, got 0"),
+        (
+            identities(MAX_IDENTITIES_PER_FILTER + 1),
+            "takes 1 to 64 identities, got 65",
+        ),
+    ] {
+        // Second, so that the refusal has to name the right filter.
+        let filters = vec![
+            StateTransitionFilter::Documents(DocumentFilter::new(contract.id())),
+            malformed,
+        ];
+        let refused_by_the_node = resolve(filters.clone(), &contract).unwrap_err().to_string();
+        assert!(
+            refused_by_the_node.starts_with("invalid subscription filter 1: ")
+                && refused_by_the_node.contains(reason),
+            "{reason}: {refused_by_the_node}"
+        );
+        match subscribe_request(&filters, None) {
+            Err(Error::InvalidRequest(message)) => assert_eq!(message, refused_by_the_node),
+            other => panic!("{reason}: expected InvalidRequest, got {other:?}"),
+        }
+    }
+
+    for count in [0, MAX_FILTERS + 1] {
+        let filters = vec![addresses(1); count];
+        let refused_by_the_node = resolve(filters.clone(), &contract).unwrap_err().to_string();
+        assert!(
+            matches!(
+                subscribe_request(&filters, None),
+                Err(Error::InvalidRequest(message)) if message == refused_by_the_node
+            ),
+            "{count} filters"
+        );
+    }
+}
+
+/// What only the contract tells is the node's to refuse: the client sends it.
+#[test]
+fn should_request_what_only_the_contract_can_refuse() {
+    let contract = contract();
+    for filter in [
+        StateTransitionFilter::Documents(DocumentFilter::new(id(99))),
+        StateTransitionFilter::Documents(
+            DocumentFilter::new(contract.id()).with_document_type("noSuchType"),
+        ),
+        nice_documents(
+            &contract,
+            DocumentActionMatch::new(DocumentAction::Delete)
+                .with_original_document_where(name_equals("bob")),
+        ),
+    ] {
+        assert!(resolve(vec![filter.clone()], &contract).is_err());
+        assert!(subscribe_request(&[filter], None).is_ok());
+    }
 }
 
 /// A clause value is a scalar or a flat list of scalars. Anything nested deeper has no wire

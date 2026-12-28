@@ -47,7 +47,10 @@ data class DashpayContactRequestEntity(
     val recipientKeyIndex: Int,
     /** `ContactRequest::account_reference`; Swift `UInt32` → [Int]. */
     val accountReference: Int,
-    /** ECDH-sealed key bytes — opaque passthrough. Always non-empty. */
+    /**
+     * ECDH-sealed key bytes, an opaque passthrough. Empty for a request
+     * through a key exchange, which carries none.
+     */
     val encryptedPublicKey: ByteArray,
     val encryptedAccountLabel: ByteArray? = null,
     val autoAcceptProof: ByteArray? = null,

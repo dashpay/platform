@@ -15,6 +15,7 @@ export const RELEASE_SIGNERS = Object.freeze([
 ]);
 export const RELEASE_POLICY = Object.freeze({
   threshold: 1,
+  unattendedThreshold: 2,
   requiredSchemes: Object.freeze(['openpgp', 'slh-dsa-sha2-128s']),
 });
 

@@ -126,6 +126,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Snapshot everything a locate needs (SPV, SDK, network, the wallets' own masternodes) into a
     /// `Send + Sync` [`MasternodeLocator`] that can run on a worker without holding the manager.
     pub fn masternode_locator_blocking(&self) -> MasternodeLocator {
+        self.tracked_masternodes_service()
+            .load_from_persistence_blocking();
         MasternodeLocator {
             spv: self.spv_arc(),
             sdk: self.sdk_arc(),
@@ -160,6 +162,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .find(pro_tx_hash)
                     .map(MasternodeKeyReference::from_record)
             });
+        self.tracked_masternodes_service()
+            .load_from_persistence_blocking();
         let from_tracked = self
             .tracked_masternode(pro_tx_hash)
             .map(|tracked| tracked.key_reference());

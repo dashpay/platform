@@ -46,6 +46,10 @@ struct IdentitiesContentView: View {
     /// presentation of a pre-configured `CreateIdentityView`. Cleared
     /// when the sheet dismisses (SwiftUI nils the binding for us).
     @State private var resumingAssetLock: PersistentAssetLock?
+    /// The identity slot Rust gives each tracked lock, by
+    /// `PersistentAssetLock.outPointHex`; read again when
+    /// `offeredSlotsKey` changes.
+    @State private var offeredSlots: [String: UInt32] = [:]
     /// Identities vs. Masternodes segment. The segmented control is only
     /// shown when the active network has at least one aggregated
     /// masternode; otherwise the screen is unchanged (Identities only).
@@ -157,6 +161,8 @@ struct IdentitiesContentView: View {
                 }
             }
             }
+
+            trackedMasternodesSection
         }
         .confirmationDialog(
             removalDialogTitle,
@@ -184,6 +190,14 @@ struct IdentitiesContentView: View {
         .navigationTitle("Identities")
         .navigationDestination(for: PersistentMasternode.self) { masternode in
             MasternodeDetailView(masternode: masternode)
+        }
+        .navigationDestination(for: TrackedMasternodesRoute.self) { route in
+            switch route {
+            case .list:
+                TrackedMasternodesView()
+            case .detail(let proTxHash):
+                TrackedMasternodeDetailView(proTxHash: proTxHash)
+            }
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -235,6 +249,7 @@ struct IdentitiesContentView: View {
         .refreshable {
             await platformBalanceSyncService.performSync()
         }
+        .task(id: offeredSlotsKey) { loadOfferedSlots() }
         // Refresh the persisted masternode aggregation from Rust when the
         // tab appears. Pure persist step — Rust owns the aggregation
         // (`MasternodeSync.refresh`).
@@ -244,6 +259,34 @@ struct IdentitiesContentView: View {
                 walletIds: walletIdsOnNetwork,
                 modelContext: modelContext
             )
+        }
+    }
+
+    /// What a change of the slots Rust gives comes with: a lock row was
+    /// written, an identity was added or removed, a wallet was loaded, or the
+    /// resume form opened or closed.
+    private struct OfferedSlotsKey: Equatable {
+        let lockUpdates: [Date]
+        let identityIds: [Data]
+        let loadedWalletIds: Set<Data>
+        let isResuming: Bool
+    }
+
+    private var offeredSlotsKey: OfferedSlotsKey {
+        OfferedSlotsKey(
+            lockUpdates: allAssetLocks.map(\.updatedAt),
+            identityIds: identities.map(\.identityId),
+            loadedWalletIds: Set(walletManager.wallets.keys),
+            isResuming: resumingAssetLock != nil
+        )
+    }
+
+    /// A wallet whose read fails is left out, so its rows keep the slot they
+    /// recorded; the resume form reads the slot again and reports a failure.
+    private func loadOfferedSlots() {
+        offeredSlots = walletManager.wallets.keys.reduce(into: [:]) { slots, walletId in
+            guard let read = try? walletManager.assetLockIdentitySlots(for: walletId) else { return }
+            slots.merge(read) { _, new in new }
         }
     }
 
@@ -306,6 +349,18 @@ struct IdentitiesContentView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
+        }
+    }
+
+    /// Way in to the masternodes followed without owning them. Shown in both
+    /// segments and without any wallet masternode, since tracking one needs
+    /// no wallet.
+    private var trackedMasternodesSection: some View {
+        Section {
+            NavigationLink(value: TrackedMasternodesRoute.list) {
+                Label("Tracked Masternodes", systemImage: "eye")
+            }
+            .accessibilityIdentifier("identities.trackedMasternodes")
         }
     }
 
@@ -376,6 +431,7 @@ struct IdentitiesContentView: View {
             allAssetLocks: allAssetLocks,
             allWallets: allWallets,
             allIdentities: identities,
+            offeredSlots: offeredSlots,
             resumingAssetLock: $resumingAssetLock
         )
     }
@@ -385,7 +441,12 @@ struct IdentitiesContentView: View {
     /// - `fundingTypeRaw` is in `0...2` (generic identity-resume variants:
     ///   IdentityRegistration / IdentityTopUp / IdentityTopUpNotBound), AND
     /// - `statusRaw` is in `1...3` (Broadcast through ChainLocked), AND
-    /// - no `(walletId, identityIndex)` slot is in `usedSlots`.
+    /// - its `(walletId, slot)` is not in `usedSlots`.
+    ///
+    /// `slot` is the identity slot a resume registers the lock at. The
+    /// section passes the one Rust gives, which differs from the recorded
+    /// one on a registration lock rebuilt from the chain; by default it is
+    /// the recorded one.
     ///
     /// `usedSlots` is the **union** of two sources of slot
     /// occupancy (the caller assembles it):
@@ -450,14 +511,14 @@ struct IdentitiesContentView: View {
     /// unit-testable without a SwiftData container.
     nonisolated static func crossWalletResumableLocks<R: AssetLockResumeRow>(
         in locks: [R],
-        usedSlots: Set<UsedSlot>
+        usedSlots: Set<UsedSlot>,
+        slot: (R) -> UInt32 = { UInt32(bitPattern: $0.identityIndexRaw) }
     ) -> [R] {
         locks.filter { lock in
             guard lock.fundingTypeRaw >= 0 && lock.fundingTypeRaw <= 2 else { return false }
             guard lock.isVisibleAsResumable else { return false }
-            let slot = UInt32(bitPattern: lock.identityIndexRaw)
             return !usedSlots.contains(
-                UsedSlot(walletId: lock.walletId, slot: slot)
+                UsedSlot(walletId: lock.walletId, slot: slot(lock))
             )
         }
     }
@@ -664,6 +725,8 @@ private struct ResumableRegistrationsList: View {
     let allAssetLocks: [PersistentAssetLock]
     let allWallets: [PersistentWallet]
     let allIdentities: [PersistentIdentity]
+    /// The identity slot Rust gives each tracked lock, by outpoint.
+    let offeredSlots: [String: UInt32]
     @Binding var resumingAssetLock: PersistentAssetLock?
 
     var body: some View {
@@ -673,6 +736,7 @@ private struct ResumableRegistrationsList: View {
                 ForEach(locks) { lock in
                     ResumableRegistrationRow(
                         lock: lock,
+                        slot: slot(of: lock),
                         walletLabel: walletDisplayLabel(for: lock.walletId),
                         onResume: {
                             resumingAssetLock = lock
@@ -713,8 +777,15 @@ private struct ResumableRegistrationsList: View {
         )
         return IdentitiesContentView.crossWalletResumableLocks(
             in: networkScopedAssetLocks,
-            usedSlots: identitySlots.union(activeSlots)
+            usedSlots: identitySlots.union(activeSlots),
+            slot: slot(of:)
         )
+    }
+
+    /// The slot Rust gives `lock`, or the recorded one while the wallet does
+    /// not list the lock (not loaded, or the lock is newer than the read).
+    private func slot(of lock: PersistentAssetLock) -> UInt32 {
+        offeredSlots[lock.outPointHex] ?? UInt32(bitPattern: lock.identityIndexRaw)
     }
 
     /// `allAssetLocks` restricted to wallets on the active network.
@@ -752,6 +823,8 @@ private struct ResumableRegistrationsList: View {
 /// row at `StorageModelListViews.swift:1636`.
 private struct ResumableRegistrationRow: View {
     let lock: PersistentAssetLock
+    /// The identity slot a resume registers at.
+    let slot: UInt32
     let walletLabel: String
     let onResume: () -> Void
 
@@ -774,7 +847,7 @@ private struct ResumableRegistrationRow: View {
                     Text("·")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    Text("#\(UInt32(bitPattern: lock.identityIndexRaw))")
+                    Text(PersistentAssetLock.identitySlotLabel(slot))
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .monospacedDigit()

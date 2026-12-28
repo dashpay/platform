@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.documents.DocumentEraseResultUnreadableExcepti
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.example.testing.consensusRefusal
 import org.dashfoundation.example.ui.contracts.submitDocumentTransaction
 import org.dashfoundation.example.ui.tokens.TokenActionViewModel
 import org.dashfoundation.example.ui.tokens.identityPurchaseNotice
@@ -86,6 +87,27 @@ class PaymentMayHaveGoneThroughTest {
             assertEquals(false, busy)
             assertEquals(expectHeld, held)
             assertEquals(expectHeld, shown!!.contains("may have gone through"))
+        }
+    }
+
+    /** Platform's refusal names its rule on a document change, held or not. */
+    @Test
+    fun shouldShowTheConsensusCodeOfARefusedDocumentChange() = runTest {
+        for (delivery in listOf(PaymentDelivery.MAYBE_SENT, PaymentDelivery.NOT_SENT)) {
+            var held = false
+            var shown = ""
+            submitDocumentTransaction(
+                begin = {},
+                end = {},
+                hold = { held = true },
+                fail = { shown = it },
+                scope = this,
+            ) { throw consensusRefusal("status is not yours to set", 40156, delivery) }
+            testScheduler.advanceUntilIdle()
+            val maySend = delivery == PaymentDelivery.MAYBE_SENT
+            assertEquals(maySend, held)
+            assertTrue(shown, shown.startsWith("status is not yours to set\n\nConsensus error code: 40156"))
+            assertEquals(maySend, shown.contains("It may have gone through."))
         }
     }
 

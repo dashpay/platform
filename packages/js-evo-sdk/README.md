@@ -26,6 +26,7 @@ Evo SDK provides a high-level, strongly-typed interface for interacting with [Da
 - [What a document costs (`documentCreateCost`)](#what-a-document-costs-documentcreatecost)
 - [Chained queries (provable semi-join)](#chained-queries-provable-semi-join)
 - [Composite queries (a page plus its sub-queries)](#composite-queries-a-page-plus-its-sub-queries)
+- [Keys bound to a contract (`contractKeys`)](#keys-bound-to-a-contract-contractkeys)
 - [Giving up a DPNS name](#giving-up-a-dpns-name)
 - [Subscribing to state transitions](#subscribing-to-state-transitions)
 - [Contributing](#contributing)
@@ -208,11 +209,13 @@ an identity create or a document delete from protocol version 16, among others)
 only with a verified receipt carrying code zero. A verified nonzero code proves
 a paid refusal. A V1 transition refusal without a receipt leaves execution
 unresolved and raises
-`ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
-a contract create's or update's refusal when a proved block shows it.
-`broadcastAndWait` returns a proved refusal as Platform's verdict only for those
-kinds and leaves any other kind's unconfirmed, as an asset-lock or
-address-funded flow cannot account for its charge. A node
+`ExecutionNotProved`, except that `broadcastAndWait` still settles the refusal
+of a batch, a contract create or update, an identity update, a key limits
+update, a contract moderation or a contract fee claim when a proved block shows
+it. `broadcastAndWait` returns a proved refusal as Platform's verdict only for
+those kinds and leaves any other kind's unconfirmed: an asset-lock or
+address-funded flow cannot account for its charge, and a transfer or withdrawal
+of an identity's credits is a payment to reconcile. A node
 that reports it could not build the proof is a node failure: the wait asks
 another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
 `broadcastAndWaitForAffectedState` to accept a verified snapshot alone. From
@@ -488,10 +491,10 @@ try {
 
 ## Building a document create transition by hand
 
-`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
+`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. The SDK keeps the nonce it used last: after a transition built by hand, call `sdk.wasm.refreshIdentityNonce(ownerId)` before the next `sdk.documents` write, which is otherwise refused once with 40204. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
 
 ```ts
-import { Document, DocumentCreateTransition, BatchTransition } from '@dashevo/evo-sdk';
+import { Document, DocumentCreateTransition, BatchedTransition, BatchTransition } from '@dashevo/evo-sdk';
 
 const document = new Document({ properties, documentTypeName, dataContractId, ownerId });
 // undefined unless the document enters a contest (a DPNS name, a moderation charter)
@@ -501,7 +504,8 @@ const transition = new DocumentCreateTransition({
   identityContractNonce: nonce,
   prefundedVotingBalance,
 });
-const batch = BatchTransition.fromBatchedTransitions([transition.toDocumentTransition()], ownerId, 0); // userFeeIncrease
+const item = new BatchedTransition(transition.toDocumentTransition());
+const batch = BatchTransition.fromBatchedTransitions([item], ownerId, 0); // userFeeIncrease
 const stateTransition = batch.toStateTransition();
 // sign, then sdk.stateTransitions.broadcast(stateTransition)
 ```
@@ -514,7 +518,7 @@ From protocol version 14 a create may state more, as headroom for contenders joi
 
 ## Action fees (`actionFeeAgreement`)
 
-From protocol version 14 a document type may charge a fee for an action (its `actionFees`: an `owner` part paid to the contract owner and a `moderators` part paid to its moderators). The contract is read when the transition executes, not when it was signed, so every transition on an action that charges a fee carries an action fee agreement naming the fee its signer saw. Without one Platform refuses the transition with error 40132, with other amounts 40133, and when the executing epoch's fee multiplier is above what the agreement tolerates 40134. Each refusal still spends the identity contract nonce, and charges no action fee.
+From protocol version 14 a document type may charge a fee for an action (its `actionFees`: an `owner` part paid to the contract owner and a `moderators` part paid to its moderators). The contract is read when the transition executes, not when it was signed, so every transition on an action that charges a fee carries an action fee agreement naming the fee its signer saw. Without one Platform refuses the transition with error 40132, with other amounts 40133, and when the executing epoch's fee multiplier is above what the agreement tolerates 40134. No refusal charges the action fee. A node refuses such a transition before a block, unpaid and with the identity contract nonce unspent; only a refusal in a block spends the nonce.
 
 `create`, `replace`, `delete`, `transfer`, `purchase` and `setPrice` take it as `actionFeeAgreement`, a `DocumentActionFeeAgreement`. `DocumentActionFeeAgreement.forDocumentTypeAction` builds it from a contract, or returns `undefined` when the document type charges nothing for the action. Pass it the contract you showed the user, never one fetched behind their back at signing time, so that a fee changed since is refused instead of paid. For the same reason `knownPermille` is the fee multiplier the fee you showed was priced with (the current epoch's is `(await sdk.epoch.current()).feeMultiplierPermille`), not one read at signing time:
 
@@ -1040,6 +1044,24 @@ So the first page above counts as ascending and its next page, which adds `['$cr
 - a lookup with a `limit` and no `orderBy`: when more documents match than the limit allows, it keeps those with the lowest bound values on the first page and those with the highest on the next;
 - a sibling: its own outermost index level follows the same table, so one with equality clauses only is refused on the next page unless it gets a range clause on the property it is ordered by.
 
+## Keys bound to a contract (`contractKeys`)
+
+`sdk.identities.contractKeys` reads, with a proof, the current key identities hold bound to a contract for each purpose. A key is bound either to the contract as a whole (`ContractBounds.SingleContract`) or to one of its document types (`ContractBounds.SingleContractDocumentType`), and one query reads one of the two. Name the document type to read the keys bound to it:
+
+```ts
+const purposes = [1, 2]; // ENCRYPTION, DECRYPTION
+
+// The keys bound to DashPay's `contactRequest` documents:
+const keys = await sdk.identities.contractKeys({
+  identityIds, contractId: dashpayContractId, documentTypeName: 'contactRequest', purposes,
+});
+
+// The keys bound to the contract as a whole; the ones above are not among them:
+await sdk.identities.contractKeys({ identityIds, contractId, purposes });
+```
+
+`contractKeysWithProof` takes the same query. An identity without a matching key is left out of the result.
+
 ## Giving up a DPNS name
 
 From protocol version 15 the identity holding a DPNS name can throw it away, one of two ways:
@@ -1104,7 +1126,7 @@ try {
 }
 ```
 
-- A filter is told apart by `type`: `{ type: 'documents', dataContractId, documentTypeName?, batchOwnerId?, actions? }` or `{ type: 'addresses', addresses, role? }`. An action is `create`, `replace`, `delete`, `transfer`, `updatePrice` or `purchase`, optionally narrowed by `newDocumentWhere` and `originalDocumentWhere` (where clauses in the format `sdk.documents.query` takes), `ownerIds` (the transfer recipient or buyer) and `price` (`[operator, value]`). `role` is `any` (default), `sender` or `recipient`. Unknown keys and values are refused.
+- A filter is told apart by `type`: `{ type: 'documents', dataContractId, documentTypeName?, batchOwnerId?, actions? }` or `{ type: 'addresses', addresses, role? }`. An action is `create`, `replace`, `delete`, `transfer`, `updatePrice` or `purchase`, optionally narrowed by `newDocumentWhere` and `originalDocumentWhere` (where clauses in the format `sdk.documents.query` takes), `ownerIds` (the transfer recipient or buyer) and `price` (`[operator, value]`). `role` is `any` (default), `sender` or `recipient`. Unknown keys and values are refused, and so are filters no node takes, such as 17 of them or an action with clauses in a filter without a `documentTypeName`: the loop throws an error of kind `InvalidArgument` before anything is sent. What only the contract can tell, such as an unknown document type, the node refuses.
 - `options` are `fromBlockHeight`, `sources` (streams read at once, 1 to 4), `idleTimeoutMs`, `maxBackoffMs` and `interruptedAfterFailures`. Each one left out keeps the Rust SDK's default; without `fromBlockHeight` the subscription starts after the newest block a proved read shows.
 - Only transitions that executed successfully are delivered. With proofs on (the default) each one executed in the block the quorum signed at `blockHeight`. `matchedFilters` and `matchedBatchPositions` are the node's word and not proved. `stateTransitionBytes` are the bytes `stateTransitionHash` is the hash of.
 - Leaving the loop, or `subscription.close()`, releases the streams; a `close()` while a read waits ends the loop without an error. An error that ends the subscription (a refused request, such as a network not yet proven at protocol version 16) is thrown by the loop.

@@ -5,9 +5,12 @@ use std::collections::BTreeMap;
 use std::ptr::{null, null_mut};
 
 use dpp::prelude::Identifier;
-use platform_wallet::{WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN};
+use platform_wallet::{
+    KeyExchangeReadDisposition, WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+};
 
 use super::*;
+use crate::key_exchange_contact_requests::{KEY_EXCHANGE_READ_AGAIN, KEY_EXCHANGE_READ_COMPLETE};
 use crate::key_exchange_secret_store::dash_sdk_key_exchange_secret_store_destroy;
 use crate::runtime::runtime;
 use crate::test_fixtures::{
@@ -37,6 +40,7 @@ fn stored(initiator: [u8; 32], recipient: [u8; 32]) -> StoredKeyExchange {
 #[test]
 fn should_marshal_a_sync_report_with_its_counts() {
     let report = KeyExchangeSyncReport {
+        disposition: KeyExchangeReadDisposition::ReadAgain,
         buckets_read: vec![3, 9, 201],
         entries_read: 40,
         exchanges_opened: 2,
@@ -56,11 +60,15 @@ fn should_marshal_a_sync_report_with_its_counts() {
             buckets_read_count: 3,
             identities_replaced_count: 1,
             wrapping_key_unavailable: true,
+            disposition: KEY_EXCHANGE_READ_AGAIN,
         }
     );
     assert_eq!(
         KeyExchangeSyncReportFFI::from(&KeyExchangeSyncReport::default()),
-        KeyExchangeSyncReportFFI::default()
+        KeyExchangeSyncReportFFI {
+            disposition: KEY_EXCHANGE_READ_COMPLETE,
+            ..Default::default()
+        }
     );
 }
 
@@ -425,7 +433,11 @@ mod send {
     fn should_keep_a_key_exchange_refusal_its_own_code_and_class() {
         // Every refusal the send's mapping names: one it dropped would fold into
         // `ErrorWalletOperation` without failing to compile.
-        let refusals: [fn() -> PlatformWalletError; 16] = [
+        let refusals: [fn() -> PlatformWalletError; 19] = [
+            || PlatformWalletError::IdentityLookupFailed {
+                identity_id: Identifier::from(OWNER),
+                source: dash_sdk::Error::Generic("the node did not answer".to_string()),
+            },
             || PlatformWalletError::KeyExchangeNoShieldedFunds { account: 0 },
             || PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account: 0 },
             || PlatformWalletError::KeyExchangeSigningKeyMissing {
@@ -463,9 +475,16 @@ mod send {
                 key_id: 6,
             },
             || PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms: 5 },
+            || PlatformWalletError::KeyExchangeRequestsUsedUp {
+                sender: Identifier::from(OWNER),
+                recipient: Identifier::from(OTHER),
+            },
             || PlatformWalletError::KeyExchangeSigningCutOffStale {
                 proved_at_height: 9,
                 needed_height: 10,
+            },
+            || PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed {
+                source: dash_sdk::Error::Generic("switch transport failed".into()),
             },
         ];
         for refusal in refusals {

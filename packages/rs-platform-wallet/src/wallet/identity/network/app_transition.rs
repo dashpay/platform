@@ -14,7 +14,7 @@ use dash_sdk::dapi_grpc::tonic::Code;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits;
+use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits_at;
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dpp::address_funds::PlatformAddress;
 use dpp::consensus::codes::ErrorWithCode;
@@ -57,7 +57,8 @@ use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
 
-use super::key_limits::refuse_limits_the_network_refuses;
+use super::key_disable::key_disable_refusal_now;
+use super::key_limits::{key_limits_refusal, require_key_limit_change};
 use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
 use super::state_transition_summary::{summarize, StateTransitionSummary};
 use super::update::{
@@ -150,8 +151,9 @@ pub enum AppTransitionError {
     /// network does not accept at its current protocol version.
     #[error("the transition is not supported: {0}")]
     Unsupported(String),
-    /// Malformed, already signed, not in its one canonical encoding, or asking for a key, key
-    /// limits or a recipient address type that Platform refuses.
+    /// Malformed, already signed, not in its one canonical encoding, asking for a key, key
+    /// limits or a recipient address type that Platform refuses, an identity update that is not
+    /// the identity's next revision, or one disabling a key the wallet keeps.
     #[error("the transition is invalid: {0}")]
     Invalid(String),
     #[error("identity {owner_id} is not held by this wallet")]
@@ -329,6 +331,34 @@ impl IdentityWallet {
             identity.ok_or_else(|| read_failed(format!("identity {owner_id} was not found")))?;
         refuse_what_the_network_refuses(&transition, &identity, metadata.time_ms, platform_version)
             .map_err(|error| AppTransitionError::Invalid(error.to_string()))?;
+        if let StateTransition::IdentityUpdate(update) = &transition {
+            // The keys are judged on the identity the update applies to, not on an earlier one.
+            if identity.revision().checked_add(1) != Some(update.revision()) {
+                return Err(AppTransitionError::Invalid(format!(
+                    "it is identity update revision {}, but the identity is at revision {}, so \
+                     only the next revision can be judged",
+                    update.revision(),
+                    identity.revision()
+                )));
+            }
+            let added: Vec<IdentityPublicKey> = update
+                .public_keys_to_add()
+                .iter()
+                .map(IdentityPublicKey::from)
+                .collect();
+            if let Some(refusal) = key_disable_refusal_now(
+                sdk,
+                &identity,
+                &added,
+                update.public_key_ids_to_disable(),
+                platform_version,
+            )
+            .await
+            .map_err(read_failed)?
+            {
+                return Err(AppTransitionError::Invalid(refusal.to_string()));
+            }
+        }
         let mut contracts = BTreeMap::new();
         for id in level_contract_ids(&transition) {
             contracts.insert(id, fetch_contract(sdk, id).await?);
@@ -480,17 +510,17 @@ fn refuse_what_the_network_refuses(
             let add_budget = update
                 .total_budget()
                 .map(|total_budget| total_budget.saturating_sub(current_budget));
-            raised_key_limits(identity, key_id, add_budget, expires_at)
-                .map_err(|error| PlatformWalletError::InvalidIdentityData(error.to_string()))?;
-            key.map_or(Ok(()), |key| {
-                refuse_limits_the_network_refuses(
-                    key,
-                    update.total_budget(),
-                    expires_at,
-                    Some(block_time),
-                    platform_version,
-                )
-            })
+            require_key_limit_change(key_id, add_budget, expires_at)?;
+            raised_key_limits_at(
+                identity,
+                key_id,
+                add_budget,
+                expires_at,
+                Some(block_time),
+                platform_version,
+            )
+            .map(|_| ())
+            .map_err(|error| key_limits_refusal(error, platform_version))
         }
         StateTransition::IdentityCreditTransferToAddresses(transfer) => {
             let credited: Vec<&PlatformAddress> = transfer.recipient_addresses().keys().collect();

@@ -76,9 +76,9 @@ import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.PrivateDocumentEntries
 import org.dashfoundation.example.services.shielded.PrivateDocumentEntryCreateCoordinator
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
-import org.dashfoundation.example.ui.identity.HoldSecureWindow
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
@@ -88,6 +88,7 @@ import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 import java.util.Collections
 import java.util.IdentityHashMap
+import org.dashfoundation.example.util.errorMessageWithCode
 
 /** The shielded account a create pays from, as on iOS. */
 internal const val PRIVATE_ENTRY_CREATE_ACCOUNT = 0
@@ -322,7 +323,7 @@ fun PrivateDocumentEntryCreateScreen(
         }
     }
 
-    // The app's FLAG_SECURE toggle (LocalSecureScreen), held while this screen is shown: the
+    // The app window's FLAG_SECURE, held while this screen is shown: the
     // draft, the sender and the recipient are private before Rust encrypts them
     HoldSecureWindow()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -728,7 +729,7 @@ sealed class PrivateEntryCreateOutcome {
         fun of(error: Throwable): PrivateEntryCreateOutcome = when {
             paymentMayHaveGoneThrough(error) -> Unconfirmed(UNCONFIRMED_MESSAGE)
             error is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> NotActive
-            else -> Failed(error.message ?: error.toString())
+            else -> Failed(errorMessageWithCode(error) ?: error.toString())
         }
     }
 }

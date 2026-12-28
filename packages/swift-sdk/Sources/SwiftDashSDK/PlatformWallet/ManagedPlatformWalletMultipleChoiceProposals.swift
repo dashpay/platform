@@ -27,9 +27,10 @@ extension ManagedPlatformWallet {
     /// (``SDK/multipleChoiceProposalProcessingFee()``, 0.2 Dash) on top of
     /// the fees; the create does not state it. The wallet signs with the
     /// owner's first AUTHENTICATION + ECDSA key at a security level the
-    /// `multipleChoiceProposal` type accepts that `signer` holds. Platform
-    /// judges the title, the description document and the url; nothing is
-    /// checked here. A network below protocol version 15 has no decision
+    /// `multipleChoiceProposal` type accepts that `signer` holds. The
+    /// wallet refuses a title, a description document or a url outside the
+    /// contract's limits before it signs, as not sent; nothing is checked
+    /// here. A network below protocol version 15 has no decision
     /// proposals, which is an error.
     ///
     /// Lifetime contract: as `createDocument`, the `signer` is pinned with
@@ -112,8 +113,9 @@ extension ManagedPlatformWallet {
     /// overwriting it (consensus code 40106, `InvalidDocumentRevisionError`),
     /// and the caller reads the proposal again before offering the edit anew.
     /// Platform also refuses an edit more than two hours after the proposal
-    /// was created, and one that leaves it with neither a description
-    /// document nor a url.
+    /// was created. One outside the contract's limits, or that leaves it with
+    /// neither a description document nor a url, the wallet refuses before it
+    /// signs, as not sent.
     ///
     /// Lifetime contract: the wallet and the `signer` are pinned with
     /// `withExtendedLifetime` across the synchronous FFI call, as the create

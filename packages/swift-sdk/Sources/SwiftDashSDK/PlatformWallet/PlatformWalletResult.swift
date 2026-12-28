@@ -301,10 +301,13 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorProtocolVersionNotActive = 70
     /// A private contact request to that identity is pending: in flight, or
     /// paid for and not yet read back from the store, or a private payment
-    /// the shielded store's journal keeps unresolved holds the pair. Nothing
-    /// new was paid. Do not submit it again: the entry read back by a private
-    /// sync, or the payment proven never to execute, frees it. An unfinished
-    /// private store read is `errorPrivateContactStoreNotRead` (74), not this.
+    /// the shielded store's journal keeps unresolved holds the pair. The
+    /// result's delivery says which: `.notSent` for an earlier request, with
+    /// nothing new paid, `.maybeSent` for this one, paid for and not read back
+    /// yet. Do not submit it again: the entry read back by a private sync (a
+    /// key exchange contact sync for a request through a key exchange), or the
+    /// payment proven never to execute, frees it. An unfinished private store
+    /// read is `errorPrivateContactStoreNotRead` (74), not this.
     case errorPrivateContactRequestPending = 71
     /// The wallet, not one contact, is held: its private payments are not
     /// restored from the shielded store's journal, so no contact request,
@@ -325,7 +328,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// DashPay's private contact request store could not be read to its end
     /// for the identity before a contact request or acceptance, public or
     /// private, was decided. Nothing was reserved, sent or paid; calling
-    /// again continues the read. Not a pending request.
+    /// again continues the read. Not a pending request. Also when the wallet
+    /// has not read yet what the identity sent through key exchanges: calling
+    /// again does not help then, a key exchange contact sync does.
     case errorPrivateContactStoreNotRead = 74
     /// The SDK is pinned below the protocol version the request needs, so it
     /// did not send it, whatever the network runs. A network upgrade does not
@@ -359,9 +364,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// no note stays reserved. A retry does not help: ask the user to update
     /// the app.
     case errorNetworkProtocolVersionUnsupported = 81
-    /// Platform could not be asked for an identity the operation names (the
-    /// lookup failed, which is not Platform's answer that it does not exist,
-    /// 7). Nothing was signed, reserved or broadcast: retry as it is.
+    /// An identity or key lookup failed. A proved absent identity has code 7.
+    /// Key exchanges and other pre-funding lookups are unsent and retryable.
+    /// For a top-up resuming a funded asset lock, check the payment delivery
+    /// and retry flag before retrying. Delivery can be `.lockHeld` or `.maybeSent`.
     case errorIdentityLookupFailed = 80
     /// The balance history could not read a page of Platform's address
     /// balance changes at a height consistent with the pages it had already
@@ -380,7 +386,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorShieldedTipPending = 85
     /// A shielded tip started from a saved contact was refused because the
     /// username now belongs to another identity than the contact's. Nothing
-    /// was sent; the user picks the recipient again.
+    /// was sent; the user picks the recipient again. Also a contact request from
+    /// a scanned contact code whose username belongs to another identity than
+    /// the one the caller named.
     case errorShieldedTipRecipientMismatch = 86
     /// A local shielded balance read did not finish within its wait budget
     /// (the wallet's state or its shielded store was held, by a scan for
@@ -526,8 +534,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// this refusal and does not consume the voucher. The message is JSON
     /// (`amountDuffs`, `requiredDuffs`); the typed case decodes it.
     case errorInvitationVoucherTooSmall = 109
-    /// The wallet has no durable pending-batch store attached, so it can
-    /// neither sign a batch nor read the batches it signed before.
+    /// The wallet has no durable pending-batch store, so it can neither sign
+    /// a batch nor read the batches it signed before: `configureShielded`
+    /// has not run on its manager in this process.
     case errorPendingBatchStoreUnavailable = 110
     /// No stored batch matches this wallet, identity and intent. Absence does
     /// not establish that the batch did not execute.
@@ -564,9 +573,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorNewIdentityKeysRefused = 117
     /// The data contract the network holds closes the document type to new
     /// documents, so the create was refused before anything was signed, paid
-    /// or sent. From protocol version 16 DashPay closes `contactRequest` and
-    /// `privateContactRequest`: it comes from sending or accepting a public
-    /// or a version 1 private contact request. Not retryable. The message
+    /// or sent. It comes from sending or accepting a public or a version 1
+    /// private contact request where the network's DashPay closes
+    /// `contactRequest` or `privateContactRequest`; protocol version 16 keeps
+    /// both open, and a later version is expected to close them. Not retryable. The message
     /// names the document type and the contract.
     case errorDocumentTypeClosedToNewDocuments = 118
     /// Platform's rules for an identity's keys, at the protocol version the
@@ -604,14 +614,39 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorKeyExchangeAlreadyEstablished = 125
     /// A key exchange was not written because what Rust read to decide it was
     /// not settled: the buckets are not read to their end, a proof was too
-    /// old, or the recipient's keys could not be settled. Never a verdict on
-    /// either identity. Refused before anything was paid or sent. The
-    /// result's `retryable` says whether to call again.
+    /// old, the switch refresh failed, a key became unusable, or the
+    /// recipient's keys could not be settled. Nothing was paid or sent.
+    /// The result's `retryable` says whether to call again.
     case errorKeyExchangeReadNotSettled = 126
     /// The network turned ECDSA P-384 off, and no reader accepts a key
-    /// exchange appended after that. Refused before anything was signed or
+    /// exchange appended after that. Refused before anything was paid or
     /// sent. Not retryable.
     case errorKeyExchangeSigningTurnedOff = 127
+    /// The identity has sent this contact as many contact requests through a
+    /// key exchange as there can be. Refused before anything was signed, paid
+    /// or sent. Not retryable. The requests sent before, and the contact made
+    /// with them, stay as they are.
+    case errorKeyExchangeRequestsUsedUp = 128
+    /// Saving a contact's nickname, note or hidden flag left the contact's
+    /// details on Platform as they were: they hold data this wallet cannot
+    /// read in full (a newer format, or data it does not understand), and
+    /// saving over them would lose it. Nothing was sent and the local copy
+    /// was not changed. Not retryable as it is.
+    case errorContactInfoNotFullyReadable = 129
+    /// The account's free shielded notes do not cover the payment, and others
+    /// are held by a payment that is not settled yet. The held amount is not
+    /// gone (`ShieldedBalanceAccount.reservedCredits`). Nothing was sent. Not
+    /// retryable as it is: a shielded sync settles the earlier payment. Never
+    /// offer to pay that one again.
+    case errorShieldedBalanceHeld = 130
+    /// A private contact request was asked for while a public one to the same
+    /// identity had no proved outcome (`errorPublicContactRequestUnconfirmed`,
+    /// 76), and the wallet's read proved the public one on Platform. The
+    /// wallet recorded it as sent, and signed and paid for nothing: the two
+    /// identities are linked on chain already, which a private request cannot
+    /// undo. Not retryable as it is: the same call, made again, sends a
+    /// private request as well, which is the user's choice.
+    case errorPublicContactRequestAlreadyDelivered = 131
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -847,6 +882,14 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorKeyExchangeReadNotSettled
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_SIGNING_TURNED_OFF:
             self = .errorKeyExchangeSigningTurnedOff
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_REQUESTS_USED_UP:
+            self = .errorKeyExchangeRequestsUsedUp
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_CONTACT_INFO_NOT_FULLY_READABLE:
+            self = .errorContactInfoNotFullyReadable
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_BALANCE_HELD:
+            self = .errorShieldedBalanceHeld
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PUBLIC_CONTACT_REQUEST_ALREADY_DELIVERED:
+            self = .errorPublicContactRequestAlreadyDelivered
         default:
             self = .errorUnknown
         }
@@ -913,9 +956,19 @@ public struct PlatformConsensusError: Equatable, Sendable {
     /// Which family of consensus rule refused the transition.
     public let kind: Kind
 
-    public init(code: UInt32, kind: Kind) {
+    /// Typed fields for a document permission refusal, when supplied by the node.
+    public let documentActionNotPermitted: DocumentActionNotPermitted?
+
+    public init(code: UInt32, kind: Kind, documentActionNotPermitted: DocumentActionNotPermitted? = nil) {
+        self.documentActionNotPermitted = code == DocumentActionNotPermitted.consensusCode
+            ? documentActionNotPermitted : nil
         self.code = code
         self.kind = kind
+    }
+
+    private init(code: UInt32, kind: Kind, detail: UnsafePointer<CChar>?) {
+        self.init(code: code, kind: kind, documentActionNotPermitted: code == DocumentActionNotPermitted.consensusCode
+            ? DocumentActionNotPermitted(detail: detail) : nil)
     }
 
     /// The rejection an FFI result carries, or `nil` when it carries none.
@@ -923,7 +976,7 @@ public struct PlatformConsensusError: Equatable, Sendable {
         guard ffi.consensus_code != 0, let kind = Kind(ffi: ffi.consensus_kind) else {
             return nil
         }
-        self.init(code: ffi.consensus_code, kind: kind)
+        self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
     }
 
     /// The rejection an rs-sdk-ffi error carries, or `nil` when it carries
@@ -932,7 +985,7 @@ public struct PlatformConsensusError: Equatable, Sendable {
         guard ffi.consensus_code != 0, let kind = Kind(ffi: ffi.consensus_kind) else {
             return nil
         }
-        self.init(code: ffi.consensus_code, kind: kind)
+        self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
     }
 }
 
@@ -987,10 +1040,26 @@ public struct PlatformPaymentClass: Equatable, Sendable {
     /// the operation again would fund a second payment). Rust decides it
     /// (the result's `retryable`); Swift only reads it.
     public let isRetryable: Bool
+    /// Whether a host shows the failure as Platform's refusal: Platform's
+    /// consensus rules refused it (the error's `consensusError` says which,
+    /// when its case carries one) and `delivery` is `.maybeSent`. The
+    /// delivery and every hold that goes with it stay: nothing proves the
+    /// signed transition never reached the network (a node's refusal as it
+    /// was sent is that node's word only; a refusal Platform made in a block
+    /// was proved and paid its fee). Show "Platform refused this" with the
+    /// consensus code, and ask the user to check before trying again. An
+    /// outcome nothing settled (code 20) is never marked, and the SDK's own
+    /// checks of the same rules before sending read as a refusal too until
+    /// the SDK tells them apart. Rust decides it
+    /// (`platform_wallet::is_platform_refusal`, the result's
+    /// `platform_refusal`); Swift only reads it. `false` for every failure
+    /// Rust did not mark.
+    public let isPlatformRefusal: Bool
 
-    public init(delivery: PlatformPaymentDelivery, isRetryable: Bool) {
+    public init(delivery: PlatformPaymentDelivery, isRetryable: Bool, isPlatformRefusal: Bool = false) {
         self.delivery = delivery
         self.isRetryable = isRetryable
+        self.isPlatformRefusal = isPlatformRefusal
     }
 
     /// A payment that may have been sent and offers no retry. Use it to
@@ -1072,10 +1141,16 @@ final class PlatformWalletResult {
         PlatformPaymentDelivery(ffi: inner.payment_delivery, heldAssetLock: inner.held_asset_lock)
     }
 
-    /// Rust's class of the failure, `nil` on success and for a failure no
-    /// wallet error classified.
+    /// Rust's class of the failure, with its Platform refusal marker, `nil`
+    /// on success and for a failure no wallet error classified.
     var paymentClass: PlatformPaymentClass? {
-        paymentDelivery.map { PlatformPaymentClass(delivery: $0, isRetryable: inner.retryable) }
+        paymentDelivery.map {
+            PlatformPaymentClass(
+                delivery: $0,
+                isRetryable: inner.retryable,
+                isPlatformRefusal: inner.platform_refusal
+            )
+        }
     }
 
     var isSuccess: Bool {
@@ -1235,9 +1310,11 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// derived or sent. A manager configured with
     /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)` stores them.
     case p2pqkhAddressStorageUnsupported(String, payment: PlatformPaymentClass? = nil)
-    /// The wallet has no durable pending-batch store attached (code 110): it
-    /// signs no batch, and cannot read the batches it signed before. A
-    /// wallet bound to its shielded store keeps them there.
+    /// The wallet has no durable pending-batch store (code 110): it signs
+    /// no batch, and cannot read the batches it signed before. Every wallet
+    /// of a manager keeps them in the shielded store once
+    /// `PlatformWalletManager.configureShielded(dbPath:)` has run on that
+    /// manager, with no `bindShielded`.
     case pendingBatchStoreUnavailable(String, payment: PlatformPaymentClass? = nil)
     /// No stored batch matches this wallet, identity and intent (code 111).
     /// A missing record does not establish that the batch did not execute.
@@ -1295,9 +1372,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// The data contract the network holds closes the document type to new
     /// documents (code 118), and Rust refused the create before anything was
     /// signed, paid or sent: `payment` is `.notSent` and nothing was charged.
-    /// From protocol version 16 DashPay closes `contactRequest` and
-    /// `privateContactRequest`, so sending or accepting a public or a
-    /// version 1 private contact request ends here. The same send meets the
+    /// Where the network's DashPay closes `contactRequest` or
+    /// `privateContactRequest`, sending or accepting a public or a version 1
+    /// private contact request ends here; protocol version 16 keeps both
+    /// open, and a later version is expected to close them. The same send meets the
     /// same refusal. The message names the document type and the contract.
     case documentTypeClosedToNewDocuments(String, payment: PlatformPaymentClass? = nil)
     /// Platform's rules for an identity's keys, at the protocol version the
@@ -1339,14 +1417,41 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     case keyExchangeAlreadyEstablished(String, payment: PlatformPaymentClass? = nil)
     /// A key exchange was not written because what Rust read to decide it was
     /// not settled: the buckets are not read to their end, a proof was too
-    /// old, or the recipient's keys could not be settled. Never a verdict on
+    /// old, the switch refresh failed, a key became unusable, or the
+    /// recipient's keys could not be settled. Never a verdict on
     /// either identity. Refused before anything was paid or sent. The
     /// result's `retryable` says whether to call again. Code 126; the message is Rust's.
     case keyExchangeReadNotSettled(String, payment: PlatformPaymentClass? = nil)
     /// The network turned ECDSA P-384 off, and no reader accepts a key
-    /// exchange appended after that. Refused before anything was signed or
+    /// exchange appended after that. Refused before anything was paid or
     /// sent. Not retryable. Code 127; the message is Rust's.
     case keyExchangeSigningTurnedOff(String, payment: PlatformPaymentClass? = nil)
+    /// The identity has sent this contact as many contact requests through a
+    /// key exchange as there can be. Refused before anything was signed, paid
+    /// or sent. Not retryable. The requests sent before, and the contact made
+    /// with them, stay as they are. Code 128; the message is Rust's.
+    case keyExchangeRequestsUsedUp(String, payment: PlatformPaymentClass? = nil)
+    /// Saving a contact's nickname, note or hidden flag left the contact's
+    /// details on Platform as they were, because they hold data this wallet
+    /// cannot read in full and saving over them would lose it. Nothing was
+    /// sent and the local copy was not changed. Code 129; the message names
+    /// the contact and the reason, so the app can tell the user or leave the
+    /// saved details to the app that wrote them.
+    case contactInfoNotFullyReadable(String, payment: PlatformPaymentClass? = nil)
+    /// The account's free shielded notes do not cover the payment, and others
+    /// are held by a payment that is not settled yet (code 130). The held
+    /// amount is not gone: a shielded sync settles that payment. Nothing was
+    /// sent. Never offer to pay the earlier one again.
+    case shieldedBalanceHeld(String, payment: PlatformPaymentClass? = nil)
+    /// `PlatformWalletManager.sendPrivateContactRequest` was asked for while
+    /// a public request to the same identity had no proved outcome, and the
+    /// wallet's read proved the public one on Platform (code 131). The wallet
+    /// recorded it as sent, and signed and paid for nothing: the two
+    /// identities are linked on chain already, which a private request cannot
+    /// undo. Say that the public request was delivered and let the user
+    /// choose whether to send a private one too; the same call, made again,
+    /// sends it.
+    case publicContactRequestAlreadyDelivered(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1359,6 +1464,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// funding (`TrackedAssetLock.hasPlatformAddressRecipients`) resumed as the
     /// wallet's own or to other addresses than it recorded: finish it with
     /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`.
+    /// Its refund (`refundUnpayableExternalFunding`) is refused with this too
+    /// while the payment can still be made, or for other recipients than it
+    /// recorded.
     ///
     /// `payment` is Rust's class; read `delivery`, not this case: `.lockHeld`
     /// supplies the tracked lock to resume with the recorded recipient;
@@ -1462,8 +1570,13 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// A private contact request to that identity is pending (code 71): in
     /// flight (another private send or reply reserved it), or paid for and
     /// not yet read back from the store, or a private payment the shielded
-    /// store's journal keeps unresolved holds the pair. Nothing new was paid.
-    /// Pending, not failed: do not submit it again. A
+    /// store's journal keeps unresolved holds the pair. Read
+    /// `payment?.delivery` first: `.notSent` means an earlier request, with
+    /// nothing new paid, and `.maybeSent` that this one is paid for and not
+    /// read back yet. Pending, not failed: do not submit it again. For a
+    /// request through a key exchange a
+    /// `ManagedPlatformWallet.syncKeyExchangeContactRequests` reads it. For
+    /// the older private type a
     /// `ManagedPlatformWallet.syncPrivateContactRequests` that reads the
     /// entry back frees it, as does the payment proven never to execute; an
     /// endpoint's refusal of the payment does not.
@@ -1492,6 +1605,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// private, was decided (code 74): a node behind the store already seen,
     /// or keys that kept changing, stop the read. Nothing was reserved, sent
     /// or paid; calling again continues the read. Not a pending request.
+    /// Also when the wallet has not read yet, since the app started, what the
+    /// identity sent through key exchanges: run
+    /// `ManagedPlatformWallet.syncKeyExchangeContactRequests` and call again,
+    /// as calling again alone does not help.
     case privateContactStoreNotRead(String, payment: PlatformPaymentClass? = nil)
     /// The SDK is pinned below the protocol version the request needs, so it
     /// did not send it, whatever the network runs (code 75). Only raising or
@@ -1542,10 +1659,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// built or broadcast and no note stays reserved; only an app update
     /// lifts it.
     case networkProtocolVersionUnsupported(String, payment: PlatformPaymentClass? = nil)
-    /// Platform could not be asked for an identity the operation names (code
-    /// 80): the lookup itself failed, before anything was signed, reserved or
-    /// broadcast. Not sent, so it may be retried as it is; unlike an unmapped
-    /// SDK error it is never a possibly delivered operation.
+    /// An identity or key lookup failed (code 80). Key exchanges and other
+    /// pre-funding lookups are unsent and retryable. A top-up resuming a
+    /// funded asset lock can be `.lockHeld` or `.maybeSent`. Check
+    /// `payment?.delivery` and `isRetryable` before retrying.
     case identityLookupFailed(String, payment: PlatformPaymentClass? = nil)
     /// `ManagedPlatformAddressWallet.balanceHistory(includeCompacted:)` kept
     /// getting a page of Platform's address balance changes proved below a
@@ -1569,6 +1686,12 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// moved since the contact was saved. Nothing was sent. The user picks
     /// the recipient again; a tip to the name's new owner starts from the
     /// name, not from the contact.
+    ///
+    /// Also a contact request sent from a scanned contact code
+    /// (`PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned
+    /// text) whose username names another identity than the given one. Nothing
+    /// was sent or paid: ask the user again, about the identity the name
+    /// belongs to now.
     case shieldedTipRecipientMismatch(String, payment: PlatformPaymentClass? = nil)
     /// A shielded tip was reviewed or sent for a username that has no DPNS
     /// name. Nothing was sent.
@@ -1627,7 +1750,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// proved (a node's refusal or consensus verdict included). It may have
     /// executed; spends keep their notes reserved, a shield stays pending
     /// until the scan sees its note. Do NOT auto-retry.
-    case shieldedSpendUnconfirmed(String, payment: PlatformPaymentClass? = nil)
+    ///
+    /// `consensus` is set when the only node the transition was sent to
+    /// refused it: the reason to show. It is that node's word and not a
+    /// proof, so everything above still holds.
+    case shieldedSpendUnconfirmed(
+        String,
+        consensus: PlatformConsensusError? = nil,
+        payment: PlatformPaymentClass? = nil
+    )
     /// A shielded spend could not be built against a Platform-recorded anchor —
     /// the wallet's commitment tree isn't synced to a checkpoint Platform has
     /// recorded (an in-progress / interrupted sync leaves it mid-block). Nothing
@@ -1855,14 +1986,16 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// layer left untyped, so a caller can write
     /// `error.consensusError?.code == 40722` without pattern matching, and
     /// the refusal behind `.invitationKeysAlreadyRegistered` when Platform
-    /// refused the broadcast, or behind `.invitationVoucherTooSmall`. `nil`
-    /// for every other case, including the
-    /// other typed promotions of specific rejections.
+    /// refused the broadcast, behind `.invitationVoucherTooSmall`, or behind
+    /// `.shieldedSpendUnconfirmed`. `nil` for every other case, including the
+    /// other typed promotions of specific rejections. It says why, not
+    /// whether anything was sent: read `delivery` for that.
     public var consensusError: PlatformConsensusError? {
         switch self {
         case .consensusRejection(let consensus, _, _),
              .invitationKeysAlreadyRegistered(_, let consensus?, _),
-             .invitationVoucherTooSmall(_, _, let consensus?, _):
+             .invitationVoucherTooSmall(_, _, let consensus?, _),
+             .shieldedSpendUnconfirmed(_, let consensus?, _):
             return consensus
         default:
             return nil
@@ -1926,6 +2059,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeAlreadyEstablished(_, let payment),
              .keyExchangeReadNotSettled(_, let payment),
              .keyExchangeSigningTurnedOff(_, let payment),
+             .keyExchangeRequestsUsedUp(_, let payment),
+             .contactInfoNotFullyReadable(_, let payment),
+             .shieldedBalanceHeld(_, let payment),
+             .publicContactRequestAlreadyDelivered(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1957,7 +2094,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedBroadcastFailed(_, let payment),
              .shieldedBroadcastUnconfirmed(_, let payment),
              .shieldedIdentityCreateInputsConsumed(_, let payment),
-             .shieldedSpendUnconfirmed(_, let payment),
+             .shieldedSpendUnconfirmed(_, _, let payment),
              .shieldedNoRecordedAnchor(_, let payment), .shieldedMerkleWitnessUnavailable(_, let payment),
              .withdrawalAmountOutOfRange(_, let payment),
              .assetLockRecipientUnknown(_, let payment), .assetLockConsumptionUnknown(_, let payment),
@@ -2007,6 +2144,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// decided it; see `payment`. `false` for an unclassified error.
     public var isRetryable: Bool {
         payment?.isRetryable ?? false
+    }
+
+    /// Whether a host shows this failure as Platform's refusal, as Rust
+    /// marked it (`PlatformPaymentClass.isPlatformRefusal`); see `payment`.
+    /// `delivery` stays `.maybeSent` beside it, with every hold that goes
+    /// with that. `false` for an unclassified error and for one Swift threw
+    /// itself.
+    public var isPlatformRefusal: Bool {
+        payment?.isPlatformRefusal ?? false
     }
 
     /// The `PlatformWalletResultCode` of this case: the code
@@ -2075,6 +2221,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .keyExchangeAlreadyEstablished: return .errorKeyExchangeAlreadyEstablished
         case .keyExchangeReadNotSettled: return .errorKeyExchangeReadNotSettled
         case .keyExchangeSigningTurnedOff: return .errorKeyExchangeSigningTurnedOff
+        case .keyExchangeRequestsUsedUp: return .errorKeyExchangeRequestsUsedUp
+        case .contactInfoNotFullyReadable: return .errorContactInfoNotFullyReadable
+        case .shieldedBalanceHeld: return .errorShieldedBalanceHeld
+        case .publicContactRequestAlreadyDelivered: return .errorPublicContactRequestAlreadyDelivered
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -2184,6 +2334,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeAlreadyEstablished(let m, _),
              .keyExchangeReadNotSettled(let m, _),
              .keyExchangeSigningTurnedOff(let m, _),
+             .keyExchangeRequestsUsedUp(let m, _),
+             .contactInfoNotFullyReadable(let m, _),
+             .shieldedBalanceHeld(let m, _),
+             .publicContactRequestAlreadyDelivered(let m, _),
              .publicContactRequestUnconfirmed(let m, _), .shieldedPlanChanged(let m, _),
              .shieldedSpendTooManyNotes(let m, _), .shieldedWithdrawalAmountOutOfRange(let m, _),
              .networkProtocolVersionUnsupported(let m, _),
@@ -2194,7 +2348,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedTipRecipientChanged(let m, _),
              .shieldedBalanceBusy(let m, _),
              .walletAlreadyExists(let m, _), .shieldedBroadcastFailed(let m, _),
-             .shieldedBroadcastUnconfirmed(let m, _), .shieldedSpendUnconfirmed(let m, _),
+             .shieldedBroadcastUnconfirmed(let m, _), .shieldedSpendUnconfirmed(let m, _, _),
              .shieldedIdentityCreateInputsConsumed(let m, _),
              .shieldedNoRecordedAnchor(let m, _), .shieldedMerkleWitnessUnavailable(let m, _),
              .withdrawalAmountOutOfRange(let m, _),
@@ -2340,8 +2494,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// Production callers continue to enter through `init(result:)`.
     ///
     /// `consensus` is Platform's verdict when the result carried one, and is
-    /// consulted on the catch-all code, where it picks the case, and on code
-    /// 63, which keeps it beside its own classification. Every other code is
+    /// consulted on the catch-all code, where it picks the case, and on codes
+    /// 18 and 63, which keep it beside their own classification. Every other code is
     /// a classification the wallet layer chose deliberately and must keep
     /// reaching its own case.
     ///
@@ -2500,6 +2654,14 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .keyExchangeReadNotSettled(detail, payment: payment)
         case .errorKeyExchangeSigningTurnedOff:
             self = .keyExchangeSigningTurnedOff(detail, payment: payment)
+        case .errorKeyExchangeRequestsUsedUp:
+            self = .keyExchangeRequestsUsedUp(detail, payment: payment)
+        case .errorContactInfoNotFullyReadable:
+            self = .contactInfoNotFullyReadable(detail, payment: payment)
+        case .errorShieldedBalanceHeld:
+            self = .shieldedBalanceHeld(detail, payment: payment)
+        case .errorPublicContactRequestAlreadyDelivered:
+            self = .publicContactRequestAlreadyDelivered(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -2578,7 +2740,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .errorShieldedBroadcastUnconfirmed: self = .shieldedBroadcastUnconfirmed(detail, payment: payment)
         case .errorShieldedIdentityCreateInputsConsumed:
             self = .shieldedIdentityCreateInputsConsumed(detail, payment: payment)
-        case .errorShieldedSpendUnconfirmed: self = .shieldedSpendUnconfirmed(detail, payment: payment)
+        case .errorShieldedSpendUnconfirmed:
+            self = .shieldedSpendUnconfirmed(detail, consensus: consensus, payment: payment)
         case .errorShieldedNoRecordedAnchor: self = .shieldedNoRecordedAnchor(detail, payment: payment)
         case .errorShieldedMerkleWitnessUnavailable:
             self = .shieldedMerkleWitnessUnavailable(detail, payment: payment)
@@ -2886,8 +3049,9 @@ private enum InvitationErrorDetail {
 extension PlatformWalletFFIResult {
     /// A result built from the `{ code, message }` pair alone, carrying no
     /// consensus verdict, no payment-delivery class (`None` on success,
-    /// `Unknown` otherwise), no held asset lock and no retry: the same
-    /// defaults Rust's own `ok()` / `err()` constructors fill in.
+    /// `Unknown` otherwise), no held asset lock, no retry and no Platform
+    /// refusal marker: the same defaults Rust's own `ok()` / `err()`
+    /// constructors fill in.
     ///
     /// Swift-side call sites that fabricate a result (the manager's
     /// null-pointer guard, the native call doubles in the tests) describe a
@@ -2903,7 +3067,9 @@ extension PlatformWalletFFIResult {
                 ? PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NONE
                 : PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN,
             held_asset_lock: OutPointFFI(),
-            retryable: false
+            retryable: false,
+            platform_refusal: false,
+            consensus_detail: nil
         )
     }
 

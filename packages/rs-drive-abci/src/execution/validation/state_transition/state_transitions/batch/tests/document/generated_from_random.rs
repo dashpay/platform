@@ -11,7 +11,8 @@ use super::*;
 
 mod generated_from_random_tests {
     use super::*;
-    use crate::execution::check_tx::{CheckTxInput, CheckTxLevel};
+    use crate::execution::check_tx::{CheckTxInput, CheckTxLevel, CheckTxResult};
+    use crate::execution::engine::consensus_params_update::activation_consensus_params;
     use crate::platform_types::block_proposal::BlockTransactions;
     use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
@@ -368,6 +369,58 @@ mod generated_from_random_tests {
             .expect("expected the split form")
         }
 
+        /// Stores the consensus parameters that `InitChain` or the activation block would have
+        /// stored: check tx reads the limit of a witness from them.
+        fn install_consensus_params(&self) {
+            let platform_version = PlatformVersion::latest();
+            let params =
+                activation_consensus_params(self.platform.config.network, platform_version)
+                    .expect("expected the parameters");
+            let transaction = self.platform.drive.grove.start_transaction();
+            self.platform
+                .store_consensus_params(&params, &transaction, platform_version)
+                .expect("expected to store the parameters");
+            self.platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit the transaction");
+        }
+
+        /// What check tx says of `transition`, first and again, in the legacy and the split form.
+        async fn check_tx_results(
+            &self,
+            transition: &StateTransition,
+        ) -> Vec<(CheckTxResult, Vec<ConsensusError>)> {
+            let platform_version = PlatformVersion::latest();
+            self.install_consensus_params();
+            let state = self.platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &self.platform.drive,
+                state: &state,
+                config: &self.platform.config,
+                core_rpc: &self.platform.core_rpc,
+            };
+            let legacy = transition.serialize_to_bytes().expect("expected bytes");
+            let split = self.split_form_of(&self.signed_for_split_form(transition).await);
+            let mut results = vec![];
+            for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                for input in [
+                    CheckTxInput::Transaction(&legacy),
+                    CheckTxInput::Pair(&split),
+                ] {
+                    let checked = self
+                        .platform
+                        .check_tx(input, level, &platform_ref, platform_version)
+                        .expect("expected to check the transition");
+                    let result = checked.data.expect("expected a result");
+                    results.push((result, checked.errors));
+                }
+            }
+            results
+        }
+
         fn root_hash(&self, transaction: &Transaction) -> [u8; 32] {
             self.platform
                 .drive
@@ -684,7 +737,6 @@ mod generated_from_random_tests {
     /// of others in the next. Among its own kind the one that pays more still comes first.
     #[tokio::test]
     async fn should_queue_a_create_with_a_random_value_behind_the_rest() {
-        let platform_version = PlatformVersion::latest();
         let mut plain_schema = card_schema();
         plain_schema["properties"]["rarity"]
             .remove("generatedFrom")
@@ -702,28 +754,10 @@ mod generated_from_random_tests {
             let mut transition = fixture.create_transition(data.clone(), 1).await;
             transition.set_user_fee_increase(fee_increase);
             let transition = fixture.send_as_given(transition, data).await;
-            let state = fixture.platform.state.load();
-            let platform_ref = PlatformRef {
-                drive: &fixture.platform.drive,
-                state: &state,
-                config: &fixture.platform.config,
-                core_rpc: &fixture.platform.core_rpc,
-            };
-            let legacy = transition.serialize_to_bytes().expect("expected bytes");
-            let split = fixture.split_form_of(&fixture.signed_for_split_form(&transition).await);
             let mut of_this_one = vec![];
-            for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
-                for input in [
-                    CheckTxInput::Transaction(&legacy),
-                    CheckTxInput::Pair(&split),
-                ] {
-                    let result = fixture
-                        .platform
-                        .check_tx(input, level, &platform_ref, platform_version)
-                        .expect("expected to check the transition");
-                    assert!(result.is_valid(), "{:?}", result.errors);
-                    of_this_one.push(result.data.expect("expected a result").priority);
-                }
+            for (result, errors) in fixture.check_tx_results(&transition).await {
+                assert!(errors.is_empty(), "{errors:?}");
+                of_this_one.push(result.priority);
             }
             priorities.push(of_this_one);
         }

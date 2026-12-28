@@ -699,7 +699,10 @@ struct WalletMemoryDetailView: View {
                         )
                         KVRow(label: "Lock Type", value: trackedAssetLockTypeLabel(lock.lockType))
                         KVRow(label: "Status", value: trackedAssetLockStatusLabel(lock.status))
-                        KVRow(label: "Reg Index", value: "\(lock.registrationIndex)")
+                        KVRow(
+                            label: "Reg Index",
+                            value: PersistentAssetLock.identitySlotLabel(lock.registrationIndex)
+                        )
                         KVRow(label: "InstantLock", value: lock.instantLockPresent ? "yes" : "no")
                         KVRow(label: "ChainLock Height", value: "\(lock.chainLockHeight)")
                     } label: {
@@ -1436,6 +1439,9 @@ private func trackedAssetLockStatusLabel(_ tag: UInt8) -> String {
     case 2: return "InstantSendLocked"
     case 3: return "ChainLocked"
     case 4: return "Consumed"
+    case 5: return "RecoveredFromChain"
+    case 6: return "DrainCompleted"
+    case 7: return "Refunded"
     default: return "Unknown(\(tag))"
     }
 }

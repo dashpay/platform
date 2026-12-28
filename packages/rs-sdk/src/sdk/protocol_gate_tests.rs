@@ -2198,10 +2198,12 @@ fn should_learn_nothing_from_metadata_it_did_not_verify() {
             &ResponseMetadata {
                 protocol_version: V14,
                 height: 10,
+                time_ms: 123,
                 ..Default::default()
             },
         )
         .expect("fresh");
+        assert_eq!(sdk.verified_block_time_ms(), None);
         assert_eq!(sdk.protocol_version_number(), V13, "pinned {pinned}");
         assert_eq!(verified(&sdk), 0, "pinned {pinned}");
     }
@@ -3210,6 +3212,14 @@ async fn should_read_the_network_version_now_past_a_probe_hold() {
         );
         assert_eq!(probes(&sdk).await, 1, "{context}");
         assert_eq!(verified(&sdk), V14, "{context}");
+        let probe: GetEpochsInfoResponse = vector("epoch-probe-pv14.bin");
+        let Some(get_epochs_info_response::Version::V0(response)) = probe.version else {
+            panic!("expected the signed epoch probe");
+        };
+        assert_eq!(
+            sdk.clone().verified_block_time_ms(),
+            Some(response.metadata.unwrap().time_ms)
+        );
         let own = if pinned { V13 } else { V14 };
         assert_eq!(sdk.protocol_version_number(), own, "{context}");
     }

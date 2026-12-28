@@ -420,7 +420,7 @@ struct CoSignProposalView: View {
                     self.isSubmitting = false
                     self.submitMessage = .init(
                         title: "Co-sign failed",
-                        message: error.localizedDescription
+                        message: PlatformRefusalText.describe(error)
                     )
                     // Platform may have recorded the signature although the
                     // call failed here.

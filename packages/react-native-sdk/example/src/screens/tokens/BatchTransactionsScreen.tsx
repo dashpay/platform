@@ -6,12 +6,9 @@
  * the wallet still holds unresolved (`listPendingBatches`), and settle one by
  * proof (`resolvePendingBatch`).
  *
- * At the top, `batch-limit-note` says that no batch executes today (no
- * protocol version accepts a documents batch of more than one transition,
- * and both SDKs take at least two items) and `batch-store-note` that the
- * calls need the wallet's shielded binding. The button still makes the call,
- * so the refusal comes from the SDK and `executeBatch-output` shows it as it
- * came; the app checks no item count.
+ * `batch-limit-note` explains PV16 execution and fees. `batch-store-note`
+ * explains how to open the durable store. The SDK checks the item count
+ * and `executeBatch-output` displays its result.
  *
  * Whether the last batch may still execute is shown next
  * (`batch-mayStillExecute-status`, and the warning `batch-doNotResign`).
@@ -319,31 +316,29 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 
   return (
     <>
-      <Section title="No batch executes today" testID="batch-notice-section">
+      <Section title="Batch limits and fees" testID="batch-notice-section">
         <IdText
           testID="batch-limit-note"
           style={[styles.notice, { color: palette.error }]}
         >
-          No protocol version released so far accepts a documents batch of more
-          than one transition (max_transitions_in_documents_batch is 1 in every
-          one), and both SDKs take at least two items. So the SDK refuses every
-          batch, before signing anything, until a protocol version raises that
-          limit, in the order Rust checks: no item (or more than 64) with the
-          parser's refusal, one item with the two-item minimum, two or more
-          without a pending-batch store with wallet code 110, and otherwise
-          consensus code 10412 (MaxDocumentsTransitionsExceededError), each with
-          batchMayStillExecute false. The button still makes the call;
-          executeBatch's output shows the refusal as it came.
+          On PV16, the wallet can sign and send 2 to 10 items together. A paid
+          refusal rolls back item changes but charges fees and consumes only
+          the first item’s nonce. PV1–15 allow one item, below the two-item
+          minimum. The SDK can reject an oversized batch locally before
+          signing, but a node can also return code 10412 after signing.
+          Check batchMayStillExecute and the pending list for the original
+          wallet and signer, including after a restart. Never sign again while
+          the batch may still execute.
         </IdText>
         <IdText
           testID="batch-store-note"
           style={[styles.notice, { color: palette.text }]}
         >
           The batch calls need the wallet's durable pending-batch store, which
-          comes from its shielded binding: run configureShielded (Wallets &gt;
-          Manager and wallets, before loadWallets) and bindShielded for this
-          wallet (Wallets &gt; Shielded pool) first, after every launch. Without
-          it each call here rejects with wallet code 110
+          every wallet of the manager has once configureShielded has run: run
+          it (Wallets &gt; Manager and wallets, before loadWallets) first, after
+          every launch. No bindShielded is needed. Without the store each call
+          here rejects with wallet code 110
           (PendingBatchStoreUnavailable; executeBatch on iOS with a null code).
         </IdText>
       </Section>
@@ -614,7 +609,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 
       <Action
         call="executeBatch"
-        note="Passes the whole list to the SDK, which refuses it today (see the top). Once a protocol version accepts batches, the wallet signs it once with its key choice and sends it. Tap an item above to remove it before sending."
+        note="Sends the whole list to the wallet for signing and submission. Tap an item above to remove it before sending."
         run={() => {
           if (sending.current) {
             return Promise.reject(new Error(SENDING_REFUSAL));

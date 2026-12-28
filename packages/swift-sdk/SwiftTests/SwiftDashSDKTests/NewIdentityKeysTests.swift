@@ -743,7 +743,7 @@ final class NewIdentityKeysTests: XCTestCase {
     /// No rows from `platform_wallet_key_exchange_keys` mean the identity
     /// needs no key for key exchanges: no keys, not a broken contract.
     func testNoKeyExchangeRowsAreNoKeys() throws {
-        XCTAssertEqual(try ManagedPlatformWallet.keyExchangePubkeys(fromKeys: NewIdentityKeysFFI()), [])
+        XCTAssertEqual(try ManagedPlatformWallet.addedPubkeys(fromKeys: NewIdentityKeysFFI(), export: "key_exchange_keys"), [])
     }
 
     /// The rows of the two keys an identity adds for key exchanges come back
@@ -764,7 +764,9 @@ final class NewIdentityKeysTests: XCTestCase {
             ),
         ]
 
-        let pubkeys = try withRows(specs) { try ManagedPlatformWallet.keyExchangePubkeys(fromKeys: $0) }
+        let pubkeys = try withRows(specs) {
+            try ManagedPlatformWallet.addedPubkeys(fromKeys: $0, export: "key_exchange_keys")
+        }
 
         let keyExchange = Bounds.singleContractDocumentType(id: keyExchangeContractId, documentTypeName: "keyExchange")
         XCTAssertEqual(pubkeys, [
@@ -773,6 +775,138 @@ final class NewIdentityKeysTests: XCTestCase {
             Pubkey(keyId: 8, keyType: .ecdsaP384, purpose: .authentication, securityLevel: .medium,
                    pubkeyBytes: ecdsaP384Key(0x98), contractBounds: keyExchange),
         ])
+    }
+
+    // MARK: - Classical DashPay keys
+
+    /// Whether an identity needs the classical DashPay keys goes to
+    /// `platform_wallet_identity_needs_classical_dashpay_keys` with the
+    /// wallet's handle; a handle Rust does not know comes back as `.notFound`,
+    /// refused at the FFI boundary with no class.
+    func testWhetherAnIdentityOfAnUnknownWalletHandleNeedsClassicalDashPayKeysIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.identityNeedsClassicalDashPayKeys(identityId: identityId)
+            XCTFail("an unknown wallet handle has no answer")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment)
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+    }
+
+    /// The classical DashPay keys of a wallet handle Rust does not know are
+    /// refused as `.notFound` before the resolver or the persister is called:
+    /// no mnemonic is read and nothing is stored.
+    func testTheClassicalDashPayKeysOfAnUnknownWalletHandleStoreNothing() async {
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let requests = MnemonicRequests()
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.prePersistClassicalDashPayKeys(
+                identityId: identityId,
+                keychain: keychain,
+                storage: RecordingWalletStorage(requests: requests)
+            )
+            XCTFail("an unknown wallet handle derives no keys")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment, "refused at the FFI boundary, before any wallet error classified it")
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+        XCTAssertFalse(requests.wereMade, "the resolver is not called")
+        XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty, "the persister is not called")
+    }
+
+    /// An identity id that is not 32 bytes is refused as `.invalidParameter`
+    /// by both classical DashPay key calls before anything else: no trap, Rust
+    /// is not called, no mnemonic is read and nothing is stored.
+    func testAnIdentityIdOfTheWrongLengthIsRefusedBeforeAnyClassicalDashPayKeyCall() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        for length in [31, 33] {
+            let badId = Data(repeating: 0x6F, count: length)
+            do {
+                _ = try await wallet.identityNeedsClassicalDashPayKeys(identityId: badId)
+                XCTFail("a \(length)-byte identity id has no answer")
+            } catch PlatformWalletError.invalidParameter {
+            } catch {
+                XCTFail("\(length) bytes: expected invalidParameter, got \(error)")
+            }
+
+            let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+            let requests = MnemonicRequests()
+            do {
+                _ = try await wallet.prePersistClassicalDashPayKeys(
+                    identityId: badId,
+                    keychain: keychain,
+                    storage: RecordingWalletStorage(requests: requests)
+                )
+                XCTFail("a \(length)-byte identity id derives no keys")
+            } catch PlatformWalletError.invalidParameter {
+            } catch {
+                XCTFail("\(length) bytes: expected invalidParameter, got \(error)")
+            }
+            XCTAssertFalse(requests.wereMade, "\(length) bytes: the resolver is not called")
+            XCTAssertTrue(
+                keychain.allIdentityPrivateKeyMetadata().isEmpty,
+                "\(length) bytes: the persister is not called"
+            )
+        }
+    }
+
+    /// No rows from `platform_wallet_classical_dashpay_keys` mean the identity
+    /// needs neither key: no keys, not a broken contract.
+    func testNoClassicalDashPayRowsAreNoKeys() throws {
+        XCTAssertEqual(
+            try ManagedPlatformWallet.addedPubkeys(fromKeys: NewIdentityKeysFFI(), export: "classical_dashpay_keys"),
+            []
+        )
+    }
+
+    /// The rows of the two classical DashPay keys come back in order with the
+    /// key ids Rust picked (here 6 and 7, after the six keys of an identity
+    /// created at protocol version 16), their roles, their key data and their
+    /// bounds to DashPay's `contactRequest` type: the ECDSA secp256k1
+    /// ENCRYPTION MEDIUM key, then the DECRYPTION MEDIUM one.
+    func testClassicalDashPayRowsKeepTheKeyIdsRolesAndBoundsRustGave() throws {
+        let dashPayContractId = Data((0..<32).map { UInt8(0x80 + $0) })
+        let specs = [
+            RowSpec(
+                keyId: 6, keyType: 0, purpose: 1, securityLevel: 3, publicKey: secp256k1Key(0xC6),
+                boundsKind: 2, boundsId: dashPayContractId, boundsDocumentType: "contactRequest"
+            ),
+            RowSpec(
+                keyId: 7, keyType: 0, purpose: 2, securityLevel: 3, publicKey: secp256k1Key(0xC7),
+                boundsKind: 2, boundsId: dashPayContractId, boundsDocumentType: "contactRequest"
+            ),
+        ]
+
+        let pubkeys = try withRows(specs) {
+            try ManagedPlatformWallet.addedPubkeys(fromKeys: $0, export: "classical_dashpay_keys")
+        }
+
+        let contactRequest = Bounds.singleContractDocumentType(id: dashPayContractId, documentTypeName: "contactRequest")
+        XCTAssertEqual(pubkeys, [
+            Pubkey(keyId: 6, keyType: .ecdsaSecp256k1, purpose: .encryption, securityLevel: .medium,
+                   pubkeyBytes: secp256k1Key(0xC6), contractBounds: contactRequest),
+            Pubkey(keyId: 7, keyType: .ecdsaSecp256k1, purpose: .decryption, securityLevel: .medium,
+                   pubkeyBytes: secp256k1Key(0xC7), contractBounds: contactRequest),
+        ])
+    }
+
+    /// A row Swift cannot read is refused naming the export it came from.
+    func testABrokenClassicalDashPayRowNamesItsExport() {
+        let spec = RowSpec(keyId: 6, keyType: 0, purpose: 1, securityLevel: 3, publicKey: Data())
+        XCTAssertThrowsError(
+            try withRows([spec]) {
+                try ManagedPlatformWallet.addedPubkeys(fromKeys: $0, export: "classical_dashpay_keys")
+            }
+        ) { error in
+            guard case PlatformWalletError.walletOperation(let message, _) = error else {
+                return XCTFail("expected walletOperation, got \(error)")
+            }
+            XCTAssertTrue(message.hasPrefix("classical_dashpay_keys returned"), message)
+        }
     }
 
     // MARK: - Persister and signer
@@ -1087,8 +1221,8 @@ final class NewIdentityKeysTests: XCTestCase {
         XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty)
     }
 
-    /// A persister made for an existing identity (the key exchange keys)
-    /// names it, Base58, as the owner of each item it stores, so removing the
+    /// A persister made for an existing identity (the key exchange keys or
+    /// the classical DashPay keys) names it, Base58, as the owner of each item it stores, so removing the
     /// identity from the device removes the item even when no public key of
     /// it was recorded, as for an update that never landed. The default
     /// persister, for a new identity, still writes `pending`, and that item

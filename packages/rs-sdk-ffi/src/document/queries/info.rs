@@ -2,7 +2,7 @@
 
 use dash_sdk::dpp::document::{Document, DocumentV0Getters};
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
-use dash_sdk::dpp::platform_value::Value;
+use dash_sdk::dpp::platform_value::{Identifier, Value};
 use std::ffi::CString;
 
 use crate::types::{
@@ -259,9 +259,9 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
                     false,
                 )
             }
-            Value::Bytes(bytes) => {
-                let hex_str = hex::encode(bytes.as_slice());
-                let val_str = match CString::new(hex_str) {
+            Value::Identifier(bytes) => {
+                let identifier = Identifier::new(*bytes).to_string(Encoding::Base58);
+                let val_str = match CString::new(identifier) {
                     Ok(s) => s.into_raw(),
                     Err(_) => {
                         crate::types::dash_sdk_string_free(field_name);
@@ -269,8 +269,26 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
                     }
                 };
                 (
-                    DashSDKDocumentFieldType::FieldBytes,
+                    DashSDKDocumentFieldType::FieldString,
                     val_str,
+                    0i64,
+                    0.0f64,
+                    false,
+                )
+            }
+            Value::Bytes(_) | Value::Bytes20(_) | Value::Bytes32(_) | Value::Bytes36(_) => {
+                // Swift returns the FieldBytes string directly, so all byte lengths use hex.
+                let Some(val_str) = value
+                    .as_bytes_slice()
+                    .ok()
+                    .and_then(|bytes| CString::new(hex::encode(bytes)).ok())
+                else {
+                    crate::types::dash_sdk_string_free(field_name);
+                    continue;
+                };
+                (
+                    DashSDKDocumentFieldType::FieldBytes,
+                    val_str.into_raw(),
                     0i64,
                     0.0f64,
                     false,
@@ -386,7 +404,6 @@ mod tests {
     use super::*;
     use crate::types::dash_sdk_document_info_free;
     use dash_sdk::dpp::document::DocumentV0;
-    use dash_sdk::dpp::platform_value::Identifier;
     use std::collections::BTreeMap;
     use std::ffi::CStr;
 
@@ -401,6 +418,55 @@ mod tests {
 
     unsafe fn document_info(document: &Document) -> *mut DashSDKDocumentInfo {
         dash_sdk_document_get_info(document as *const Document as *const DocumentHandle)
+    }
+
+    #[test]
+    fn should_export_identifiers_as_base58_and_byte_arrays_as_hex() {
+        let identifier = [0x33; 32];
+        let document = document_with_properties(BTreeMap::from([
+            ("blob".to_string(), Value::Bytes(vec![0x00, 0xab, 0xff])),
+            ("bytes20".to_string(), Value::Bytes20([0xab; 20])),
+            ("bytes32".to_string(), Value::Bytes32([0xcd; 32])),
+            ("bytes36".to_string(), Value::Bytes36([0xef; 36])),
+            ("identifier".to_string(), Value::Identifier(identifier)),
+        ]));
+
+        let fields = unsafe {
+            let info = document_info(&document);
+            assert!(!info.is_null());
+            let fields: Vec<_> = (0..(*info).data_fields_count)
+                .map(|index| {
+                    let field = &*(*info).data_fields.add(index);
+                    let kind = match field.field_type {
+                        DashSDKDocumentFieldType::FieldString => "string",
+                        DashSDKDocumentFieldType::FieldBytes => "bytes",
+                        _ => "other",
+                    };
+                    (
+                        CStr::from_ptr(field.name).to_str().unwrap().to_owned(),
+                        kind,
+                        CStr::from_ptr(field.value).to_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            dash_sdk_document_info_free(info);
+            fields
+        };
+
+        assert_eq!(
+            fields,
+            [
+                ("blob".to_string(), "bytes", "00abff".to_string()),
+                ("bytes20".to_string(), "bytes", "ab".repeat(20)),
+                ("bytes32".to_string(), "bytes", "cd".repeat(32)),
+                ("bytes36".to_string(), "bytes", "ef".repeat(36)),
+                (
+                    "identifier".to_string(),
+                    "string",
+                    bs58::encode(identifier).into_string(),
+                ),
+            ],
+        );
     }
 
     #[test]

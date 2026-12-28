@@ -867,6 +867,156 @@ pub fn should_mark_a_further_attempt_that_was_never_sent_as_possibly_sent_once_i
     assert_eq!(record.rebroadcasts, 1);
 }
 
+/// A dispatched operation on the asset lock outpoint numbered 1 that was
+/// signed twice over it.
+fn dispatched_twice(store: &dyn OutboxStore) -> OperationId {
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+    id
+}
+
+const ATTEMPT_FAILED_PAID: OperationState = OperationState::AttemptFailedPaid {
+    height: 30,
+    code: 1_005,
+};
+
+pub fn should_keep_an_operation_open_when_one_of_its_attempts_failed_paid(store: &dyn OutboxStore) {
+    let id = dispatched_twice(store);
+
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("a paid failure of one attempt");
+    // The same failure again changes nothing, and another one does not
+    // replace it.
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("the same failure");
+    assert!(not_allowed(store.set_outcome(
+        id,
+        OperationState::AttemptFailedPaid {
+            height: 31,
+            code: 1_005,
+        }
+    )));
+
+    let record = stored(store, id);
+    assert_eq!(record.state, ATTEMPT_FAILED_PAID);
+    assert!(record.is_open() && !record.applied);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(store.open_operations(WALLET).expect("open"), [record]);
+    let summaries = store.summaries(WALLET).expect("listed");
+    assert_eq!(summaries, [OperationSummary::of(&stored(store, id))]);
+    assert_eq!(
+        store
+            .insert(operation(WALLET, "intent", &[]))
+            .expect("insert"),
+        InsertOutcome::IntentHeld { by: id }
+    );
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[out_point_gate(1)])
+            .expect("holder"),
+        Some((out_point_gate(1), id))
+    );
+}
+
+pub fn should_take_no_further_attempt_and_no_send_once_an_attempt_failed_paid(
+    store: &dyn OutboxStore,
+) {
+    let id = dispatched_twice(store);
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("a paid failure of one attempt");
+    let before = stored(store, id);
+
+    assert!(not_allowed(
+        store.record_attempt(id, asset_lock_attempt(1, 2))
+    ));
+    assert!(not_allowed(store.claim_dispatch(id, CREATED_AT + 9)));
+    assert!(not_allowed(store.note_rebroadcast(id, CREATED_AT + 9)));
+    // It is not closed without an outcome, and not taken for unsent.
+    assert!(not_allowed(store.mark_applied(id, CREATED_AT + 9)));
+    assert!(not_allowed(store.withdraw(id)));
+    assert!(not_allowed(
+        store.set_outcome(id, OperationState::Dispatched)
+    ));
+    assert_eq!(stored(store, id), before);
+
+    // A send that was under way still notes what it proved.
+    store
+        .note_delivery(id, DispatchState::Admitted)
+        .expect("noted");
+    let after = stored(store, id);
+    assert_eq!(after.attempts[1].dispatch, DispatchState::Admitted);
+    assert_eq!(after.state, ATTEMPT_FAILED_PAID);
+}
+
+pub fn should_take_each_outcome_after_one_attempt_failed_paid(store: &dyn OutboxStore) {
+    for outcome in [
+        LANDED,
+        OperationState::FailedPaid {
+            height: 30,
+            code: 1_005,
+        },
+        OperationState::CannotLand {
+            reason: CannotLandReason::EffectAbsent,
+        },
+        OperationState::Unattributed {
+            consumed_by_height: 70,
+        },
+    ] {
+        let id = dispatched_twice(store);
+        store
+            .set_outcome(id, ATTEMPT_FAILED_PAID)
+            .expect("a paid failure of one attempt");
+
+        store.set_outcome(id, outcome).expect("an outcome");
+
+        assert_eq!(stored(store, id).state, outcome);
+        // Decided: the failure of one attempt says nothing more.
+        assert!(not_allowed(store.set_outcome(id, ATTEMPT_FAILED_PAID)));
+        store.mark_applied(id, CREATED_AT + 9).expect("closed");
+        assert_eq!(
+            store
+                .gate_holder(WALLET, &[out_point_gate(1)])
+                .expect("holder"),
+            None
+        );
+    }
+}
+
+pub fn should_give_up_on_an_operation_one_of_whose_attempts_failed_paid(store: &dyn OutboxStore) {
+    let id = dispatched_twice(store);
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("a paid failure of one attempt");
+
+    store
+        .abandon(WALLET, id, CREATED_AT + 9)
+        .expect("abandoned");
+
+    let record = stored(store, id);
+    assert_eq!(record.state, OperationState::Abandoned);
+    assert_eq!(record.closed_at, Some(CREATED_AT + 9));
+    // Its outpoint can be signed over again, under the same intent.
+    dispatched_twice(store);
+}
+
+pub fn should_refuse_a_paid_failure_of_one_attempt_when_there_is_no_other(store: &dyn OutboxStore) {
+    let recorded = inserted(store, operation(WALLET, "recorded", &[]));
+    assert!(not_allowed(
+        store.set_outcome(recorded, ATTEMPT_FAILED_PAID)
+    ));
+    assert_eq!(stored(store, recorded).state, OperationState::Recorded);
+
+    // The failure of the only attempt is the outcome of the operation.
+    let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+    assert!(not_allowed(store.set_outcome(id, ATTEMPT_FAILED_PAID)));
+    assert_eq!(stored(store, id).state, OperationState::Dispatched);
+}
+
 /// One `#[test]` per test of the contract, each run through `$with_store`:
 /// a function that builds an empty store and calls the test it is given
 /// with it.
@@ -907,6 +1057,11 @@ macro_rules! outbox_store_contract_tests {
             should_refuse_a_further_attempt_past_the_attempt_limit,
             should_not_withdraw_a_dispatched_operation_that_took_a_further_attempt,
             should_mark_a_further_attempt_that_was_never_sent_as_possibly_sent_once_it_is_rebroadcast,
+            should_keep_an_operation_open_when_one_of_its_attempts_failed_paid,
+            should_take_no_further_attempt_and_no_send_once_an_attempt_failed_paid,
+            should_take_each_outcome_after_one_attempt_failed_paid,
+            should_give_up_on_an_operation_one_of_whose_attempts_failed_paid,
+            should_refuse_a_paid_failure_of_one_attempt_when_there_is_no_other,
         );
     };
     (@each $with_store:path; $($test:ident,)*) => {

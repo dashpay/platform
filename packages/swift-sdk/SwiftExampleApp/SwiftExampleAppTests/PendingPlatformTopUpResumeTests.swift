@@ -97,7 +97,7 @@ final class PendingPlatformTopUpResumeTests: XCTestCase {
     /// interrupted there is a Built (0) lock and must be offered: it appears on
     /// no other screen.
     func testShouldOfferABuiltAddressLockThroughTheWholeRowDecision() {
-        for (status, offered) in [(0, true), (1, true), (2, true), (3, true), (4, false), (5, true), (6, false)] {
+        for (status, offered) in [(0, true), (1, true), (2, true), (3, true), (4, false), (5, true), (6, false), (7, false)] {
             XCTAssertEqual(
                 PendingPlatformFundFromAssetLocksList.isOfferedForResume(
                     fundingTypeRaw: 4, statusRaw: status, operationId: nil, markedOperationIds: []),

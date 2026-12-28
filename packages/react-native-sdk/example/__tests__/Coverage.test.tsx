@@ -2,7 +2,8 @@
  * Every call of `@dashevo/react-native-sdk` is wired: each exported call has
  * a button on exactly one screen of the registry (and `addListener` the event
  * log's subscribe button on the Sync tab's home), every listed screen opens
- * from its row, one press makes exactly one native call of the same name,
+ * from its row, one press makes exactly one native call of the same name (after a
+ * question for the accepts that are paid from the shielded balance),
  * and whatever it resolves or rejects with is shown unchanged.
  *
  * The calls are read from the package and the screens from the registry, so
@@ -183,17 +184,34 @@ test('every call of the package has a button on exactly one screen, and addListe
   expect(nativeCalls()).toStrictEqual({});
 }, 120_000);
 
+/** The calls that read, before they are made, whether the user has to agree to pay. */
+const READS_FIRST: Readonly<Record<string, readonly string[]>> = {
+  acceptContactRequest: ['privateContact'],
+};
+
+/** Presses the button of `call`, and agrees where it asks before it pays. */
+async function make(call: string): Promise<void> {
+  await press(`${call}-button`);
+  if (shownTestIds().has(`${call}-question.accept`)) {
+    await press(`${call}-question.accept`);
+  }
+}
+
 test.each(CALLS)(
   '%s: one press is one native call of the same name, its result shown as it came',
   async call => {
     const result = call in RESULTS ? RESULTS[call] : null;
+    // `acceptContactRequest` makes the public accept for any other request.
+    nativeModule.privateContact.mockResolvedValue({ receivedPrivately: true });
     nativeModule[call].mockResolvedValue(result);
     await openCallScreen(call);
 
-    await press(`${call}-button`);
+    await make(call);
 
     const calls = nativeCalls();
-    expect(Object.keys(calls)).toStrictEqual([call]);
+    expect(Object.keys(calls).sort()).toStrictEqual(
+      [...(READS_FIRST[call] ?? []), call].sort(),
+    );
     expect(calls[call]).toHaveLength(1);
     expect(text(`${call}-status`)).toBe('ok');
     expect(await shownOutput(call)).toStrictEqual({
@@ -214,6 +232,7 @@ test.each(CALLS)(
       consensusKind: 'state',
       delivery: 'maybeSent',
       retryable: true,
+      platformRefusal: true,
       message: `${call} refused`,
     };
     nativeModule[call].mockRejectedValue(
@@ -222,9 +241,12 @@ test.each(CALLS)(
         userInfo,
       }),
     );
+    if (READS_FIRST[call] !== undefined) {
+      nativeModule.privateContact.mockResolvedValue({ receivedPrivately: true });
+    }
     await openCallScreen(call);
 
-    await press(`${call}-button`);
+    await make(call);
 
     expect(text(`${call}-status`)).toBe('error');
     expect(output(call)).toStrictEqual({

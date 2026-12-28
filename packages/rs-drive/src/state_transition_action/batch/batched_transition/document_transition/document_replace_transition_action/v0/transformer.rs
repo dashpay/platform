@@ -85,8 +85,28 @@ impl DocumentReplaceTransitionActionV0 {
         // the document type (its token cost is read from it), and the
         // `document_type_field_is_required` calls below resolve it the same way.
         let mut data = data.clone();
-        base.document_type()?
-            .fill_generated_properties(&mut data, platform_version)?;
+        // In place, inert before protocol version 16: generations `None` and 0 of
+        // `fill_generated_properties` never return a refusal. Generation 1 refuses a document
+        // whose left-out values take more than `max_document_generated_bytes` bytes together,
+        // with nothing written: the refusal bumps the nonce and adds no fee of its own.
+        if let Some(refusal) = base
+            .document_type()?
+            .fill_generated_properties(&mut data, platform_version)?
+        {
+            let bump_action =
+                BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(
+                    &base,
+                    owner_id,
+                    user_fee_increase,
+                );
+            return Ok((
+                ConsensusValidationResult::new_with_data_and_errors(
+                    BatchedTransitionAction::BumpIdentityDataContractNonce(bump_action),
+                    vec![refusal],
+                ),
+                FeeResult::default(),
+            ));
+        }
 
         // Added in place at protocol version 15, inert before it, where no type declares a
         // `generatedFrom` function that reads state: every such property keeps the stored
