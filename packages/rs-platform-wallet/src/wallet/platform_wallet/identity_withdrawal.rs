@@ -75,6 +75,9 @@ impl PlatformWallet {
     /// - [`PlatformWalletError::EarlierOperationExecuted`]: an earlier withdrawal of this
     ///   identity, whose outcome the caller had not heard, turns out to have executed. Nothing
     ///   was signed; asking again withdraws again.
+    /// - [`PlatformWalletError::EarlierOperationUnattributed`]: an earlier withdrawal of this
+    ///   identity was closed by this call with nothing to show whether it executed. Nothing
+    ///   was signed; the refusal is made once, and asking again withdraws.
     /// - [`PlatformWalletError::PendingOperationStore`]: the record could not be written, so
     ///   nothing was sent.
     /// - An unconfirmed result ([`dash_sdk::Error::StateTransitionResultUnconfirmed`]): the
@@ -297,7 +300,8 @@ impl PlatformWallet {
         };
         let withdrawal = match &record.kind {
             OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal,
-            // It spends address nonces, which the wallet reads from Platform for every spend.
+            // It spends address nonces, and there is no transition to give one to: while the
+            // record is open, its gates refuse every other spend from those addresses.
             OperationKind::IdentityTopUpFromAddresses(_) => return None,
             // Its asset lock pays, and it spends no nonce.
             OperationKind::IdentityCreateFromAssetLock(_) => return None,

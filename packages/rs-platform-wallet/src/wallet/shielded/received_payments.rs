@@ -73,6 +73,11 @@ pub struct ReceivedShieldedPayments {
     /// address of a contact are listed, which the address itself proves to be the identity's, and
     /// the others are left out.
     pub is_account_proved: bool,
+    /// Whether the wallet can name the contact of every payment it found to an address given to
+    /// one. While it cannot, a contact may have paid more than the payments listed as theirs: the
+    /// others are listed as [`PaidShieldedAddress::OfUnknownContact`], and left out while the
+    /// account is not proved. So do not say then that a contact paid nothing.
+    pub is_every_contact_known: bool,
     /// The fee of a shielded transfer that spends one payment, which
     /// [`ReceivedShieldedPayment::needs_others_to_spend`] compares with.
     pub lone_transfer_fee: Credits,
@@ -172,6 +177,7 @@ impl PlatformWallet {
         };
         // An identity found since the last bind has no account to receive in yet
         let mut payments = Vec::new();
+        let mut is_every_contact_known = true;
         if let Some(views) = views {
             let contacts = contact_indices(&views, identity_id, &given);
             // Looking an address up is most of the work, and many payments have few addresses
@@ -181,6 +187,7 @@ impl PlatformWallet {
                 let paid_to = *looked_up
                     .entry(address.to_raw_address_bytes())
                     .or_insert_with(|| paid_address(&views, &contacts, &address));
+                is_every_contact_known &= paid_to != PaidShieldedAddress::OfUnknownContact;
                 if is_account_proved || matches!(paid_to, PaidShieldedAddress::OfContact(_)) {
                     payments.push(ReceivedShieldedPayment {
                         paid_to,
@@ -206,6 +213,7 @@ impl PlatformWallet {
         Ok(ReceivedShieldedPayments {
             is_established,
             is_account_proved,
+            is_every_contact_known,
             lone_transfer_fee,
             movable_credits,
             unspent_from_contacts,

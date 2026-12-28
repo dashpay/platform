@@ -4,6 +4,7 @@
 //! named as held only for a refusal that proves nothing reached Platform,
 //! while the lock is resumable.
 
+mod beside_an_unfinished_lock;
 mod invitation_link;
 mod invitation_reclaim;
 
@@ -752,10 +753,11 @@ async fn should_refuse_a_resumed_built_lock_below_what_the_keys_need_before_send
 }
 
 /// An SPV channel that is always ready and counts every send it is asked for, each refused
-/// before dispatch.
+/// before dispatch unless it `accepts` them.
 #[derive(Default)]
 struct CountingSpvChannel {
     sends: AtomicUsize,
+    accepts: bool,
 }
 
 #[async_trait::async_trait]
@@ -766,6 +768,9 @@ impl SpvChannel for CountingSpvChannel {
         _timeout: Option<Duration>,
     ) -> Result<BroadcastResult, BroadcastError> {
         self.sends.fetch_add(1, Ordering::SeqCst);
+        if self.accepts {
+            return Ok(BroadcastResult::Accepted { relayed_by: 1 });
+        }
         Err(BroadcastError::Rejected {
             reason: "counted, never sent".to_string(),
         })

@@ -427,8 +427,9 @@ internal object FundingNative {
      * only.
      *
      * Returns one big-endian BLOB: `u8 isEstablished, u8 isAccountProved,
-     * u64 loneTransferFee, u64 movableCredits, u64 unspentFromContacts,
-     * u32 count`, then for each payment `u8[32] noteCommitment, u8 paidTo` (0 other, 1 a contact, 2 an unknown contact),
+     * u8 isEveryContactKnown, u64 loneTransferFee, u64 movableCredits,
+     * u64 unspentFromContacts, u32 count`, then for each payment
+     * `u8[32] noteCommitment, u8 paidTo` (0 other, 1 a contact, 2 an unknown contact),
      * `u8[32] contactId, u64 credits, u64 seenAtHeight, u64 firstSeenMs`
      * (0 unknown), `u8 isSpent, u8 needsOthersToSpend`. Decoded by
      * [org.dashfoundation.dashsdk.wallet.decodeReceivedShieldedPayments].

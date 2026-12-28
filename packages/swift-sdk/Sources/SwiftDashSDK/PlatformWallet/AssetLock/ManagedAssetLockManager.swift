@@ -188,6 +188,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     /// `MnemonicResolver` whose vtable backs every per-input Core
     /// ECDSA signature; the credit-output private key is never
     /// exposed across the FFI. The resolver must outlive this call.
+    ///
+    /// Never throws `PlatformWalletError.unfinishedAssetLocks`: the caller
+    /// decides itself whether an unfinished lock of the wallet may still pay
+    /// for the same.
     public func buildTransaction(
         amountDuffs: UInt64,
         accountIndex: UInt32 = 0,
@@ -233,6 +237,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     /// Build, broadcast, and wait for an asset lock proof. Signing
     /// happens through the supplied `MnemonicResolver` — the
     /// credit-output private key never crosses the FFI boundary.
+    ///
+    /// Never throws `PlatformWalletError.unfinishedAssetLocks`, as a
+    /// registration and a top-up do: the caller decides itself whether an
+    /// unfinished lock of the wallet may still pay for the same.
     public func createFundedProof(
         amountDuffs: UInt64,
         accountIndex: UInt32 = 0,

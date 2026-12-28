@@ -653,6 +653,7 @@ async fn should_notify_speculation_before_network_acceptance() {
             Some(AssetLockRecipient::Shielded(
                 orchard_address_fixture(0x71).to_raw_bytes(),
             )),
+            None,
             &signer,
             Some(&on_built),
             |out_point| {
@@ -3901,6 +3902,7 @@ async fn should_report_the_lock_built_for_a_wallet_balance_funding() {
             AssetLockFundingType::AssetLockAddressTopUp,
             0,
             None,
+            None,
             &signer,
             Some(&observer),
         )
@@ -3930,6 +3932,7 @@ async fn should_report_the_lock_built_for_an_account_drain_funding() {
             },
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             0,
+            None,
             None,
             &signer,
             Some(&observer),
@@ -4867,6 +4870,7 @@ async fn generic_resume_refuses_invitation_voucher_locks() {
             AssetLockFundingType::IdentityRegistration,
             0,
             None,
+            None,
             &signer,
             None,
         )
@@ -4893,6 +4897,7 @@ async fn generic_resume_refuses_invitation_voucher_locks() {
                 },
                 reclaim_target,
                 0,
+                None,
                 None,
                 &signer,
                 None,

@@ -36,6 +36,7 @@ use crate::{BlockTime, WalletResult};
 mod list;
 mod rule;
 pub use list::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
+pub(crate) use rule::{NewLockAdmission, NewLockPayment};
 
 /// What one read of an outpoint's state on Platform gave.
 #[derive(Debug, Clone, PartialEq)]

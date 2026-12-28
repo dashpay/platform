@@ -295,8 +295,16 @@ struct CreateIdentityView: View {
     /// handler resets `fundingSelection` on any runtime mutation.
     let resuming: ResumedRegistration?
 
-    init(resuming: ResumedRegistration? = nil) {
+    /// Takes over the unfinished lock the user chose to resume in the warning,
+    /// once this form has closed.
+    let onResumeUnfinished: (UnfinishedAssetLocksModel.Row) -> Void
+
+    init(
+        resuming: ResumedRegistration? = nil,
+        onResumeUnfinished: @escaping (UnfinishedAssetLocksModel.Row) -> Void = { _ in }
+    ) {
         self.resuming = resuming
+        self.onResumeUnfinished = onResumeUnfinished
         if let resuming {
             // Explicit `Optional(…)` wraps so the `@State` initial
             // values match the underlying Optional types — Swift
@@ -314,7 +322,16 @@ struct CreateIdentityView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let controller = activeController {
+                if let controller = activeController,
+                   let refusal = controller.refusalBesideUnfinishedLocks {
+                    Section {
+                        UnfinishedLockWarningView(
+                            refusal: refusal,
+                            manager: walletManager,
+                            actions: warningActions(for: refusal, of: controller)
+                        )
+                    }
+                } else if let controller = activeController {
                     // While registration is in flight (or has just
                     // reached a terminal phase), swap the entire
                     // form for the 5-step progress section + the
@@ -463,7 +480,8 @@ struct CreateIdentityView: View {
 
     /// Inline terminal banner that appears under the progress
     /// section once the controller has reached `.completed` or
-    /// `.failed`. On success, shows the new identity id + a
+    /// `.failed`, except for a refusal beside unfinished locks, which has a
+    /// warning of its own. On success, shows the new identity id + a
     /// "Done" button that dismisses the sheet (the new identity
     /// appears in the Identities tab's `@Query` automatically).
     /// On failure, shows the error message inline.
@@ -1114,6 +1132,42 @@ struct CreateIdentityView: View {
         }
     }
 
+    // MARK: - Unfinished locks
+
+    /// What the user can do when Rust refused this registration beside
+    /// unfinished ones. Either way the refused attempt is dropped: it built
+    /// nothing, and Rust has freed its slot.
+    private func warningActions(
+        for refusal: UnfinishedLockRefusal,
+        of controller: IdentityRegistrationController
+    ) -> UnfinishedLockWarningView.Actions {
+        let coordinator = walletManager.registrationCoordinator
+        func dropRefused() {
+            coordinator.dismiss(walletId: controller.walletId, identityIndex: controller.identityIndex)
+        }
+        return .init(
+            resume: { row in
+                dropRefused()
+                onResumeUnfinished(row)
+                dismiss()
+            },
+            payAnyway: {
+                guard let wallet = walletManager.wallet(for: refusal.walletId) else {
+                    throw SDKError.invalidState("The wallet of this registration is not loaded.")
+                }
+                try await UnfinishedLockRefusal.acknowledge(
+                    refusal.outPoints,
+                    with: wallet.acknowledgeUnfinishedAssetLock(outPoint:)
+                )
+                dropRefused()
+                // Back to the form, whose choices still stand, and from there
+                // as for any new identity: with a slot and keys of its own.
+                activeController = nil
+                submit()
+            }
+        )
+    }
+
     // MARK: - Submit
 
     /// Dispatches identity registration to the correct funding path.
@@ -1714,7 +1768,10 @@ struct CreateIdentityView: View {
                     // ~30 s post-completion retention.
                     return
                 case .failed(let failure):
-                    self.submitError = .init(title: failure.title, message: failure.message)
+                    // The warning says it in place of the form.
+                    if failure.unfinishedLocks.isEmpty {
+                        self.submitError = .init(title: failure.title, message: failure.message)
+                    }
                     self.isCreating = false
                     // Same rationale as `.completed`: keep the
                     // controller so the destination can render
