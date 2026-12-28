@@ -6,32 +6,27 @@ use std::collections::BTreeSet;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::error::StaleNodeError;
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
-use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::{Fetch, FetchMany};
 use dash_sdk::query_types::{AddressInfo, AddressInfos, IdentityBalance};
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
 use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
-use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
-use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
-use dpp::version::PlatformVersion;
 use tokio::sync::RwLockReadGuard;
 
 use super::identity::network::{bind_to_submitted_nonces, proved_top_up};
 use super::platform_wallet::PlatformWallet;
-use crate::broadcast_outcome::{carries_consensus_rejection, BroadcastDelivery};
+use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PlatformWalletError;
 use crate::outbox::kind::{AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence};
+use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
     Gate, IntentKey, LandedBy, OperationId, OperationState, PendingOperation,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
-use crate::outbox::{now, Reservation, SendError, Sent, SentDelivery};
 
 /// Where settling a pending operation left it.
 enum Settled {
@@ -42,13 +37,6 @@ enum Settled {
     Open,
     /// The store no longer holds it.
     Gone,
-}
-
-/// An operation whose bytes were handed to the network.
-pub(crate) struct SentOperation {
-    pub(crate) operation: OperationId,
-    /// What the result wait answered. It does not close the record.
-    pub(crate) waited: Result<StateTransitionWaitResult, dash_sdk::Error>,
 }
 
 impl PlatformWallet {
@@ -138,96 +126,6 @@ impl PlatformWallet {
             }
         }
         Ok(self.outbox().ensure_gates_free(self.wallet_id(), gates)?)
-    }
-
-    /// Send the signed transition `raw` of a recorded operation
-    /// ([`crate::outbox::Outbox::send_recorded`]) and wait for its result. `failure` makes an SDK
-    /// error that proves nothing was sent the operation's own.
-    ///
-    /// The transition's exact bytes are stored, and its record marked dispatched, before the
-    /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for
-    /// a removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
-    /// caller must not hold it.
-    ///
-    /// A node that refused the transition outright is not waited on: it holds nothing to wait for.
-    /// Its answer is not proved, so the record stays as it is.
-    pub(crate) async fn send_recorded_and_wait(
-        &self,
-        reservation: Reservation,
-        raw: &RawStateTransition,
-        settings: Option<PutSettings>,
-        version: &PlatformVersion,
-        failure: impl FnOnce(dash_sdk::Error) -> PlatformWalletError,
-    ) -> Result<SentOperation, PlatformWalletError> {
-        let operation = reservation.id();
-        let sent = self
-            .outbox()
-            .send_recorded(self.sdk(), self, reservation, raw, settings, version)
-            .await;
-        let broadcast_answer = match sent {
-            // The tracker's `refusal` is not read: the last error is judged here.
-            Ok(Sent {
-                id,
-                hash,
-                delivery,
-                refusal: _,
-            }) => {
-                if id != operation || hash != raw.id() {
-                    return Err(unconfirmed(dash_sdk::Error::Generic(
-                        "the recorded operation does not match the submission".to_string(),
-                    )));
-                }
-                match delivery {
-                    SentDelivery::Admitted => None,
-                    SentDelivery::MaybeDelivered(error) => Some(error),
-                }
-            }
-            Err(SendError::NeverSent(error)) => return Err(failure(error).before_dispatch()),
-            Err(SendError::WalletRemoved) => {
-                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.wallet_id(),
-                )))
-            }
-            Err(
-                error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
-            ) => {
-                return Err(
-                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
-                )
-            }
-            // Nothing was sent, but the record stays and its bytes may be sent later: not a
-            // transition that never left the wallet, and no result to wait for now.
-            Err(SendError::NotWithdrawn { never_sent, store }) => {
-                tracing::warn!(%operation, error = %store,
-                    "an unsent operation could not be withdrawn from the pending operations; \
-                     it may be sent later");
-                return Err(unconfirmed(dash_sdk::Error::Generic(format!(
-                    "the operation was not sent ({never_sent}), but its record could not be \
-                     withdrawn and its bytes may be sent later"
-                ))));
-            }
-            Err(SendError::StoreAfterDispatch(error)) => {
-                Some(dash_sdk::Error::Generic(error.to_string()))
-            }
-        };
-        let waited = match broadcast_answer {
-            Some(refusal) if carries_consensus_rejection(&refusal) => Err(refusal),
-            maybe_delivered => {
-                if let Some(error) = &maybe_delivered {
-                    tracing::warn!(%operation, %error,
-                        "an operation's broadcast may have been delivered; waiting for its result");
-                }
-                self.sdk()
-                    .wait_for_raw_outcome_in_version(
-                        raw,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        version,
-                    )
-                    .await
-            }
-        };
-        Ok(SentOperation { operation, waited })
     }
 
     /// Look for the outcome of every operation of this wallet that was sent
@@ -666,15 +564,6 @@ pub(crate) fn signed_top_up_credits(
     });
     let first = credits.next()?.filter(|credits| *credits > 0)?;
     credits.all(|other| other == Some(first)).then_some(first)
-}
-
-/// The error of an operation that was handed to the network and whose outcome is not known.
-pub(crate) fn unconfirmed(error: dash_sdk::Error) -> PlatformWalletError {
-    PlatformWalletError::Sdk(if error.is_state_transition_result_unconfirmed() {
-        error
-    } else {
-        dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error))
-    })
 }
 
 fn store_error(error: OutboxStoreError) -> PlatformWalletError {
