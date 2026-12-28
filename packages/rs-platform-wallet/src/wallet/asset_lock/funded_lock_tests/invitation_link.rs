@@ -322,6 +322,68 @@ async fn should_make_the_link_of_a_voucher_that_is_not_the_first_output() {
         .await;
 }
 
+/// A host can import a voucher lock before sync shows it to the wallet. Its key can then leave in
+/// a link, so no later voucher may be funded to it, a restart in between included.
+#[tokio::test]
+async fn should_fund_no_new_voucher_to_the_key_of_an_imported_one() {
+    let paid = Voucher::new(AssetLockStatus::ChainLocked).await;
+    let row = paid.row().await;
+    let store =
+        Arc::new(RecordingPersister::new().attesting(PersistenceCapabilities::INVITATION_CREATION));
+    let (manager, wallet_id) =
+        test_platform_wallet_manager_on(paid.sdk.clone(), Arc::clone(&store)).await;
+    let restored = manager.registered_wallet(&wallet_id).await;
+    let signer = fund_test_platform_wallet(restored.wallet_manager(), &wallet_id, 5_000_000).await;
+
+    let asset_locks = Arc::clone(restored.asset_locks());
+    tokio::task::spawn_blocking(move || {
+        asset_locks.recover_asset_lock_blocking(
+            row.transaction,
+            row.amount,
+            row.account_index,
+            row.funding_type,
+            row.identity_index,
+            row.out_point,
+            row.proof,
+        )
+    })
+    .await
+    .unwrap();
+
+    let imported = store
+        .committed(&wallet_id)
+        .into_iter()
+        .find(|changes| changes.asset_locks.is_some())
+        .unwrap();
+    let marked: Vec<_> = imported
+        .core
+        .unwrap()
+        .addresses_marked_used
+        .into_iter()
+        .map(|marked| {
+            (
+                marked.account_type,
+                marked.info.path.clone(),
+                marked.info.is_used(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        marked,
+        [(AccountType::IdentityInvitation, paid.path.clone(), true)]
+    );
+    let (_, next_path) = track_lock_of(
+        &restored,
+        &signer,
+        AssetLockFundingType::IdentityInvitation,
+        0,
+        AMOUNT,
+        AssetLockStatus::Built,
+    )
+    .await;
+    assert_ne!(next_path, paid.path);
+}
+
 /// A lower-level call builds a voucher of any amount, but a link hands all of it to whoever holds
 /// the link.
 #[tokio::test]
