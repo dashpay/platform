@@ -236,9 +236,12 @@ struct SendTransactionView: View {
                         Label(failure.title, systemImage: failure.mark.icon)
                             .font(.headline)
                             .foregroundColor(failure.mark.tint)
-                        if let payment = shieldedTransfers.heldPayment(of: wallet.walletId) {
-                            Text(payment)
+                        if let transfer = shieldedTransfers.heldTransfer(of: wallet.walletId) {
+                            Text(transfer.title)
                                 .font(.callout)
+                            Text(transfer.details)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
                         }
                         Text(failure.message)
                             .font(.callout)

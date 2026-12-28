@@ -410,9 +410,10 @@ class SendViewModel: ObservableObject {
         return amountCredits > 0 && amountCredits < fee
     }
 
-    /// Names a shielded transfer where a form opened later says that it is held.
-    func nameOfShieldedTransfer(of credits: UInt64, to address: String) -> String {
-        "\(formatCreditsAsDash(credits)) to \(fixedRecipient?.name ?? address)"
+    /// What a form opened later says of a shielded transfer that is held.
+    func recordOfShieldedTransfer(of credits: UInt64, to address: String) -> ShieldedTransferRecord {
+        ShieldedTransferRecord(
+            credits: credits, recipient: fixedRecipient?.name ?? address, address: address, startedAt: Date())
     }
 
     /// Whether another shielded transfer of the wallet runs, or may have gone
@@ -1136,8 +1137,8 @@ class SendViewModel: ObservableObject {
                 // Per-operation spend authority: the resolver fires
                 // exactly for this spend (launch binds are
                 // viewing-key only and never read the mnemonic).
-                let payment = nameOfShieldedTransfer(of: amountCredits, to: trimmed)
-                let isSent = try await shieldedTransfers.run(payment, from: wallet.walletId) {
+                let record = recordOfShieldedTransfer(of: amountCredits, to: trimmed)
+                let isSent = try await shieldedTransfers.run(record, from: wallet.walletId) {
                     try await walletManager.shieldedTransfer(
                         walletId: wallet.walletId,
                         resolver: MnemonicResolver(),
