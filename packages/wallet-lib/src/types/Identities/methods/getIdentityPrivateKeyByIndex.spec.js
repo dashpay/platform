@@ -84,6 +84,20 @@ describe('Identities#getIdentityPrivateKeyByIndex', function suite() {
     expect(mlDsaHash.toString('hex')).to.equal(
       '3f16dc6a80366e55bfa8e21a87c9da00a2954eb05ee2059c5af8884904196f13',
     );
+
+    // The type of a new identity's master key: the ML-DSA-65 seed, then the P-384 scalar
+    const composite = await identities.getIdentityPrivateKeyByIndex(
+      0,
+      0,
+      KeyType.ML_DSA_65_ECDSA_P384,
+    );
+    expect(composite.toString('hex')).to.equal(
+      '691fe6336c332b8b4e4c15e7e1deb170c0c80a4e3b3adac05f1f612a2ffbb2b9'
+      + 'b71ef91d32ae3c6763af3897275b4b701e0d2fdf1c2a88b362ccdf8bacba63efbc458bdf52a09d7d6863cf0bc8216fe9',
+    );
+    expect(sha256(Buffer.from(
+      publicKeyDataFromPrivateKey(KeyType.ML_DSA_65_ECDSA_P384, composite),
+    ))).to.equal('77e579d9cf70a599ab17567bcee87141a21c60aa641f142d16e2180e8dd6ba82');
   });
 
   it('should derive the same key from the wallet made from the mnemonic\'s seed', async () => {

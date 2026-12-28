@@ -85,4 +85,16 @@ class DocumentTypeCapabilitiesTest {
         }
         assertTrue(documentTypeCapabilities(erasable, config = null).canBeErased)
     }
+
+    @Test
+    fun onlyDirectPurchaseAllowsTrading() {
+        assertFalse(refusesTrading(buildJsonObject { put("tradeMode", 1) }))
+        assertTrue(refusesTrading(buildJsonObject { put("tradeMode", 0) }))
+        assertTrue("absent is no trading", refusesTrading(buildJsonObject { put("transferable", 1) }))
+    }
+
+    @Test
+    fun tradingIsLeftToPlatformWhileTheTypeIsUnknown() {
+        assertFalse(refusesTrading(null))
+    }
 }

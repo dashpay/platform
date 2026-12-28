@@ -202,6 +202,16 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         try storeItem(privateKey, keyType: .mlDsa65EcdsaP384, data: compositeData, keyId: 3, in: keychain)
         XCTAssertEqual(match(signer, .mlDsa65EcdsaP384, compositeData, keyId: 3), .doesNotMatch)
 
+        // The hash of that composite key takes the same 80 bytes.
+        let hashedData = try keyData(.mlDsa65EcdsaP384Hash256, privateKey: compositeKey)
+        XCTAssertEqual(hashedData.count, 32)
+        try insertRow(.mlDsa65EcdsaP384Hash256, data: hashedData, keyId: 5, identifier: account(5), in: container)
+        defer { keychain.deleteKeyData(identifier: account(5)) }
+        try storeItem(compositeKey, keyType: .mlDsa65EcdsaP384Hash256, data: hashedData, keyId: 5, in: keychain)
+        XCTAssertEqual(match(signer, .mlDsa65EcdsaP384Hash256, hashedData, keyId: 5), .matches)
+        try storeItem(privateKey, keyType: .mlDsa65EcdsaP384Hash256, data: hashedData, keyId: 5, in: keychain)
+        XCTAssertEqual(match(signer, .mlDsa65EcdsaP384Hash256, hashedData, keyId: 5), .doesNotMatch)
+
         let kemCompositeKey = Data(repeating: 0x21, count: 112)
         let kemCompositeData = try keyData(.mlKem768EcdhP384, privateKey: kemCompositeKey)
         XCTAssertEqual(kemCompositeData.count, 1233)

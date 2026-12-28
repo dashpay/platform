@@ -200,10 +200,11 @@ impl Sdk {
     /// `signing_key` must be a HIGH or CRITICAL authentication key of the
     /// owner. Returns the document as confirmed by Platform.
     ///
-    /// A profile that breaks a `propertyConstraints` rule of `dashpay_contract`
-    /// is refused before anything is signed, with the error Platform would
-    /// give. Pass the contract of the connected network: a rule of a newer
-    /// contract refuses what an older network still takes.
+    /// A profile with fewer fields than `dashpay_contract` asks for (one with
+    /// none) is refused before anything is signed, and so is one that breaks a
+    /// `propertyConstraints` rule, with the error Platform would give. Pass the
+    /// contract of the connected network: a rule of a newer contract refuses
+    /// what an older network still takes.
     pub async fn create_profile<S: Signer<IdentityPublicKey>>(
         &self,
         dashpay_contract: &Arc<DataContract>,
@@ -258,14 +259,7 @@ impl Sdk {
         signer: &S,
     ) -> Result<TypedWaitResult<Document>, Error> {
         self.ensure_dashpay_contract(dashpay_contract)?;
-        let properties = sanitized_properties(dashpay_contract, fields.overlay(BTreeMap::new()))?;
-        let verdict = contract_verdict(
-            dashpay_contract,
-            &properties,
-            StoredVersion::Absent,
-            self.version(),
-        )?;
-        refuse_a_broken_rule(verdict.as_ref())?;
+        let properties = new_profile_properties(fields, dashpay_contract, self.version())?;
 
         let entropy: [u8; 32] = StdRng::from_os_rng().random();
         let id = Document::generate_document_id_v0(
@@ -434,6 +428,32 @@ fn ensure_unique_owners(owner_ids: &[Identifier]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The properties of a new profile with `fields`.
+///
+/// Refuses a profile the contract's `minProperties` bound rejects, such as one
+/// with no field at all, and one that breaks a `propertyConstraints` rule of
+/// the contract ([`refuse_a_broken_rule`]). Every other verdict is left to
+/// Platform.
+fn new_profile_properties(
+    fields: ProfileFields,
+    dashpay_contract: &DataContract,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<String, Value>, Error> {
+    let properties = sanitized_properties(dashpay_contract, fields.overlay(BTreeMap::new()))?;
+    let verdict = contract_verdict(
+        dashpay_contract,
+        &properties,
+        StoredVersion::Absent,
+        platform_version,
+    )?;
+    refuse_too_few_properties(
+        verdict.as_ref(),
+        "this profile has too few fields; set at least one",
+    )?;
+    refuse_a_broken_rule(verdict.as_ref())?;
+    Ok(properties)
+}
+
 /// The replacement of `existing`: same id and owner, `fields` overlaid on its
 /// properties so a partial update keeps the others, revision incremented.
 ///
@@ -485,16 +505,11 @@ fn replacement_document(
         StoredVersion::of_document(existing),
         platform_version,
     )?;
-    if verdict
-        .as_ref()
-        .is_some_and(|verdict| verdict.errors.iter().any(is_too_few_properties))
-    {
-        return Err(Error::Generic(
-            "this update would remove the profile's last field, and a profile needs at least \
-             one; set another field in the same update"
-                .to_string(),
-        ));
-    }
+    refuse_too_few_properties(
+        verdict.as_ref(),
+        "this update would remove the profile's last field, and a profile needs at least one; \
+         set another field in the same update",
+    )?;
     refuse_a_broken_rule(verdict.as_ref())?;
     let revision = existing.revision().unwrap_or(INITIAL_REVISION) + 1;
     Ok(profile_document(
@@ -524,6 +539,20 @@ fn contract_verdict(
         },
         platform_version,
     ))
+}
+
+/// Refuse, with `message`, a profile write that the contract's `minProperties`
+/// bound rejects, before anything is signed.
+fn refuse_too_few_properties(
+    verdict: Option<&SimpleConsensusValidationResult>,
+    message: &str,
+) -> Result<(), Error> {
+    match verdict {
+        Some(verdict) if verdict.errors.iter().any(is_too_few_properties) => {
+            Err(Error::Generic(message.to_string()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Refuse a profile write that breaks a `propertyConstraints` rule of its
@@ -556,7 +585,7 @@ fn refuse_a_broken_rule(verdict: Option<&SimpleConsensusValidationResult>) -> Re
 /// versions 1 to 14 a build of dpp without the schema checks of those
 /// versions, as this SDK builds it
 /// (`dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION`), refuses the check as not
-/// supported. The update then goes on as built, and the verdict is left to
+/// supported. The write then goes on as built, and the verdict is left to
 /// Platform with every other.
 fn local_verdict(
     checked: Result<SimpleConsensusValidationResult, ProtocolError>,
@@ -1112,11 +1141,45 @@ mod tests {
         assert!(matches!(failed, Err(Error::Protocol(_))), "{failed:?}");
     }
 
-    /// The refusal is the contract's verdict, not the SDK's: under a profile
-    /// schema without the `minProperties` bound, removing the last field
-    /// gives an empty replacement.
+    /// A new profile needs a field, whichever it is: one with none is refused
+    /// here, not signed and left to Platform.
     #[test]
-    fn should_allow_removing_the_last_profile_field_when_the_contract_permits_it() {
+    fn should_refuse_a_new_profile_with_no_field() {
+        let create = |fields: ProfileFields| {
+            new_profile_properties(fields, &dashpay_contract(), PlatformVersion::latest())
+        };
+        let cleared = ProfileFields {
+            shielded_address: PaymentAddressUpdate::Remove,
+            ..Default::default()
+        };
+        for empty in [ProfileFields::default(), cleared] {
+            let refused = create(empty);
+            assert!(
+                matches!(refused, Err(Error::Generic(ref message)) if message.contains("too few fields")),
+                "{refused:?}"
+            );
+        }
+
+        for one_field in [
+            ProfileFields {
+                public_message: Some("hello".into()),
+                ..Default::default()
+            },
+            ProfileFields {
+                shielded_address: PaymentAddressUpdate::Set(vec![3; 43]),
+                ..Default::default()
+            },
+        ] {
+            let properties = create(one_field).expect("one field is enough");
+            assert_eq!(properties.len(), 1);
+        }
+    }
+
+    /// The refusal is the contract's verdict, not the SDK's: under a profile
+    /// schema without the `minProperties` bound, a profile can be created
+    /// empty, and removing the last field gives an empty replacement.
+    #[test]
+    fn should_allow_an_empty_profile_when_the_contract_permits_it() {
         let platform_version = PlatformVersion::latest();
         let mut contract = dashpay_contract();
         let mut schema = contract
@@ -1148,6 +1211,10 @@ mod tests {
         )
         .expect("the contract permits an empty profile");
         assert!(replaced.properties().is_empty());
+
+        let created = new_profile_properties(ProfileFields::default(), &contract, platform_version)
+            .expect("the contract permits an empty profile");
+        assert!(created.is_empty());
     }
 
     /// A changed avatar URL must not keep the old hashes under it, but the

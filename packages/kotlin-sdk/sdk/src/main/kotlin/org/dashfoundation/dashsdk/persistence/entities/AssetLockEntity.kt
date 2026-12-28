@@ -37,7 +37,11 @@ data class AssetLockEntity(
      * 4 AssetLockAddressTopUp, 5 AssetLockShieldedAddressTopUp.
      */
     val fundingTypeRaw: Int,
-    /** Identity index slot consumed by this lock. Swift `Int32`. */
+    /**
+     * Identity index slot consumed by this lock. Swift `Int32`. -1 (Rust's
+     * `u32::MAX`) for a registration lock rebuilt from the chain, whose slot is
+     * not known until a resume takes one.
+     */
     val identityIndexRaw: Int,
     /** BIP44 account index the funding tx was built from. Swift `Int32`. */
     val accountIndexRaw: Int = 0,
@@ -46,11 +50,13 @@ data class AssetLockEntity(
     /**
      * `AssetLockStatus` discriminant: 0 Built, 1 Broadcast,
      * 2 InstantSendLocked, 3 ChainLocked, 4 Consumed,
-     * 5 RecoveredFromChain, 6 DrainCompleted.
+     * 5 RecoveredFromChain, 6 DrainCompleted, 7 Refunded.
      *
-     * `4` and `6` are terminal (`6` is the receipt of a finished wallet
-     * drain, and the only status that reports its operation as completed);
-     * `5` is NOT, its higher discriminant
+     * `4`, `6` and `7` are terminal (`6` is the receipt of a finished wallet
+     * drain, and the only status that reports its operation as completed;
+     * `7` says that the recipients in [platformAddressRecipients] were not
+     * paid and the value went back to this wallet, so never show it as
+     * paid); `5` is NOT, its higher discriminant
      * notwithstanding. `5` means Core finality is proven while
      * Platform-side consumption is unknown — what the restore scan and the
      * chainlock-promotion path write — so it belongs in every "still
@@ -103,4 +109,21 @@ data class AssetLockEntity(
      * another.
      */
     val identityRecipientId: ByteArray? = null,
+    /**
+     * The Platform addresses an external Platform-address funding
+     * (`fundingTypeRaw == 4`) was built to pay, as native's opaque record of
+     * 1 to 8192 bytes (SQLite `V033__asset_lock_platform_address_recipients`).
+     * Never parse it: read a lock's recipients with
+     * `ManagedPlatformWallet.assetLockPlatformAddressRecipients`. Written by
+     * `onPersistAssetLockPlatformAddressRecipients` in the same round as the
+     * row, never changed afterwards, and kept through later status upserts
+     * and on the terminal row: a resume after a restart pays exactly those
+     * addresses.
+     *
+     * Non-null means the lock pays someone else. Null does not mean the
+     * opposite: beside an owned funding, a payment to someone else tracked
+     * before recipients were recorded, or rebuilt from the chain, has none
+     * either.
+     */
+    val platformAddressRecipients: ByteArray? = null,
 )

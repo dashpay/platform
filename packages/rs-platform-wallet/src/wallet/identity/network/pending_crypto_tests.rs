@@ -28,7 +28,7 @@ impl PlatformWalletPersistence for CheckedPersistence {
         }
         Ok(())
     }
-    noop_persistence!(flush, load);
+    noop_persistence!(load);
 }
 
 pub(super) async fn fixture() -> (

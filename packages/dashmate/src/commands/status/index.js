@@ -1,27 +1,62 @@
 import { Flags } from '@oclif/core';
 import { OUTPUT_FORMATS } from '../../constants.js';
+import { getComposeProjectName } from '../../config/generateEnvsFactory.js';
 import colors from '../../status/colors.js';
 import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import { MasternodeStateEnum } from '../../status/enums/masternodeState.js';
 import { ServiceStatusEnum } from '../../status/enums/serviceStatus.js';
-import { getAutoUpdateActivation } from '../../update/autoUpdateScheduler.js';
 import printObject from '../../printers/printObject.js';
 import { emergencySwitchStatusRows } from '../../status/emergencySwitches.js';
 
 export function describeAutoUpdate({
-  mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState, recoveryMessage, message,
-}) {
+  mode, isDefault, inactive, lockIn, chainNextEpoch, version, installedVersion, reason, blocker, approved,
+  lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState, recoveryMessage, message,
+}, project = lockIn?.project) {
   const elapsed = Date.now() - Date.parse(lastTickAt);
   const check = Number.isFinite(elapsed)
     ? `last check ${Math.max(0, Math.floor(elapsed / 3600000))}h ago`
     : 'never checked';
   const status = outcome ? ` (${outcome.replaceAll('-', ' ')})` : '';
-  const shared = packageOutcome && (packageOutcome !== outcome || packageState)
+  const packageStatus = packageOutcome
     ? ` · package ${packageOutcome.replaceAll('-', ' ')}${packageState ? ` (${packageState})` : ''}` : '';
+  const shared = packageOutcome !== outcome || packageState ? packageStatus : '';
   const outside = newerOutsidePolicy ? ` · ${newerOutsidePolicy} is outside this policy` : '';
-  const interrupted = recoveryMessage ? ` · ${recoveryMessage}` : '';
+  const label = `${mode}${isDefault ? ' (default)' : ''}`;
+  if (recoveryMessage) { return `${recoveryMessage} · ${label}`; }
+  if (inactive) {
+    const failure = packageOutcome === 'failed' ? packageStatus : '';
+    return `${label} · inactive: ${inactive}${failure}`;
+  }
   const deferral = message ? ` · ${message}` : '';
-  return `${mode} · ${check}${status}${shared}${outside}${deferral}${interrupted}`;
+  const summary = `${label} · ${check}${status}${shared}${outside}${deferral}`;
+  if (['failed', 'deferred', 'unknown'].includes(outcome) || packageState) { return summary; }
+  const next = chainNextEpoch ?? lockIn?.nextEpoch;
+  const locked = lockIn?.latest < next ? `protocol ${next} is locked in, ` : '';
+  const prefix = `${label} · ${check} · `;
+  if (outcome === 'drive-outdated') {
+    return `${prefix}Dashmate ${installedVersion} is running, but Drive still supports only ${lockIn?.latest ? `protocol ${lockIn.latest}` : 'an older protocol'}. Check its image`;
+  }
+  if (outcome === 'manual-only') {
+    return `${prefix}Dashmate ${installedVersion} is installed and must be applied by hand. Read its release notes, then run dashmate update --apply`;
+  }
+  if (outcome === 'lock-in-unknown') {
+    return prefix + (reason === 'other-chain'
+      ? 'Drive still runs with an earlier network or chain setting. Restart the node to apply the saved one'
+      : 'Drive did not answer, will ask again at the next check. If the node is down, upgrade it by hand');
+  }
+  if (packageOutcome === 'awaiting-signatures') {
+    return `${prefix}${locked}Dashmate ${version} has ${approved} of 2 signatures. To update now, run dashmate update`;
+  }
+  if (packageOutcome === 'manual-only') {
+    return `${prefix}${locked}Dashmate ${version} must be installed by hand. Read its release notes, then run dashmate update`;
+  }
+  if (blocker && blocker !== project) {
+    const held = `${blocker} on this host holds the package back`;
+    return locked ? `${prefix}${locked}but ${held}` : `${summary} · ${held}`;
+  }
+  if (packageOutcome === 'soaking') { return `${prefix}${locked}Dashmate ${version} installs after its waiting period`; }
+  if (outcome === 'not-locked-in') { return `${prefix}protocol ${lockIn?.latest}, no newer version is locked in`; }
+  return summary;
 }
 
 export default class StatusCommand extends ConfigBaseCommand {
@@ -42,6 +77,7 @@ export default class StatusCommand extends ConfigBaseCommand {
    * @param {dockerCompose} dockerCompose
    * @param {getOverviewScope} getOverviewScope
    * @param {Config} config
+   * @param {ConfigFile} configFile
    * @return {Promise<void>}
    */
   async runWithDependencies(
@@ -50,7 +86,7 @@ export default class StatusCommand extends ConfigBaseCommand {
     dockerCompose,
     getOverviewScope,
     config,
-    homeDir,
+    configFile,
   ) {
     const plain = {
       Network: 'n/a',
@@ -145,14 +181,8 @@ export default class StatusCommand extends ConfigBaseCommand {
       }
 
       if (autoUpdate) {
-        plain['Auto-update'] = describeAutoUpdate(autoUpdate);
-        if (autoUpdate.mode !== 'off' && autoUpdate.lastTickAt === null) {
-          try {
-            plain['Auto-update'] += ` · ${await getAutoUpdateActivation(homeDir)}`;
-          } catch (error) {
-            plain['Auto-update'] += ` · ${error.message}`;
-          }
-        }
+        const project = getComposeProjectName(configFile.getProjectId(), config.getName());
+        plain['Auto-update'] = describeAutoUpdate(autoUpdate, project);
       }
       return printObject(plain, flags.format);
     }

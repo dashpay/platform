@@ -1533,6 +1533,151 @@ mod tests {
         assert_eq!(registered_checkpoint_heights(&platform), vec![3]);
     }
 
+    fn restart(platform: TempPlatform<MockCoreRPCLike>) -> TempPlatform<MockCoreRPCLike> {
+        let TempPlatform { platform, tempdir } = platform;
+        drop(platform);
+        TempPlatform::open_with_tempdir(tempdir, checkpointing_config())
+    }
+
+    /// Whether a block is due a checkpoint, on a schedule of one checkpoint a second.
+    fn checkpoint_is_due(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        block_time_ms: u64,
+        previous_block_time_ms: u64,
+    ) -> bool {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version.drive_abci.checkpoints.frequency_seconds = 1;
+        let context = block_execution_context(
+            (**platform.state.load()).clone(),
+            2,
+            block_time_ms,
+            Some(previous_block_time_ms),
+        );
+        platform
+            .should_checkpoint(&context, &platform_version)
+            .expect("should checkpoint")
+            .is_some()
+    }
+
+    /// A restart opens the checkpoint, which touches its directory, so a schedule that counted
+    /// from the directory's time would skip the boundary the restart straddled.
+    #[test]
+    fn a_restart_should_not_move_the_checkpoint_schedule() {
+        let platform = checkpointing_platform();
+        let app = FullAbciApplication::new(&platform.platform);
+        let now = now_ms();
+        let first_time = now - now % 1_000 - 5_000;
+        finalize_real_block(&platform, &app, 1, first_time, None).expect("first block");
+        assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+        drop(app);
+
+        let same_interval = first_time + 1;
+        let next_interval = first_time + 1_000;
+        assert!(!checkpoint_is_due(&platform, same_interval, first_time));
+        assert!(checkpoint_is_due(&platform, next_interval, first_time));
+
+        let platform = restart(platform);
+
+        assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+        assert_eq!(
+            platform
+                .drive
+                .checkpoints
+                .load()
+                .get(&1)
+                .map(|checkpoint| checkpoint.timestamp_ms),
+            Some(first_time)
+        );
+        assert!(!checkpoint_is_due(&platform, same_interval, first_time));
+        assert!(checkpoint_is_due(&platform, next_interval, first_time));
+    }
+
+    /// A node stopped between a checkpoint's database and its platform state is left with a
+    /// latest checkpoint that no proof can be served from.
+    #[test]
+    fn a_restart_should_delete_a_checkpoint_without_a_readable_platform_state() {
+        for unreadable in [None, Some(b"not a state".as_slice())] {
+            let platform = checkpointing_platform();
+            let app = FullAbciApplication::new(&platform.platform);
+            let [first_time, _, next_interval_time] = block_times_around_a_checkpoint_interval();
+            finalize_real_block(&platform, &app, 1, first_time, None).expect("first block");
+            finalize_real_block(&platform, &app, 2, next_interval_time, Some(first_time))
+                .expect("second block");
+            assert_eq!(registered_checkpoint_heights(&platform), vec![1, 2]);
+            drop(app);
+            let checkpoints_path = platform.config.db_path.join("checkpoints");
+            let state_path = checkpoints_path.join("2").join("platform_state.bin");
+            match unreadable {
+                None => std::fs::remove_file(&state_path).expect("remove the state"),
+                Some(bytes) => std::fs::write(&state_path, bytes).expect("overwrite the state"),
+            }
+
+            let platform = restart(platform);
+
+            assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+            assert!(checkpoints_path.join("1").is_dir());
+            assert!(!checkpoints_path.join("2").exists());
+            assert_eq!(
+                platform
+                    .checkpoint_platform_states
+                    .load()
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                vec![1]
+            );
+        }
+    }
+
+    /// A node that comes back after several intervals reaches recent blocks part way through
+    /// one. A checkpoint there would be at a height no other node has.
+    #[test]
+    fn a_node_catching_up_should_wait_for_the_next_checkpoint_boundary() {
+        let platform = checkpointing_platform();
+        let app = FullAbciApplication::new(&platform.platform);
+        let now = now_ms();
+        let first_time = now - now % 1_000 - 5_000;
+        finalize_real_block(&platform, &app, 1, first_time, None).expect("first block");
+        drop(app);
+        let platform = restart(platform);
+
+        let interval_start = first_time + 3_000;
+        assert!(!checkpoint_is_due(
+            &platform,
+            interval_start + 200,
+            interval_start + 100
+        ));
+        assert!(checkpoint_is_due(
+            &platform,
+            interval_start + 1_000,
+            interval_start + 200
+        ));
+    }
+
+    /// Without a checkpoint a node serves no address proofs, so it takes one part way through
+    /// an interval too, though not in the interval of an attempt that failed.
+    #[test]
+    fn a_node_without_a_checkpoint_should_not_wait_for_a_boundary() {
+        let platform = checkpointing_platform();
+        let now = now_ms();
+        let attempt_time = now - now % 1_000 - 5_000;
+        platform
+            .last_checkpoint_attempt_block_time_ms
+            .store(attempt_time, Ordering::Relaxed);
+        assert!(registered_checkpoint_heights(&platform).is_empty());
+
+        assert!(!checkpoint_is_due(
+            &platform,
+            attempt_time + 200,
+            attempt_time + 100
+        ));
+        assert!(checkpoint_is_due(
+            &platform,
+            attempt_time + 3_200,
+            attempt_time + 3_100
+        ));
+    }
+
     mod state_transition_execution_proofs {
         use super::*;
         use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -2153,46 +2298,6 @@ mod tests {
             }
         }
 
-        /// A registered batch of two items, which is decoded and not proved: the network's
-        /// version takes one item per batch, so no proof is made of a batch of several.
-        fn registered_batch_of_two_items(
-            platform: &TempPlatform<MockCoreRPCLike>,
-            n: u8,
-        ) -> Vec<u8> {
-            let transitions = [n, n + 100]
-                .into_iter()
-                .map(|id| {
-                    BatchedTransition::Document(DocumentTransition::Create(
-                        DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
-                            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
-                                id: Identifier::from([id; 32]),
-                                identity_contract_nonce: u64::from(id),
-                                document_type_name: "preorder".to_string(),
-                                data_contract_id: SystemDataContract::DPNS.id(),
-                            }),
-                            entropy: [id; 32],
-                            data: BTreeMap::from([(
-                                "saltedDomainHash".to_string(),
-                                Value::Bytes32([id; 32]),
-                            )]),
-                            prefunded_voting_balance: None,
-                        }),
-                    ))
-                })
-                .collect();
-            let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
-                owner_id: Identifier::from([5; 32]),
-                transitions,
-                ..Default::default()
-            }));
-            let raw = batch.serialize_to_bytes().expect("expected to serialize");
-            platform
-                .state_transition_execution_proofs
-                .register(hash_single(&raw), lease_of(1_000 + u64::from(n)))
-                .expect("expected to register");
-            raw
-        }
-
         #[tokio::test]
         async fn should_spend_the_time_of_a_block_on_registered_state_transitions_of_other_kinds() {
             let mut platform = platform();
@@ -2209,10 +2314,12 @@ mod tests {
                 .register(hash_single(&transfer), LEASE)
                 .expect("expected to register");
 
-            // Three registered batches of two items, each decoded to learn that it is not
-            // proved, come before the transfer
+            // Each oversized batch takes time to decode but has no proof.
+            let cap = PlatformVersion::latest()
+                .system_limits
+                .max_transitions_in_documents_batch;
             let mut block = (1..=3)
-                .map(|n| registered_batch_of_two_items(&platform, n))
+                .map(|n| registered_preorder_creates(&platform, u32::from(cap) + n).1)
                 .collect::<Vec<_>>();
             block.push(transfer);
             let budget = |milliseconds| BlockProvingBudget {
@@ -2281,8 +2388,10 @@ mod tests {
         /// needs no signature, only the contract its items name.
         fn registered_preorder_creates(
             platform: &TempPlatform<MockCoreRPCLike>,
-            creates: u8,
+            creates: u32,
         ) -> (StateTransition, Vec<u8>) {
+            let creates = u8::try_from(creates)
+                .expect("each registered preorder needs a distinct nonzero one-byte document ID");
             let transitions = (1..=creates)
                 .map(|n| {
                     BatchedTransition::Document(DocumentTransition::Create(
@@ -2508,7 +2617,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn should_not_prove_a_registered_batch_of_several_items_while_a_batch_takes_one() {
+        async fn should_not_prove_a_registered_batch_above_the_item_limit() {
             let platform = platform();
             let app = FullAbciApplication::new(&platform.platform);
             let platform_version = PlatformVersion::latest();
@@ -2516,17 +2625,10 @@ mod tests {
             finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
                 .expect("the first block must finalize");
 
-            // The network's version takes one item per batch: a batch of several does not
-            // execute, and the prover makes no proof of one. The pair of such a batch is
-            // proved at a version that takes it, which
-            // `tests/atomic_batch_replay.rs` runs a block at
-            assert_eq!(
-                platform_version
-                    .system_limits
-                    .max_transitions_in_documents_batch,
-                1
-            );
-            let (batch, raw) = registered_preorder_creates(&platform, 2);
+            let cap = platform_version
+                .system_limits
+                .max_transitions_in_documents_batch;
+            let (batch, raw) = registered_preorder_creates(&platform, u32::from(cap) + 1);
             assert!(
                 !Drive::state_transition_proof_has_fixed_keys(&batch, platform_version)
                     .expect("expected the prover to answer")

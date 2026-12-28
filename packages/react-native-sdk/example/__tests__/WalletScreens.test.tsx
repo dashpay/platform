@@ -65,7 +65,7 @@ function showsAPhraseWord(): boolean {
 }
 
 /** Opens a manager for `network` that resolves as `id`, so the session knows its network. */
-async function openManagerFor(id: string, network: 'testnet' | 'mainnet') {
+async function openManagerFor(id: string, network: 'testnet' | 'devnet' | 'mainnet') {
   nativeModule.openManager.mockResolvedValueOnce(id);
   await open('wallet');
   await press(`openManager-network-${network}`);
@@ -330,6 +330,20 @@ test('should find the next unused receive address from the stored rows and draw 
   expect(inputValue('requestTestnetFaucet-address-input')).toBe(
     'yNextAddressForTheTestOnly',
   );
+});
+
+test('should offer the testnet faucet only to a testnet manager, or one of unknown network', async () => {
+  await open('walletReceive');
+  expect(allByTestId('requestTestnetFaucet-button').length).toBeGreaterThan(0);
+
+  await openManagerFor('d', 'devnet');
+  await open('walletReceive');
+  expect(allByTestId('requestTestnetFaucet-button')).toHaveLength(0);
+  expect(allByTestId('walletReceive-noFaucet').length).toBeGreaterThan(0);
+
+  await openManagerFor('t', 'testnet');
+  await open('walletReceive');
+  expect(allByTestId('requestTestnetFaucet-button').length).toBeGreaterThan(0);
 });
 
 test('should send every recipient in duffs, a pasted payment link included', async () => {

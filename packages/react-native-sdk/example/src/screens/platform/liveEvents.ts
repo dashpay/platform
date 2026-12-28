@@ -24,7 +24,7 @@ export const MAX_ROWS = 200;
 
 /**
  * The name a filter's resume height is saved under: the manager's network
- * and the filter (`testnet/documents/<contract>/<type or *>`,
+ * (`devnet-<name>` for a devnet) and the filter (`testnet/documents/<contract>/<type or *>`,
  * `testnet/addresses/<the addresses, sorted>`). The reference apps key the
  * addresses filter by wallet, as they watch the wallet's addresses only; here
  * the list can be edited, and a height belongs to the exact list it was

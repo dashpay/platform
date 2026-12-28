@@ -926,11 +926,9 @@ mod deletion_tests {
 
     #[tokio::test]
     async fn test_document_delete_on_document_type_that_is_not_mutable_and_can_not_be_deleted() {
-        // Protocol version 15 is the last whose DashPay takes a new `contactRequest`, the
-        // system contract's immutable, undeletable type this test writes one of.
-        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        let platform_version = PlatformVersion::latest();
         let mut platform = TestPlatformBuilder::new()
-            .with_initial_protocol_version(15)
+            .with_latest_protocol_version()
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -1087,7 +1085,9 @@ mod deletion_tests {
 
         assert_eq!(processing_result.valid_count(), 0);
 
-        assert_eq!(processing_result.aggregated_fees().processing_fee, 445700);
+        // From protocol version 16 an identity signature also pays for hashing the
+        // transition's signable bytes (+5_100 in fees).
+        assert_eq!(processing_result.aggregated_fees().processing_fee, 450800);
     }
 
     #[tokio::test]

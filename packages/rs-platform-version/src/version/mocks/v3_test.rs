@@ -181,6 +181,7 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
                 expire_documents: None,
                 store_random_requests: None,
                 has_pending_random_requests: None,
+                drain_expired_time_range_windows: None,
             },
             platform_state_storage: DriveAbciPlatformStateStorageMethodVersions {
                 fetch_platform_state: 0,

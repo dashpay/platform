@@ -12,6 +12,7 @@ use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
+use crate::manager_diagnostics::invalid_manager_handle;
 use crate::runtime::block_on_worker;
 use crate::types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
@@ -27,6 +28,62 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 #[no_mangle]
 pub extern "C" fn platform_wallet_default_withdrawal_core_fee_per_byte() -> u32 {
     DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
+}
+
+/// What a credit withdrawal of an identity may be
+/// ([`platform_wallet_manager_identity_withdrawal_amounts`]), in credits.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IdentityWithdrawalAmountsFFI {
+    /// The smallest withdrawal Platform accepts, whatever the balance. It
+    /// includes the Core fee, which is taken out of the amount.
+    pub minimum: u64,
+    /// The largest withdrawal the balance allows, a whole number of duffs;
+    /// valid only when `has_maximum`.
+    pub maximum: u64,
+    /// `false` while the balance does not cover `minimum` and `fee_reserve`:
+    /// no withdrawal is possible.
+    pub has_maximum: bool,
+    /// What the identity has to hold beside the amount, for the withdrawal's
+    /// own fee.
+    pub fee_reserve: u64,
+}
+
+/// What a withdrawal from an identity that holds `balance_credits` may be, at
+/// the Core fee rate identity withdrawals and masternode claims pay and
+/// without a raised Platform fee, which no withdrawal export takes. Local:
+/// the host reads the balance first. The identity need not belong to a wallet;
+/// a masternode's owner identity (tracked or wallet-owned) follows the same
+/// rules.
+///
+/// Advice for a form, not a check: the withdrawal calls do not refuse an
+/// amount outside it, and the node does so only after the withdrawal was
+/// signed and sent.
+///
+/// # Safety
+/// `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_identity_withdrawal_amounts(
+    manager_handle: Handle,
+    balance_credits: u64,
+    out: *mut IdentityWithdrawalAmountsFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out);
+    *out = IdentityWithdrawalAmountsFFI::default();
+    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
+        manager.identity_withdrawal_amounts(balance_credits)
+    });
+    let Some(amounts) = option else {
+        return invalid_manager_handle();
+    };
+    let amounts = unwrap_result_or_return!(amounts);
+    *out = IdentityWithdrawalAmountsFFI {
+        minimum: amounts.minimum,
+        maximum: amounts.maximum.unwrap_or_default(),
+        has_maximum: amounts.maximum.is_some(),
+        fee_reserve: amounts.fee_reserve,
+    };
+    PlatformWalletFFIResult::ok()
 }
 
 /// Withdraw `amount` credits from `identity_id`, an identity the wallet
@@ -85,4 +142,57 @@ pub unsafe extern "C" fn platform_wallet_withdraw_credits_with_signer(
     });
     unwrap_result_or_return!(result);
     PlatformWalletFFIResult::ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::mock_manager;
+
+    #[test]
+    fn should_hand_over_what_a_balance_can_withdraw() {
+        let manager = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager());
+        let amounts = |manager, balance| {
+            let mut out = IdentityWithdrawalAmountsFFI {
+                minimum: 7,
+                maximum: 7,
+                has_maximum: true,
+                fee_reserve: 7,
+            };
+            let result = unsafe {
+                platform_wallet_manager_identity_withdrawal_amounts(manager, balance, &mut out)
+            };
+            (result.code, out)
+        };
+        let expected = IdentityWithdrawalAmountsFFI {
+            minimum: 28_360_000,
+            maximum: 1_600_000_000,
+            has_maximum: true,
+            fee_reserve: 400_000_000,
+        };
+
+        assert_eq!(
+            amounts(manager, 2_000_000_000),
+            (PlatformWalletFFIResultCode::Success, expected)
+        );
+        assert_eq!(
+            amounts(manager, 400_000_001),
+            (
+                PlatformWalletFFIResultCode::Success,
+                IdentityWithdrawalAmountsFFI {
+                    maximum: 0,
+                    has_maximum: false,
+                    ..expected
+                }
+            )
+        );
+        assert_eq!(
+            amounts(0, 2_000_000_000),
+            (
+                PlatformWalletFFIResultCode::ErrorInvalidHandle,
+                IdentityWithdrawalAmountsFFI::default()
+            )
+        );
+        drop(PLATFORM_WALLET_MANAGER_STORAGE.remove(manager));
+    }
 }

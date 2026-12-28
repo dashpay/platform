@@ -17,6 +17,13 @@ use wasm_dpp2::VotePollWasm;
 const VOTE_POLLS_BY_END_DATE_QUERY_TS: &'static str = r#"
 /**
  * Query parameters for retrieving vote polls grouped by end date.
+ *
+ * To page, move the time bound: pass the `timestampMs` of the last returned
+ * entry as `startTimeMs` (as `endTimeMs` when `orderAscending` is false).
+ * Keep that bound included and skip the polls you already have: `limit` counts
+ * polls, so a page can end between two polls with the same end time, and
+ * excluding the bound would miss the rest of them. If a full page holds a
+ * single end time, ask again with a larger `limit`.
  */
 export interface VotePollsByEndDateQuery {
   /**
@@ -45,16 +52,10 @@ export interface VotePollsByEndDateQuery {
   endTimeIncluded?: boolean;
 
   /**
-   * Maximum number of buckets to return.
-   * @default undefined (no explicit limit)
+   * Maximum number of vote polls to return, counted over all entries.
+   * @default undefined (the node's default limit)
    */
   limit?: number;
-
-  /**
-   * Offset into the paginated result set.
-   * @default undefined
-   */
-  offset?: number;
 
   /**
    * Sort order for timestamps; ascending by default.
@@ -87,6 +88,8 @@ struct VotePollsByEndDateQueryInput {
     end_time_included: Option<bool>,
     #[serde(default)]
     limit: Option<u32>,
+    /// Not in the TypeScript type. Read only to refuse it: ignoring it would
+    /// return the first page again to a JavaScript caller that pages with it.
     #[serde(default)]
     offset: Option<u32>,
     #[serde(default)]
@@ -123,14 +126,22 @@ fn build_vote_polls_by_end_date_drive_query(
 
     let end_time = end_time_ms.map(|timestamp| (timestamp, end_time_included.unwrap_or(true)));
 
+    if offset.is_some_and(|offset| offset > 0) {
+        return Err(WasmSdkError::invalid_argument(
+            "offset is not supported for vote polls by end date; to page, pass the timestampMs \
+             of the last returned entry as startTimeMs (as endTimeMs when orderAscending is \
+             false) and skip the polls already returned",
+        ));
+    }
+
     let limit = convert_optional_limit(limit, "limit")?;
-    let offset = convert_optional_limit(offset, "offset")?;
 
     Ok(VotePollsByEndDateDriveQuery {
         start_time,
         end_time,
         limit,
-        offset,
+        // A query with an offset can not be proved.
+        offset: None,
         order_ascending: order_ascending.unwrap_or(true),
     })
 }
@@ -226,6 +237,7 @@ impl WasmSdk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::WasmSdkErrorKind;
     use dash_sdk::dpp::platform_value::{self, Value};
 
     /// The step `from_object` runs after `serde_wasm_bindgen` has turned the
@@ -265,5 +277,23 @@ mod tests {
     fn inclusion_flag_without_its_timestamp_is_refused() {
         assert!(parse(vec![("startTimeIncluded", Value::Bool(true))]).is_err());
         assert!(parse(vec![("endTimeIncluded", Value::Bool(false))]).is_err());
+    }
+
+    #[test]
+    fn should_refuse_an_offset_above_zero_as_an_invalid_argument() {
+        let error = parse(vec![("offset", Value::I64(2))]).expect_err("offset 2 must be refused");
+
+        assert_eq!(error.kind(), WasmSdkErrorKind::InvalidArgument);
+        assert!(!error.is_retriable());
+        assert!(error.message().contains("startTimeMs"));
+    }
+
+    #[test]
+    fn should_accept_an_offset_of_zero_and_send_none() {
+        let query = parse(vec![("offset", Value::I64(0)), ("limit", Value::I64(5))])
+            .expect("offset 0 asks for the first page");
+
+        assert_eq!(query.offset, None);
+        assert_eq!(query.limit, Some(5));
     }
 }

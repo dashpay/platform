@@ -101,6 +101,24 @@ sealed class DashSdkError(
         get() = native?.paymentDelivery
 
     /**
+     * Whether a host shows this failure as Platform's refusal, as the native
+     * wallet marked it (`platform_wallet::is_platform_refusal`): Platform's
+     * consensus rules refused it ([consensusError] says which) and its
+     * [delivery] is [PaymentDelivery.MAYBE_SENT]. The delivery and every hold
+     * that goes with it stay: nothing proves the signed transition never
+     * reached the network (a node's refusal as it was sent is that node's
+     * word only; a refusal Platform made in a block was proved and paid its
+     * fee). Show "Platform refused this" with the consensus code, and ask the
+     * user to check before trying again. An outcome nothing settled (native
+     * code 20) is never marked. The SDK's own checks of the same rules before
+     * sending read as a refusal too, until the SDK tells them apart. Read,
+     * never decided here: `false` for every failure that is not a
+     * platform-wallet result, and for every one Rust did not mark.
+     */
+    val isPlatformRefusal: Boolean
+        get() = native?.platformRefusal ?: false
+
+    /**
      * The Rust result code this error was mapped from, as Rust numbers it,
      * with the Rust enum it belongs to; `null` when no native result is
      * behind the error (Kotlin raised it, for example on a native reply it
@@ -361,6 +379,16 @@ sealed class DashSdkError(
          * resumable, on a resume and on an assignment that names another
          * identity alike: for a lock recovered from the chain it is maybe
          * sent, with no held lock, and needs reconciliation instead.
+         *
+         * Also a Platform-address lock that recorded the addresses it pays,
+         * resumed to any others or as an owned funding
+         * (`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`,
+         * dashpay/platform#5824): this call submitted nothing. Resume it with
+         * [org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.resumeFundFromAssetLockToRecordedRecipients].
+         * Its refund
+         * ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.refundUnpayableExternalFunding])
+         * is refused with this too while the payment can still be made, or for
+         * other recipients than the lock recorded.
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
@@ -552,6 +580,10 @@ sealed class DashSdkError(
          * Swift's `PlatformWalletError.shieldedSpendUnconfirmed`, which the
          * iOS send flow surfaces as a non-retryable "may have gone through"
          * outcome rather than an error.
+         *
+         * [consensusError] is set when the only node the transition was sent
+         * to refused it: the reason to show. It is that node's word and not a
+         * proof, so everything above still holds.
          */
         class ShieldedSpendUnconfirmed(message: String, cause: Throwable? = null) :
             PlatformWallet(
@@ -1140,6 +1172,26 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorAddressFeeAboveLimit` (native code 116). A spend from
+         * Platform addresses given a fee limit would keep [feeCredits] for its
+         * fee, more than the [maxFeeCredits] the user approved: the inputs Rust
+         * chose, or the network's protocol version, changed since the fee was
+         * shown. Nothing was signed or sent. Show [feeCredits] and, once the
+         * user accepts it, send again with it as the limit. The message is the
+         * stable JSON `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`; one that
+         * does not decode maps to [Generic] with code 116.
+         * ← Swift `PlatformWalletError.addressFeeAboveLimit`.
+         */
+        class AddressFeeAboveLimit(
+            val feeCredits: ULong,
+            val maxFeeCredits: ULong,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The Platform fee would be up to $feeCredits credits, above the limit of $maxFeeCredits credits.",
+            cause,
+        )
+
+        /**
          * `ErrorNetworkProtocolVersionUnsupported` (native code 81). The
          * network runs a protocol version this SDK has no tables for, so a
          * shielded transfer, unshield, withdrawal or identity top-up from the
@@ -1200,6 +1252,9 @@ sealed class DashSdkError(
          * now belongs to another identity. Nothing was sent. Not retryable:
          * the user picks the recipient again, and a tip to the name's new
          * owner is started from the name, not from the contact.
+         * The same for a contact request from a scanned contact code whose
+         * username now belongs to another identity
+         * ([org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestFromCode]).
          * ← Swift `PlatformWalletError.shieldedTipRecipientMismatch`.
          */
         class ShieldedTipRecipientMismatch(message: String, cause: Throwable? = null) :
@@ -1294,6 +1349,71 @@ sealed class DashSdkError(
                 "identity's keys need.",
             cause,
         )
+
+        /**
+         * `ErrorPendingOperationInProgress` (native code 101). An earlier
+         * operation of the wallet was sent and its outcome is not known yet,
+         * and this request is the same operation or spends from what the
+         * earlier one holds. Nothing was signed or sent for this request;
+         * Rust classes it not sent and not retryable until the earlier one
+         * settles, which a host learns from
+         * `PlatformWalletManager.lastResolvedPendingOperation` or by reading
+         * `PlatformWalletManager.pendingOperations` again.
+         *
+         * [operationId] is the earlier operation's id as 32 lowercase hex
+         * digits, the text `PendingOperation.idHex` gives. It comes from the
+         * native message, the stable JSON `{"operationId":"<hex>"}`; a
+         * message that does not decode maps to [Generic] with code 101.
+         * ← Swift `PlatformWalletError.pendingOperationInProgress`.
+         */
+        class PendingOperationInProgress(
+            val operationId: String,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "An earlier operation ($operationId) is still in progress and its outcome is not " +
+                "known yet. Nothing was sent for this request. Check the earlier operation's " +
+                "outcome before asking again.",
+            cause,
+        )
+
+        /**
+         * `ErrorEarlierOperationExecuted` (native code 102). The wallet found
+         * that an earlier request for this same operation executed, so it
+         * sent nothing new. [operationId] is that earlier operation's id, as
+         * [PendingOperationInProgress.operationId]; a message that does not
+         * decode maps to [Generic] with code 102.
+         * ← Swift `PlatformWalletError.earlierOperationExecuted`.
+         */
+        class EarlierOperationExecuted(
+            val operationId: String,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "An earlier request for this operation ($operationId) was found to have executed. " +
+                "Nothing new was sent; check the result before asking again.",
+            cause,
+        )
+
+        /**
+         * `ErrorPendingOperationStore` (native code 103). The store of
+         * pending operations could not be read or written. A new request
+         * refused with it was not sent, and can be asked again once the store
+         * works. Listing or giving up on an operation sent earlier can fail
+         * with it too: that says nothing of whether the earlier operation
+         * executed.
+         * ← Swift `PlatformWalletError.pendingOperationStore`.
+         */
+        class PendingOperationStore(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPendingOperationNotAbandoned` (native code 104). A pending
+         * operation was not given up on: the wallet holds no such open
+         * operation, it is not one that can be given up on, or the possible
+         * execution was not acknowledged. Nothing was changed.
+         * ← Swift `PlatformWalletError.pendingOperationNotAbandoned`.
+         */
+        class PendingOperationNotAbandoned(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
 
         /**
          * `ErrorNewIdentityClassicalDashPayKeys` (native code 105). A new
@@ -1409,6 +1529,57 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorKeyExchangeRequestsUsedUp` (native code 128). The identity has
+         * sent this contact as many contact requests through a key exchange as
+         * can be numbered, so no further one can be sent. Refused before
+         * anything was signed, paid or sent. Not retryable. The requests sent
+         * before stay as they are, and the contact with them.
+         * ← Swift `PlatformWalletError.keyExchangeRequestsUsedUp`.
+         */
+        class KeyExchangeRequestsUsedUp(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorContactInfoNotFullyReadable` (native code 129). Saving a
+         * contact's nickname, note or hidden flag left the contact's details
+         * on Platform as they were: they hold data this wallet cannot read in
+         * full (a newer format, or data it does not understand), and saving
+         * over them would lose it. Nothing was sent and the local copy was not
+         * changed; it is not retryable as it is. The message names the contact
+         * and the reason.
+         * ← Swift `PlatformWalletError.contactInfoNotFullyReadable`.
+         */
+        class ContactInfoNotFullyReadable(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedBalanceHeld` (native code 130). The account's free
+         * shielded notes do not cover the payment, and others are held by a
+         * payment that is not settled yet. The held amount is not gone
+         * (`ShieldedLocalAccountBalance.reservedCredits`). Nothing was sent;
+         * it is not retryable as it is: a shielded sync settles the earlier
+         * payment. Never offer to pay that one again.
+         * ← Swift `PlatformWalletError.shieldedBalanceHeld`.
+         */
+        class ShieldedBalanceHeld(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPublicContactRequestAlreadyDelivered` (native code 131). A
+         * private contact request was asked for while a public one to the
+         * same identity had no proved outcome, and the wallet's read proved
+         * the public one on Platform. It is recorded as sent, and nothing was
+         * signed or paid: the two identities are linked on chain already,
+         * which a private request cannot undo. Not retryable as it is. Say
+         * that the public request was delivered and let the user choose
+         * whether to send a private one too; the same call, made again, sends
+         * it.
+         * ← Swift `PlatformWalletError.publicContactRequestAlreadyDelivered`.
+         */
+        class PublicContactRequestAlreadyDelivered(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorIdentityUpdateKeysAlreadyHeld` (native code 106). An identity
          * update would add keys that conflict with keys the identity
          * [identityId] (base58) already holds: by key id, or as the same key
@@ -1436,6 +1607,9 @@ sealed class DashSdkError(
          * `ErrorPendingBatchStoreUnavailable` (native code 110).
          * The wallet has no durable batch store. Submission stops before signing.
          * On resolution the original submission may still execute.
+         * Every wallet of a manager has the store once
+         * `PlatformWalletManager.configureShielded` has run on that manager in
+         * this process, with no `bindShielded`.
          */
         class PendingBatchStoreUnavailable(message: String, cause: Throwable?) : PlatformWallet(message, cause)
 
@@ -1874,6 +2048,26 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorPendingOperationInProgress.
+            101 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.PendingOperationInProgress(
+                        operationId = detail.requiredOperationId(),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorEarlierOperationExecuted.
+            102 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.EarlierOperationExecuted(
+                        operationId = detail.requiredOperationId(),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            103 -> PlatformWallet.PendingOperationStore(message, cause) // ErrorPendingOperationStore
+            104 -> PlatformWallet.PendingOperationNotAbandoned(message, cause) // ErrorPendingOperationNotAbandoned
             // ErrorNewIdentityClassicalDashPayKeys.
             105 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
@@ -1930,6 +2124,16 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorAddressFeeAboveLimit.
+            116 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.AddressFeeAboveLimit(
+                        feeCredits = detail.requiredULong("feeCredits"),
+                        maxFeeCredits = detail.requiredULong("maxFeeCredits"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
             120 -> PlatformWallet.KeyExchangeNoShieldedFunds(message, cause)
             121 -> PlatformWallet.KeyExchangeShieldedBalanceNotKnown(message, cause)
             122 -> PlatformWallet.KeyExchangeSigningKeyMissing(message, cause)
@@ -1938,6 +2142,10 @@ sealed class DashSdkError(
             125 -> PlatformWallet.KeyExchangeAlreadyEstablished(message, cause)
             126 -> PlatformWallet.KeyExchangeReadNotSettled(message, cause)
             127 -> PlatformWallet.KeyExchangeSigningTurnedOff(message, cause)
+            128 -> PlatformWallet.KeyExchangeRequestsUsedUp(message, cause)
+            129 -> PlatformWallet.ContactInfoNotFullyReadable(message, cause)
+            130 -> PlatformWallet.ShieldedBalanceHeld(message, cause)
+            131 -> PlatformWallet.PublicContactRequestAlreadyDelivered(message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.
@@ -1965,6 +2173,15 @@ sealed class DashSdkError(
             val value = getValue(name).jsonPrimitive
             require(value.isString) { "$name is not a string" }
             return value.content
+        }
+
+        /** A pending operation's id: `operationId` as exactly 32 lowercase hex digits. */
+        private fun JsonObject.requiredOperationId(): String {
+            val value = requiredString("operationId")
+            require(value.length == 32 && value.all { it in '0'..'9' || it in 'a'..'f' }) {
+                "operationId is not 32 lowercase hex digits"
+            }
+            return value
         }
 
         private fun JsonObject.requiredULong(name: String): ULong =

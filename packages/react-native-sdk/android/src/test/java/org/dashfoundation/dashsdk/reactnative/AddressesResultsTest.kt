@@ -21,6 +21,7 @@ import org.dashfoundation.dashsdk.wallet.P2pqkhAddress
 import org.dashfoundation.dashsdk.wallet.P2pqkhAddressRecord
 import org.dashfoundation.dashsdk.wallet.P2pqkhBalance
 import org.dashfoundation.dashsdk.wallet.P2pqkhFunds
+import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 import org.dashfoundation.dashsdk.wallet.WithdrawalAmountPreflight
 import org.dashfoundation.dashsdk.wallet.PlatformAddressBalanceHistory
@@ -99,13 +100,14 @@ class AddressesResultsTest {
                 "canWithdraw" to false,
                 "netWithdrawable" to "0",
                 "estimatedFee" to "0",
-                "reason" to null,
+                "reason" to "no funded addresses",
                 "inputCount" to null,
                 "minWithdrawable" to null,
                 "maxWithdrawable" to null,
             ),
-            AddressesResults.preflight(ManagedPlatformWallet.WithdrawalPreflight(false, 0L, 0L)),
+            AddressesResults.preflight(P2pqkhWithdrawalPreflight(false, 0L, 0L, "no funded addresses")),
         )
+        assertNull(AddressesResults.preflight(P2pqkhWithdrawalPreflight(true, 900L, 100L, null))["reason"])
         assertEquals(
             mapOf("minInput" to "100000", "minOutput" to "500000"),
             AddressesResults.minAmounts(ManagedPlatformWallet.MinAmounts(100_000L, 500_000L)),
@@ -198,6 +200,27 @@ class AddressesResultsTest {
             (compacted[1] as Map<*, *>)["change"],
         )
         assertEquals("12", result["provedHeight"])
+    }
+
+    @Test
+    fun `should copy the type and the 32 byte hash of a post-quantum address in both history zones`() {
+        val pqHashHex = "22".repeat(32)
+        val history = PlatformAddressBalanceHistory(
+            recent = listOf(BalanceHistoryEntry(10L, 2, pqHashHex, "tdash1qa", BalanceHistoryEntry.Change.Added(3L))),
+            compacted = listOf(
+                CompactedBalanceHistoryEntry(1L, 4L, 2, pqHashHex, "tdash1qa", CompactedBalanceHistoryEntry.Change.SetFinal(8L)),
+            ),
+            provedHeight = 12L,
+        )
+
+        val result = AddressesResults.balanceHistory(history)
+
+        for (zone in listOf("recent", "compacted")) {
+            val entry = (result[zone] as List<*>).single() as Map<*, *>
+            assertEquals(2, entry["addressType"])
+            assertEquals(pqHashHex, entry["hash"])
+            assertEquals("tdash1qa", entry["address"])
+        }
     }
 
     @Test

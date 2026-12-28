@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::config::DriveConfig;
+use crate::drive::document::paths::contract_document_type_path_vec;
+use crate::drive::document::time_range_ttl_windows::paths::window_start_of_key;
 use crate::drive::RootTree;
 use crate::query::DriveDocumentQuery;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
@@ -195,7 +197,13 @@ fn random_index(rng: &mut StdRng) -> (Vec<&'static str>, Vec<(&'static str, Valu
             if rng.gen_bool(0.5) {
                 set(&mut window, "ttl", Value::U32(range));
             }
-            vec![("timeRange", window)]
+            // The creation of a document that waits for its value then leaves its window out, and
+            // the draw makes it
+            if rng.gen_bool(0.5) {
+                vec![("timeRange", window), ("skipIfAbsent", Value::Bool(true))]
+            } else {
+                vec![("timeRange", window)]
+            }
         }
         7 => {
             properties.retain(|property| *property != "kind");
@@ -221,6 +229,8 @@ struct Done {
     drawn: u32,
     found: u32,
     compared: u32,
+    /// Windows with a time to live that the draw made
+    windows_made: u32,
     /// The keywords and the properties of the valid types' indexes.
     indexed: BTreeSet<String>,
 }
@@ -241,7 +251,8 @@ fn should_draw_whatever_a_block_did_to_the_documents_it_created() {
             && done.deleted > 10
             && done.drawn > 50
             && done.found > 20
-            && done.compared == 40,
+            && done.compared == 40
+            && done.windows_made > 0,
         "{done:?}"
     );
     for name in [
@@ -609,6 +620,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         }
     }
 
+    let expiring_before = expiring_windows(&waiting, &contract, None, platform_version);
     let drawn = waiting
         .draw_random_document_properties(
             &block_seed,
@@ -620,6 +632,19 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         .expect("the draw succeeds");
     assert_eq!(drawn as usize, documents.len(), "seed {seed}");
     done.drawn += drawn;
+
+    // Every window with a time to live is in the queue it is removed through, whichever block made it
+    let expiring = expiring_windows(&waiting, &contract, None, platform_version);
+    done.windows_made += expiring.difference(&expiring_before).count() as u32;
+    let transaction = waiting.grove.start_transaction();
+    waiting.end_block_for_expired_time_range_windows(
+        u64::from(u32::MAX),
+        Some(&transaction),
+        platform_version,
+    );
+    let left = expiring_windows(&waiting, &contract, Some(&transaction), platform_version);
+    assert!(left.is_empty(), "seed {seed}, {schemas}\nleft: {left:?}");
+    drop(transaction);
 
     for type_name in TYPES {
         let schema = schemas.get(type_name).expect("a map").expect("a type");
@@ -729,6 +754,44 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             platform_version,
         );
     }
+}
+
+/// The windows with a time to live that stand under both types.
+fn expiring_windows(
+    drive: &Drive,
+    contract: &DataContract,
+    transaction: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> BTreeSet<Vec<Vec<u8>>> {
+    let mut windows = BTreeSet::new();
+    for type_name in TYPES {
+        let document_type = contract.document_type_for_name(type_name).expect("a type");
+        for (name, level) in document_type.index_structure().sub_levels() {
+            if level
+                .time_range()
+                .is_none_or(|transform| transform.ttl_seconds.is_none())
+            {
+                continue;
+            }
+            let mut path = contract_document_type_path_vec(contract.id_ref().as_bytes(), type_name);
+            path.push(name.as_bytes().to_vec());
+            let (found, _) = drive
+                .grove_get_raw_path_query(
+                    &PathQuery::new_unsized(path.clone(), Query::new_range_full()),
+                    transaction,
+                    QueryResultType::QueryKeyElementPairResultType,
+                    &mut vec![],
+                    &platform_version.drive,
+                )
+                .expect("the grid reads");
+            for (key, _) in found.to_key_elements() {
+                if window_start_of_key(&key).is_some() {
+                    windows.insert([path.clone(), vec![key]].concat());
+                }
+            }
+        }
+    }
+    windows
 }
 
 /// Notes what the indexes of `schema` declare. Returns whether one of its indexes leaves documents out

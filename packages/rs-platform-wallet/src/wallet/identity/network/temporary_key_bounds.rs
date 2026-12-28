@@ -1,41 +1,11 @@
 //! The bounds the network holds a temporary classical key to (protocol version 16), for a
 //! client to show and to check a request against before it asks for a key.
 
-use dpp::fee::Credits;
-use dpp::version::PlatformVersion;
+pub use dpp::state_transition::public_key_in_creation::TemporaryClassicalKeyBounds;
 
 use super::*;
 use crate::wallet::asset_lock::orchestration::verified_network_version;
 use crate::WalletResult;
-
-/// The bounds a temporary classical key is held to at one protocol version, read from that
-/// version's `SystemLimits`. Which keys are temporary classical keys is dpp's decision
-/// (`IdentityPublicKeyInCreation::is_temporary_classical_key`: a key with an expiry, of a
-/// classical type that could not be added without one), not repeated here.
-///
-/// Each bound is `None` where the version has none (before protocol version 16): the network
-/// then holds such a key to no bound of that kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TemporaryClassicalKeyBounds {
-    /// Longest the key may last, in milliseconds: the furthest its expiry may be from the time
-    /// of the block that adds the key or moves its expiry
-    /// (`SystemLimits::max_temporary_classical_key_lifetime_ms`).
-    pub max_lifetime_ms: Option<u64>,
-    /// Most credits the key may carry as its total budget
-    /// (`SystemLimits::max_temporary_classical_key_budget`).
-    pub max_total_budget: Option<Credits>,
-}
-
-impl TemporaryClassicalKeyBounds {
-    /// The bounds at `platform_version`.
-    pub fn at(platform_version: &PlatformVersion) -> Self {
-        let limits = &platform_version.system_limits;
-        Self {
-            max_lifetime_ms: limits.max_temporary_classical_key_lifetime_ms,
-            max_total_budget: limits.max_temporary_classical_key_budget,
-        }
-    }
-}
 
 impl IdentityWallet {
     /// The bounds the network holds a temporary classical key to as of this call: those of the

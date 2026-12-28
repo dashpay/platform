@@ -1,7 +1,6 @@
 import CoreImage.CIFilterBuiltins
 import SwiftDashSDK
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// What Rust answered about the smallest amount a new invitation may hold
 /// (`ManagedPlatformWallet.invitationMinimumDuffs()`).
@@ -308,6 +307,7 @@ struct CreateInvitationSheet: View {
         guard !isCreating else { return }
         // A held failure keeps the sheet from funding a second voucher.
         guard PaymentFailure.permitsFreshPayment(after: failure) else { return }
+        Keyboard.close()
         errorMessage = nil
         guard let amountDuffs else {
             errorMessage = "Enter a valid amount."
@@ -349,19 +349,9 @@ struct CreateInvitationSheet: View {
         PaymentFailure.keptAfter(previous, error: error, invitationVoucher: true)
     }
 
-    /// Copy the link to a **local-only, expiring** pasteboard: the link embeds
-    /// a non-expiring bearer WIF, so it must neither mirror to other devices
-    /// via Universal Clipboard nor linger on the device-wide pasteboard where
-    /// a later-granted app could read it. 60s matches the app's existing
-    /// copied-WIF handling (StorageRecordDetailViews).
+    /// The link embeds a non-expiring bearer WIF, so it is copied as a secret.
     private func copyLink(_ uri: String) {
-        UIPasteboard.general.setItems(
-            [[UTType.plainText.identifier: uri]],
-            options: [
-                .localOnly: true,
-                .expirationDate: Date().addingTimeInterval(60),
-            ]
-        )
+        UIPasteboard.general.setSecret(uri)
         didCopy = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { didCopy = false }
     }

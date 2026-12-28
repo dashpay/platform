@@ -285,6 +285,7 @@ rewrite_deb_versions() {
     # drop what oclif put there.
     for OCLIF_PATH in DEBIAN/conffiles DEBIAN/postinst DEBIAN/prerm DEBIAN/postrm \
       "$APT_SOURCES_TARGET" "$APT_KEYRING_TARGET" "$APT_PREFERENCES_TARGET" \
+      "$SYSTEMD_TARGET/dashmate-auto-update.timer" "$SYSTEMD_TARGET/dashmate-auto-update.service" \
       "$SYSTEMD_TARGET/dashmate-auto-update@.timer" "$SYSTEMD_TARGET/dashmate-auto-update@.service" \
       "$APT_HOOK_TARGET" "$APT_HOOK_CONFIG_TARGET" "$LINTIAN_OVERRIDES_TARGET"
     do
@@ -330,7 +331,8 @@ rewrite_deb_versions() {
       > "$WORKSPACE_PATH/DEBIAN/conffiles"
     chmod 0644 "$WORKSPACE_PATH/DEBIAN/conffiles"
 
-    install -m 0644 "$DEB_FILES/dashmate-auto-update@.timer" "$DEB_FILES/dashmate-auto-update@.service" \
+    install -m 0644 "$DEB_FILES/dashmate-auto-update.timer" "$DEB_FILES/dashmate-auto-update.service" \
+                    "$DEB_FILES/dashmate-auto-update@.timer" "$DEB_FILES/dashmate-auto-update@.service" \
       "$WORKSPACE_PATH/$SYSTEMD_TARGET/"
     install -m 0755 "$DEB_FILES/apt-hook" "$WORKSPACE_PATH/$APT_HOOK_TARGET"
     if [ "$REGISTER_APT_HOOK" = true ]

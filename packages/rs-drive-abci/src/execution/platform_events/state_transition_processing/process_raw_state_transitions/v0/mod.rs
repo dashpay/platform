@@ -221,6 +221,8 @@ where
             let draw_work_if_executed = random_draw_work.saturating_add(random_draws.work);
             let execution_result = if out_of_time {
                 StateTransitionExecutionResult::NotExecuted(NotExecutedReason::ProposerRanOutOfTime)
+            } else if let Some(error) = random_draws.refusal(platform_version) {
+                StateTransitionExecutionResult::UnpaidConsensusError(error)
             } else if random_draw_work_limit.is_some_and(|limit| draw_work_if_executed > limit) {
                 StateTransitionExecutionResult::NotExecuted(NotExecutedReason::RandomDrawWork)
             } else {

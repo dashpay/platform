@@ -2640,8 +2640,8 @@ mod document_permissions_tests {
             .processing_fee;
         assert_eq!(
             bounds,
-            allowance + estimated_fetch,
-            "one allowance for the leaf and the estimated fetch of one other contract"
+            2 * allowance + estimated_fetch,
+            "allowances for the create and the leaf plus the estimated fetch of one other contract"
         );
         let (registry_fetch, _) = platform
             .drive

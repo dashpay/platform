@@ -479,7 +479,8 @@ impl<C: Deref<Target = DataContract>> DriveDocumentQueryFilter<C> {
     /// A transition's `data` as the platform stores it, every `generatedFrom` property it
     /// leaves out generated ([`DocumentTypeBasicMethods::data_as_stored`]). `None`, which
     /// fails the match, for a document type the contract lacks (`validate` refuses the
-    /// filter then) or a version table this build does not know.
+    /// filter then), a version table this build does not know, or data the platform refuses
+    /// to fill and so stores nothing of (protocol version 16).
     #[cfg(any(feature = "server", feature = "verify"))]
     fn data_as_stored<'d>(
         &self,
@@ -1997,6 +1998,85 @@ mod tests {
         })
         .validate()
         .is_valid());
+    }
+
+    /// A transition whose left-out generated values pass what the platform writes into one
+    /// document (protocol version 16) is one the platform refuses and stores nothing of: a
+    /// filter reading its data does not match it, and one reading none of it still does.
+    #[test]
+    fn test_does_not_match_a_transition_the_platform_refuses_to_fill() {
+        use dpp::state_transition::batch_transition::batched_transition::document_create_transition::v0::DocumentCreateTransitionV0;
+        use dpp::state_transition::batch_transition::batched_transition::document_create_transition::DocumentCreateTransition;
+
+        let contract = generated_from_contract();
+        let platform_version = PlatformVersion::latest();
+        let limit = platform_version
+            .system_limits
+            .max_document_generated_bytes
+            .expect("the latest version limits what the platform writes")
+            as usize;
+        let create_of = |label: String| {
+            DocumentTransition::Create(DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+                base: DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+                    id: Identifier::from([3u8; 32]),
+                    document_type_name: "handle".to_string(),
+                    data_contract_id: contract.id(),
+                    identity_contract_nonce: 0,
+                    token_payment_info: None,
+                }),
+                entropy: [0u8; 32],
+                data: BTreeMap::from([("label".to_string(), Value::Text(label))]),
+                prefunded_voting_balance: None,
+            }))
+        };
+        let reading = |normalized: String| DriveDocumentQueryFilter {
+            contract: &contract,
+            document_type_name: "handle".to_string(),
+            action_clauses: DocumentActionMatchClauses::Create {
+                new_document_clauses: InternalClauses {
+                    equal_clauses: BTreeMap::from([(
+                        "normalizedLabel".to_string(),
+                        WhereClause {
+                            field: "normalizedLabel".to_string(),
+                            operator: WhereOperator::Equal,
+                            value: Value::Text(normalized),
+                        },
+                    )]),
+                    ..Default::default()
+                },
+            },
+        };
+
+        let at_limit = create_of("a".repeat(limit));
+        assert_eq!(
+            reading("a".repeat(limit)).matches_document_transition(
+                &at_limit,
+                None,
+                platform_version
+            ),
+            TransitionCheckResult::Pass
+        );
+
+        let over_limit = create_of("a".repeat(limit + 1));
+        assert_eq!(
+            reading("a".repeat(limit + 1)).matches_document_transition(
+                &over_limit,
+                None,
+                platform_version
+            ),
+            TransitionCheckResult::Fail
+        );
+        let reading_nothing = DriveDocumentQueryFilter {
+            contract: &contract,
+            document_type_name: "handle".to_string(),
+            action_clauses: DocumentActionMatchClauses::Create {
+                new_document_clauses: InternalClauses::default(),
+            },
+        };
+        assert_eq!(
+            reading_nothing.matches_document_transition(&over_limit, None, platform_version),
+            TransitionCheckResult::Pass
+        );
     }
 
     /// A clause on a `generatedFrom` property judges a create, a replace and an

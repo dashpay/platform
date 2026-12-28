@@ -13,6 +13,10 @@ import { PACKAGE_ROOT_DIR } from '../../../src/constants.js';
  * the image the node will run. So the allowlist is asserted rather than trusted.
  */
 const ALLOWED_RAW_READERS = {
+  // Lock-in applies only to the packaged Drive. Status and planning distinguish unset modes.
+  'src/update/probeLockIn.js': 1,
+  'src/status/scopes/overview.js': 1,
+  'src/update/autoUpdatePhases.js': 1,
   // Only a stored null selects the packaged Drive or DAPI digest.
   'src/update/images/resolve.js': 1,
   // persistence: writing a resolved value back would defeat the whole design

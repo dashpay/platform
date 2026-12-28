@@ -435,19 +435,21 @@ class Voting internal constructor(private val sdk: Sdk) {
     }
 
     /**
-     * All contested-resource votes cast by an identity, as JSON, or null. Each vote
-     * carries `vote_poll_id`, `resource_vote_choice` and `vote_count`, the number of
-     * times the identity has voted on that vote poll.
+     * One page of the contested-resource votes cast by an identity, as JSON, or null.
+     * Each vote carries `vote_poll_id`, `resource_vote_choice` and `vote_count`, the
+     * number of times the identity has voted on that vote poll. The votes come in the
+     * order of their vote poll ids: to read the next page, pass the last vote's
+     * `vote_poll_id` as [startAfter].
      */
     suspend fun contestedResourceIdentityVotes(
         identityId: String,
         limit: Int = 0,
-        offset: Int = 0,
+        startAfter: String? = null,
         orderAscending: Boolean = true,
     ): String? = sdk.queryGate.op {
         mapNativeErrors {
             QueriesNative.contestedResourceIdentityVotes(
-                sdk.handle, identityId, limit, offset, orderAscending,
+                sdk.handle, identityId, limit, startAfter, orderAscending,
             )
         }
     }
@@ -455,6 +457,14 @@ class Voting internal constructor(private val sdk: Sdk) {
     /**
      * Vote polls whose end date falls in `[startTimeMs, endTimeMs]` (bounds
      * inclusive per the `*Included` flags). Returns JSON, or null.
+     *
+     * To read the next page, pass the `timestamp` of the last entry as [startTimeMs]
+     * (as [endTimeMs] when [ascending] is false). Keep that bound included and skip the
+     * polls you already have: [limit] counts polls, so a page can end between two polls
+     * with the same end time, and excluding the bound would miss the rest of them. If a
+     * full page holds a single end time, ask again with a larger [limit]. A node takes no
+     * more than its own cap, 100 by default: polls beyond that with one end time can not be
+     * read this way.
      */
     suspend fun votePollsByEndDate(
         startTimeMs: Long = 0,
@@ -462,7 +472,6 @@ class Voting internal constructor(private val sdk: Sdk) {
         endTimeMs: Long = 0,
         endTimeIncluded: Boolean = true,
         limit: Int = 0,
-        offset: Int = 0,
         ascending: Boolean = true,
     ): String? = sdk.queryGate.op {
         mapNativeErrors {
@@ -473,7 +482,6 @@ class Voting internal constructor(private val sdk: Sdk) {
                 endTimeMs,
                 endTimeIncluded,
                 limit,
-                offset,
                 ascending,
             )
         }
@@ -1013,8 +1021,17 @@ class Contracts internal constructor(private val sdk: Sdk) {
      * must be the contract's versioned binary serialization (what
      * `DataContract.versionedDeserialize` expects), NOT its JSON. Entries with
      * an empty id or empty bytes are skipped; empty input short-circuits.
-     * Throws on error (a malformed contract). A provider that keeps no
-     * contracts ignores them.
+     * A provider that keeps no contracts ignores them, and one that holds a
+     * newer version of a contract keeps that.
+     *
+     * Rust reads a contract at this SDK's protocol version or, when that
+     * version cannot, at the first later one that can. Contracts stored on an
+     * earlier run therefore load before the SDK has learned its network's
+     * version. Load them again after `sdk.system.refreshProtocolVersion()`, so
+     * they are read as that version reads them.
+     *
+     * Throws when a contract cannot be read: the message names each such
+     * contract with the reason, and every other one is loaded all the same.
      */
     suspend fun loadKnownContracts(contracts: List<Pair<String, ByteArray>>) =
         sdk.queryGate.op {

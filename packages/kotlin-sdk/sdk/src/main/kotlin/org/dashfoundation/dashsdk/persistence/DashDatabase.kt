@@ -25,6 +25,7 @@ import org.dashfoundation.dashsdk.persistence.dao.PublicKeyDao
 import org.dashfoundation.dashsdk.persistence.dao.ShieldedDao
 import org.dashfoundation.dashsdk.persistence.dao.StorageCountsDao
 import org.dashfoundation.dashsdk.persistence.dao.TokenDao
+import org.dashfoundation.dashsdk.persistence.dao.TrackedMasternodeDao
 import org.dashfoundation.dashsdk.persistence.dao.TransactionDao
 import org.dashfoundation.dashsdk.persistence.dao.TxoDao
 import org.dashfoundation.dashsdk.persistence.dao.WalletDao
@@ -63,6 +64,7 @@ import org.dashfoundation.dashsdk.persistence.entities.ShieldedViewingKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenHistoryEventEntity
+import org.dashfoundation.dashsdk.persistence.entities.TrackedMasternodeEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountInvolvementEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
@@ -294,9 +296,37 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * link. One phrase imported on a second test network used to take the first
  * wallet's rows. Rows are kept, and a wallet that lost its rows to one still
  * on the device gets them back (see [DashDatabase.MIGRATION_25_26]).
+ *
+ * Version 27 (DPNS names per identity): rebuilds `dpns_names` with the
+ * identity in its primary key, `(networkRaw, normalizedParentDomainName,
+ * normalizedLabel, identityId)`. A name sold or transferred between two
+ * identities on the device used to have one row, which followed the identity
+ * synced last, so the seller lost its "Sold" row to the buyer or the buyer
+ * its name to the seller (SQLite `V034__dpns_name_state_per_identity`). Every
+ * row is kept; the ones already replaced are not in the store any more.
+ *
+ * Version 28 (recipients of an external Platform-address funding,
+ * dashpay/platform#5824): adds the nullable
+ * `asset_locks.platformAddressRecipients` column, the opaque record of the
+ * Platform addresses such a lock was built to pay, which native writes
+ * through `onPersistAssetLockPlatformAddressRecipients` and reads back
+ * through `onLoadAssetLockPlatformAddressRecipients` (SQLite
+ * `V033__asset_lock_platform_address_recipients`). NULL for every
+ * pre-existing lock, which says nothing about whom it pays: an owned funding
+ * records none, and neither does a payment to someone else tracked before
+ * this column, whose payees only its host saved. A trigger refuses changing
+ * a stored record, and triggers refuse storing one that is not a blob of 1 to
+ * 8192 bytes (see `createPlatformAddressRecipientsTriggers`).
+ *
+ * Version 29 (tracked masternodes): adds the `tracked_masternodes` table, the
+ * masternodes the user follows without owning them
+ * ([TrackedMasternodeEntity], Swift `PersistentTrackedMasternode`), which
+ * native writes whole per network through `onPersistTrackedMasternodes` and
+ * reads back through `onLoadTrackedMasternodes`. Created empty: before this
+ * version a tracked masternode lasted only as long as the process.
  */
 @Database(
-    version = 26,
+    version = 29,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -338,6 +368,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
         PrivateShieldedAddressEntity::class,
         WalletDrainOperationEntity::class,
         PlatformP2pqkhAddressEntity::class,
+        TrackedMasternodeEntity::class,
     ],
 )
 @TypeConverters(Converters::class)
@@ -364,6 +395,7 @@ abstract class DashDatabase : RoomDatabase() {
     abstract fun privateContactScanStateDao(): PrivateContactScanStateDao
     abstract fun walletDrainOperationDao(): WalletDrainOperationDao
     abstract fun platformP2pqkhAddressDao(): PlatformP2pqkhAddressDao
+    abstract fun trackedMasternodeDao(): TrackedMasternodeDao
 
     companion object {
         const val DATABASE_NAME: String = "dash-sdk.db"
@@ -1127,6 +1159,46 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v26 → v27: `dpns_names` keyed by name and identity, see the
+         * version-27 class doc above. The new key contains the old one, so no
+         * two rows can collide and every row is copied.
+         */
+        val MIGRATION_26_27: Migration = object : Migration(26, 27) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `_new_dpns_names` (`networkRaw` INTEGER NOT NULL, " +
+                        "`label` TEXT NOT NULL, `normalizedLabel` TEXT NOT NULL, `parentDomainName` " +
+                        "TEXT NOT NULL, `normalizedParentDomainName` TEXT NOT NULL, `acquiredAt` " +
+                        "INTEGER NOT NULL, `identityId` BLOB NOT NULL, `documentId` BLOB, `isOwned` " +
+                        "INTEGER NOT NULL, `priceCredits` INTEGER, `saleStatusRaw` INTEGER NOT NULL, " +
+                        "`counterpartyIdentityId` BLOB, `documentCreatedAtMs` INTEGER NOT NULL, " +
+                        "`documentUpdatedAtMs` INTEGER NOT NULL, `documentTransferredAtMs` INTEGER NOT " +
+                        "NULL, `marketplaceUpdatedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`lastUpdated` INTEGER NOT NULL, PRIMARY KEY(`networkRaw`, " +
+                        "`normalizedParentDomainName`, `normalizedLabel`, `identityId`), FOREIGN " +
+                        "KEY(`identityId`) REFERENCES `identities`(`identityId`) ON UPDATE NO ACTION " +
+                        "ON DELETE CASCADE )",
+                )
+                val columns = "`networkRaw`, `label`, `normalizedLabel`, `parentDomainName`, " +
+                    "`normalizedParentDomainName`, `acquiredAt`, `identityId`, `documentId`, " +
+                    "`isOwned`, `priceCredits`, `saleStatusRaw`, `counterpartyIdentityId`, " +
+                    "`documentCreatedAtMs`, `documentUpdatedAtMs`, `documentTransferredAtMs`, " +
+                    "`marketplaceUpdatedAt`, `createdAt`, `lastUpdated`"
+                db.execSQL("INSERT INTO `_new_dpns_names` ($columns) SELECT $columns FROM `dpns_names`")
+                db.execSQL("DROP TABLE `dpns_names`")
+                db.execSQL("ALTER TABLE `_new_dpns_names` RENAME TO `dpns_names`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_dpns_names_identityId` " +
+                        "ON `dpns_names` (`identityId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_dpns_names_documentId` " +
+                        "ON `dpns_names` (`documentId`)",
+                )
+            }
+        }
+
+        /**
          * A lock's identity recipient is a 32-byte identity id, permanent
          * once stored, as the SQLite store's
          * `V026__asset_lock_identity_recipient` column check and trigger make
@@ -1137,7 +1209,7 @@ abstract class DashDatabase : RoomDatabase() {
          * handler checks both before it gets here; these stop any other
          * writer, the public DAO's included. Room does not describe triggers
          * in its schema, so [MIGRATION_22_23] creates them for an upgraded
-         * database and [identityRecipientTriggerCallback] for a new one.
+         * database and [assetLockRecipientTriggersCallback] for a new one.
          */
         internal fun createIdentityRecipientTrigger(db: SupportSQLiteDatabase) {
             for (event in listOf("INSERT", "UPDATE OF `identityRecipientId`")) {
@@ -1160,10 +1232,70 @@ abstract class DashDatabase : RoomDatabase() {
             )
         }
 
-        /** Installs [createIdentityRecipientTrigger] on a newly created database. */
-        private val identityRecipientTriggerCallback = object : RoomDatabase.Callback() {
+        /**
+         * v27 -> v28: the nullable `asset_locks.platformAddressRecipients`
+         * column, see the version-28 class doc above. NULL for every
+         * pre-existing lock.
+         */
+        val MIGRATION_27_28: Migration = object : Migration(27, 28) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `asset_locks` ADD COLUMN `platformAddressRecipients` BLOB")
+                createPlatformAddressRecipientsTriggers(db)
+            }
+        }
+
+        /**
+         * v28 -> v29: the `tracked_masternodes` table, see the version-29
+         * class doc above. Created empty.
+         */
+        val MIGRATION_28_29: Migration = object : Migration(28, 29) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `tracked_masternodes` (" +
+                        "`networkRaw` INTEGER NOT NULL, `proTxHash` BLOB NOT NULL, " +
+                        "`label` TEXT, `addedAt` INTEGER NOT NULL, " +
+                        "`snapshotJson` TEXT NOT NULL, " +
+                        "PRIMARY KEY(`networkRaw`, `proTxHash`))",
+                )
+            }
+        }
+
+        /**
+         * [createIdentityRecipientTrigger]'s rule for the Platform addresses
+         * an external funding pays: the record is a blob of 1 to 8192 bytes,
+         * permanent once stored, as the SQLite store's
+         * `V033__asset_lock_platform_address_recipients` makes it.
+         * [MIGRATION_27_28] creates the triggers for an upgraded database and
+         * [assetLockRecipientTriggersCallback] for a new one.
+         */
+        internal fun createPlatformAddressRecipientsTriggers(db: SupportSQLiteDatabase) {
+            for (event in listOf("INSERT", "UPDATE OF `platformAddressRecipients`")) {
+                val name = if (event == "INSERT") "insert" else "update"
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `asset_locks_platformAddressRecipients_size_$name` " +
+                        "BEFORE $event ON `asset_locks` " +
+                        "WHEN NEW.`platformAddressRecipients` IS NOT NULL " +
+                        "AND (typeof(NEW.`platformAddressRecipients`) != 'blob' " +
+                        "OR length(NEW.`platformAddressRecipients`) NOT BETWEEN 1 AND 8192) " +
+                        "BEGIN SELECT RAISE(ABORT, " +
+                        "'asset lock platform address recipients must be 1 to 8192 bytes'); END",
+                )
+            }
+            db.execSQL(
+                "CREATE TRIGGER IF NOT EXISTS `asset_locks_platformAddressRecipients_immutable` " +
+                    "BEFORE UPDATE OF `platformAddressRecipients` ON `asset_locks` " +
+                    "WHEN OLD.`platformAddressRecipients` IS NOT NULL " +
+                    "AND NEW.`platformAddressRecipients` IS NOT OLD.`platformAddressRecipients` " +
+                    "BEGIN SELECT RAISE(ABORT, " +
+                    "'asset lock platform address recipients cannot change'); END",
+            )
+        }
+
+        /** Installs the recipient triggers of `asset_locks` on a newly created database. */
+        private val assetLockRecipientTriggersCallback = object : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 createIdentityRecipientTrigger(db)
+                createPlatformAddressRecipientsTriggers(db)
             }
         }
 
@@ -1208,15 +1340,18 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_23_24,
                     MIGRATION_24_25,
                     MIGRATION_25_26,
+                    MIGRATION_26_27,
+                    MIGRATION_27_28,
+                    MIGRATION_28_29,
                 )
-                .addCallback(identityRecipientTriggerCallback)
+                .addCallback(assetLockRecipientTriggersCallback)
                 .build()
 
         /** In-memory variant for tests. */
         fun createInMemory(context: Context): DashDatabase =
             Room.inMemoryDatabaseBuilder(context, DashDatabase::class.java)
                 .allowMainThreadQueries()
-                .addCallback(identityRecipientTriggerCallback)
+                .addCallback(assetLockRecipientTriggersCallback)
                 .build()
     }
 }

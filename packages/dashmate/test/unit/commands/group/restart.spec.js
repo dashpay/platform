@@ -58,6 +58,20 @@ describe('Group restart command', () => {
     config.get.withArgs('platform.drive.abci.docker.build.enabled').returns(true);
   }
 
+  it('should refuse an incompatible prepared image before stopping the miner', async function test() {
+    configGroup = [configGroup[0]];
+    // A reset leaves the profile without an image record
+    configGroup[0].get.withArgs('core.local.chain.profile').returns('rotation');
+    configGroup[0].get.withArgs('core.local.chain.imageId').returns(null);
+    const pins = { core: { imageId: 'next' } };
+    dockerCompose.pullMissingImages.callsFake(async (_, { prepared }) => prepared.set(configGroup[0].getName(), pins));
+    dockerCompose.guardLocalCore = this.sinon.stub().rejects(new Error('incompatible'));
+    const error = await run().catch((e) => e);
+    expect(error.getError().message).to.equal('incompatible');
+    expect(dockerCompose.guardLocalCore).to.have.been.calledWithExactly(configGroup[0], pins);
+    expect(stopNodeTask).not.to.have.been.called();
+  });
+
   it('should not stop any node when a required image can not be pulled', async () => {
     dockerCompose.pullMissingImages
       .rejects(new Error('Failed to pull image dashpay/drive:4: no space left on device'));

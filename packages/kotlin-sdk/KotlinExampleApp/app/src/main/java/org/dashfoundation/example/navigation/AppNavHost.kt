@@ -35,6 +35,7 @@ import org.dashfoundation.example.ui.diagnostics.AddressTrunkStateScreen
 import org.dashfoundation.example.ui.diagnostics.CompactedAddressBalanceChangesScreen
 import org.dashfoundation.example.ui.diagnostics.RecentAddressBalanceChangesScreen
 import org.dashfoundation.example.ui.wallet.PlatformAddressBalanceHistoryScreen
+import org.dashfoundation.example.ui.wallet.PostQuantumAddressesScreen
 import org.dashfoundation.example.ui.diagnostics.BannedAddressesScreen
 import org.dashfoundation.example.ui.diagnostics.DiagnosticsScreen
 import org.dashfoundation.example.ui.diagnostics.LiveEventsScreen
@@ -68,6 +69,8 @@ import org.dashfoundation.example.ui.identity.KeyDetailScreen
 import org.dashfoundation.example.ui.identity.KeysListScreen
 import org.dashfoundation.example.ui.identity.UpdateKeyLimitsScreen
 import org.dashfoundation.example.ui.identity.LoadIdentityScreen
+import org.dashfoundation.example.ui.masternodes.TrackedMasternodeDetailScreen
+import org.dashfoundation.example.ui.masternodes.TrackedMasternodesScreen
 import org.dashfoundation.example.ui.identity.RegisterNameScreen
 import org.dashfoundation.example.ui.identity.RegistrationProgressScreen
 import org.dashfoundation.example.ui.identity.SearchWalletsForIdentitiesScreen
@@ -112,7 +115,9 @@ import org.dashfoundation.example.ui.voting.EmergencySwitchesScreen
 import org.dashfoundation.example.ui.wallet.AccountDetailScreen
 import org.dashfoundation.example.ui.wallet.CoreAddressDetailScreen
 import org.dashfoundation.example.ui.wallet.CreateWalletScreen
+import org.dashfoundation.example.ui.wallet.PendingOperationsScreen
 import org.dashfoundation.example.ui.wallet.SeedBackupScreen
+import org.dashfoundation.example.ui.wallet.PaidContact
 import org.dashfoundation.example.ui.wallet.SendTransactionScreen
 import org.dashfoundation.example.ui.wallet.TransactionDetailScreen
 import org.dashfoundation.example.ui.wallet.TransactionListScreen
@@ -163,12 +168,17 @@ fun AppNavHost(
 
         composable<SendTransaction> { entry ->
             val route = entry.toRoute<SendTransaction>()
-            SendTransactionScreen(route.walletIdHex, navController)
+            SendTransactionScreen(route.walletIdHex, navController, PaidContact.of(route))
         }
 
         composable<WalletTransactions> { entry ->
             val route = entry.toRoute<WalletTransactions>()
             TransactionListScreen(route.walletIdHex, navController)
+        }
+
+        composable<PendingOperations> { entry ->
+            val route = entry.toRoute<PendingOperations>()
+            PendingOperationsScreen(route.walletIdHex, navController)
         }
 
         composable<WalletTransactionDetail> { entry ->
@@ -193,6 +203,12 @@ fun AppNavHost(
         composable<LoadIdentity> { LoadIdentityScreen(navController) }
 
         composable<SearchWalletsForIdentities> { SearchWalletsForIdentitiesScreen(navController) }
+
+        composable<TrackedMasternodes> { TrackedMasternodesScreen(navController) }
+
+        composable<TrackedMasternodeDetail> { entry ->
+            TrackedMasternodeDetailScreen(entry.toRoute<TrackedMasternodeDetail>().proTxHashHex, navController)
+        }
 
         composable<DpnsTest> { DpnsTestScreen(navController) }
 
@@ -316,12 +332,7 @@ fun AppNavHost(
 
         composable<AddressFundProgress> { entry ->
             val route = entry.toRoute<AddressFundProgress>()
-            AddressFundProgressScreen(
-                route.walletIdHex,
-                route.platformAccountIndex,
-                route.recipientHashHex,
-                navController,
-            )
+            AddressFundProgressScreen(route, navController)
         }
 
         // ── Shielded funding graph ─────────────────────────────────────
@@ -538,7 +549,7 @@ fun AppNavHost(
         }
 
         composable<DashPayInvitations> { entry ->
-            InvitationsScreen(entry.toRoute<DashPayInvitations>().activeIdentityIdHex)
+            InvitationsScreen(navController, entry.toRoute<DashPayInvitations>().activeIdentityIdHex)
         }
 
         // ── Diagnostics graph ──────────────────────────────────────────
@@ -555,6 +566,9 @@ fun AppNavHost(
                 entry.toRoute<PlatformBalanceHistory>().walletIdHex,
                 navController,
             )
+        }
+        composable<PostQuantumAddresses> { entry ->
+            PostQuantumAddressesScreen(entry.toRoute<PostQuantumAddresses>().walletIdHex, navController)
         }
 
         composable<BannedAddresses> { BannedAddressesScreen(navController) }

@@ -78,11 +78,13 @@ internal object Results {
         is ShieldedLocalBalanceState.Ready -> mapOf(
             "kind" to "ready",
             "ordinarySpendableCredits" to Marshal.decimal(state.snapshot.ordinarySpendableCredits),
+            "ordinaryReservedCredits" to Marshal.decimal(state.snapshot.ordinaryReservedCredits),
             "ordinaryBalanceEstablished" to state.snapshot.ordinaryBalanceEstablished,
             "accounts" to state.snapshot.accounts.map { (account, balance) ->
                 mapOf(
                     "account" to account,
                     "spendableCredits" to Marshal.decimal(balance.spendableCredits),
+                    "reservedCredits" to Marshal.decimal(balance.reservedCredits),
                     "established" to balance.established,
                     "lastScannedIndex" to balance.lastScannedIndex?.let(Marshal::decimal),
                     "source" to when (balance.source) {

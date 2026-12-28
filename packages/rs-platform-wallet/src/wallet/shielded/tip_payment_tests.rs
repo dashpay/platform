@@ -3084,6 +3084,7 @@ async fn should_confirm_a_sent_tip_and_leave_a_failed_one_to_its_record() {
             Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "transfer",
                 reason: "no answer".to_string(),
+                refusal: None,
             }),
         )
         .await;

@@ -15,7 +15,9 @@ RELEASE = ROOT / '.github/workflows/release.yml'
 SHA = 'bb78fa2220ae0d58f5a9b5c0f6b0027a292cc3d0'
 
 # What the runner puts in place of the expressions these steps use.
+METADATA = b'{"version":"5.1.0","protocolVersion":15}\n'
 EXPRESSIONS = {
+    'needs.dashmate-image-lock.outputs.metadata_sha256': hashlib.sha256(METADATA).hexdigest(),
     'github.token': 'token',
     'github.repository': 'dashpay/platform',
     'github.event.release.id': '123',
@@ -312,6 +314,7 @@ class ReleaseChecksumsTests(unittest.TestCase):
             jobs.append({'name': f'Dashmate native KAT ({arch})', 'id': job_id, 'conclusion': 'success'})
             name = next(n for n in published if n.endswith(f'_{arch}.deb'))
             logs[job_id] = self.job_log([f'dashmate slh-dsa known-answer: {sha256(published[name])} {arch} v24.14.1 pass'])
+        published['dashmate-release.json'] = METADATA
         return jobs, logs, published
 
     def read_records(self, jobs, logs, **knobs):
@@ -501,6 +504,22 @@ class ReleaseChecksumsTests(unittest.TestCase):
                 damage(logs)
                 self.assertNotEqual(self.read_records(jobs, logs, **knobs).returncode, 0)
 
+    def test_should_require_the_metadata_output_and_match_the_lock(self):
+        self.record_all()
+        script = step_script('Generate SHA256SUMS')
+        for digest in ('', 'bad'):
+            result = subprocess.run(['/bin/bash', '-c', script], cwd=self.tmp,
+                                    env=dict(os.environ, METADATA_SHA256=digest), capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+        script = step_script('Check package locks, seed and current registry tags')
+        check = script[script.index('jq -e --arg version'):script.index('digest="$(cat image-core.digest)"')]
+        (self.tmp / 'dashmate-release.json').write_bytes(METADATA)
+        for lock, ok in [({'protocolVersion': 15}, True), ({'protocolVersion': 16}, False),
+                         ({'protocolVersion': 15, 'unattended': False}, False)]:
+            (self.tmp / 'image-lock.json').write_text(json.dumps(lock))
+            result = subprocess.run(['/bin/bash', '-c', check], cwd=self.tmp, env=dict(os.environ, TAG='v5.1.0'), capture_output=True)
+            self.assertEqual(result.returncode == 0, ok)
+
     def test_should_list_every_package_once_sorted_by_name_in_sha256sum_format(self):
         published = self.record_all()
 
@@ -561,6 +580,8 @@ class ReleaseChecksumsTests(unittest.TestCase):
         published = self.generated()
         deb = 'dashmate_5.1.0-1_amd64.deb'
         cases = {
+            'metadata with other bytes': self.assets(published, **{
+                'dashmate-release.json': {'digest': 'sha256:' + 'f' * 64}}),
             'a package that was not attached': [a for a in self.assets(published) if a['name'] != deb],
             'a package with other bytes': self.assets(published, **{deb: {'digest': 'sha256:' + 'f' * 64}}),
             'an upload that did not finish': self.assets(published, **{deb: {'state': 'open'}}),
@@ -697,7 +718,10 @@ class ReleaseChecksumsTests(unittest.TestCase):
         for step in ["Read package checksums from the release legs' logs", 'Generate SHA256SUMS']:
             with self.subTest(step):
                 required = re.search(r'for package_type in ([^;]+); do', step_script(step)).group(1)
-                self.assertEqual(sorted(required.split()), sorted(package_type for package_type, _ in matrix))
+                expected = [package_type for package_type, _ in matrix]
+                if step == 'Generate SHA256SUMS':
+                    expected.append('release')
+                self.assertEqual(sorted(required.split()), sorted(expected))
 
     def test_should_publish_checksums_only_after_every_build_and_release_leg_succeeded(self):
         # A release leg also runs after its build failed, and can then publish the packages an

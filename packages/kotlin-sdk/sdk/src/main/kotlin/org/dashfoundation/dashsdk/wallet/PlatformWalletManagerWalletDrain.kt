@@ -135,7 +135,7 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
                 "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
             }
             val packed = mapNativeErrors {
-                WalletDrainNative.fundFromWalletDrainV4(
+                WalletDrainNative.fundFromWalletDrainV5(
                     managerHandle,
                     walletId,
                     operationId.toWalletDrainOperationIdBytes(),
@@ -216,7 +216,7 @@ suspend fun PlatformWalletManager.shieldedWalletDrainStatus(
         require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
         val outcome = WalletDrainOutcome.decode(
             mapNativeErrors {
-                WalletDrainNative.statusV2(
+                WalletDrainNative.statusV3(
                     managerHandle,
                     walletId,
                     operationId.toWalletDrainOperationIdBytes(),

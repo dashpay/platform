@@ -41,19 +41,15 @@
  * execute in `batchMayStillExecute`. A batch that may still execute must
  * never be signed again, its items neither together nor one by one.
  *
- * **No batch executes today.** No protocol version released so far accepts
- * a documents batch of more than one transition, and neither does the one in
- * development: `max_transitions_in_documents_batch` is 1 in every protocol
- * version. Both SDKs take at least two items, so the SDK refuses every
- * batch, before signing anything, until a protocol version raises that
- * limit. `executeBatch` says what the caller then receives. The calls are
- * here because both reference apps expose batches; this package passes the
- * list on and leaves the refusal to the SDK.
+ * The SDK accepts 2 to 10 items on PV16 and can sign and send the batch.
+ * PV1–15 allow only one item, below the batch API's two-item minimum.
+ * Rust checks the limit for the SDK's current protocol version. See
+ * `executeBatch` for refusals, including ones that charge fees.
  *
  * The three batch calls need the wallet's durable pending-batch store,
- * which a wallet takes from its shielded binding: call `configureShielded`
- * (once per manager, before `loadWallets`) and `bindShielded` for the wallet
- * first, in every process. See `executeBatch`.
+ * which every wallet of a manager has once `configureShielded` has run on
+ * that manager (once per manager, in every process, before `loadWallets`).
+ * No `bindShielded` and no seed is needed. See `executeBatch`.
  */
 import NativeDashSdkTokens from './NativeDashSdkTokens';
 import { call } from './internal/call';
@@ -414,7 +410,8 @@ export type TokenConfigUpdateOutcome =
 /**
  * Proof-verified balances a token action's broadcast carried, by identity:
  * raw token units. Empty for an action that moved nothing yet (a group
- * proposal, a token that keeps history).
+ * proposal, a token that keeps history); a proposed mint or burn of a token
+ * that keeps no history of it can carry the unchanged balance.
  */
 export type TokenBalances = Record<IdentityId, UInt64String>;
 
@@ -1770,14 +1767,12 @@ export interface BatchResult {
  * verifies the outcome and keeps a record of the batch until a proof
  * resolves it. The batch executes all or nothing.
  *
- * **No batch executes today: the SDK refuses every one.** Both SDKs take at
- * least two items (one item keeps the typed result of its own call), and no
- * protocol version released so far accepts a documents batch of more than
- * one transition: `max_transitions_in_documents_batch` is 1 in every
- * protocol version, the one in development included. Until a protocol
- * version raises it, every call rejects before anything is signed or sent,
- * with `batchMayStillExecute` `false` and `batchIntent` `null`, in the first
- * of these that applies, in the order Rust checks them:
+ * **PV16 can execute 2 to 10 items.** A signed batch can succeed or incur
+ * a paid refusal that rolls back item writes but still consumes fees and
+ * nonces. PV1–15 allow just one item, below this API's minimum.
+ *
+ * Rust checks the following before signing or sending. These refusals set
+ * `batchMayStillExecute` to `false` and `batchIntent` to `null`.
  *
  * - no item at all, or more than 64: the parser's refusal ("a batch takes at
  *   least one item", or the item limit), before any other check;
@@ -1786,24 +1781,26 @@ export interface BatchResult {
  * - two or more items, on a wallet without a durable pending-batch store
  *   (below): Rust's "Signing a batch needs a durable pending-batch store ..."
  *   (wallet code 110 on Android; `null` on iOS);
- * - two or more items with the store: the protocol's limit, `consensusCode` 10412
+ * - more items than the SDK's current protocol version allows, with the
+ *   store available: `consensusCode` 10412
  *   (`MaxDocumentsTransitionsExceededError`, kind `basic`), checked before
  *   any contract or document is fetched (wallet code 6 on Android; `null`
  *   on iOS).
  *
  * On iOS the codes are `null` because the Swift SDK's `BatchError` keeps no
- * Rust code (see below). This package checks neither count; the SDK does,
- * and the call is kept so that a host already works the day a protocol
- * version accepts batches.
+ * Rust code (see below). Rust checks the item count.
  *
  * **The wallet needs a durable pending-batch store**, where it keeps a
- * signed batch until a proof resolves it. A wallet takes it from its
- * shielded binding: call `configureShielded` (once per manager, before
- * `loadWallets`) and then `bindShielded` for this wallet, in every process
- * (the stored batches outlive a restart, the binding does not). Rust can
- * also attach a store directly, but neither SDK exposes that, so on both
- * platforms the shielded binding is the only way. Without it the wallet
- * signs nothing and the call rejects as above.
+ * signed batch until a proof resolves it. It is the shielded store the
+ * manager opens: call `configureShielded` once per manager, in every
+ * process (the stored batches outlive a restart, the open store does not),
+ * before `loadWallets`. Every wallet of the manager then has the store,
+ * whether it was created or loaded before or after that call, with no
+ * `bindShielded` and no seed. A wallet that later binds its shielded
+ * account keeps its batches in the same store. Rust can also attach a store
+ * directly, in any build, but neither SDK exposes that, so on both
+ * platforms `configureShielded` is the only way. While the wallet has no
+ * store available it signs nothing and the call rejects as above.
  *
  * **A batch that may still execute must never be signed again**, its items
  * neither together nor one by one. A failure rejects with the signed batch
@@ -1845,13 +1842,13 @@ export function executeBatch(managerId: ManagerId, walletId: WalletId, args: Exe
  * Reading the list signs and sends nothing. Read it before signing a new
  * batch, as the reference apps do.
  *
- * It reads the wallet's durable pending-batch store, which the wallet takes
- * from its shielded binding: call `configureShielded` and `bindShielded`
- * for this wallet first, in every process (see {@link executeBatch}).
+ * It reads the wallet's durable pending-batch store, which the wallet has
+ * once `configureShielded` has run on its manager, in every process, with
+ * no `bindShielded` (see {@link executeBatch}).
  * Without it the call rejects with wallet code 110
- * (`PendingBatchStoreUnavailable`) on both platforms. While no protocol
- * version accepts a batch (see {@link executeBatch}), this wallet can have
- * signed none, so the list is empty.
+ * (`PendingBatchStoreUnavailable`) on both platforms. After a restart, a
+ * PV16 batch signed before shutdown can still appear here with the same
+ * intent until a proof resolves it.
  *
  * iOS: `ManagedPlatformWallet.listPendingBatches(identityId:)`. Android:
  * `PlatformWalletManager.listPendingBatches(walletId, identityId)`.
@@ -1881,8 +1878,8 @@ export function listPendingBatches(
  * returned it.
  *
  * It needs the same durable pending-batch store as {@link listPendingBatches}
- * (`configureShielded` and `bindShielded` for this wallet first, in every
- * process). Without it the call rejects with wallet code 110
+ * (`configureShielded` on the manager first, in every process, and no
+ * `bindShielded`). Without it the call rejects with wallet code 110
  * (`PendingBatchStoreUnavailable`) on both platforms, and with
  * `batchMayStillExecute` `true` like every failed resolution.
  *

@@ -23,9 +23,9 @@ impl SignatureVerificationOperation {
 
     /// The check of what a key of `signature_type` carries as its proof of possession when it
     /// is added to an identity. It costs what `new` costs for every key type but
-    /// ML_DSA_65_HASH256, which is added without a signature and is charged nothing
-    /// (`KeyType::proof_of_possession_verify_cost`). No key of that type exists before
-    /// protocol version 16, so for the versions before it this is `new`.
+    /// ML_DSA_65_HASH256 and ML_DSA_65_ECDSA_P384_HASH256, which are added without a signature
+    /// and are charged nothing (`KeyType::proof_of_possession_verify_cost`). No key of those
+    /// types exists before protocol version 16, so for the versions before it this is `new`.
     pub fn for_proof_of_possession(signature_type: KeyType) -> Self {
         Self {
             signature_type,
@@ -104,10 +104,11 @@ mod tests {
 
     /// The proof of possession of an added key costs what a signature check of its key type
     /// costs, as it did when one operation stood for both, for every key type but
-    /// ML_DSA_65_HASH256: that key is added without a signature and is charged nothing, while a
-    /// signature made with it is charged its full rate.
+    /// ML_DSA_65_HASH256 and ML_DSA_65_ECDSA_P384_HASH256: such a key is added without a
+    /// signature and is charged nothing, while a signature made with it is charged its full
+    /// rate.
     #[test]
-    fn should_charge_a_proof_of_possession_as_a_signature_check_except_for_ml_dsa_65_hash256() {
+    fn should_charge_a_proof_of_possession_as_a_signature_check_except_for_a_hashed_key() {
         let platform_version = PlatformVersion::latest();
         for key_type in KeyType::all_key_types() {
             let signature_check = SignatureVerificationOperation::new(key_type)
@@ -117,11 +118,16 @@ mod tests {
                 SignatureVerificationOperation::for_proof_of_possession(key_type)
                     .processing_cost(platform_version)
                     .expect("expected a cost");
-            if key_type == KeyType::ML_DSA_65_HASH256 {
-                assert_eq!(signature_check, 105_000);
-                assert_eq!(proof_of_possession, 0);
-            } else {
-                assert_eq!(proof_of_possession, signature_check, "{key_type}");
+            match key_type {
+                KeyType::ML_DSA_65_HASH256 => {
+                    assert_eq!(signature_check, 105_000);
+                    assert_eq!(proof_of_possession, 0);
+                }
+                KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                    assert_eq!(signature_check, 505_000);
+                    assert_eq!(proof_of_possession, 0);
+                }
+                _ => assert_eq!(proof_of_possession, signature_check, "{key_type}"),
             }
         }
     }

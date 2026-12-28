@@ -1539,7 +1539,7 @@ async fn should_record_the_external_recipients_durably_before_the_lock_is_sent()
             .asset_locks
             .as_ref()
             .is_some_and(|locks| locks.asset_locks.contains_key(out_point))),
-        "the row was flushed, not left buffered"
+        "the row was committed"
     );
 }
 
@@ -2661,6 +2661,26 @@ async fn should_store_an_executed_refund_on_a_second_call_when_the_first_store_f
         Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point))
             if out_point == fixture.out_point
     );
+}
+
+/// Refused for now, the record of a refund is still an error to the caller, and it reaches the
+/// store with the wallet's next write even if the user never asks for the refund again.
+#[tokio::test]
+async fn should_store_a_refund_refused_for_now_with_the_next_write() {
+    let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+    fixture.upgrade_network();
+    fixture
+        .persister
+        .refuse_stores(Some(PersistenceErrorKind::Transient));
+
+    let refused = fixture.settle_proved_refund().await.unwrap_err();
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_ne!(fixture.committed_status(), Some(AssetLockStatus::Refunded));
+
+    fixture.persister.refuse_stores(None);
+    fixture.wallet.persister().settle().unwrap();
+    assert_eq!(fixture.committed_status(), Some(AssetLockStatus::Refunded));
+    fixture.refund(&fixture.recorded()).await.unwrap();
 }
 
 /// The balance a refund credited can be read from Platform again and its receipt cannot, so the

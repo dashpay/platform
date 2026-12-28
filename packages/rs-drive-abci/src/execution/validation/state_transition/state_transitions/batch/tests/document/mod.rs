@@ -45,6 +45,7 @@ mod ranked_group_drain;
 mod reference_expression;
 mod reference_lookup_index;
 mod reference_test_setup;
+mod referenced_contracts_limit;
 mod referenced_rules;
 mod repeated_properties_update;
 mod replacement;

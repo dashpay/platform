@@ -36,10 +36,14 @@ A `timeRange` index may declare a **time to live**:
 
 Entries under this index are queryable until `ttl` seconds past their
 bucket's start (the exact expiry boundary remains inclusive). Physical
-removal depends on subsequent writes and has no wall-clock deadline. Expired
-buckets are drained **lazily, on write**: every state transition that
-writes into the index continues draining the oldest expired bucket,
-deepest-first, under a per-write operation budget. A fully drained
+removal comes later and has no wall-clock deadline. From protocol version
+16 expired buckets are drained **after each block's state transitions**,
+oldest first, deepest-first, under a per-block operation budget, and the
+write that creates a tree under the index prepays its removal. Protocol
+versions 14 and 15 drain them **lazily, on write** instead: every state
+transition that writes into the index continues draining the oldest
+expired bucket under a per-write operation budget, unbilled (see
+[Cleanup](#cleanup)). A fully drained
 window is provably absent, exactly like a window that never held
 documents: a count over it proves zero, and a ranked or having-range
 query pinned to it proves an empty page (see the ranked chapter's
@@ -57,10 +61,10 @@ Storage fees prepay retention distributed across future epochs. TTL
 indexes instead charge a flat per-byte processing surcharge for their
 transitional storage and write amplification. Version 1 caps the queryable
 lifetime at **one week** (`SystemLimits::max_time_range_ttl_seconds = 604 800`).
-Cleanup capacity exceeds the maximum rate at which continued writes can
-create trees. This is an amortized retention model, not a guarantee that
-physical bytes disappear within a week: bursts need subsequent writes to
-drain, and inactive indexes retain residue as described below.
+This is an amortized retention model, not a guarantee that physical bytes
+disappear within a week: removal is bounded per block (per write through
+protocol version 15), so a backlog larger than the bound takes several
+blocks to go.
 
 The load-bearing simplification: **TTL'd subtrees never create
 refundable storage.** No `StorageFlags`, no owner/epoch refund entries.
@@ -100,6 +104,74 @@ That single property pays off three times:
 
 ## Cleanup
 
+### From protocol version 16: after each block
+
+**Queue**: a write that creates a tree in a window (a bucket) under a
+TTL'd grid, the window itself or one below it, adds an entry for the window
+to the queue of windows, `Misc / W`, in the same batch, unless the queue
+holds one already or an earlier write of the batch adds it. The check is
+one read, paid by the write, and only a write that creates a tree makes it. The key is the time the window expires (its start plus the `ttl`,
+a big endian `u64` of milliseconds), then the contract id, the document
+type name, a zero byte and the grid's level key; the value is empty. Keys
+sort by expiry time, so the oldest window is first whatever grid it belongs
+to. A write into trees that already exist adds nothing. A delete that
+prunes a window leaves its entry, so a write that makes the window again
+before it expires pays for the trees and not for the entry again.
+
+**Trigger**: after a block's state transitions and its expired documents
+(`drain_expired_time_range_windows`, a block end event), Drive reads the
+queue entries whose time is strictly below the block time, oldest first
+(`Drive::drain_due_time_range_windows`). For each it resolves the grid from
+the contract and drains **every** expired bucket of that grid, oldest
+first, deepest-first, then removes the entry once nothing expired is left
+under the grid. Each tree dropped and each entry removed counts 1 against
+`SystemLimits::max_time_range_ttl_drops_per_block` (1,024). When the budget
+is spent the block stops; the entry it stopped in stays and the next block
+resumes there, because every completed step is a real removal.
+
+No write drains anything (`min_time_range_ttl_drop_operations_per_write` is
+`None`), and removal no longer depends on writes: an index that stops
+receiving documents loses its expired windows like any other. An entry
+whose contract, document type or grid cannot be found, or whose grid
+declares no `ttl`, is removed without a drain.
+
+**Prepaid**: nobody is there to pay when a window is removed, so the write
+that creates a tree under a TTL'd grid, or a queue entry, pays its removal
+as processing when it creates it
+(`Drive::add_time_range_ttl_write_operations`):
+`FeeTimeRangeTtlVersion::cleanup_processing_cost_per_tree` (500,000
+credits), plus `cleanup_processing_cost_per_tree_path_level` (50,000) for
+every tree on the path from the root of the state to where it is created,
+plus `cleanup_processing_cost_per_ranked_tree` (1,200,000) for a group of a
+ranked index. The numbers come from what the fee schedule prices a removal
+at: taking the tree's element out of its parent, the hashes of every tree
+above it, and under a ranked index the rewrite of the ordering. A write
+into trees that already exist creates none and pays nothing more. A cost
+estimate cannot read state, so it counts every tree the write could create;
+the estimate stays an upper bound.
+
+A removal also costs more the more groups its window holds by then, which
+nobody knows when a group is created. The numbers cover windows of tens of
+groups with a fifth or more to spare and windows of a few hundred about
+evenly; beyond that a removal costs more than was prepaid for it. The limit
+per block, not the price, is what bounds the work.
+
+**Windows created before protocol version 16** have no queue entry. One
+gets an entry when a write adds a tree to it, which the write pays for with
+the tree. It is also removed when a later window of its grid expires, since
+a drain takes every expired bucket of the grid; that removal prepaid
+nothing, and the per-block limit bounds it. A grid in which no write creates
+a tree after the upgrade keeps them: one never written again, and one that
+only sees writes that create none, such as deletes. No more of them can
+appear, since a new window is a new tree and gets an entry, and the first
+such entry to come due takes the old windows with it.
+
+**Order**: one queue serves every contract, oldest entry first. A large
+backlog in one grid delays the physical removal of other grids' windows,
+never what a query can read: an expired window is not queryable either way.
+
+### Protocol versions 14 and 15: on write
+
 **Trigger** — deterministic and write-amortized: **every write** into a
 TTL'd index continues drainage of the oldest expired bucket (start
 `< block_time − ttl`), deepest-first. Each grid's per-write drop budget is
@@ -108,8 +180,7 @@ The versioned floor is 32; `trees` bounds everything one document can
 create under one bucket: value trees, terminal `[0]` trees, and all
 property-name branches in the grid's merged index structure. Shared grids
 and deep suffixes are counted. Thus cleanup has capacity above the maximum
-tree creation rate, including at the supported overlap of 24. A fixed
-32-drop cap cannot keep up with that overlap.
+tree creation rate, including at the supported overlap of 24.
 
 When nothing is expired, the check is a single bounded range read. Large
 expired buckets drain across writes. In a document batch, **all cleanup
@@ -121,11 +192,9 @@ transaction, so rollback restores both the removed paths and their redo
 records.
 
 **Residue** — an index that stops receiving writes retains its remaining
-buckets, including any expired backlog, indefinitely. That state owes no
-refund, but its size depends on past write volume; the TTL cap alone does
-not bound it. An epoch-transition sweep could provide a backstop, following
-`check_for_ended_vote_polls` / `clean_up_after_vote_polls_end`; it remains
-**out of scope for v1**.
+buckets, including any expired backlog, indefinitely.
+
+### At every version
 
 **User deletes and updates of expired documents** — handled at
 **full-path granularity**, because a bucket drains piecewise: an entry
@@ -178,9 +247,11 @@ A time-range bucket is *not* flat, so the platform drains it
    prefixes when ranked);
 4. the emptied bucket is flat-dropped.
 
-Every step is O(1); the number of steps scales with the window's distinct
-groups and is capped by the structure-derived per-write budget above.
-Between writes a bucket may stand partially drained. Removal walkers skip
+Every step is O(1) in what the dropped tree holds; it still removes one
+element and rehashes every tree above it. The number of steps scales with
+the window's distinct groups and is capped by the per-block budget above
+(the structure-derived per-write budget through protocol version 15).
+Between drains a bucket may stand partially drained. Removal walkers skip
 only paths already removed from expired buckets and delete standing
 entries normally. The indexOnly delete validation uses the same rule:
 every surviving entry must match the full row commitment, including entries
@@ -212,14 +283,19 @@ there is nothing to refund, which is also where TTL writers collectively
 pre-pay the drainage described below. Cost estimation routes through the
 same split, so estimated and actual fees stay in the same class.
 
-Drainage itself and the walkers' TTL bookkeeping reads are **unbilled**:
+The walkers' TTL bookkeeping reads are **unbilled** at every version:
 their costs go to scratch accounting, never to the triggering user. That
 is load-bearing for the `estimated >= actual` fee invariant — the
 estimation dry run cannot read state and therefore cannot price
-state-dependent drainage, so billing it only on execution would let a
-transition pass validation and then overdraw on apply. The unbilled work
-is bounded: a capped count of O(1) drop operations plus a handful of
-bounded reads per write.
+state-dependent work, so billing it only on execution would let a
+transition pass validation and then overdraw on apply.
+
+Drainage is unbilled when it runs too, for the same reason, and what
+differs between versions is who paid for it beforehand. From protocol
+version 16 each tree prepaid its own drop when a write created it (see
+[Cleanup](#cleanup)), a charge an estimate can state without reading
+state. Through protocol version 15 nothing is prepaid and the drops run
+inside whichever write comes next.
 
 ## Queries
 
@@ -240,7 +316,15 @@ it).
 
 ## Versioning
 
-Everything rides the PV14 grammar, which was unreleased when this landed:
+Removal after each block, the queue of windows and the prepaid removal are
+protocol version 16: the `time_range_ttl` document methods of
+`DRIVE_VERSION_V11`, `drain_expired_time_range_windows` in
+`DRIVE_ABCI_METHOD_VERSIONS_V12`, `max_time_range_ttl_drops_per_block` in
+`SYSTEM_LIMITS_V6` and the `time_range_ttl` group of the fee schedule. The
+queue is created with the initial state from that version and on its first
+block for a chain that upgrades.
+
+Everything else rides the PV14 grammar, which was unreleased when this landed:
 the `ttl` key joined the meta-schema v3 `timeRange` map, the two limits
 joined `SYSTEM_LIMITS_V4` in place, and the ephemeral-bytes rate
 joined the shared storage fee table directly — no fee-version fork,

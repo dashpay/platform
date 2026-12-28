@@ -1049,6 +1049,23 @@ impl MemoryRows {
         *row = record.row();
     }
 
+    /// Store the row `id` in the state tagged `tag`, with a height and a
+    /// detail, as a build that has a state under that tag would.
+    pub(crate) fn set_state_tag(&self, id: [u8; 16], tag: u8) {
+        let mut rows = self.rows();
+        let row = rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .expect("the row is stored");
+        let mut record = RawRecord::decode(&row.body).expect("a body");
+        record.state = StoredState {
+            tag,
+            height: Some(30),
+            detail: Some(1_005),
+        };
+        row.body = record.encode();
+    }
+
     /// Change a byte of the first attempt's bytes in the stored row `id`,
     /// leaving the hash stored with them: as a damaged row reads.
     pub(crate) fn damage_attempt(&self, id: [u8; 16]) {

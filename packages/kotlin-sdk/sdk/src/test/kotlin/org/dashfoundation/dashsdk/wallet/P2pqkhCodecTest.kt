@@ -52,4 +52,21 @@ class P2pqkhCodecTest {
         val address = P2pqkhCodec.address(org.json.JSONObject(addressJson))
         assertEquals(64, P2pqkhCodec.hashes(listOf(address, address)).size)
     }
+
+    /**
+     * That this compiles is the test: a call by position with plain integer
+     * literals names one overload. The credits and the fee rate are an `Int`
+     * and a `Long` in different places, so two overloads of the same length
+     * would make such a call ambiguous.
+     */
+    @Test
+    fun shouldTellTheWithdrawalsApartByPosition() {
+        val withdrawals = listOf<suspend ManagedPlatformWallet.(Long, Long) -> Any>(
+            { signer, resolver -> withdrawWithP2pqkh(0, "yAddress", 144, signer, resolver) },
+            { _, _ -> withdrawWithP2pqkh(0, "yAddress", 144, 20) },
+            { signer, resolver -> withdrawWithP2pqkh(0, "yAddress", 100_000_000, 144, signer, resolver) },
+            { signer, resolver -> withdrawWithP2pqkh(0, "yAddress", emptyList(), 144, signer, resolver) },
+        )
+        assertEquals(4, withdrawals.size)
+    }
 }

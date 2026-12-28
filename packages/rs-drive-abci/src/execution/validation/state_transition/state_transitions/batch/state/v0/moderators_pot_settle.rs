@@ -16,9 +16,9 @@
 //! state validation (and for an addition the cap on additions) accepted it, and the batch
 //! carries what it pays, for the batch converter to write before the change. Like the cap it
 //! runs in state validation, which check tx does not run for a batch: the mempool admits the
-//! change without reading the pot, and prices it without the settle's reads and writes. At most one settle per target contract per batch: a later
-//! change of the same batch finds the pot paid out and the counts reset. That is dormant while
-//! `max_transitions_in_documents_batch` is 1, as it is at every protocol version.
+//! change without reading the pot, and prices it without the settle's reads and writes. A single
+//! validation pass settles each target contract at most once. Through PV15 batches hold one
+//! item. In PV16 later items read the pot and counts left by earlier items in the trial.
 //!
 //! Only a create or a delete of the charter contract's `addedModerator` or `removedModerator`
 //! takes this path. The charter contract exists in state from protocol version 14 (genesis or

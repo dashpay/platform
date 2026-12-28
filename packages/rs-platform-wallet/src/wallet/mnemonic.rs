@@ -153,6 +153,7 @@ mod tests {
         TEST_PLATFORM_WALLET_MNEMONIC as ENGLISH,
     };
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::Seed;
 
     /// The all-zero-entropy phrase of the BIP-39 reference vectors.
     const BIP39_VECTOR_PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon \
@@ -213,9 +214,12 @@ mod tests {
         for phrase in [ENGLISH, FRENCH] {
             for network in [Network::Mainnet, Network::Testnet, Network::Devnet] {
                 let seed = Mnemonic::from_phrase(phrase).unwrap().to_seed("TREZOR");
-                let wallet =
-                    Wallet::from_seed_bytes(*seed, network, WalletAccountCreationOptions::Default)
-                        .unwrap();
+                let wallet = Wallet::from_seed(
+                    Seed::new(*seed),
+                    network,
+                    WalletAccountCreationOptions::Default,
+                )
+                .unwrap();
                 let with_passphrase = wallet_id_for_mnemonic(phrase, "TREZOR", network).unwrap();
                 assert_eq!(with_passphrase, wallet.wallet_id, "{network:?}");
                 assert_ne!(
@@ -311,9 +315,12 @@ mod tests {
     fn should_derive_the_first_receive_address_of_the_passphrase_wallet() {
         for network in [Network::Mainnet, Network::Testnet] {
             let seed = Mnemonic::from_phrase(ENGLISH).unwrap().to_seed("TREZOR");
-            let wallet =
-                Wallet::from_seed_bytes(*seed, network, WalletAccountCreationOptions::Default)
-                    .unwrap();
+            let wallet = Wallet::from_seed(
+                Seed::new(*seed),
+                network,
+                WalletAccountCreationOptions::Default,
+            )
+            .unwrap();
             let expected = wallet
                 .accounts
                 .all_accounts()

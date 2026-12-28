@@ -767,11 +767,11 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_balance(
         Ok(id) => id,
         Err(e) => return e.into(),
     };
-    if let Err(result) = ensure_not_on_runtime("shielded identity balance") {
+    if let Err(result) = ensure_not_on_runtime(IDENTITY_BALANCE_OPERATION) {
         return result;
     }
     let mut balance = ShieldedIdentityBalanceFFI::default();
-    let result = catch_query_panic("shielded identity balance", || {
+    let result = catch_query_panic(IDENTITY_BALANCE_OPERATION, || {
         // Only the owned Arcs cross the wait: the registry guard is released
         // once resolution returns, as in the local balance snapshot.
         let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
@@ -786,7 +786,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_balance(
                 balance = value.into();
                 PlatformWalletFFIResult::ok()
             }
-            Err(e) => map_identity_balance_error(e),
+            Err(e) => map_identity_balance_error(e, IDENTITY_BALANCE_OPERATION),
         }
     });
     if result.code == PlatformWalletFFIResultCode::Success {
@@ -795,14 +795,21 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_balance(
     result
 }
 
-/// Map a failed identity balance read: a busy store and an identity the
-/// wallet does not hold keep their own codes, everything else is mapped as
-/// the other shielded reads map it ([`map_shielded_error`]).
-fn map_identity_balance_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
+/// The operation name the identity balance read reports.
+const IDENTITY_BALANCE_OPERATION: &str = "shielded identity balance";
+
+/// Map a failed read of an identity's shielded account, named `operation`: a
+/// busy store and an identity the wallet does not hold keep their own codes,
+/// everything else is mapped as the other shielded reads map it
+/// ([`map_shielded_error`]).
+pub(crate) fn map_identity_balance_error(
+    error: PlatformWalletError,
+    operation: &'static str,
+) -> PlatformWalletFFIResult {
     match error {
         e @ (PlatformWalletError::ShieldedBalanceBusy
         | PlatformWalletError::IdentityNotFound(..)) => e.into(),
-        other => map_shielded_error(other, "shielded identity balance"),
+        other => map_shielded_error(other, operation),
     }
 }
 
@@ -1288,7 +1295,10 @@ mod tests {
     /// the last state and read again", with its reason.
     #[test]
     fn should_report_a_busy_identity_balance_by_its_own_code() {
-        let result = map_identity_balance_error(PlatformWalletError::ShieldedBalanceBusy);
+        let result = map_identity_balance_error(
+            PlatformWalletError::ShieldedBalanceBusy,
+            IDENTITY_BALANCE_OPERATION,
+        );
         assert_eq!(
             result.code,
             PlatformWalletFFIResultCode::ErrorShieldedBalanceBusy
@@ -1297,15 +1307,19 @@ mod tests {
         free(result);
 
         // Every other failure of the read is not the retry code.
-        let unknown = map_identity_balance_error(PlatformWalletError::IdentityNotFound(
-            Identifier::from([7; 32]),
-        ));
+        let unknown = map_identity_balance_error(
+            PlatformWalletError::IdentityNotFound(Identifier::from([7; 32])),
+            IDENTITY_BALANCE_OPERATION,
+        );
         assert_eq!(
             unknown.code,
             PlatformWalletFFIResultCode::ErrorIdentityNotFound
         );
         free(unknown);
-        let unbound = map_identity_balance_error(PlatformWalletError::ShieldedNotBound);
+        let unbound = map_identity_balance_error(
+            PlatformWalletError::ShieldedNotBound,
+            IDENTITY_BALANCE_OPERATION,
+        );
         assert_eq!(
             unbound.code,
             PlatformWalletFFIResultCode::ErrorWalletOperation
@@ -1603,6 +1617,7 @@ mod tests {
         let unconfirmed = map_tip_send_result(Err(PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: "transfer",
             reason: "result wait timed out".to_string(),
+            refusal: None,
         }));
         assert_eq!(
             unconfirmed.code,

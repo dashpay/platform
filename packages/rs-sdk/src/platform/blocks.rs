@@ -18,8 +18,10 @@
 //! is the word of the node that gave it.
 
 use crate::platform::{Identifier, Query, QuerySettings};
-use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
-use crate::sync::retry;
+use crate::sdk::quorum_key::{
+    lacks_platform_quorum_key, verify_fetching_quorum_keys, KeyFetchFailure,
+};
+use crate::sync::retry_with_additional_error;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::get_blocks_request::GetBlocksRequestV0;
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_request::GetOwnerTransactionsInBlockRequestV0;
@@ -27,7 +29,7 @@ use dapi_grpc::platform::v0::{
     get_blocks_request, get_owner_transactions_in_block_request, GetBlocksRequest,
     GetBlocksResponse, GetOwnerTransactionsInBlockRequest, GetOwnerTransactionsInBlockResponse,
 };
-use dash_context_provider::ContextProvider;
+use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::version::PlatformVersion;
 pub use drive_proof_verifier::types::blocks::{
     Block, BlockTransaction, Blocks, OwnerTransactionsInBlock, MAX_BLOCKS_PER_REQUEST,
@@ -310,9 +312,14 @@ impl Sdk {
         };
 
         let retry_settings = self.dapi_client_settings.override_by(request_settings);
-        retry(self.address_list(), retry_settings, fetch)
-            .await
-            .into_inner()
+        retry_with_additional_error(
+            self.address_list(),
+            retry_settings,
+            fetch,
+            block_key_unavailable,
+        )
+        .await
+        .into_inner()
     }
 
     /// Verify a block answer against the keys of the context provider, fetching
@@ -320,7 +327,9 @@ impl Sdk {
     /// here is held to the SDK's freshness tolerances, and nothing is learned from it.
     ///
     /// The answer is verified again after each key that had to be fetched. It is read in
-    /// place every time, never copied.
+    /// place every time, never copied. A missing Platform quorum may have
+    /// rotated out of local history. Try another node without a health ban,
+    /// regardless of the unverified height the answer names.
     async fn verify_block_answer<T>(
         &self,
         max_blocks: usize,
@@ -334,9 +343,35 @@ impl Sdk {
         match verify_fetching_quorum_keys(&provider, max_blocks, verify).await {
             Ok(answer) => Ok(answer),
             Err(KeyFetchFailure::Refused(error)) => Err((*error).into()),
-            Err(KeyFetchFailure::Decided(error)) => Err(*error),
+            Err(KeyFetchFailure::Decided(error)) => match *error {
+                Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                    quorum_type,
+                    quorum_hash,
+                    core_chain_locked_height,
+                    error: cause,
+                }) if lacks_platform_quorum_key(self.network, &error) => {
+                    tracing::warn!(quorum_type, quorum_hash = %hex::encode(quorum_hash),
+                        core_chain_locked_height, %cause, "missing Platform quorum key for block");
+                    Err(Error::ContextProviderError(cause))
+                }
+                error => Err(error),
+            },
         }
     }
+}
+
+/// Only direct key failures may move this request to another responder.
+fn block_key_unavailable(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::ContextProviderError(
+            ContextProviderError::QuorumSourceUnavailable(_)
+                | ContextProviderError::QuorumHistoryNotCovered(_)
+                | ContextProviderError::Generic(_)
+                | ContextProviderError::InvalidQuorum(_)
+                | ContextProviderError::AsyncError(_)
+        )
+    )
 }
 
 #[cfg(test)]

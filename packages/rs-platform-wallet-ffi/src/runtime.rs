@@ -97,6 +97,18 @@ where
     rt.block_on(async move { rt.spawn(future).await.expect("tokio worker panicked") })
 }
 
+/// Run `work`, which keeps the processor busy for a while, from inside an
+/// async call, and hand this worker's other tasks to another thread for as
+/// long. It ends on the calling thread, so it may borrow what the call borrows.
+/// On a runtime with one thread, or on none, it just runs.
+pub(crate) fn keeping_other_tasks_running<T>(work: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
 /// Run `work` on a blocking thread of the runtime, whose stack is the
 /// large one, and return once it ended: `true` when it finished, `false`
 /// when it panicked. Where panics unwind (Android and host builds) the
@@ -219,6 +231,21 @@ mod tests {
 
     /// A blocking-pool thread has a runtime handle too: it is refused with a
     /// remedy that names the runtime, as it runs no wallet callback.
+    /// Work that borrows from its caller ends on a worker of the shared runtime, on a runtime with
+    /// one thread, where handing its tasks on would panic, and outside any runtime.
+    #[test]
+    fn should_run_busy_work_wherever_it_is_called_from() {
+        async fn doubled(value: &u32) -> u32 {
+            keeping_other_tasks_running(|| value * 2)
+        }
+        assert_eq!(block_on_worker(async { doubled(&4).await }), 8);
+        let one_thread = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        assert_eq!(one_thread.block_on(doubled(&5)), 10);
+        assert_eq!(keeping_other_tasks_running(|| 6 * 2), 12);
+    }
+
     #[test]
     fn ensure_not_on_runtime_refuses_a_blocking_pool_thread() {
         let refused = runtime().block_on(async {

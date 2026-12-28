@@ -25,7 +25,9 @@ impl SignatureScheme {
             KeyType::ML_DSA_44 => Self::MlDsa44,
             KeyType::ML_DSA_65 | KeyType::ML_DSA_65_HASH256 => Self::MlDsa65,
             KeyType::SLH_DSA_SHA2_128S => Self::SlhDsaSha2128s,
-            KeyType::ML_DSA_65_ECDSA_P384 => Self::MlDsa65EcdsaP384,
+            KeyType::ML_DSA_65_ECDSA_P384 | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                Self::MlDsa65EcdsaP384
+            }
             KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
@@ -66,6 +68,9 @@ impl SignatureScheme {
 pub const fn identity_entry_len(key_type: KeyType) -> Option<usize> {
     match key_type {
         KeyType::ML_DSA_65_HASH256 => Some(ml_dsa_65::SIGNATURE_WITH_PUBLIC_KEY_SIZE),
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+            Some(ml_dsa_65_ecdsa_p384::SIGNATURE_WITH_PUBLIC_KEY_SIZE)
+        }
         KeyType::ECDSA_SECP256K1
         | KeyType::ECDSA_HASH160
         | KeyType::BLS12_381

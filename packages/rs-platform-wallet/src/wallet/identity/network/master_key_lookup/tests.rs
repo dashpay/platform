@@ -1,7 +1,6 @@
-use super::super::identity_handle::derive_identity_auth_key_hash_from_master;
 use super::*;
 use crate::test_support::prelude::*;
-use dash_sdk::platform::{identity_keys::master_key_types, proto::ResponseMetadata};
+use dash_sdk::platform::{identity_keys::master_key_hashes, proto::ResponseMetadata};
 use key_wallet::bip32::ExtendedPrivKey;
 
 const TEST_MNEMONIC: &str =
@@ -32,36 +31,13 @@ fn taken_id(choice: &IdentityForIndex) -> Option<Identifier> {
 }
 
 #[test]
-fn should_look_an_index_up_by_the_sdks_hashes_with_the_wallets_secp256k1_one() {
-    for network in [Network::Mainnet, Network::Testnet] {
-        let seed = test_seed();
-        let hashes = seed_master_key_hashes(&seed, network, 3).unwrap();
-        assert_eq!(
-            hashes.iter().map(|hash| hash.key_type).collect::<Vec<_>>(),
-            master_key_types().expect("the SDK's rule")
-        );
-        assert_eq!(hashes[1].key_type, KeyType::ECDSA_SECP256K1);
-
-        let master = ExtendedPrivKey::new_master(network, &*seed).unwrap();
-        assert_eq!(
-            hashes[1].hash,
-            derive_identity_auth_key_hash_from_master(&master, network, 3, MASTER_KEY_INDEX)
-                .unwrap()
-        );
-    }
-}
-
-#[test]
-fn should_give_a_resident_wallet_with_a_seed_the_hashes_of_its_seed() {
+fn should_give_a_resident_wallet_with_a_seed_its_seed() {
     let network = Network::Testnet;
     let resident = ResidentMasterKeys::of(&mnemonic_wallet(network), network, 2).unwrap();
-    assert!(matches!(resident, ResidentMasterKeys::Seed(_)));
-    assert_eq!(
-        resident.into_hashes(network, 2).unwrap(),
-        seed_master_key_hashes(&test_seed(), network, 2).unwrap()
-    );
+    assert!(matches!(resident, ResidentMasterKeys::Seed(seed) if *seed == *test_seed()));
 }
 
+/// The hash of a wallet without a seed is the one the SDK looks the same key up by.
 #[test]
 fn should_give_a_wallet_without_a_seed_its_bip32_master_key_hash_alone() {
     let network = Network::Testnet;
@@ -69,19 +45,10 @@ fn should_give_a_wallet_without_a_seed_its_bip32_master_key_hash_alone() {
     let wallet = Wallet::from_extended_key(master, WalletAccountCreationOptions::None).unwrap();
     assert!(wallet.wallet_seed_bytes().is_none());
 
-    let hashes = ResidentMasterKeys::of(&wallet, network, 2)
-        .unwrap()
-        .into_hashes(network, 2)
-        .unwrap();
-    let from_seed = seed_master_key_hashes(&test_seed(), network, 2).unwrap();
-    assert_eq!(
-        hashes,
-        from_seed
-            .into_iter()
-            .filter(|hash| hash.key_type == KeyType::ECDSA_SECP256K1)
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(hashes.len(), 1);
+    let resident = ResidentMasterKeys::of(&wallet, network, 2).unwrap();
+    let of_the_sdk = master_key_hashes(&test_seed(), network, 2).unwrap()[1];
+    assert_eq!(of_the_sdk.key_type, KeyType::ECDSA_SECP256K1);
+    assert!(matches!(resident, ResidentMasterKeys::Bip32Hash(hash) if hash == of_the_sdk));
 }
 
 #[test]
@@ -98,7 +65,6 @@ fn should_refuse_a_wallet_that_holds_no_private_key() {
             .contains("External signable wallet has no private key"),
         "{error}"
     );
-    assert!(seed_master_key_hashes(&test_seed(), network, 0).is_ok());
 }
 
 #[test]

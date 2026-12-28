@@ -11,7 +11,7 @@ use dpp::{
         KeyID,
     },
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, marker::PhantomData, rc::Rc};
 
 thread_local! {
     pub(super) static SCRIPTED_CLOCK: std::cell::RefCell<VecDeque<Option<u64>>> =
@@ -20,11 +20,16 @@ thread_local! {
 
 /// The clock readings a test scripted for its thread; dropped, even by an unwinding
 /// test, it puts back the readings it replaced.
-pub(crate) struct ScriptedClock(VecDeque<Option<u64>>);
+///
+/// Not `Send`: it restores the readings of the thread that installed it.
+pub(crate) struct ScriptedClock(VecDeque<Option<u64>>, PhantomData<Rc<()>>);
 
 impl ScriptedClock {
     pub(crate) fn install(readings: impl IntoIterator<Item = Option<u64>>) -> Self {
-        Self(SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())))
+        Self(
+            SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())),
+            PhantomData,
+        )
     }
 
     pub(crate) fn remaining(&self) -> usize {
@@ -105,7 +110,7 @@ fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
 }
 
 const LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
-const TYPES: [KeyType; 8] = WALLET_SIGNING_KEY_TYPES;
+const TYPES: [KeyType; 9] = WALLET_SIGNING_KEY_TYPES;
 
 fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
     key.set_key_type(KeyType::ECDSA_HASH160);
@@ -905,7 +910,8 @@ fn platform_verifies_signatures_by(key_type: KeyType) -> bool {
         | KeyType::ML_DSA_65_HASH256
         | KeyType::SLH_DSA_SHA2_128S
         | KeyType::ECDSA_P384
-        | KeyType::ML_DSA_65_ECDSA_P384 => true,
+        | KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => true,
         KeyType::BIP13_SCRIPT_HASH
         | KeyType::EDDSA_25519_HASH160
         | KeyType::ML_KEM_768
@@ -922,10 +928,15 @@ fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies(
             platform_verifies_signatures_by(key_type)
         );
     }
+    let rank = |key_type| {
+        PLATFORM_SIGNING_KEY_TYPES
+            .iter()
+            .position(|listed| *listed == key_type)
+    };
     for key_type in WALLET_SIGNING_KEY_TYPES {
         assert!(
-            PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-            "{key_type:?}"
+            rank(key_type) < rank(KeyType::BLS12_381),
+            "credit selection takes {key_type:?} before BLS12_381"
         );
     }
 }
@@ -1293,6 +1304,21 @@ fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
     assert_eq!(
         pick_preferring(vec![
             key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
+            key_of_type(2, KeyType::ML_DSA_65_HASH256),
+        ]),
+        Some(KeyType::ML_DSA_65_HASH256)
+    );
+    // The signature of a hashed composite key, 5,406 bytes, lies between those two.
+    assert_eq!(
+        pick_preferring(vec![
+            key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
+            key_of_type(2, KeyType::ML_DSA_65_ECDSA_P384_HASH256),
+        ]),
+        Some(KeyType::ML_DSA_65_ECDSA_P384_HASH256)
+    );
+    assert_eq!(
+        pick_preferring(vec![
+            key_of_type(1, KeyType::ML_DSA_65_ECDSA_P384_HASH256),
             key_of_type(2, KeyType::ML_DSA_65_HASH256),
         ]),
         Some(KeyType::ML_DSA_65_HASH256)

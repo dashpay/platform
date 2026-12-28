@@ -866,58 +866,27 @@ struct TokenActionPermissionsView: View {
     @State private var pickedIdentity: PersistentIdentity?
     private let initialIdentity: PersistentIdentity?
 
-    /// Live balance for `(resolvedIdentity, token)`. Seeded from the
-    /// caller's `initialBalance` so the first paint isn't blank when
-    /// the parent screen already has the value, then refreshed via
-    /// `sdk.getIdentityTokenBalances` whenever the identity changes.
-    /// `PersistentTokenBalance` rows aren't reliably populated by the
-    /// time this screen opens, so we can't depend on them.
-    @State private var fetchedBalance: UInt64?
-    /// Monotonic counter for in-flight balance fetches. The previous
-    /// "compare identityId at start vs at end" guard didn't cover the
-    /// A → B → A case (an older A-fetch passes the equality check and
-    /// overwrites a newer one). Capture this at the top of every
-    /// refresh and reject any late assignment whose generation no
-    /// longer matches.
-    @State private var balanceFetchGeneration: Int = 0
-    /// Tracks which identity the current `fetchedBalance` belongs
-    /// to. The previous unconditional `fetchedBalance = nil` at the
-    /// top of every refresh wiped the parent-supplied
-    /// `initialBalance` before the async fetch returned and lost it
-    /// permanently on a failed fetch. Comparing against this marker
-    /// lets us only clear when the user has *actually* switched
-    /// identities — the case the clear was originally meant to guard
-    /// against. The `balanceFetchGeneration` counter still handles
-    /// the A→B→A overwrite race independently.
-    @State private var lastFetchedBalanceIdentityId: Data?
-    /// Mirrors `balanceFetchGeneration` for the on-chain pause-flag
-    /// reconciliation. Today the status `.task` only runs once per
-    /// view appearance, so a slow response can't be raced by a
-    /// fresher one — but adding a future trigger (pull-to-refresh,
-    /// post-action poll, etc.) without this guard would silently
-    /// reintroduce the same A→B→A overwrite bug the balance counter
-    /// exists to prevent.
+    /// Monotonic counter for the on-chain pause-flag reconciliation. Today
+    /// the status `.task` only runs once per view appearance, so a slow
+    /// response can't be raced by a fresher one; a future trigger
+    /// (pull-to-refresh, post-action poll) must not let an older response
+    /// overwrite a newer one.
     @State private var tokenStatusGeneration: Int = 0
 
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var walletManager: PlatformWalletManager
     @Environment(\.modelContext) private var modelContext
     @Query private var localIdentities: [PersistentIdentity]
+    /// The balances the token sync stores; `storedBalance` picks this token's.
+    @Query private var tokenBalanceRows: [PersistentTokenBalance]
 
     init(
         token: PersistentToken,
-        identity: PersistentIdentity? = nil,
-        initialBalance: UInt64? = nil
+        identity: PersistentIdentity? = nil
     ) {
         self.token = token
         self.initialIdentity = identity
         self._pickedIdentity = State(initialValue: identity)
-        self._fetchedBalance = State(initialValue: initialBalance)
-        // Seed the identity marker only when the parent gave us an
-        // `initialBalance` to seed from — otherwise the first refresh
-        // has nothing worth preserving and should clear normally.
-        self._lastFetchedBalanceIdentityId = State(
-            initialValue: initialBalance != nil ? identity?.identityId : nil
-        )
         // Filter to wallet-owned identities on the same network as
         // this token's parent contract; falls back to "any
         // wallet-owned" if the contract isn't loaded.
@@ -950,6 +919,19 @@ struct TokenActionPermissionsView: View {
 
     private var resolvedIdentity: PersistentIdentity? {
         pickedIdentity ?? localIdentities.first
+    }
+
+    /// The acting identity's stored balance of this token, which the wallet's
+    /// token sync keeps up to date. `nil` until one is stored.
+    private var storedBalance: UInt64? {
+        guard let identityId = resolvedIdentity?.identityId,
+              let sdk = appState.sdk,
+              let tokenId = IdentityTokenWatch.canonicalTokenId(
+                of: token, calculateTokenId: sdk.calculateTokenId(contractId:position:))
+        else { return nil }
+        return tokenBalanceRows.first {
+            $0.identityId == identityId && $0.tokenId == tokenId
+        }?.unsignedBalance
     }
 
     var body: some View {
@@ -1069,12 +1051,11 @@ struct TokenActionPermissionsView: View {
                 pickedIdentity = localIdentities.first
             }
         }
-        // Refresh the balance for whichever identity is resolved.
-        // `.task(id:)` re-runs when the user switches identity via the
-        // picker, so the value forwarded into Transfer/Burn always
-        // matches the current selection.
+        // Read the balances now, for whichever identity is resolved, so a
+        // change the token sync has not seen yet is stored and reaches
+        // Transfer, Shield and Burn.
         .task(id: resolvedIdentity?.identityId) {
-            await refreshTokenBalance()
+            await syncTokenBalance()
         }
         // Refresh the on-chain pause flag every time this screen
         // appears. `PersistentToken.isPaused` is otherwise only
@@ -1090,62 +1071,19 @@ struct TokenActionPermissionsView: View {
         }
     }
 
-    private func refreshTokenBalance() async {
-        balanceFetchGeneration &+= 1
-        let gen = balanceFetchGeneration
-
-        let currentIdentityId = resolvedIdentity?.identityId
-
-        // Only drop the seeded/previous balance when the active
-        // identity actually changed. The previous unconditional
-        // clear wiped the parent-supplied `initialBalance` before
-        // the async fetch returned and lost it permanently on a
-        // failed fetch. The `balanceFetchGeneration` counter below
-        // still guards the A→B→A overwrite race that motivated the
-        // original clear.
-        if currentIdentityId != lastFetchedBalanceIdentityId {
-            await MainActor.run { self.fetchedBalance = nil }
-        }
-
-        guard let identity = resolvedIdentity, let sdk = appState.sdk else {
-            return
-        }
-
-        // `PersistentToken.id` is a SwiftData uniqueness key
-        // (`contractId + position.bigEndian`) — *not* the on-chain
-        // canonical token id. The SDK's balance lookup is keyed by
-        // the canonical id, so derive it via `calculateTokenId` here
-        // (same shape `IdentityDetailView` uses).
-        guard let position = UInt16(exactly: token.position) else { return }
-        let contractIdString = token.contractId.toBase58String()
+    /// Best effort: the stored balance stays when the pass fails.
+    private func syncTokenBalance() async {
+        guard let identityId = resolvedIdentity?.identityId, let sdk = appState.sdk else { return }
         do {
-            let canonicalTokenId = try sdk.calculateTokenId(
-                contractId: contractIdString,
-                position: position
+            try await IdentityTokenWatch.syncNow(
+                walletManager,
+                sdk: sdk,
+                in: modelContext,
+                network: appState.currentNetwork,
+                identityId: identityId
             )
-            let balances = try await sdk.getIdentityTokenBalances(
-                identityId: identity.identityIdBase58,
-                tokenIds: [canonicalTokenId]
-            )
-            await MainActor.run {
-                // Generation guards against A → B → A: an older
-                // A-fetch resolving after a fresher one would
-                // otherwise pass an identity-equality check and
-                // overwrite the newer value with stale data.
-                guard self.balanceFetchGeneration == gen else { return }
-                // Default missing entries to 0 — the SDK omits tokens
-                // the identity has never held.
-                self.fetchedBalance = balances[canonicalTokenId] ?? 0
-                // Stamp the marker so the next refresh on the same
-                // identity skips the clear-on-entry branch.
-                self.lastFetchedBalanceIdentityId = currentIdentityId
-            }
         } catch {
-            // Was previously a silent `catch { }`. Surface as a dev
-            // breadcrumb so failed fetches are at least observable
-            // from the console; per-action views still fall back to
-            // the persisted row when `fetchedBalance` stays nil.
-            print("⚠️ refreshTokenBalance failed for \(identity.identityIdBase58): \(error)")
+            SDKLogger.error("Failed to sync token balances: \(error.localizedDescription)")
         }
     }
 
@@ -1257,26 +1195,24 @@ struct TokenActionPermissionsView: View {
         _ row: ResolvedTokenAction,
         identity: PersistentIdentity
     ) -> some View {
-        // `fetchedBalance` is refreshed by `.task(id: resolvedIdentity)`
-        // so it's always for the identity the action will run as.
         switch row.kind {
         case .transfer:
             TokenTransferActionView(
                 token: token,
                 identity: identity,
-                initialBalance: fetchedBalance
+                initialBalance: storedBalance
             )
         case .shield:
             TokenShieldActionView(
                 token: token,
                 identity: identity,
-                initialBalance: fetchedBalance
+                initialBalance: storedBalance
             )
         case .burn:
             TokenBurnActionView(
                 token: token,
                 identity: identity,
-                initialBalance: fetchedBalance
+                initialBalance: storedBalance
             )
         case .mint:
             TokenMintActionView(token: token, identity: identity)

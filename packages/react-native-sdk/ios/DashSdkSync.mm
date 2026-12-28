@@ -304,4 +304,88 @@ RCT_EXPORT_MODULE(DashSdkSync)
   [_impl masternodeProTxHashes:managerId votingKeyId:votingKeyId resolve:resolve reject:reject];
 }
 
+// MARK: - Tracked masternodes
+
+- (void)trackedMasternodesAreDurable:(NSString *)managerId
+                             resolve:(RCTPromiseResolveBlock)resolve
+                              reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl trackedMasternodesAreDurable:managerId resolve:resolve reject:reject];
+}
+
+- (void)locateMasternode:(NSString *)managerId
+                   query:(NSString *)query
+          searchPlatform:(NSNumber *)searchPlatform
+                 resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl locateMasternode:managerId query:query searchPlatform:searchPlatform resolve:resolve reject:reject];
+}
+
+- (void)trackMasternode:(NSString *)managerId
+              proTxHash:(NSString *)proTxHash
+                  label:(NSString *_Nullable)label
+                resolve:(RCTPromiseResolveBlock)resolve
+                 reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl trackMasternode:managerId proTxHash:proTxHash label:label resolve:resolve reject:reject];
+}
+
+- (void)untrackMasternode:(NSString *)managerId
+                proTxHash:(NSString *)proTxHash
+                  resolve:(RCTPromiseResolveBlock)resolve
+                   reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl untrackMasternode:managerId proTxHash:proTxHash resolve:resolve reject:reject];
+}
+
+- (void)setTrackedMasternodeLabel:(NSString *)managerId
+                        proTxHash:(NSString *)proTxHash
+                            label:(NSString *_Nullable)label
+                          resolve:(RCTPromiseResolveBlock)resolve
+                           reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl setTrackedMasternodeLabel:managerId proTxHash:proTxHash label:label resolve:resolve reject:reject];
+}
+
+- (void)trackedMasternodes:(NSString *)managerId
+                   resolve:(RCTPromiseResolveBlock)resolve
+                    reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl trackedMasternodes:managerId resolve:resolve reject:reject];
+}
+
+- (void)refreshTrackedMasternode:(NSString *)managerId
+                       proTxHash:(NSString *)proTxHash
+                         resolve:(RCTPromiseResolveBlock)resolve
+                          reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl refreshTrackedMasternode:managerId proTxHash:proTxHash resolve:resolve reject:reject];
+}
+
+- (void)verifyMasternodeKey:(NSString *)managerId
+                  proTxHash:(NSString *)proTxHash
+                       role:(NSString *)role
+                        key:(NSString *)key
+                    resolve:(RCTPromiseResolveBlock)resolve
+                     reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl verifyMasternodeKey:managerId proTxHash:proTxHash role:role key:key resolve:resolve reject:reject];
+}
+
+- (void)trackedMasternodeWithdraw:(NSString *)managerId
+                             args:(NSDictionary *)args
+                          resolve:(RCTPromiseResolveBlock)resolve
+                           reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl trackedMasternodeWithdraw:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)masternodeCapabilities:(NSArray *)roles
+                       resolve:(RCTPromiseResolveBlock)resolve
+                        reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl masternodeCapabilities:roles resolve:resolve reject:reject];
+}
+
 @end

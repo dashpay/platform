@@ -33,7 +33,13 @@ where
     /// counted from the later of the last checkpoint and the last checkpoint attempt.
     /// Counting attempts means a failed checkpoint is skipped for the rest of its
     /// interval rather than retried at a later block, so this node's checkpoint
-    /// heights stay the ones the rest of the network has.
+    /// heights stay the ones the rest of the network has. For the same reason a node
+    /// that has a checkpoint but missed the first block after the boundary, because it
+    /// was catching up, waits for the next boundary. One without a checkpoint has nothing
+    /// to serve proofs from, and does not wait.
+    ///
+    /// A checkpoint serves proofs to clients. No block's result reads one, so the
+    /// schedule is outside of consensus.
     #[inline(always)]
     pub(super) fn should_checkpoint_v0(
         &self,
@@ -94,6 +100,10 @@ where
             Some(last_checkpoint_time) => {
                 last_checkpoint_time < most_recent_checkpoint_interval_time
                     && block_time >= most_recent_checkpoint_interval_time
+                    && (current_checkpoints_guard.is_empty()
+                        || block_info
+                            .previous_block_time_ms()
+                            .is_none_or(|time| time < most_recent_checkpoint_interval_time))
             }
         };
 

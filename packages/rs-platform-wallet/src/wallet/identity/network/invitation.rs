@@ -33,7 +33,6 @@ use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
 use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
 use crate::wallet::identity::network::new_identity_keys::network_protocol_version_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
-use crate::wallet::persister::NotDurable;
 
 use super::*;
 
@@ -141,16 +140,10 @@ impl IdentityWallet {
     fn record_funded_invitation(&self, entry: InvitationEntry) -> WalletResult<()> {
         let mut inv_cs = InvitationChangeSet::default();
         inv_cs.invitations.insert(entry.out_point, entry);
-        let record = || PlatformWalletChangeSet {
-            invitations: Some(inv_cs.clone()),
+        let recorded = self.persister.store_or_owe(PlatformWalletChangeSet {
+            invitations: Some(inv_cs),
             ..Default::default()
-        };
-        let recorded = match self.persister.store_durably(record()) {
-            Err(NotDurable::Lost | NotDurable::OtherFlushUnsettled) => {
-                self.persister.store_durably(record())
-            }
-            recorded => recorded,
-        };
+        });
         recorded.map_err(|e| {
             PlatformWalletError::AssetLockTransaction(format!(
                 "the invitation voucher is funded but its record could not be \
@@ -438,11 +431,8 @@ impl IdentityWallet {
 
     async fn holds_identity(&self, identity_id: &Identifier) -> bool {
         self.core.ledger().read().await.is_ok_and(|info| {
-            let manager = &info.identity_manager;
-            manager.identity_index(identity_id).is_some()
-                && manager
-                    .managed_identity(identity_id)
-                    .is_some_and(|managed| managed.wallet_id == Some(self.core.wallet_id))
+            info.identity_manager
+                .holds_invitation_identity(&self.core.wallet_id, identity_id)
         })
     }
 

@@ -15,10 +15,11 @@ import org.dashfoundation.dashsdk.wallet.p2pqkhAddressesToDerive
 import org.dashfoundation.dashsdk.wallet.p2pqkhBalance
 import org.dashfoundation.dashsdk.wallet.p2pqkhReceiveAddress
 import org.dashfoundation.dashsdk.wallet.platformAddressBalanceHistory
-import org.dashfoundation.dashsdk.wallet.preflightWithdrawal
+import org.dashfoundation.dashsdk.wallet.preflightWithdrawalWithP2pqkh
 import org.dashfoundation.dashsdk.wallet.refreshP2pqkhAddresses
 import org.dashfoundation.dashsdk.wallet.totalCredits
-import org.dashfoundation.dashsdk.wallet.withdrawCredits
+import org.dashfoundation.dashsdk.wallet.transferWithP2pqkh
+import org.dashfoundation.dashsdk.wallet.withdrawWithP2pqkh
 
 /**
  * The Platform address area's module, `DashSdkAddresses`: the codegen spec of
@@ -29,7 +30,7 @@ import org.dashfoundation.dashsdk.wallet.withdrawCredits
  * ([AddressesResults]). The Platform address calls are on the wallet's
  * `ManagedPlatformWallet`, signing with the manager's `signerHandle` (and
  * `mnemonicResolverHandle` for an asset lock and for the post-quantum
- * addresses' mnemonic).
+ * addresses' mnemonic, which Rust reads only when it may spend from one).
  */
 class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDashSdkAddressesSpec(reactContext) {
 
@@ -81,7 +82,11 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
 
     // ── Transfers between Platform addresses ───────────────────────────
 
-    /** `ManagedPlatformWallet.transferCredits(outputs, signerHandle, accountIndex)`. */
+    /**
+     * `ManagedPlatformWallet.transferCredits(outputs, signerHandle, accountIndex)`.
+     * Pays P2PKH addresses only, which no network with post-quantum
+     * addresses credits, so there are none to spend from.
+     */
     override fun transferPlatformCredits(
         managerId: String?,
         walletId: String?,
@@ -96,7 +101,7 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         array(AddressesResults.updatedBalances(wallet.transferCredits(rows, entry.manager.signerHandle, account)))
     }
 
-    /** `ManagedPlatformWallet.transferCreditsToDestinations(destinations, signerHandle, accountIndex)`. */
+    /** `ManagedPlatformWallet.transferWithP2pqkh(accountIndex, null, destinations, signerHandle, resolverHandle)`: Rust picks the inputs. */
     override fun transferPlatformCreditsToDestinations(
         managerId: String?,
         walletId: String?,
@@ -108,7 +113,13 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         val rows = AddressesArgs.destinationCredits(destinations, "destinations")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        val updated = wallet.transferCreditsToDestinations(rows, entry.manager.signerHandle, account)
+        val updated = wallet.transferWithP2pqkh(
+            accountIndex = account,
+            inputs = null,
+            destinations = rows,
+            signerHandle = entry.manager.signerHandle,
+            resolverHandle = entry.manager.mnemonicResolverHandle,
+        )
         array(AddressesResults.updatedBalances(updated))
     }
 
@@ -130,7 +141,7 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         wallet(managerId, walletId).coreWallet().nextReceiveAddress(account)
     }
 
-    /** `ManagedPlatformWallet.preflightWithdrawal(accountIndex, coreFeePerByte)`. */
+    /** `ManagedPlatformWallet.preflightWithdrawalWithP2pqkh(accountIndex, coreFeePerByte, signerHandle)`. */
     override fun preflightPlatformWithdrawal(
         managerId: String?,
         walletId: String?,
@@ -140,10 +151,12 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
     ) = calls.run(promise) {
         val account = Marshal.count(accountIndex, "accountIndex")
         val fee = Marshal.count(coreFeePerByte, "coreFeePerByte")
-        map(AddressesResults.preflight(wallet(managerId, walletId).preflightWithdrawal(account, fee)))
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        map(AddressesResults.preflight(wallet.preflightWithdrawalWithP2pqkh(account, fee, entry.manager.signerHandle)))
     }
 
-    /** `ManagedPlatformWallet.preflightWithdrawal(accountIndex, amountCredits, coreFeePerByte)`. */
+    /** `ManagedPlatformWallet.preflightWithdrawalWithP2pqkh(accountIndex, amountCredits, coreFeePerByte, signerHandle)`. */
     override fun preflightPlatformWithdrawalAmount(
         managerId: String?,
         walletId: String?,
@@ -155,15 +168,18 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         val account = Marshal.count(accountIndex, "accountIndex")
         val credits = Marshal.long(Marshal.present(amount, "amount"), "amount")
         val fee = Marshal.count(coreFeePerByte, "coreFeePerByte")
-        val preflight = wallet(managerId, walletId).preflightWithdrawal(
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val preflight = wallet.preflightWithdrawalWithP2pqkh(
             accountIndex = account,
             amountCredits = credits,
             coreFeePerByte = fee,
+            signerHandle = entry.manager.signerHandle,
         )
         map(AddressesResults.amountPreflight(preflight))
     }
 
-    /** `ManagedPlatformWallet.preflightWithdrawalReason(accountIndex, coreFeePerByte)`. */
+    /** The `reason` of `ManagedPlatformWallet.preflightWithdrawalWithP2pqkh(accountIndex, coreFeePerByte, signerHandle)`. */
     override fun preflightPlatformWithdrawalReason(
         managerId: String?,
         walletId: String?,
@@ -173,10 +189,12 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
     ) = calls.run(promise) {
         val account = Marshal.count(accountIndex, "accountIndex")
         val fee = Marshal.count(coreFeePerByte, "coreFeePerByte")
-        wallet(managerId, walletId).preflightWithdrawalReason(account, fee)
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        wallet.preflightWithdrawalWithP2pqkh(account, fee, entry.manager.signerHandle).reason
     }
 
-    /** `ManagedPlatformWallet.withdrawCredits(coreAddress, coreFeePerByte, signerHandle, accountIndex)`. */
+    /** `ManagedPlatformWallet.withdrawWithP2pqkh(accountIndex, coreAddress, coreFeePerByte, signerHandle, resolverHandle)`. */
     override fun withdrawPlatformCredits(
         managerId: String?,
         walletId: String?,
@@ -190,10 +208,17 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         val fee = Marshal.count(coreFeePerByte, "coreFeePerByte")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        array(AddressesResults.updatedBalances(wallet.withdrawCredits(address, fee, entry.manager.signerHandle, account)))
+        val updated = wallet.withdrawWithP2pqkh(
+            accountIndex = account,
+            coreAddress = address,
+            coreFeePerByte = fee,
+            signerHandle = entry.manager.signerHandle,
+            resolverHandle = entry.manager.mnemonicResolverHandle,
+        )
+        array(AddressesResults.updatedBalances(updated))
     }
 
-    /** `ManagedPlatformWallet.withdrawCredits(coreAddress, amountCredits, coreFeePerByte, signerHandle, accountIndex)`. */
+    /** `ManagedPlatformWallet.withdrawWithP2pqkh(accountIndex, coreAddress, amountCredits, coreFeePerByte, signerHandle, resolverHandle)`. */
     override fun withdrawPlatformCreditsAmount(
         managerId: String?,
         walletId: String?,
@@ -207,12 +232,13 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         val fee = given.count("coreFeePerByte")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        val updated = wallet.withdrawCredits(
+        val updated = wallet.withdrawWithP2pqkh(
+            accountIndex = account,
             coreAddress = address,
             amountCredits = amount,
             coreFeePerByte = fee,
             signerHandle = entry.manager.signerHandle,
-            accountIndex = account,
+            resolverHandle = entry.manager.mnemonicResolverHandle,
         )
         array(AddressesResults.updatedBalances(updated))
     }

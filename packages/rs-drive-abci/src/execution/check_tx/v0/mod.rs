@@ -900,9 +900,7 @@ mod tests {
             // type to register, without an index, and its definition's bytes
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+380_100 in fees).
-            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
-            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
-            28018604940
+            28018604100
         );
 
         let check_result = platform
@@ -1610,9 +1608,7 @@ mod tests {
             // type to register, without an index, and its definition's bytes
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+760_200 in fees).
-            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
-            // (`creationRestrictionMode` 2 in both definitions, +1_680 in fees for the two)
-            28037209880
+            28037208200
         );
 
         let check_result = platform
@@ -2377,9 +2373,7 @@ mod tests {
             // type to register, without an index, and its definition's bytes
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+380_100 in fees).
-            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
-            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
-            28018604940
+            28018604100
         );
 
         platform
@@ -2498,9 +2492,10 @@ mod tests {
             // and stored
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+415_100 in fees).
-            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
-            // (`creationRestrictionMode` 2 in both definitions, read and stored: +960 in fees)
-            33004095630
+            // and the update pays for looking up the search entries of its contract, which
+            // lists no keywords and has no description: the keyword entries, the short and
+            // the full description, three lookups that find nothing (+9_600)
+            33004104270
         );
 
         let check_result = platform
@@ -3316,7 +3311,7 @@ mod tests {
             )
             .expect("expected to get key pair");
 
-        signer.add_identity_public_key(key.clone(), private_key);
+        signer.add_identity_public_key(key.clone(), &private_key);
 
         let (_, pk) = ECDSA_SECP256K1
             .random_public_and_private_key_data(&mut rng, platform_version)

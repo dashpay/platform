@@ -34,10 +34,11 @@ import SwiftUI
 ///
 /// Which key the network takes is Rust's to say (from protocol version
 /// 16 a classical signing key only as a temporary key): the form offers
-/// the key types the wallet derives, shows the bounds Rust reports and
-/// words Rust's refusal. Per swift-sdk/CLAUDE.md, all derivation policy
-/// lives in `rs-platform-wallet`; this view only marshals user choices
-/// into FFI calls.
+/// the key types Rust reports for the chosen purpose and security level,
+/// preselects the first, shows the bounds Rust reports and words Rust's
+/// refusal. Per swift-sdk/CLAUDE.md, all derivation policy lives in
+/// `rs-platform-wallet`; this view only marshals user choices into FFI
+/// calls.
 struct AddIdentityKeyView: View {
     let identity: PersistentIdentity
 
@@ -60,7 +61,18 @@ struct AddIdentityKeyView: View {
         case failed(String)
     }
 
-    @State private var keyType: KeyType = .ecdsaSecp256k1
+    /// What the key type list is read for; a change reads it again.
+    private struct KeyTypesRequest: Equatable {
+        let purpose: KeyPurpose
+        let securityLevel: SecurityLevel
+        /// Grows with every "Try again".
+        let attempt: Int
+    }
+
+    @State private var keyTypeChoice: KeyTypeChoice = .loading
+    /// The key type the user picked; `nil` until they pick one.
+    @State private var pickedKeyType: KeyType?
+    @State private var keyTypesAttempt = 0
     @State private var purpose: KeyPurpose = .authentication
     @State private var authSecurityLevel: SecurityLevel = .high
     /// Selected contract id for Encryption / Decryption bounds, in
@@ -85,17 +97,14 @@ struct AddIdentityKeyView: View {
         .authentication, .encryption, .decryption, .transfer,
     ]
 
-    /// Pickable key types: those the wallet derives and signs with
-    /// (`IdentityKeyAddition.offeredKeyTypes`). Not a list of what the
-    /// network accepts; Rust refuses a key it does not take.
-    private static let pickableKeyTypes = IdentityKeyAddition.offeredKeyTypes
-
     /// Security levels offered for Authentication / Encryption /
     /// Decryption keys — Master is excluded by design (only the
     /// registration master key gets that level).
     private static let nonMasterSecurityLevels: [SecurityLevel] = [
         .critical, .high, .medium,
     ]
+
+    private static let errorRowID = "addIdentityKey.error"
 
     /// Filtered subset of `allContracts` matching the identity's
     /// network. Identities are network-scoped, so binding a key
@@ -221,12 +230,21 @@ struct AddIdentityKeyView: View {
     /// stack does ECDH via `dashcore::secp256k1::PublicKey` (see
     /// `packages/rs-platform-wallet/.../contacts.rs`), HASH160
     /// stores only the hash so there's no full pubkey to ECDH
-    /// against, and BLS is the wrong curve.
-    private var effectiveKeyType: KeyType {
+    /// against, and BLS is the wrong curve. `nil` while no type is
+    /// selected.
+    private var effectiveKeyType: KeyType? {
         switch purpose {
         case .encryption, .decryption: return .ecdsaSecp256k1
-        default: return keyType
+        default: return keyTypeChoice.selection(picked: pickedKeyType)
         }
+    }
+
+    private var keyTypesRequest: KeyTypesRequest {
+        KeyTypesRequest(
+            purpose: purpose,
+            securityLevel: effectiveSecurityLevel,
+            attempt: keyTypesAttempt
+        )
     }
 
     /// `keyId` to assign to the new key — `max(existing) + 1`.
@@ -257,7 +275,7 @@ struct AddIdentityKeyView: View {
     }
 
     private var canSubmit: Bool {
-        !isSubmitting && !contractBoundsMissing && !budgetTextInvalid
+        !isSubmitting && effectiveKeyType != nil && !contractBoundsMissing && !budgetTextInvalid
     }
 
     /// The typed budget as credits; `nil` when the field is empty or not
@@ -281,6 +299,7 @@ struct AddIdentityKeyView: View {
             Form {
                 Section("New Key") {
                     keyTypePicker
+                    keyTypesErrorRow
                     Picker("Purpose", selection: $purpose) {
                         ForEach(Self.pickablePurposes, id: \.self) { p in
                             Text(p.name).tag(p)
@@ -305,6 +324,15 @@ struct AddIdentityKeyView: View {
                 termsSection
 
                 Section {
+                    // Above the button, so a refusal shows where the user
+                    // tapped and not below the edge of the screen.
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .accessibilityIdentifier(Self.errorRowID)
+                            .id(Self.errorRowID)
+                    }
                     Button {
                         Task { await submit() }
                     } label: {
@@ -319,16 +347,8 @@ struct AddIdentityKeyView: View {
                     .disabled(!canSubmit)
                     .accessibilityIdentifier("addIdentityKey.submit")
                 }
-
-                if let errorMessage = errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(.red)
-                            .accessibilityIdentifier("addIdentityKey.error")
-                    }
-                }
             }
+            .modifier(ScrollToMessage(message: errorMessage, rowID: Self.errorRowID))
             .navigationTitle("Add Identity Key")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -338,6 +358,7 @@ struct AddIdentityKeyView: View {
                 }
             }
             .task { await loadBounds() }
+            .task(id: keyTypesRequest) { await loadKeyTypes() }
             .onChange(of: purpose) { _, newValue in
                 // Reset contract-bounds state if the user toggles
                 // away from Encryption / Decryption — otherwise
@@ -373,9 +394,9 @@ struct AddIdentityKeyView: View {
 
     /// Key-type picker. Locked to ECDSA secp256k1 for Encryption /
     /// Decryption purposes since ECDH only works against a full
-    /// secp256k1 pubkey. Pickable for all other purposes; the
-    /// `effectiveKeyType` computed property carries the locked
-    /// value through to the submit path.
+    /// secp256k1 pubkey. For all other purposes it offers what
+    /// `keyTypeChoice` holds; the `effectiveKeyType` computed property
+    /// carries the value through to the submit path.
     @ViewBuilder
     private var keyTypePicker: some View {
         switch purpose {
@@ -385,12 +406,48 @@ struct AddIdentityKeyView: View {
                     .foregroundColor(.secondary)
             }
         default:
-            Picker("Key Type", selection: $keyType) {
-                ForEach(Self.pickableKeyTypes, id: \.self) { type in
-                    Text(type.name).tag(type)
+            if keyTypeChoice == .loading {
+                LabeledContent("Key Type") {
+                    ProgressView().controlSize(.small)
                 }
+                .accessibilityIdentifier("addIdentityKey.keyTypeLoading")
+            } else {
+                Picker("Key Type", selection: keyTypeSelection) {
+                    if effectiveKeyType == nil {
+                        Text("Select a key type").tag(KeyType?.none)
+                    }
+                    ForEach(keyTypeChoice.options, id: \.keyType) { option in
+                        Text(option.label).tag(Optional(option.keyType))
+                    }
+                }
+                .accessibilityIdentifier("addIdentityKey.keyType")
             }
-            .accessibilityIdentifier("addIdentityKey.keyType")
+        }
+    }
+
+    private var keyTypeSelection: Binding<KeyType?> {
+        Binding(
+            get: { keyTypeChoice.selection(picked: pickedKeyType) },
+            set: { pickedKeyType = $0 }
+        )
+    }
+
+    /// Shown when the key types could not be read; a key of a type the user
+    /// picks can still be submitted, and Rust judges it.
+    @ViewBuilder
+    private var keyTypesErrorRow: some View {
+        if case .failed(let message, _) = keyTypeChoice,
+           purpose != .encryption, purpose != .decryption
+        {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Could not read which key types this network takes: \(message)")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("addIdentityKey.keyTypesError")
+                Button("Try again") { keyTypesAttempt += 1 }
+                    .font(.caption)
+                    .accessibilityIdentifier("addIdentityKey.keyTypesRetry")
+            }
         }
     }
 
@@ -539,7 +596,34 @@ struct AddIdentityKeyView: View {
         return text
     }
 
-    // MARK: Bounds
+    // MARK: Key types and bounds
+
+    /// Reads the key types Rust reports for the chosen purpose and security
+    /// level. Encryption and Decryption keys have a fixed type.
+    @MainActor
+    private func loadKeyTypes() async {
+        guard purpose != .encryption, purpose != .decryption else { return }
+        let fallback = IdentityKeyAddition.offeredKeyTypes
+        guard let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId) else {
+            keyTypeChoice = .failed("Wallet not loaded in the wallet manager.", fallback: fallback)
+            return
+        }
+        keyTypeChoice = .loading
+        let choice: KeyTypeChoice
+        do {
+            choice = .loaded(
+                try await wallet.addableIdentityKeyTypes(
+                    purpose: purpose,
+                    securityLevel: effectiveSecurityLevel
+                ))
+        } catch {
+            choice = .failed(PlatformRefusalText.describe(error), fallback: fallback)
+        }
+        // Another purpose or level was chosen meanwhile: its own read answers.
+        guard !Task.isCancelled else { return }
+        keyTypeChoice = choice
+    }
 
     /// Reads the bounds Rust reports for a temporary classical key.
     @MainActor
@@ -573,9 +657,11 @@ struct AddIdentityKeyView: View {
         let chosenSecurityLevel = effectiveSecurityLevel
         // Use the effective (purpose-aware) key type so encryption /
         // decryption submissions always carry ECDSA secp256k1
-        // regardless of what's in the `keyType` @State from a prior
-        // purpose selection.
-        let chosenKeyType = effectiveKeyType
+        // regardless of what the user picked for another purpose.
+        guard let chosenKeyType = effectiveKeyType else {
+            errorMessage = "Select a key type."
+            return
+        }
 
         // Build the contract bounds shape from the picker state.
         // Encryption / Decryption are gated above so we can assume
@@ -656,6 +742,25 @@ struct AddIdentityKeyView: View {
                 IdentityKeyAddition.discard(prepared.stored)
             }
             errorMessage = PlatformRefusalText.describe(error)
+        }
+    }
+}
+
+/// Scrolls the wrapped form to the row `rowID` when `message`, the text that
+/// row shows, appears.
+private struct ScrollToMessage: ViewModifier {
+    let message: String?
+    let rowID: String
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.onChange(of: message) { _, message in
+                guard message != nil else { return }
+                // The row is laid out after this update.
+                Task { @MainActor in
+                    withAnimation { proxy.scrollTo(rowID) }
+                }
+            }
         }
     }
 }

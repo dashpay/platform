@@ -6,15 +6,16 @@ use crate::common;
 
 use std::sync::Arc;
 
-use common::{ensure_wallet_meta, fresh_persister, wid};
+use common::{ensure_wallet_meta, fresh_persister, wid, SqlitePersister, SqlitePersisterConfig};
 use platform_wallet::changeset::{
     CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
+use platform_wallet_storage::WalletStorageError;
 
 /// A concurrent `store()` racing against `delete_wallet` must not leave
 /// persisted rows behind. We spawn a worker hammering
 /// `store(wallet_id, cs)` while the main thread calls `delete_wallet`,
-/// then commit any remaining buffered writes and assert every
+/// then assert every
 /// per-wallet table holds zero rows for that wallet_id.
 #[test]
 fn concurrent_store_does_not_resurrect_deleted_wallet() {
@@ -66,11 +67,6 @@ fn concurrent_store_does_not_resurrect_deleted_wallet() {
     stop.store(true, Ordering::Relaxed);
     worker.join().unwrap();
 
-    // Drain any remaining buffered writes — these MUST also leave the
-    // wallet at zero rows because delete_wallet re-drains the buffer
-    // after its commit.
-    let _ = persister.commit_writes();
-
     // The wallet's parent row and the seeded child must both be gone —
     // exhaustive per-table coverage lives in the cascade-completeness
     // test; here we only guard against a racing store resurrecting the
@@ -89,4 +85,45 @@ fn concurrent_store_does_not_resurrect_deleted_wallet() {
             "table `{table}` still has rows for deleted wallet — concurrent-store race regression"
         );
     }
+}
+
+#[test]
+fn delete_unknown_wallet_is_not_found() {
+    let (persister, _tmp, _path) = fresh_persister();
+    let refused = persister.delete_wallet_skip_backup(wid(0xB3));
+    assert!(
+        matches!(refused, Err(WalletStorageError::WalletNotFound { .. })),
+        "expected WalletNotFound, got {refused:?}"
+    );
+}
+
+/// A peer process holding the database refuses the delete whole, and the same
+/// delete succeeds once the peer is gone.
+#[test]
+fn should_delete_a_wallet_retried_after_a_peer_held_the_database() {
+    let tmp = common::secure_tempdir().unwrap();
+    let path = tmp.path().join("wallet.db");
+    let mut config = SqlitePersisterConfig::new(&path);
+    config.busy_timeout = std::time::Duration::from_millis(50);
+    let persister = SqlitePersister::open(config).unwrap();
+    let w = wid(0xD2);
+    ensure_wallet_meta(&persister, &w);
+    let wallets = || -> i64 {
+        persister
+            .lock_conn_for_test()
+            .query_row("SELECT COUNT(*) FROM wallets", [], |row| row.get(0))
+            .unwrap()
+    };
+
+    let mut peer = rusqlite::Connection::open(&path).unwrap();
+    let held = peer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
+        .unwrap();
+    let refused = persister.delete_wallet_skip_backup(w).unwrap_err();
+    assert!(refused.is_transient(), "{refused:?}");
+    drop(held);
+    assert_eq!(wallets(), 1);
+
+    persister.delete_wallet_skip_backup(w).unwrap();
+    assert_eq!(wallets(), 0);
 }

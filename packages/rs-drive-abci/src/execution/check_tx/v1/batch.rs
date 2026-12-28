@@ -147,6 +147,17 @@ impl<C: CoreRPCLike> Platform<C> {
             return Ok(gates.errors);
         }
         let identity = gates.into_data()?;
+        // One item never asks for more than a block may, so only here somebody has to ask.
+        if platform_version
+            .system_limits
+            .max_random_draw_work_per_block
+            .is_some()
+        {
+            let draws = self.random_draws_of(input.state_transition(), None, platform_version)?;
+            if let Some(error) = draws.refusal(platform_version) {
+                return Ok(vec![error]);
+            }
+        }
         let (views, mut settlement) = gates::open(
             platform,
             batch,

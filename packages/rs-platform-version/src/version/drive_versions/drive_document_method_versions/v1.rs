@@ -3,7 +3,7 @@ use crate::version::drive_versions::drive_document_method_versions::{
     DriveDocumentExpirationMethodVersions, DriveDocumentIndexUniquenessMethodVersions,
     DriveDocumentInsertContestedMethodVersions, DriveDocumentInsertMethodVersions,
     DriveDocumentMethodVersions, DriveDocumentQueryMethodVersions,
-    DriveDocumentUpdateMethodVersions,
+    DriveDocumentTimeRangeTtlMethodVersions, DriveDocumentUpdateMethodVersions,
 };
 
 pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V1: DriveDocumentMethodVersions =
@@ -115,5 +115,11 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V1: DriveDocumentMethodVersions =
             fetch_expired_documents: 0,
             remove_expired_documents: 0,
             add_estimation_costs_for_document_expiration: 0,
+        },
+        // Expired windows are removed inside writes before protocol version 16.
+        time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions {
+            insert_time_range_ttl_windows_tree: None,
+            add_time_range_ttl_write_operations: None,
+            drain_due_time_range_windows: None,
         },
     };

@@ -710,7 +710,7 @@ struct ReplaceDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -838,7 +838,7 @@ struct DeleteDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -1151,12 +1151,15 @@ struct EraseDocumentView: View {
                     // The erase may have executed: hold the sheet until the
                     // lifecycle is read again on reopening it.
                     eraseOutcomeUnconfirmed = true
-                    actionError = .init(message: "Erase outcome unknown; do not resubmit automatically. Close and reopen this sheet to read the document's lifecycle before erasing again.")
+                    actionError = .init(message: PlatformRefusalText.instruction(
+                        "Erase outcome unknown; do not resubmit automatically. Close and reopen this sheet to read the document's lifecycle before erasing again.",
+                        withRefusalOf: error
+                    ))
                     isSubmitting = false
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -1318,7 +1321,7 @@ struct TransferDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -1465,7 +1468,7 @@ struct SetDocumentPriceView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -1661,7 +1664,7 @@ struct PurchaseDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -2174,7 +2177,7 @@ struct CreateDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.submitError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     self.isSubmitting = false
                 }
             }

@@ -1,23 +1,10 @@
 //! What the network can actually do to a ranked index group, driven by real
 //! signed batch transitions through `process_raw_state_transitions`.
 //!
-//! Drive's `batched_group_drain` suite shows that several document operations
-//! sharing one GroveDB batch can jointly empty a ranked group and leave the
-//! group tree behind — a document-less group that keeps ranking at zero and
-//! still proves against the live root hash. Those cases are `#[ignore]`d
-//! because the shape cannot be produced from the network, and this module is
-//! why: a batch state transition may carry only one transition
-//! (`max_transitions_in_documents_batch`), and two transitions in the same
-//! block are applied as two separate GroveDB batches, because `execute_event`
-//! calls `apply_drive_operations` once per state transition.
-//!
-//! Both halves of that argument are executed here rather than read off the
-//! source: the cap is observed refusing a two-transition batch, and the
-//! reachable near-miss — two identities draining the same group in one block —
-//! is observed producing the correct index. Everything downstream of the
-//! signed transition is real: advanced structure validation, the state
-//! transformer, `into_high_level_drive_operations`, `apply_drive_operations`,
-//! and grovedb's final batch application.
+//! Through protocol version 15 the count limit refuses a pair of deletes.
+//! From version 16 the second item sees the first delete, so the group is
+//! removed even when both deletes are in the same signed batch. Drive's
+//! `batched_group_drain` exercises a different path that flattens the writes.
 
 use super::*;
 
@@ -164,13 +151,7 @@ fn register_restaurants(
     contract
 }
 
-/// A real, signed batch transition carrying **one delete transition per
-/// document**. With more than one document it is the multi-transition shape
-/// `into_high_level_drive_operations` flattens.
-///
-/// All transitions share one `identity_contract_nonce`: nonce validation reads
-/// the *committed* nonce for every transition in the batch, so a batch that
-/// incremented per transition would be rejected for the wrong reason.
+/// Deletes in the same contract use consecutive nonces in wire order.
 async fn signed_delete_batch<S: Signer<IdentityPublicKey>>(
     documents: Vec<Document>,
     document_type: DocumentTypeRef<'_>,
@@ -183,12 +164,13 @@ async fn signed_delete_batch<S: Signer<IdentityPublicKey>>(
 
     let transitions = documents
         .into_iter()
-        .map(|document| {
+        .zip(identity_contract_nonce..)
+        .map(|(document, nonce)| {
             let delete: DocumentDeleteTransition = DocumentDeleteTransition::from_document(
                 document,
                 document_type,
                 None,
-                identity_contract_nonce,
+                nonce,
                 platform_version,
                 None,
                 None,
@@ -319,46 +301,25 @@ async fn create_visit<S: Signer<IdentityPublicKey>>(
     document
 }
 
-/// **The cap, observed.**
-///
-/// `G` holds two `visit` documents and `H` holds one; a single signed batch
-/// transition tries to delete both of `G`'s documents. It never reaches the
-/// write path: basic structure validation caps a batch transition at
-/// `max_transitions_in_documents_batch`, which is 1 at every protocol version,
-/// so the batch is refused with `MaxDocumentsTransitionsExceededError` before
-/// any drive operation is built.
-///
-/// That refusal is the whole reason the phantom-group cases in rs-drive's
-/// `batched_group_drain` suite are ignored rather than fixed. If this test
-/// starts failing because the cap was raised, those cases become live.
 #[tokio::test]
-async fn a_multi_document_batch_transition_is_refused_by_the_one_transition_limit() {
+async fn should_refuse_two_deletes_at_protocol_version_15() {
+    drain_in_one_batch(PlatformVersion::get(15).unwrap()).await;
+}
+
+#[tokio::test]
+async fn should_remove_the_ranked_group_drained_in_one_atomic_batch() {
+    drain_in_one_batch(PlatformVersion::latest()).await;
+}
+
+async fn drain_in_one_batch(platform_version: &PlatformVersion) {
     let mut platform = TestPlatformBuilder::new()
-        .with_latest_protocol_version()
+        .with_initial_protocol_version(platform_version.protocol_version)
         .build_with_mock_rpc()
         .set_initial_state_structure();
 
     let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(1.0));
 
     let platform_state = platform.state.load();
-    let platform_version = platform_state
-        .current_platform_version()
-        .expect("expected the current platform version");
-
-    // Asserted before anything is built, because everything below only has
-    // meaning while this holds: once the cap is above 1 the batch is accepted,
-    // and an assertion placed after the refusal would simply never run.
-    assert_eq!(
-        platform_version
-            .system_limits
-            .max_transitions_in_documents_batch,
-        1,
-        "raising this cap lets two document operations share one grovedb batch, where the \
-         index-group emptiness check cannot see its siblings — leaving a document-less \
-         group that still ranks and still proves. Un-ignore rs-drive's batched_group_drain \
-         cases and make them pass before raising it"
-    );
-
     let contract = register_restaurants(&platform, identity.id(), platform_version);
     let visit = contract
         .document_type_for_name("visit")
@@ -405,41 +366,34 @@ async fn a_multi_document_batch_transition_is_refused_by_the_one_transition_limi
 
     let results = process_block(&platform, &platform_state, vec![drain], platform_version);
 
-    // The error carries the limit it enforced, which pins that the check reads
-    // the version's declared cap rather than a constant of its own. The cap's
-    // *value* is pinned above, and by platform-version's own unit test.
-    assert_matches!(
-        results.as_slice(),
-        [UnpaidConsensusError(ConsensusError::BasicError(
-            BasicError::MaxDocumentsTransitionsExceededError(error)
-        ))] if error.max_transitions()
-            == platform_version.system_limits.max_transitions_in_documents_batch,
-        "a two-transition documents batch must be refused by the max-transitions limit, \
-         reporting the limit the version declares. If this batch was accepted, the cap was \
-         raised and the phantom-group defect in rs-drive's batched_group_drain suite is now \
-         reachable from the network; got {results:?}"
-    );
-
-    assert_eq!(
-        ranked_count_groups(&platform, &path, platform_version),
-        vec![(2, G.to_string()), (1, H.to_string())],
-        "a rejected batch must not touch the ranked secondary"
-    );
+    if platform_version.protocol_version == 15 {
+        assert_matches!(
+            results.as_slice(),
+            [UnpaidConsensusError(ConsensusError::BasicError(
+                BasicError::MaxDocumentsTransitionsExceededError(error)
+            ))] if error.max_transitions() == 1
+        );
+        assert_eq!(
+            ranked_count_groups(&platform, &path, platform_version),
+            vec![(2, G.to_string()), (1, H.to_string())]
+        );
+    } else {
+        assert_matches!(
+            results.as_slice(),
+            [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+            "{results:?}"
+        );
+        assert_eq!(
+            primary_group_element(&platform, &path, G, platform_version),
+            None
+        );
+        assert_eq!(
+            ranked_count_groups(&platform, &path, platform_version),
+            vec![(1, H.to_string())]
+        );
+    }
 }
 
-/// **The reachable shape of the same scenario.**
-///
-/// Since one batch may carry only one document transition, the closest a real
-/// network gets to "several mutations jointly empty a group" is several state
-/// transitions in the same block: two identities each deleting their own
-/// document from `G`, both landing in one `process_raw_state_transitions` call
-/// against one grovedb transaction.
-///
-/// This is the case that decides whether the Drive-level defect matters in
-/// production. `execute_event` calls `apply_drive_operations` once per state
-/// transition, so each delete is its own grovedb batch and the second observes
-/// the first through the transaction — but that is exactly the kind of
-/// assumption worth executing rather than asserting.
 #[tokio::test]
 async fn two_state_transitions_in_one_block_drain_a_ranked_group_correctly() {
     let mut platform = TestPlatformBuilder::new()

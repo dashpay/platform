@@ -45,7 +45,7 @@ struct QueryDetailView: View {
                     Text("Parameters")
                         .font(.headline)
 
-                    ForEach(inputFields(for: query.name), id: \.name) { input in
+                    ForEach(Self.inputFields(for: query.name), id: \.name) { input in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text(input.label)
@@ -218,7 +218,7 @@ struct QueryDetailView: View {
     ]
 
     private func hasRequiredInputs() -> Bool {
-        let fields = inputFields(for: query.name)
+        let fields = Self.inputFields(for: query.name)
         for field in fields where field.required {
             if (queryInputs[field.name] ?? "").isEmpty {
                 return false
@@ -592,33 +592,6 @@ struct QueryDetailView: View {
                 limit: 0
             )
 
-        case "getContestedDpnsNameIdentityVotes":
-            let identityId = queryInputs["identityId"] ?? ""
-            let limitStr = queryInputs["limit"] ?? ""
-            let limit = limitStr.isEmpty ? 100 : (UInt32(limitStr) ?? 100)
-            let orderAscending = queryInputs["orderAscending"]?.lowercased() == "true"
-
-            guard !identityId.isEmpty else {
-                throw SDKError.internalError("Identity ID is required")
-            }
-
-            // Query all contested resource votes by this identity, filtered for DPNS
-            let dpnsContractId = "GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec"
-            let votes = try await sdk.getContestedResourceIdentityVotes(
-                identityId: identityId,
-                limit: limit,
-                offset: 0,
-                orderAscending: orderAscending
-            )
-            // Filter results to only show DPNS-related votes
-            let dpnsVotes = votes.filter { vote in
-                if let contractId = vote["contractId"] as? String {
-                    return contractId == dpnsContractId
-                }
-                return false
-            }
-            return dpnsVotes
-
         case "getDpnsVotePollsByEndDate":
             let startDateStr = queryInputs["startDate"] ?? ""
             let endDateStr = queryInputs["endDate"] ?? ""
@@ -636,7 +609,6 @@ struct QueryDetailView: View {
                 startTimeMs: startTimestamp,
                 endTimeMs: endTimestamp,
                 limit: limit,
-                offset: 0,
                 orderAscending: true
             )
 
@@ -722,14 +694,13 @@ struct QueryDetailView: View {
         case "getContestedResourceIdentityVotes":
             let identityId = queryInputs["identityId"] ?? ""
             let limitStr = queryInputs["limit"] ?? ""
-            let offsetStr = queryInputs["offset"] ?? ""
+            let startAfterInput = (queryInputs["startAfter"] ?? "").trimmingCharacters(in: .whitespaces)
             let limit = limitStr.isEmpty ? nil : UInt32(limitStr)
-            let offset = offsetStr.isEmpty ? nil : UInt32(offsetStr)
             let orderAscending = queryInputs["orderAscending"] == "true"
             return try await sdk.getContestedResourceIdentityVotes(
                 identityId: identityId,
                 limit: limit,
-                offset: offset,
+                startAfter: startAfterInput.isEmpty ? nil : startAfterInput,
                 orderAscending: orderAscending
             )
 
@@ -739,15 +710,12 @@ struct QueryDetailView: View {
             let startTimeMs = startTimeMsStr.isEmpty ? nil : UInt64(startTimeMsStr)
             let endTimeMs = endTimeMsStr.isEmpty ? nil : UInt64(endTimeMsStr)
             let limitStr = queryInputs["limit"] ?? ""
-            let offsetStr = queryInputs["offset"] ?? ""
             let limit = limitStr.isEmpty ? nil : UInt32(limitStr)
-            let offset = offsetStr.isEmpty ? nil : UInt32(offsetStr)
             let orderAscending = queryInputs["orderAscending"] == "true"
             return try await sdk.getVotePollsByEndDate(
                 startTimeMs: startTimeMs,
                 endTimeMs: endTimeMs,
                 limit: limit,
-                offset: offset,
                 orderAscending: orderAscending
             )
 
@@ -1184,7 +1152,7 @@ struct QueryDetailView: View {
     /// empty input is left out.
     private func submittedInputs() -> [String: String] {
         var inputs: [String: String] = [:]
-        for field in inputFields(for: query.name) {
+        for field in Self.inputFields(for: query.name) {
             if let value = moderationInput(field.name) {
                 inputs[field.name] = value
             }
@@ -1225,7 +1193,9 @@ struct QueryDetailView: View {
         return PreformattedJSON(text: text)
     }
 
-    private func inputFields(for queryName: String) -> [QueryInput] {
+    /// The inputs the form of `queryName` offers. A query reads each by the
+    /// name declared here (`scripts/test_query_input_names.py`).
+    nonisolated static func inputFields(for queryName: String) -> [QueryInput] {
         switch queryName {
         // Identity Queries
         case "getIdentity":
@@ -1429,13 +1399,6 @@ struct QueryDetailView: View {
                 QueryInput(name: "identityId", label: "Identity ID", required: true, placeholder: "Base58 identity ID")
             ]
 
-        case "getContestedDpnsNameIdentityVotes":
-            return [
-                QueryInput(name: "identityId", label: "Identity ID", required: true, placeholder: "Base58 identity ID"),
-                QueryInput(name: "limit", label: "Limit", required: false, placeholder: "Default: 100"),
-                QueryInput(name: "orderAscending", label: "Order Ascending", required: false, placeholder: "true/false")
-            ]
-
         case "getDpnsVotePollsByEndDate":
             return [
                 QueryInput(name: "startDate", label: "Start Date", required: false, placeholder: "ISO date"),
@@ -1481,7 +1444,7 @@ struct QueryDetailView: View {
             return [
                 QueryInput(name: "identityId", label: "Identity ID", required: true),
                 QueryInput(name: "limit", label: "Limit", required: false),
-                QueryInput(name: "offset", label: "Offset", required: false),
+                QueryInput(name: "startAfter", label: "Start After (Vote Poll ID)", required: false, placeholder: "The last vote's vote_poll_id"),
                 QueryInput(name: "orderAscending", label: "Order Ascending", required: false, placeholder: "true/false")
             ]
 
@@ -1490,7 +1453,6 @@ struct QueryDetailView: View {
                 QueryInput(name: "startTimeMs", label: "Start Time (ms)", required: false),
                 QueryInput(name: "endTimeMs", label: "End Time (ms)", required: false),
                 QueryInput(name: "limit", label: "Limit", required: false),
-                QueryInput(name: "offset", label: "Offset", required: false),
                 QueryInput(name: "orderAscending", label: "Ascending Order", required: false, placeholder: "true/false")
             ]
 
@@ -1585,7 +1547,7 @@ struct QueryDetailView: View {
 
         case "getTokenContractInfo":
             return [
-                QueryInput(name: "dataContractId", label: "Token ID", required: true)
+                QueryInput(name: "tokenId", label: "Token ID", required: true)
             ]
 
         case "getTokenPerpetualDistributionLastClaim":
