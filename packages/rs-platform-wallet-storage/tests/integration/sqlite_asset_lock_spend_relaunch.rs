@@ -127,15 +127,20 @@ async fn wait_for_row(persister: &SqlitePersister, table: &str, txid: Txid) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_the_coins_of_a_replayed_lock_consumed_after_its_instant_lock() {
-    check_the_launch_after_a_consumed_lock(true).await;
+    check_the_launch_after_a_replayed_lock(true, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_the_coins_of_a_replayed_lock_consumed_before_any_core_event() {
-    check_the_launch_after_a_consumed_lock(false).await;
+    check_the_launch_after_a_replayed_lock(false, true).await;
 }
 
-async fn check_the_launch_after_a_consumed_lock(instant_lock_stored: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_the_coins_of_a_replayed_lock_its_instant_lock_settled() {
+    check_the_launch_after_a_replayed_lock(true, false).await;
+}
+
+async fn check_the_launch_after_a_replayed_lock(instant_lock_stored: bool, consumed: bool) {
     let tmp = secure_tempdir().expect("tempdir");
     let path = tmp.path().join("wallet.db");
 
@@ -173,7 +178,7 @@ async fn check_the_launch_after_a_consumed_lock(instant_lock_stored: bool) {
     store_built_row(&persister, wallet_id, &lock);
     close(manager, wallet, persister).await;
 
-    // The next launch holds the input and sends the lock, and Platform uses it.
+    // The next launch holds the input and sends the lock.
     let persister = open(&path);
     let manager = relaunch(&persister).await;
     let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
@@ -191,10 +196,12 @@ async fn check_the_launch_after_a_consumed_lock(instant_lock_stored: bool) {
             .await;
         wait_for_row(&persister, "core_instant_locks", lock.txid()).await;
     }
-    consume_asset_lock_for_test(&wallet, &OutPoint::new(lock.txid(), 0)).await;
+    if consumed {
+        consume_asset_lock_for_test(&wallet, &OutPoint::new(lock.txid(), 0)).await;
+    }
     close(manager, wallet, persister).await;
 
-    // Relaunched before the block: the consumed row is not loaded.
+    // Relaunched before the block: a consumed row is not loaded.
     let persister = open(&path);
     let manager = relaunch(&persister).await;
     let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
