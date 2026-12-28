@@ -37,7 +37,6 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentity;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 
-use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{IdentityWithdrawal, OperationKind};
@@ -210,8 +209,12 @@ impl IdentityWallet {
     ///
     /// What the wait answered is returned, not judged: a withdrawal's result proof shows the
     /// identity's balance, not that this transition executed, so the record is closed only by
-    /// the proved reads of [`crate::outbox::Outbox::resolve`]. A node that refused the
-    /// transition outright is not waited on.
+    /// the proved reads of [`crate::outbox::Outbox::resolve`].
+    ///
+    /// A node that refuses the withdrawal by Platform's rules as it arrives is not waited on
+    /// when its refusal is the reason the send ended ([`Sent::refusal`]). A refusal that
+    /// follows a dispatch that may have been delivered can be the effect of that delivery, so
+    /// the result is waited for, as after any other send that may have been delivered.
     pub(crate) async fn send_signed_withdrawal(
         &self,
         wallet: &PlatformWallet,
@@ -229,13 +232,12 @@ impl IdentityWallet {
             .outbox
             .send_recorded(&self.core.sdk, wallet, reservation, &raw, settings, version)
             .await;
-        let broadcast_answer = match sent {
-            // The tracker's `refusal` is not read: a withdrawal judges the last error itself.
+        let maybe_delivered = match sent {
             Ok(Sent {
                 id,
                 hash,
                 delivery,
-                refusal: _,
+                refusal,
             }) => {
                 if id != operation || hash != raw.id() {
                     return Err(unconfirmed(dash_sdk::Error::Generic(
@@ -244,6 +246,14 @@ impl IdentityWallet {
                 }
                 match delivery {
                     SentDelivery::Admitted => None,
+                    // No other node was given the withdrawal, so none holds a result to wait
+                    // for. The answer is not proved, so the record stays as it is.
+                    SentDelivery::MaybeDelivered(error) if refusal.is_some() => {
+                        return Ok(SentWithdrawal {
+                            operation,
+                            waited: Err(error),
+                        })
+                    }
                     SentDelivery::MaybeDelivered(error) => Some(error),
                 }
             }
@@ -277,32 +287,26 @@ impl IdentityWallet {
                 Some(dash_sdk::Error::Generic(error.to_string()))
             }
         };
-        let waited = match broadcast_answer {
-            // The node answered with Platform's own refusal: it holds nothing to wait for.
-            // The answer is not proved, so the record stays as it is.
-            Some(refusal) if carries_consensus_rejection(&refusal) => Err(refusal),
-            maybe_delivered => {
-                if let Some(error) = &maybe_delivered {
-                    tracing::warn!(%operation, %error,
-                        "a withdrawal's broadcast may have been delivered; waiting for its result");
+        if let Some(error) = &maybe_delivered {
+            tracing::warn!(%operation, %error,
+                "a withdrawal's broadcast may have been delivered; waiting for its result");
+        }
+        let waited = self
+            .core
+            .sdk
+            .wait_for_raw_outcome_in_version(
+                &raw,
+                StateTransitionProofGuarantee::AffectedState,
+                settings,
+                version,
+            )
+            .await
+            .map(|wait| match wait.outcome.result() {
+                StateTransitionProofResult::VerifiedPartialIdentity(partial) => {
+                    partial.balance.map(|balance| (balance, wait.metadata))
                 }
-                self.core
-                    .sdk
-                    .wait_for_raw_outcome_in_version(
-                        &raw,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        version,
-                    )
-                    .await
-                    .map(|wait| match wait.outcome.result() {
-                        StateTransitionProofResult::VerifiedPartialIdentity(partial) => {
-                            partial.balance.map(|balance| (balance, wait.metadata))
-                        }
-                        _ => None,
-                    })
-            }
-        };
+                _ => None,
+            });
         Ok(SentWithdrawal { operation, waited })
     }
 
@@ -439,6 +443,10 @@ pub(crate) struct SentWithdrawal {
     pub(crate) operation: OperationId,
     /// What the result wait answered: the identity's balance when its proof carried one, or
     /// why there is no result. Neither closes the record.
+    ///
+    /// A consensus refusal here is the one the withdrawal met as it arrived, with no earlier
+    /// dispatch that may have been delivered, and nothing was waited for: the SDK returns
+    /// every error of a withdrawal's wait as unconfirmed, a refusal the wait reports included.
     pub(crate) waited: Result<Option<(Credits, ResponseMetadata)>, dash_sdk::Error>,
 }
 

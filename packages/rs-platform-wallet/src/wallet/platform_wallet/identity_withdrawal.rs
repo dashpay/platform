@@ -44,7 +44,8 @@ const UNADMITTED_WITHDRAWAL_SETTLE_TIME: Duration = Duration::from_secs(60);
 /// next transition ([`PlatformWallet::free_withdrawal_nonce`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LastSend {
-    /// It is over, and a node answered it with a consensus refusal.
+    /// It is over: a node answered it with a consensus refusal, and no dispatch before that
+    /// one may have been delivered ([`SentWithdrawal::waited`]).
     RefusedJustNow,
     /// Whatever the record says of it, judged at this time, in seconds since the Unix epoch.
     AsRecordedAt(u64),
@@ -84,8 +85,10 @@ impl PlatformWallet {
     ///   withdrawal was sent and no proof shows its outcome yet, whatever the node answered
     ///   the result wait. Its record stays open and the wallet keeps looking; the host hears
     ///   of it when it is resolved.
-    /// - A node's own refusal of the transition is returned as it is. It is not proved, so the
-    ///   record stays open until proved reads settle it or the user gives up on it. The
+    /// - A node's own refusal of the transition as it arrived is returned as it is, unless an
+    ///   earlier dispatch of the same bytes may have been delivered: the result is then waited
+    ///   for, and is unconfirmed as above when nothing proves it. The refusal is not proved, so
+    ///   the record stays open until proved reads settle it or the user gives up on it. The
     ///   identity's next transition signs over the refused withdrawal's nonce
     ///   ([`Self::unadmitted_withdrawal_nonce`]), and once that one executed the reads
     ///   show that the withdrawal no longer can.
