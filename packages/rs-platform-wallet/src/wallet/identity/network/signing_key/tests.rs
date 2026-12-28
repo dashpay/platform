@@ -1034,7 +1034,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .withdraw_identity_credits(&owner, 1_000_000, &core_address(), &signer, None)
+        .withdraw_identity_credits(&owner, 30_000_000, &core_address(), &signer, None)
         .await
         .unwrap_err();
     // A withdrawal is a pending operation: the broadcast the mock does not answer may

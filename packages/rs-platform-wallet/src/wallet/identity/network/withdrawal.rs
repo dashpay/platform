@@ -105,7 +105,18 @@ impl IdentityWallet {
             network: self.core.sdk.network,
         };
         let checked = self.core.sdk.version();
-        structure.ensure_the_network_takes_it(checked)?;
+        if let Err(refusal) = structure.ensure_the_network_takes_it(checked) {
+            // The SDK may still be at an older protocol version than the network runs, before
+            // its first answer or when it is pinned, and the limits differ by version (the
+            // maximum grew at 16). The network judges by its own, so a refusal stands only once
+            // its version agrees. A network that cannot be asked leaves the refusal as it is.
+            match self.network_platform_version_now().await {
+                Ok(network) if network.protocol_version != checked.protocol_version => {
+                    structure.ensure_the_network_takes_it(network)?
+                }
+                Ok(_) | Err(_) => return Err(refusal),
+            }
+        }
 
         // The lifecycle gate is held across the liveness check and the insert, and released
         // before the signer is asked: a removal purges the wallet's records under its teardown
@@ -135,8 +146,9 @@ impl IdentityWallet {
             .get_identity_nonce(*identity_id, true, settings)
             .await
             .map_err(withdrawal_failure)?;
-        // The nonce read can teach the SDK a newer protocol version, whose rules then apply.
-        // Nothing was signed or sent yet: the reservation withdraws the record as it drops.
+        // The nonce read, or the read of the network's version above, can teach the SDK a
+        // newer protocol version, whose rules then apply. Nothing was signed or sent yet: the
+        // reservation withdraws the record as it drops.
         let version = self.core.sdk.version();
         if version.protocol_version != checked.protocol_version {
             structure.ensure_the_network_takes_it(version)?;

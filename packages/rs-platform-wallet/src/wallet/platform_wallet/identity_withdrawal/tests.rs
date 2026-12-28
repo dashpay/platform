@@ -383,6 +383,65 @@ async fn should_refuse_a_withdrawal_the_version_learned_with_the_nonce_refuses()
     assert!(fixture.wallet.open_operations().is_empty());
 }
 
+/// The SDK can still be at an older protocol version than the network runs, before its first
+/// answer or when it is pinned. An amount the older version refuses and the network's takes
+/// (the maximum grew at protocol version 16) is not refused on the older one's word.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_refuse_a_withdrawal_only_an_older_version_than_the_networks_refuses() {
+    let older = PlatformVersion::get(15).unwrap();
+    let latest = PlatformVersion::latest();
+    let amount = older.system_limits.max_withdrawal_amount + 1;
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_initial_version(older)
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(latest.protocol_version)
+        .unwrap();
+    let fixture = Fixture::on(sdk).await;
+
+    let error = fixture
+        .wallet
+        .withdraw_identity_credits(
+            &fixture.identity_id,
+            amount,
+            &core_address(),
+            &fixture.signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    // Signed and sent: the mock answers no broadcast, so it is unconfirmed, not refused.
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(fixture.signer.asked().len(), 1, "{error:?}");
+    assert_eq!(fixture.wallet.open_operations().len(), 1);
+}
+
+/// A refusal stands once the network's own version agrees with it.
+#[tokio::test]
+async fn should_refuse_a_withdrawal_the_networks_version_refuses_too() {
+    let sdk = fixtures::latest_sdk();
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    let fixture = Fixture::on(sdk).await;
+
+    let error = fixture
+        .wallet
+        .withdraw_identity_credits(
+            &fixture.identity_id,
+            1,
+            &core_address(),
+            &fixture.signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(fixture.signer.asked().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
 /// A withdrawal that was sent and not confirmed stays recorded with the exact bytes it
 /// signed, under the identity's intent key.
 #[tokio::test(flavor = "multi_thread")]
