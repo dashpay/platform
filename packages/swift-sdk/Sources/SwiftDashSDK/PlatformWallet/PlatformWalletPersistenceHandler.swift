@@ -9013,8 +9013,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // input comes back spendable and the balance re-counts the
             // coin — permanently, for a send that never reached the
             // network. Asset-lock funding rows are excluded here because
-            // they already ride the array above and `resume_asset_lock`
-            // owns them.
+            // a replayed send is also sent again, and sending a lock is
+            // `resume_asset_lock`'s decision. The Rust load applies the
+            // spend of a lock from its row in `tracked_asset_locks`.
             let (unconfirmedBuf, unconfirmedCount) =
                 buildUnconfirmedOutgoingTxRecordBuffer(
                     rows: unspentBuckets[w.walletId] ?? [],
@@ -9550,9 +9551,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// drops out on its own — important, because the FFI restore does not
     /// rebuild `observed_spent`, so Rust could not make that judgement.
     ///
-    /// Asset-lock funding transactions are excluded: they ride
-    /// `unresolved_asset_lock_tx_records` and already have an owner in
-    /// `resume_asset_lock`. One owner per transaction.
+    /// Asset-lock funding transactions are excluded: `resume_asset_lock`
+    /// decides whether to send them again, and the Rust load applies their
+    /// spend from the lock rows. One owner per transaction.
     ///
     /// Takes the bucketed `isSpent == false` rows the caller already
     /// fetched rather than querying by `walletId` again: that bucketing

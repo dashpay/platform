@@ -1109,6 +1109,20 @@ async fn instant_lock_changeset(
     cs.records = cs.account_records.clone();
     fold_same_txid_records(&mut cs.records);
     cs.utxo_credit_verdicts = verdicts;
+    // The load replays an unsettled asset lock from its row, so the wallet knows that transaction
+    // without a `TransactionDetected` that told the store what it spends. This can be the first
+    // event about it. The spends of any other known transaction are stored already.
+    if info
+        .tracked_asset_locks
+        .keys()
+        .any(|out_point| out_point.txid == *txid)
+    {
+        cs.spent_utxos = cs
+            .account_records
+            .iter()
+            .flat_map(derive_spent_utxos)
+            .collect();
+    }
     cs
 }
 
@@ -1189,6 +1203,11 @@ async fn build_core_changeset(
             };
             for r in inserted {
                 cs.new_utxos.extend(derive_new_utxos(r));
+            }
+            // An updated record's spends too. The block can be the first event about an asset lock
+            // the load replayed, and a rescan can credit a coin that a known transaction had
+            // already spent: only that transaction's updated record tells the store of the spend.
+            for r in inserted.iter().chain(updated) {
                 cs.spent_utxos.extend(derive_spent_utxos(r));
             }
             cs.account_records.extend(
