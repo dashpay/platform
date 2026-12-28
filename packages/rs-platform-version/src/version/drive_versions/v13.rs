@@ -33,8 +33,9 @@ pub const DRIVE_VERSION_V13: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
         document: DriveDocumentMethodVersions {
             time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions {
-                drain_due_time_range_windows: Some(1), // changed in v13: in one batch
-                clean_up_dropped_trees: 1,             // changed in v13: with a flush before
+                add_time_range_ttl_write_operations: Some(1), // changed in v13: an entry of the queue tells the lifetime of its grid
+                drain_due_time_range_windows: Some(1),        // changed in v13: in one batch
+                clean_up_dropped_trees: 1,                    // changed in v13: with a flush before
                 ..DRIVE_VERSION_V12.methods.document.time_range_ttl
             },
             ..DRIVE_VERSION_V12.methods.document

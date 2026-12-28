@@ -179,6 +179,11 @@ removal and the order of the drain stay as above. What differs:
 - **One batch**: a block collects all trees and entries that go and hands
   them to GroveDB in one batch, so each tree above them is written once
   (`drain_due_time_range_windows` 1).
+- **No contract is loaded**: an entry of the queue holds the `ttl` of its grid
+  in milliseconds, a big endian `u64`, instead of nothing
+  (`add_time_range_ttl_write_operations` 1), and what goes with a window is
+  read from its trees. For entries from before, which hold nothing, a block
+  loads four contracts at most and leaves the rest to the next one.
 - **256 in a block** (`max_time_range_ttl_drops_per_block`), and up to 1,024
   (`max_time_range_ttl_drops_per_late_block`) while the oldest window has
   been expired for more than ten minutes (`late_time_range_ttl_window_ms`).

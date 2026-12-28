@@ -201,7 +201,7 @@ pub(crate) fn structure() -> StructureNode {
                      the key of the index level the window is under",
                 )
                 .kind(ElementKind::Item)
-                .value("empty")
+                .value("From protocol version 18 the time to live of the grid, in ms as a big endian u64; empty before")
                 .describe(
                     "One window. Removed once no expired window is left under its \
                      index level. No flags: the write that created the window paid \

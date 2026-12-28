@@ -6,10 +6,16 @@
 //! takes longer the more of a window is gone. Each dropped tree leaves one record behind, by which its
 //! storage goes after the commit.
 //!
+//! It needs no contract. An entry of the queue says how long the windows of its grid live, and what is
+//! below a window follows from the trees themselves. A contract can take far longer to load than a tree
+//! to drop, and a block can have an entry of another contract for each tree. Only entries from before
+//! protocol version 18 say nothing, and a block loads few contracts for those.
+//!
 //! A block drops `max_operations`, and more when the oldest expired window is late
 //! (`SystemLimits::max_time_range_ttl_drops_per_late_block`).
 
 use super::DrainedTimeRangeWindows;
+use crate::drive::contract::DataContractFetchInfo;
 use crate::drive::document::paths::contract_document_type_path_vec;
 use crate::drive::document::time_range_ttl::entry_key_bucket_start;
 use crate::drive::document::time_range_ttl_windows::paths::{
@@ -24,14 +30,15 @@ use crate::util::grove_operations::push_drive_operation_result;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use dpp::data_contract::document_type::{DocumentPropertyType, IndexLevel};
+use dpp::data_contract::document_type::DocumentPropertyType;
 use dpp::identity::TimestampMillis;
 use dpp::version::PlatformVersion;
 use grovedb::batch::QualifiedGroveDbOp;
 use grovedb::query_result_type::QueryResultType;
 use grovedb::{Element, PathQuery, Query, SizedQuery, TransactionArg};
 use grovedb_merk::element::tree_type::ElementTreeTypeExtensions;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// The key of the tree that holds the entries of an index at its last level.
 const ENTRIES_KEY: &[u8] = &[0];
@@ -76,10 +83,18 @@ impl Drops {
     }
 }
 
-/// A level of windows, and where it is.
-struct Grid {
-    path: Vec<Vec<u8>>,
-    level: IndexLevel,
+/// So many contracts a block loads for entries from before protocol version 18. The others wait. These
+/// entries are gone a week after its activation at the latest, when the blocks keep up.
+const MOST_CONTRACTS: usize = 4;
+
+/// What an entry of the queue says about its grid.
+enum Lifetime {
+    /// Its windows live so many milliseconds.
+    Is(u64),
+    /// No grid can be cleared for it.
+    None(&'static str),
+    /// The contract would tell, and this block has loaded enough of them.
+    Unknown,
 }
 
 impl Drive {
@@ -116,38 +131,56 @@ impl Drive {
         };
         // Each of these windows has an entry, but the first one clears the whole grid.
         let mut cleared = BTreeSet::new();
+        let mut contracts = BTreeMap::new();
         let mut removed = Vec::new();
-        for (key, _) in due {
+        for (key, value) in due {
             if drops.left == 0 {
                 break;
             }
-            match self.grid_of_entry(&key, transaction, platform_version)? {
-                Ok(grid) => {
-                    if !cleared.contains(&grid.path) {
-                        self.add_expired_trees(
-                            &grid.level,
-                            &grid.path,
-                            time_ms,
+            let grid = TimeRangeTtlWindowEntry::from_key(&key).map(|entry| below_type(&entry));
+            let is_cleared = grid.as_ref().is_some_and(|path| cleared.contains(path));
+            if !is_cleared {
+                let lifetime = match &grid {
+                    None => Lifetime::None("the key names no grid"),
+                    Some(_) => self.lifetime_of_entry(
+                        (&key, &value),
+                        &mut contracts,
+                        transaction,
+                        platform_version,
+                    )?,
+                };
+                let reason = match (lifetime, &grid) {
+                    (Lifetime::Unknown, _) => break,
+                    (Lifetime::None(reason), _) => Some(reason),
+                    (Lifetime::Is(_), None) => Some("the key names no grid"),
+                    (Lifetime::Is(ttl_ms), Some(path)) => {
+                        let is_there = self.add_expired_trees(
+                            path,
+                            time_ms.checked_sub(ttl_ms),
                             &mut drops,
                             transaction,
                             platform_version,
                         )?;
-                        // When nothing is left to count with, there may be more below this grid.
-                        if drops.left == 0 {
-                            break;
-                        }
-                        cleared.insert(grid.path);
+                        (!is_there).then_some("there is no such grid")
                     }
-                    drained.removed_entries += 1;
+                };
+                // When nothing is left to count with, there may be more below this grid.
+                if drops.left == 0 {
+                    break;
                 }
-                Err(reason) => {
+                if let Some(reason) = reason {
                     tracing::warn!(
                         entry_key = hex::encode(&key),
                         reason,
                         "removing an entry of the queue of time range windows without a grid"
                     );
                     drained.orphaned_entries += 1;
+                } else {
+                    drained.removed_entries += 1;
+                    cleared.extend(grid);
                 }
+            } else {
+                drained.removed_entries += 1;
             }
             drops.left -= 1;
             removed.push(key);
@@ -162,43 +195,53 @@ impl Drive {
         Ok(drained)
     }
 
-    /// The grid that an entry of the queue names, or why there is none.
-    fn grid_of_entry(
+    /// How long the windows of the grid live that an entry of the queue names.
+    fn lifetime_of_entry(
         &self,
-        key: &[u8],
+        (key, value): (&[u8], &Element),
+        contracts: &mut BTreeMap<[u8; 32], Option<Arc<DataContractFetchInfo>>>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<Result<Grid, &'static str>, Error> {
+    ) -> Result<Lifetime, Error> {
+        if let Element::Item(value, _) = value {
+            if let Some(ttl_ms) = value.as_slice().try_into().ok().map(u64::from_be_bytes) {
+                return Ok(Lifetime::Is(ttl_ms));
+            }
+        }
         let Some(entry) = TimeRangeTtlWindowEntry::from_key(key) else {
-            return Ok(Err("the key names no grid"));
+            return Ok(Lifetime::None("the key names no grid"));
         };
-        let contract = self.get_contract_with_fetch_info(
-            entry.contract_id,
-            true,
-            transaction,
-            platform_version,
-        )?;
+        let contract = match contracts.get(&entry.contract_id) {
+            Some(known) => known.clone(),
+            None if contracts.len() >= MOST_CONTRACTS => return Ok(Lifetime::Unknown),
+            None => {
+                let contract = self.get_contract_with_fetch_info(
+                    entry.contract_id,
+                    true,
+                    transaction,
+                    platform_version,
+                )?;
+                contracts.insert(entry.contract_id, contract.clone());
+                contract
+            }
+        };
         let Some(contract) = contract else {
-            return Ok(Err("the contract does not exist"));
+            return Ok(Lifetime::None("the contract does not exist"));
         };
         let name = entry.document_type_name.as_str();
         let Some(document_type) = contract.contract.document_type_optional_for_name(name) else {
-            return Ok(Err("the document type does not exist"));
+            return Ok(Lifetime::None("the document type does not exist"));
         };
         let levels = document_type.index_structure().sub_levels();
         let level = std::str::from_utf8(&entry.grid_level_key).ok();
         let Some(level) = level.and_then(|key| levels.get(key)) else {
-            return Ok(Err("the document type has no such grid"));
+            return Ok(Lifetime::None("the document type has no such grid"));
         };
-        let transform = level.time_range();
-        if transform.is_none_or(|transform| transform.ttl_seconds.is_none()) {
-            return Ok(Err("the grid declares no time to live"));
-        }
-        let type_path = contract_document_type_path_vec(&entry.contract_id, name);
-        Ok(Ok(Grid {
-            path: below(&type_path, &entry.grid_level_key),
-            level: level.clone(),
-        }))
+        let ttl_ms = level.time_range().and_then(|transform| transform.ttl_ms());
+        Ok(ttl_ms.map_or(
+            Lifetime::None("the grid declares no time to live"),
+            Lifetime::Is,
+        ))
     }
 
     fn drop_time_range_trees(
@@ -219,34 +262,36 @@ impl Drive {
         push_drive_operation_result(applied, &mut vec![])
     }
 
-    /// Adds the trees of the expired windows below `level_path`, as many as there may be, the oldest
-    /// window first and the deepest trees first. What stands above a tree that stays, stays.
+    /// Adds the trees of the windows below `level_path` that begin before `horizon`, as many as there
+    /// may be, the oldest window first and the deepest trees first. What stands above a tree that
+    /// stays, stays. Tells whether the level exists.
     fn add_expired_trees(
         &self,
-        window_level: &IndexLevel,
         level_path: &[Vec<u8>],
-        block_time_ms: u64,
+        horizon: Option<TimestampMillis>,
         drops: &mut Drops,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<(), Error> {
-        let horizon = window_level
-            .time_range()
-            .and_then(|transform| transform.expiry_horizon_ms(block_time_ms));
-        let Some(horizon) = horizon.filter(|_| drops.left > 0) else {
-            return Ok(());
+    ) -> Result<bool, Error> {
+        let Some(horizon) = horizon.filter(|horizon| *horizon > 0) else {
+            return Ok(true);
         };
-        let mut expired = Query::new();
         // The entry of documents without a time has an empty key, and never expires.
-        expired.insert_range(vec![0; 8]..DocumentPropertyType::encode_date_timestamp(horizon));
+        let horizon = DocumentPropertyType::encode_date_timestamp(horizon);
+        let mut expired = Query::new();
+        expired.insert_range(vec![0; 8]..horizon);
         let most = Some(drops.left);
-        let windows = self.elements_at(level_path, expired, most, transaction, platform_version)?;
+        let windows = self.elements_at(level_path, expired, most, transaction, platform_version);
+        let windows = match windows {
+            Ok(windows) => windows,
+            Err(Error::GroveDB(error)) if is_missing(&error) => return Ok(false),
+            Err(error) => return Err(error),
+        };
         for (key, window) in windows {
             if entry_key_bucket_start(&key).is_none() {
                 continue;
             }
             let is_all = self.add_drops_of_node(
-                window_level,
                 level_path,
                 (&key, &window),
                 drops,
@@ -257,14 +302,16 @@ impl Drive {
                 break;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Adds the drops of all trees in the tree of a window or of a value, then that of itself. Tells
     /// whether there was room for all of them.
+    ///
+    /// Such a tree holds the entries of an index that ends there, and a tree for each property that
+    /// follows, by its name, with a tree for each value.
     fn add_drops_of_node(
         &self,
-        level: &IndexLevel,
         parent_path: &[Vec<u8>],
         (key, node): (&[u8], &Element),
         drops: &mut Drops,
@@ -272,17 +319,11 @@ impl Drive {
         platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
         let path = below(parent_path, key);
-        let mut known = Query::new();
-        known.insert_key(ENTRIES_KEY.to_vec());
-        for name in level.sub_levels().keys() {
-            known.insert_key(name.as_bytes().to_vec());
-        }
-        let children = self.elements_at(&path, known, None, transaction, platform_version)?;
-        for (name, next_level) in level.sub_levels() {
-            let name = name.as_bytes();
-            let Some((_, tree)) = children.iter().find(|(key, _)| key == name) else {
-                continue;
-            };
+        let all = Query::new_range_full();
+        let children = self.elements_at(&path, all, None, transaction, platform_version)?;
+        let (entries, properties): (Vec<_>, Vec<_>) =
+            children.iter().partition(|(name, _)| name == ENTRIES_KEY);
+        for (name, tree) in properties {
             let name_path = below(&path, name);
             let most = drops.left;
             let all = Query::new_range_full();
@@ -290,7 +331,6 @@ impl Drive {
                 self.elements_at(&name_path, all, Some(most), transaction, platform_version)?;
             for (key, value) in &values {
                 if !self.add_drops_of_node(
-                    next_level,
                     &name_path,
                     (key, value),
                     drops,
@@ -304,9 +344,9 @@ impl Drive {
                 return Ok(false);
             }
         }
-        let entries = children.iter().find(|(key, _)| key == ENTRIES_KEY);
-        let is_entry = entries.is_some_and(|(_, entries)| !entries.is_any_tree());
-        if let Some((_, entries)) = entries.filter(|_| !is_entry) {
+        let entries = entries.first().map(|(_, entries)| entries);
+        let is_entry = entries.is_some_and(|entries| !entries.is_any_tree());
+        if let Some(entries) = entries.filter(|_| !is_entry) {
             if !drops.add(&path, ENTRIES_KEY, entries)? {
                 return Ok(false);
             }
@@ -363,6 +403,12 @@ fn is_missing(error: &GroveError) -> bool {
             | GroveError::PathNotFound(_)
             | GroveError::PathParentLayerNotFound(_)
     )
+}
+
+/// Where the grid is that an entry of the queue names.
+fn below_type(entry: &TimeRangeTtlWindowEntry) -> Vec<Vec<u8>> {
+    let type_path = contract_document_type_path_vec(&entry.contract_id, &entry.document_type_name);
+    below(&type_path, &entry.grid_level_key)
 }
 
 fn below(path: &[Vec<u8>], key: &[u8]) -> Vec<Vec<u8>> {

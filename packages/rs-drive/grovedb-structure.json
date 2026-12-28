@@ -5083,7 +5083,7 @@
                 "kinds": [
                   "Item"
                 ],
-                "value": "empty",
+                "value": "From protocol version 18 the time to live of the grid, in ms as a big endian u64; empty before",
                 "since": 16,
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/document/time_range_ttl_windows/paths.rs",

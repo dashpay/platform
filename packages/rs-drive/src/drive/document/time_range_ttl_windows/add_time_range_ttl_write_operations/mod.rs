@@ -8,6 +8,7 @@ use crate::util::estimated_layers::EstimatedLayers;
 use dpp::data_contract::document_type::{IndexLevel, TimeRangeTransform};
 use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
+use v0::EntryValue;
 
 impl Drive {
     /// Completes the operations a document write queued under one grid, a `timeRange` level
@@ -84,13 +85,29 @@ impl Drive {
                 grid_operations,
                 previous_batch_operations,
                 estimated_costs_only_with_layer_info,
+                EntryValue::Empty,
+                transaction,
+                batch_operations,
+                platform_version,
+            ),
+            // The same with entries that say how long the windows of their grid live.
+            Some(1) => self.add_time_range_ttl_write_operations_v0(
+                contract_id,
+                document_type_name,
+                grid_level_path,
+                grid_level,
+                transform,
+                grid_operations,
+                previous_batch_operations,
+                estimated_costs_only_with_layer_info,
+                EntryValue::Lifetime,
                 transaction,
                 batch_operations,
                 platform_version,
             ),
             Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "add_time_range_ttl_write_operations".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

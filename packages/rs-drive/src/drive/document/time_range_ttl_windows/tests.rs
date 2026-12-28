@@ -58,7 +58,13 @@ fn queued_windows(
         .to_key_elements()
         .into_iter()
         .map(|(key, element)| {
-            assert_eq!(element, Element::Item(vec![], None));
+            let methods = &platform_version.drive.methods.document.time_range_ttl;
+            let Element::Item(value, None) = element else {
+                panic!("an entry is an item without flags");
+            };
+            // From protocol version 18 it tells how long the windows of its grid live.
+            let told = usize::from(methods.add_time_range_ttl_write_operations == Some(1));
+            assert_eq!(value.len(), told * 8);
             TimeRangeTtlWindowEntry::from_key(&key).expect("a queue key names a grid")
         })
         .collect()

@@ -74,6 +74,14 @@ fn is_ranked_tree(
     }
 }
 
+/// What an entry of the queue holds beside its key.
+pub(super) enum EntryValue {
+    /// Nothing.
+    Empty,
+    /// How long the windows of its grid live, in milliseconds as a big endian u64.
+    Lifetime,
+}
+
 impl Drive {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
@@ -87,6 +95,7 @@ impl Drive {
         grid_operations: &mut Vec<LowLevelDriveOperation>,
         previous_batch_operations: &Option<&mut Vec<LowLevelDriveOperation>>,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        value: EntryValue,
         transaction: TransactionArg,
         batch_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
@@ -96,6 +105,10 @@ impl Drive {
             .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
                 "only a grid that declares a time to live has its removal prepared",
             )))?;
+        let value = match value {
+            EntryValue::Empty => vec![],
+            EntryValue::Lifetime => ttl_ms.to_be_bytes().to_vec(),
+        };
         let schedule = &platform_version.fee_version.time_range_ttl;
         let overflow = || Error::Fee(FeeError::Overflow("overflow pricing the removal of trees"));
         // What the removal of one tree or queue entry with `levels` trees above it costs.
@@ -199,7 +212,7 @@ impl Drive {
                 LowLevelDriveOperation::insert_for_estimated_path_key_element(
                     KeyInfoPath::from_known_owned_path(time_range_ttl_windows_path_vec()),
                     queue_key,
-                    Element::Item(vec![], None),
+                    Element::Item(value.clone(), None),
                 ),
             );
             cleanup_fee = cleanup_fee
@@ -249,11 +262,11 @@ impl Drive {
             )? {
                 continue;
             }
-            // No value: the key says everything. No flags: nobody is refunded for it.
+            // No flags: nobody is refunded for it.
             queue_entries.push(LowLevelDriveOperation::insert_for_known_path_key_element(
                 time_range_ttl_windows_path_vec(),
                 queue_key,
-                Element::Item(vec![], None),
+                Element::Item(value.clone(), None),
             ));
             cleanup_fee = cleanup_fee
                 .checked_add(removal_cost(TIME_RANGE_TTL_WINDOWS_PATH_LEVELS)?)
@@ -264,6 +277,7 @@ impl Drive {
             if let Some(estimated_costs_only_with_layer_info) = estimated_costs_only_with_layer_info
             {
                 Self::add_estimation_costs_for_time_range_ttl_windows(
+                    value.len() as u32,
                     estimated_costs_only_with_layer_info,
                 );
             }
@@ -280,6 +294,7 @@ impl Drive {
 
     /// The layers an estimate writing an entry of the queue of windows goes through.
     fn add_estimation_costs_for_time_range_ttl_windows(
+        value_size: u32,
         estimated_costs_only_with_layer_info: &mut EstimatedLayers,
     ) {
         // The root: `Misc` sits on the fourth level of the root tree, and the root holds sum
@@ -330,7 +345,11 @@ impl Drive {
             EstimatedLayerInformation {
                 tree_type: TreeType::NormalTree,
                 estimated_layer_count: ApproximateElements(9_676_800),
-                estimated_layer_sizes: AllItems(MAX_TIME_RANGE_TTL_WINDOW_KEY_SIZE, 0, None),
+                estimated_layer_sizes: AllItems(
+                    MAX_TIME_RANGE_TTL_WINDOW_KEY_SIZE,
+                    value_size,
+                    None,
+                ),
             },
         );
     }

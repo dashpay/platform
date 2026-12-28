@@ -9,6 +9,7 @@ use crate::util::storage_flags::StorageFlags;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use dpp::data_contract::document_type::IndexLevel;
 use dpp::data_contract::{DataContract, DataContractFactory};
 use dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
 use dpp::platform_value::{platform_value, Identifier, Value};
@@ -174,6 +175,10 @@ fn kinds() -> Vec<(&'static str, Value)> {
 }
 
 fn contract_of(indices: Value) -> DataContract {
+    contract_at([9; 32], indices)
+}
+
+fn contract_at(id: [u8; 32], indices: Value) -> DataContract {
     let text =
         |position: u8| platform_value!({ "type": "string", "maxLength": 40, "position": position });
     let number = |position: u8, maximum: u64| {
@@ -210,8 +215,7 @@ fn contract_of(indices: Value) -> DataContract {
     }
     let version = PlatformVersion::latest().protocol_version;
     let factory = DataContractFactory::new(version).unwrap();
-    let id = Identifier::from([9; 32]);
-    let created = factory.create_with_value_config(id, 0, schemas, None, None);
+    let created = factory.create_with_value_config(id.into(), 0, schemas, None, None);
     created.unwrap().data_contract_owned()
 }
 
@@ -359,10 +363,12 @@ impl Notes<'_> {
         let mut drops = Drops::default();
         for (path, level) in self.levels() {
             drops.left = most.into();
-            let block = Some(transaction);
-            self.drive
-                .add_expired_trees(&level, &path, time_ms, &mut drops, block, version)
+            let horizon = level.time_range().unwrap().expiry_horizon_ms(time_ms);
+            let is_there = self
+                .drive
+                .add_expired_trees(&path, horizon, &mut drops, Some(transaction), version)
                 .unwrap();
+            assert!(is_there);
         }
         let count = drops.trees as usize;
         self.drive
@@ -846,6 +852,87 @@ fn should_drop_more_when_the_oldest_window_is_late() {
     assert!(full.iter().all(|dropped| *dropped == 20), "{each:?}");
     assert!(*last <= 20);
     assert!(notes.queue(&block).is_empty());
+}
+
+/// Eight contracts, each with a note in the windows of a grid of its own, written by `version`.
+fn eight_contracts(version: &PlatformVersion) -> (Drive, Vec<DataContract>) {
+    let (_, indices) = kinds().swap_remove(0);
+    let contracts = (1..=8).map(|id| contract_at([id; 32], indices.clone()));
+    let contracts: Vec<_> = contracts.collect();
+    let drive = drive_with(&contracts[0]);
+    let mut random = StdRng::seed_from_u64(1);
+    for contract in &contracts {
+        let flags = StorageFlags::optional_default_as_cow();
+        let block = BlockInfo::default();
+        drive
+            .apply_contract(contract, block, true, flags, None, version)
+            .unwrap();
+        let note = random_note(&mut random, 1, START);
+        let document_type = contract.document_type_for_name("note").unwrap();
+        let owned_document_info = OwnedDocumentInfo {
+            document_info: DocumentRefInfo((&note, None)),
+            owner_id: Some(OWNER),
+        };
+        let info = DocumentAndContractInfo {
+            owned_document_info,
+            contract,
+            document_type,
+        };
+        let block = BlockInfo::default_with_time(START);
+        drive
+            .add_document_for_contract(info, false, block, true, None, version)
+            .unwrap();
+    }
+    (drive, contracts)
+}
+
+/// What the end of a block takes does not depend on how large the contracts are whose windows expire,
+/// so it loads none of them.
+#[test]
+fn should_clear_the_grids_of_many_contracts_without_loading_one() {
+    let version = PlatformVersion::latest();
+    let (drive, contracts) = eight_contracts(version);
+    drive.cache.data_contracts.clear();
+    let notes = Notes {
+        drive,
+        contract: &contracts[0],
+        version,
+    };
+    let block = notes.drive.grove.start_transaction();
+    let drained = notes.end_block(START + 100 * SECOND, &block);
+    assert_eq!((drained.removed_entries, drained.orphaned_entries), (24, 0));
+    assert!(notes.queue(&block).is_empty());
+    for contract in &contracts {
+        let id = contract.id().to_buffer();
+        assert!(notes.drive.cache.data_contracts.get(id, true).is_none());
+    }
+}
+
+/// An entry that was there before protocol version 18 does not say how long its windows live. A block
+/// loads the contracts of a few, and the others wait for the next one.
+#[test]
+fn should_load_few_contracts_for_entries_from_before() {
+    let mut before = PlatformVersion::latest().clone();
+    let methods = &mut before.drive.methods.document.time_range_ttl;
+    methods.add_time_range_ttl_write_operations = Some(0);
+    let (drive, contracts) = eight_contracts(&before);
+    let notes = Notes {
+        drive,
+        contract: &contracts[0],
+        version: PlatformVersion::latest(),
+    };
+    let block = notes.drive.grove.start_transaction();
+    let time_ms = START + 100 * SECOND;
+    let mut rounds = Vec::new();
+    while !notes.queue(&block).is_empty() {
+        let drained = notes.end_block(time_ms, &block);
+        assert_eq!(drained.orphaned_entries, 0);
+        assert!(drained.removed_entries > 0);
+        rounds.push(drained.removed_entries);
+    }
+    // Three windows of each, by the time they expire.
+    assert_eq!(rounds, [MOST_CONTRACTS as u32; 6]);
+    notes.check(Some(&block));
 }
 
 /// Nobody can clear a grid that is gone, so its entries only leave the queue.

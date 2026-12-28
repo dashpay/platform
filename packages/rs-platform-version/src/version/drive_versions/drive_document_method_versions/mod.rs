@@ -65,7 +65,8 @@ pub struct DriveDocumentTimeRangeTtlMethodVersions {
     pub insert_time_range_ttl_windows_tree: OptionalFeatureVersion,
     /// `Drive::add_time_range_ttl_write_operations`: what a document write adds for the
     /// trees it creates under such an index, their prepaid removal and the queue entry of
-    /// each window it creates.
+    /// each window it creates. 1 (`DRIVE_VERSION_V13`, protocol
+    /// version 18) writes into the entry how long the windows of its grid live.
     pub add_time_range_ttl_write_operations: OptionalFeatureVersion,
     /// `Drive::drain_due_time_range_windows`: removes expired windows, oldest first. 0 drops one
     /// tree at a time. 1 (`DRIVE_VERSION_V13`, protocol version 18) drops all of them in one batch,
