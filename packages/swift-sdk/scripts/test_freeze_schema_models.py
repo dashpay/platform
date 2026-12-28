@@ -14,6 +14,7 @@ question this script can answer; see `DashModelMigrationTests`.
 
 import os
 import contextlib
+import dataclasses
 import hashlib
 import json
 import plistlib
@@ -29,6 +30,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import freeze_schema_models as gen  # noqa: E402
+import historical_schema_fixture as historical  # noqa: E402
 
 ROOT = gen.repo_root()
 
@@ -445,6 +447,255 @@ class ReleaseTests(unittest.TestCase):
             Path(self.root, registry["schemas"]["2.0.0"]["fixture_path"]).write_bytes(b"edited")
             with self.assertRaisesRegex(SystemExit, "immutable release fixture"):
                 gen.render_all(self.root)
+
+
+class SlimSnapshotTests(unittest.TestCase):
+    """A slim snapshot leaves members out without changing what a store holds."""
+
+    SOURCE = """import SwiftData
+
+@Model
+public final class PersistentThing {
+    #Index<PersistentThing>([\\.owner])
+
+    @Attribute(.unique) public var id: String
+    public var owner: String = "nobody" // a trailing comment
+    @Relationship(deleteRule: .cascade, inverse: \\PersistentThing.parent)
+    public var children: [PersistentThing] = []
+    public var parent: PersistentThing?
+
+    public var title: String { id.uppercased() }
+
+    public init(id: String, owner: String) {
+        self.id = Self.normalize(id)
+        self.owner = makeOwner(owner)
+    }
+
+    public convenience init?(packed: String) {
+        guard packed.isEmpty == false else { return nil }
+        self.init(id: packed, owner: packed)
+    }
+
+    func makeOwner(_ owner: String) -> String {
+        owner + PersistentThing.suffix
+    }
+
+    static let suffix = "!"
+
+    static let unused = 3
+
+    public func rename(to id: String) {
+        self.id = id
+    }
+}
+
+extension PersistentThing {
+    static func normalize(_ input: String) -> String {
+        fold(input)
+    }
+
+    static func fold(_ input: String) -> String {
+        input.lowercased()
+    }
+
+    var summary: String {
+        "\\(id) of \\(owner)"
+    }
+
+    @available(*, deprecated, message: \"\"\"
+        A message with a `backtick`.
+        \"\"\")
+    static func legacy(_ other: PersistentThing) -> Bool { false }
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        registry = gen.read_registry(ROOT)
+        cls.full = gen.render_baseline(ROOT, slim=False)
+        cls.slim = gen.render_baseline(ROOT, slim=True)
+        for version, entry in registry["schemas"].items():
+            cls.full.update(gen.render_snapshot(ROOT, version, entry, slim=False))
+            cls.slim.update(gen.render_snapshot(ROOT, version, entry, slim=True))
+        # The live models, as the next freeze will render them.
+        inventory = gen.validate_inventory(json.loads(Path(ROOT, gen.INVENTORY_FILE).read_text()))
+        sources = gen.inventory_sources(ROOT, inventory)
+        cls.names = set(inventory["models"]) | {
+            name for group in inventory["value_types"] for name in group["names"]}
+        sibling = re.compile(r"(?<![\w.])(" + "|".join(sorted(cls.names)) + r")\b")
+        freeze = gen.Freeze("DashSchemaSnapshotLive", "0" * 40, tuple(inventory["models"]))
+        for name, path in inventory["models"].items():
+            for files, slim in ((cls.full, False), (cls.slim, True)):
+                files[f"{gen.OUT_DIR}/{freeze.schema}+{name}.swift"] = gen.render_model(
+                    freeze, "0" * 10, sources[path], name, sibling, slim=slim, names=cls.names)
+
+    def model_files(self):
+        for path in sorted(self.full):
+            namespace, name = os.path.basename(path)[:-len(".swift")].split("+")
+            if name.startswith("Persistent"):
+                yield path, namespace, name
+
+    def frozen_class(self, text, namespace):
+        """The class of a generated model file, as top-level lines."""
+        lines = text.splitlines()
+        start = lines.index(f"extension {namespace} {{")
+        return [line[4:] for line in lines[start + 1:gen.block_end(lines, start)]]
+
+    def stored(self, text, namespace, name):
+        # Every name the six versions and the live graph freeze: a type that
+        # is absent from one of them is not what this comparison is about.
+        collected = []
+        gen.validate_storage_declaration(
+            self.frozen_class(text, namespace), name, self.known_names(), collected)
+        return collected
+
+    def known_names(self):
+        names = set(self.names) | set(gen.TOKEN_VALUE_TYPES)
+        return names | {name for _, _, name in self.model_files()}
+
+    def render(self, source=None):
+        body, helpers = gen.slim_model(source or self.SOURCE, "PersistentThing", {"PersistentThing"})
+        return "\n".join(body), "\n".join(line for helper in helpers for line in helper)
+
+    def test_should_keep_every_stored_declaration_when_members_are_dropped(self):
+        namespaces = set()
+        dropped = 0
+        for path, namespace, name in self.model_files():
+            with self.subTest(file=os.path.basename(path)):
+                namespaces.add(namespace)
+                full, slim = self.full[path], self.slim[path]
+                declarations = self.stored(full, namespace, name)
+                self.assertGreater(len(declarations), 1)
+                self.assertEqual(self.stored(slim, namespace, name), declarations)
+                # Nothing is rewritten: below the header comment, every slim
+                # line is a line of the whole copy, in the same order.
+                remaining = iter(full.splitlines())
+                for line in slim.splitlines()[slim.splitlines().index(f"extension {namespace} {{"):]:
+                    self.assertIn(line, remaining)
+                dropped += len(full.splitlines()) - len(slim.splitlines())
+        self.assertEqual(namespaces, {
+            "DashSchemaV1", "DashSchemaV2", "DashSchemaSnapshotV3", "DashSchemaSnapshotV4",
+            "DashSchemaSnapshotV5", "DashSchemaSnapshotV6", "DashSchemaSnapshotLive"})
+        self.assertGreater(dropped, 10000)
+
+    def test_should_keep_the_helpers_an_initializer_calls(self):
+        body, helpers = self.render()
+        # Called from an initializer, and what those call in turn.
+        self.assertIn("func makeOwner(", body)
+        self.assertIn('static let suffix = "!"', body)
+        self.assertIn("static func normalize(", helpers)
+        self.assertIn("static func fold(", helpers)
+        for left_out in ("title", "rename", "unused", "summary", "legacy"):
+            self.assertNotIn(left_out, body + helpers)
+        for namespace in ("DashSchemaV1", "DashSchemaSnapshotV6", "DashSchemaSnapshotLive"):
+            name = self.slim[f"{gen.OUT_DIR}/{namespace}+PersistentDPNSName.swift"]
+            self.assertIn(f"\nextension {namespace}.PersistentDPNSName {{\n    static func normalize(", name)
+            self.assertEqual(name.count("\nextension "), 2)
+            txo = self.slim[f"{gen.OUT_DIR}/{namespace}+PersistentTxo.swift"]
+            self.assertIn("        static func makeOutpoint(", txo)
+
+    def test_should_keep_every_initializer_with_its_signature(self):
+        body, _ = self.render()
+        self.assertIn("    init(id: String, owner: String) {\n        self.id = Self.normalize(id)", body)
+        self.assertIn("    convenience init?(packed: String) {\n        guard packed.isEmpty == false", body)
+        signature = re.compile(r"^        (?:convenience )?init[?!]?\(.*$", re.M)
+        found = 0
+        for path, _, _ in self.model_files():
+            with self.subTest(file=os.path.basename(path)):
+                self.assertEqual(signature.findall(self.slim[path]), signature.findall(self.full[path]))
+                found += len(signature.findall(self.slim[path]))
+        self.assertGreater(found, 7 * 30)
+
+    def test_should_leave_value_types_whole(self):
+        others = [path for path in self.full if not os.path.basename(path).split("+")[1].startswith("Persistent")]
+        self.assertEqual(len([path for path in others if path.endswith("+TokenTypes.swift")]), 6)
+        self.assertEqual(len([path for path in others if path.endswith("+Schema.swift")]), 4)
+        for path in others:
+            with self.subTest(file=os.path.basename(path)):
+                self.assertEqual(self.slim[path], self.full[path])
+
+    def test_should_keep_the_source_layout_of_what_stays(self):
+        body, helpers = self.render()
+        self.assertEqual(body, """@Model
+final class PersistentThing {
+    #Index<PersistentThing>([\\.owner])
+
+    @Attribute(.unique) var id: String
+    var owner: String = "nobody" // a trailing comment
+    @Relationship(deleteRule: .cascade, inverse: \\PersistentThing.parent)
+    var children: [PersistentThing] = []
+    var parent: PersistentThing?
+
+    init(id: String, owner: String) {
+        self.id = Self.normalize(id)
+        self.owner = makeOwner(owner)
+    }
+
+    convenience init?(packed: String) {
+        guard packed.isEmpty == false else { return nil }
+        self.init(id: packed, owner: packed)
+    }
+
+    func makeOwner(_ owner: String) -> String {
+        owner + PersistentThing.suffix
+    }
+
+    static let suffix = "!"
+}""")
+        self.assertEqual(helpers.count("\n"), 5)
+
+    def refused(self, declaration, error, *, extension=""):
+        source = ("@Model\npublic final class PersistentThing {\n    var id: String\n"
+                  + declaration + "\n    init() { self.id = \"\" }\n}\n" + extension)
+        with self.assertRaisesRegex(SystemExit, error):
+            self.render(source)
+
+    def test_should_refuse_a_transient_property(self):
+        self.refused("    @Transient var cache: Int = 0", "PersistentThing.cache: a @Transient property")
+
+    def test_should_refuse_a_property_observer(self):
+        self.refused("    var count: Int = 0 { didSet { print(count) } }",
+                     "PersistentThing.count: a property observer")
+        self.refused("    var count: Int {\n        willSet { print(newValue) }\n    }",
+                     "PersistentThing.count: a property observer")
+
+    def test_should_refuse_a_nested_type_in_a_model(self):
+        self.refused("    enum Kind { case one }", "PersistentThing.Kind: a nested type in a model")
+
+    def test_should_refuse_an_initializer_in_an_extension(self):
+        self.refused("", "PersistentThing.init: an initializer in an extension",
+                     extension="extension PersistentThing {\n    convenience init(other: String) { self.init() }\n}\n")
+
+    def test_should_refuse_a_conformance_it_would_drop(self):
+        self.refused("", "a conformance in an extension",
+                     extension="extension PersistentThing: Identifiable {\n}\n")
+        with self.assertRaisesRegex(SystemExit, "a conformance on a model"):
+            self.render("@Model\npublic final class PersistentThing: Hashable {\n    var id: String\n}\n")
+
+    def test_should_refuse_a_slim_class_that_lost_a_stored_declaration(self):
+        members = gen.class_members
+
+        def misread(lines, owner):
+            # A stored property taken for a computed one that nothing calls.
+            return [dataclasses.replace(member, kind="computed") if member.name == "children" else member
+                    for member in members(lines, owner)]
+
+        with mock.patch.object(gen, "class_members", side_effect=misread):
+            with self.assertRaisesRegex(SystemExit, "does not store what its source stores"):
+                self.render()
+
+    def test_should_render_the_legacy_fixture_graph_in_the_full_format(self):
+        # Its manifest records digests of the whole-class text, and no file of
+        # it is committed, so it stays whole whatever the snapshots hold.
+        with mock.patch.object(gen, "SLIM_SNAPSHOTS", True):
+            graph = historical.verify(ROOT)
+            path = f"{gen.OUT_DIR}/DashSchemaSnapshotV1+PersistentDPNSName.swift"
+            self.assertIn("exactly as schema DashSchemaSnapshotV1 registered it", graph[path])
+            self.assertIn("var network: Network {", graph[path])
+            # The same switch does reach the committed snapshots.
+            slim = gen.render_baseline(ROOT)
+            self.assertEqual(slim, {path: self.slim[path] for path in slim})
+            self.assertNotEqual(slim, gen.render_baseline(ROOT, slim=False))
 
 
 if __name__ == "__main__":
