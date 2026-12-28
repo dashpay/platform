@@ -26,8 +26,6 @@ mod tests {
     use drive_abci::config::{
         ExecutionConfig, PlatformConfig, PlatformTestConfig, ValidatorSetConfig,
     };
-    use drive_abci::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
-    use drive_abci::execution::types::block_state_info::v0::BlockStateInfoV0Getters;
     use drive_abci::mimic::CHAIN_ID;
     use drive_abci::platform_types::platform::Platform;
     use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
@@ -557,16 +555,28 @@ mod tests {
             if reject_later_round {
                 let response = abci_app.process_proposal(rejected).expect("candidate B");
                 assert_eq!(response.status, ProposalStatus::Reject as i32);
-                assert_token_history(abci_app.platform, None, 1, historical_token_history);
+                assert_ne!(
+                    response.app_hash,
+                    vec![0u8; 32],
+                    "B must be rejected after execution"
+                );
                 assert!(
                     abci_app
                         .block_execution_context
                         .read()
                         .expect("context lock")
-                        .as_ref()
-                        .is_some_and(|context| context.block_state_info().round() == 1),
-                    "B must be rejected after execution replaced A's context"
+                        .is_none(),
+                    "rejecting B must clear the block execution context"
                 );
+                assert!(
+                    abci_app
+                        .transaction
+                        .read()
+                        .expect("transaction lock")
+                        .is_none(),
+                    "rejecting B must drop the speculative transaction"
+                );
+                assert_token_history(abci_app.platform, None, 1, historical_token_history);
                 assert_eq!(
                     abci_app
                         .platform

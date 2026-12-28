@@ -1,0 +1,504 @@
+/**
+ * DashPay contacts: sending public and private contact requests, syncing
+ * them, the contact lists, accepting a request, a private contact's details
+ * and reserving a contact's payment address. The session's identityId is
+ * our own identity in every call: the sender, the one accepting, the payer.
+ *
+ * The two calls that pay for a request through a key exchange are recorded in
+ * `contactRequests`, as those of the other screens are: while one runs for a
+ * contact, or may be paid for, no other request to that contact or accept of
+ * theirs is called from here, and the output says so.
+ *
+ * An accept that is paid from the shielded balance asks first
+ * (`useAcceptQuestion`): one through a key exchange always, and
+ * `acceptContactRequest` where the wallet answers the request privately. Where it
+ * asks nothing it makes `acceptPublicContactRequest`, which cannot pay from there:
+ * `acceptContactRequest` would, for a private request that the wallet finds only then.
+ */
+import React, { useState } from 'react';
+import {
+  acceptContactRequest,
+  acceptContactRequestThroughKeyExchange,
+  acceptPublicContactRequest,
+  contactLists,
+  contactRequestRoute,
+  privateContact,
+  latestContactRequests,
+  reserveContactPaymentAddress,
+  sendContactRequest,
+  sendKeyExchangeContactRequest,
+  sendPrivateContactRequest,
+  syncContactRequests,
+  syncContactRequestsReporting,
+  syncKeyExchangeContactRequests,
+  syncPrivateContactRequests,
+} from '@dashevo/react-native-sdk';
+import type {
+  KeyExchangeRequestIntent,
+  SendContactRequestArgs,
+  SendKeyExchangeContactRequestArgs,
+  SendPrivateContactRequestArgs,
+} from '@dashevo/react-native-sdk';
+import { Action } from '../../components/Action';
+import { ChoiceField, Section, TextField } from '../../components/fields';
+import {
+  numberArg,
+  optionalText,
+  requiredNumberArg,
+  withoutOmitted,
+} from '../../inputs';
+import { useSession } from '../../session';
+import { useAcceptQuestion } from './AcceptQuestion';
+import { alreadySentMessage } from './contactRequestNotices';
+import { useContactRequestReads } from './contactRequestReads';
+import { contactRequests, endOfSend } from './contactRequests';
+import type { RequestKind } from './contactRequests';
+import { walletRepliesPrivately } from './contactRequestRoutes';
+import { contactNameInText } from './contactRequestRuns';
+
+export function ContactsScreen() {
+  const { managerId, walletId, identityId } = useSession();
+
+  const [requestRecipientId, setRequestRecipientId] = useState('');
+  const [requestAccountLabel, setRequestAccountLabel] = useState('');
+  const [requestAutoAcceptProof, setRequestAutoAcceptProof] = useState('');
+
+  const [privateAccount, setPrivateAccount] = useState('');
+  const [privateRecipientId, setPrivateRecipientId] = useState('');
+  const [privateAccountLabel, setPrivateAccountLabel] = useState('');
+  const [privateAutoAcceptProof, setPrivateAutoAcceptProof] = useState('');
+
+  const [maxPages, setMaxPages] = useState('');
+
+  const [acceptSenderIdentityId, setAcceptSenderIdentityId] = useState('');
+  const [acceptAccount, setAcceptAccount] = useState('');
+  const [publicSenderId, setPublicSenderId] = useState('');
+
+  const [routeContactId, setRouteContactId] = useState('');
+  const [exchangeAccount, setExchangeAccount] = useState('0');
+  const [exchangeRecipientId, setExchangeRecipientId] = useState('');
+  const [exchangeIntent, setExchangeIntent] =
+    useState<KeyExchangeRequestIntent>('first');
+  const [exchangeAccountLabel, setExchangeAccountLabel] = useState('');
+  const [exchangeSenderId, setExchangeSenderId] = useState('');
+  const [exchangeAcceptAccount, setExchangeAcceptAccount] = useState('0');
+  const [latestContactId, setLatestContactId] = useState('');
+
+  const reads = useContactRequestReads();
+  const accept = useAcceptQuestion('acceptContactRequest-question');
+  const exchangeAccept = useAcceptQuestion(
+    'acceptContactRequestThroughKeyExchange-question',
+  );
+  const pairWith = (contactId: string) => ({
+    managerId,
+    walletId,
+    identityId,
+    contactId,
+  });
+  const paidRequest = (
+    contactId: string,
+    kind: RequestKind,
+    account: string,
+    accountLabel?: string,
+  ) => ({
+    pair: pairWith(contactId),
+    kind,
+    contactName: contactNameInText(reads, pairWith(contactId)),
+    account: requiredNumberArg(account),
+    accountLabel,
+    isRetry: false,
+  });
+
+  const [privateContactIdentityId, setPrivateContactIdentityId] = useState('');
+  const [reserveToContactIdentityId, setReserveToContactIdentityId] =
+    useState('');
+
+  return (
+    <>
+      <Section
+        title="Contact requests"
+        note="The session's identityId is the sender. Neither SDK announces an incoming request: sync, then read contactLists."
+      />
+
+      <Action
+        call="sendContactRequest"
+        pays
+        note="Uses managerId, walletId and identityId (senderId). This request is public: anybody can see on chain which two identities it connects. Both identities need the classical DashPay keys. One created at protocol version 16 has none until it adds them: Identities > Identity > Keys > Add or disable keys."
+        run={() =>
+          contactRequests.unlessBusy(pairWith(requestRecipientId), () =>
+            sendContactRequest(
+              managerId,
+              walletId,
+              withoutOmitted<SendContactRequestArgs>({
+                senderId: identityId,
+                recipientId: requestRecipientId,
+                accountLabel: optionalText(requestAccountLabel),
+                autoAcceptProof: optionalText(requestAutoAcceptProof),
+              }),
+            ),
+          )
+        }
+      >
+        <TextField
+          testID="sendContactRequest-recipientId-input"
+          label="recipientId"
+          value={requestRecipientId}
+          onChangeText={setRequestRecipientId}
+        />
+        <TextField
+          testID="sendContactRequest-accountLabel-input"
+          label="accountLabel (empty: left out)"
+          value={requestAccountLabel}
+          onChangeText={setRequestAccountLabel}
+        />
+        <TextField
+          testID="sendContactRequest-autoAcceptProof-input"
+          label="autoAcceptProof (hex; empty: left out)"
+          value={requestAutoAcceptProof}
+          onChangeText={setRequestAutoAcceptProof}
+        />
+      </Action>
+
+      <Action
+        call="sendPrivateContactRequest"
+        pays
+        note="Uses managerId, walletId and identityId (senderId). Paid from the shielded account."
+        run={() =>
+          contactRequests.unlessBusy(pairWith(privateRecipientId), () =>
+            sendPrivateContactRequest(
+              managerId,
+              walletId,
+              withoutOmitted<SendPrivateContactRequestArgs>({
+                account: requiredNumberArg(privateAccount),
+                senderId: identityId,
+                recipientId: privateRecipientId,
+                accountLabel: optionalText(privateAccountLabel),
+                autoAcceptProof: optionalText(privateAutoAcceptProof),
+              }),
+            ),
+          )
+        }
+      >
+        <TextField
+          testID="sendPrivateContactRequest-account-input"
+          label="account (shielded; empty: left out)"
+          value={privateAccount}
+          onChangeText={setPrivateAccount}
+        />
+        <TextField
+          testID="sendPrivateContactRequest-recipientId-input"
+          label="recipientId"
+          value={privateRecipientId}
+          onChangeText={setPrivateRecipientId}
+        />
+        <TextField
+          testID="sendPrivateContactRequest-accountLabel-input"
+          label="accountLabel (empty: left out)"
+          value={privateAccountLabel}
+          onChangeText={setPrivateAccountLabel}
+        />
+        <TextField
+          testID="sendPrivateContactRequest-autoAcceptProof-input"
+          label="autoAcceptProof (hex; empty: left out)"
+          value={privateAutoAcceptProof}
+          onChangeText={setPrivateAutoAcceptProof}
+        />
+      </Action>
+
+      <Action
+        call="syncContactRequests"
+        note="Uses managerId and walletId. Public requests of every identity of the wallet."
+        run={() => syncContactRequests(managerId, walletId)}
+      />
+
+      <Action
+        call="syncContactRequestsReporting"
+        note="Uses managerId and walletId. The same read, which says which identities it did not cover. It resolves also when Platform answered for none (reachedNone)."
+        run={() => syncContactRequestsReporting(managerId, walletId)}
+      />
+
+      <Action
+        call="syncPrivateContactRequests"
+        note="Uses managerId and walletId. Private requests of every identity of the wallet."
+        run={() =>
+          syncPrivateContactRequests(managerId, walletId, numberArg(maxPages))
+        }
+      >
+        <TextField
+          testID="syncPrivateContactRequests-maxPages-input"
+          label="maxPages (empty: left out, read to the end)"
+          value={maxPages}
+          onChangeText={setMaxPages}
+        />
+      </Action>
+
+      <Action
+        call="syncKeyExchangeContactRequests"
+        note="Uses managerId and walletId. Requests that came through a key exchange (protocol version 16), of every identity of the wallet; reads the key exchanges first. An identity created earlier needs the keys for key exchanges: Identities > Identity > Keys > Add or disable keys."
+        run={() => syncKeyExchangeContactRequests(managerId, walletId)}
+        onSuccess={report => {
+          if (report?.disposition === 'complete') {
+            contactRequests.wereRead(managerId, walletId);
+          }
+        }}
+      />
+
+      <Section
+        title="Through a key exchange (protocol version 16)"
+        note="The single calls. DashPay > Add contact, a request's page and a contact's page run them in order: syncKeyExchangeContactRequests, contactRequestRoute, then the call that pays."
+      />
+
+      <Action
+        call="contactRequestRoute"
+        note="Uses managerId, walletId and identityId. How a request to the contact goes out now, as Rust decides it. Sends nothing."
+        run={() =>
+          contactRequestRoute(
+            managerId,
+            walletId,
+            identityId,
+            optionalText(routeContactId),
+          )
+        }
+      >
+        <TextField
+          testID="contactRequestRoute-contactId-input"
+          label="contactId (empty: left out, the identity's own side)"
+          value={routeContactId}
+          onChangeText={setRouteContactId}
+        />
+      </Action>
+
+      <Action
+        call="sendKeyExchangeContactRequest"
+        pays
+        note="Uses managerId, walletId and identityId (senderId). Paid from the shielded account; takes a minute or two and goes on when this screen is left. first finds a request already sent through a key exchange and pays nothing then; every rotation can pay, a repeated one included."
+        run={() =>
+          contactRequests.track(
+            paidRequest(
+              exchangeRecipientId,
+              exchangeIntent,
+              exchangeAccount,
+              optionalText(exchangeAccountLabel),
+            ),
+            () =>
+              sendKeyExchangeContactRequest(
+                managerId,
+                walletId,
+                withoutOmitted<SendKeyExchangeContactRequestArgs>({
+                  account: requiredNumberArg(exchangeAccount),
+                  senderId: identityId,
+                  recipientId: exchangeRecipientId,
+                  intent: exchangeIntent,
+                  accountLabel: optionalText(exchangeAccountLabel),
+                }),
+              ),
+            endOfSend,
+          )
+        }
+        noteOf={outcome =>
+          outcome === 'alreadySent' ? alreadySentMessage(exchangeIntent) : null
+        }
+      >
+        <TextField
+          testID="sendKeyExchangeContactRequest-account-input"
+          label="account (shielded; empty: left out)"
+          value={exchangeAccount}
+          onChangeText={setExchangeAccount}
+        />
+        <TextField
+          testID="sendKeyExchangeContactRequest-recipientId-input"
+          label="recipientId"
+          value={exchangeRecipientId}
+          onChangeText={setExchangeRecipientId}
+        />
+        <ChoiceField
+          testID="sendKeyExchangeContactRequest-intent"
+          label="intent"
+          options={['first', 'rotation'] as const}
+          value={exchangeIntent}
+          onChange={setExchangeIntent}
+        />
+        <TextField
+          testID="sendKeyExchangeContactRequest-accountLabel-input"
+          label="accountLabel (empty: left out)"
+          value={exchangeAccountLabel}
+          onChangeText={setExchangeAccountLabel}
+        />
+      </Action>
+
+      <Action
+        call="acceptContactRequestThroughKeyExchange"
+        pays
+        note="Uses managerId, walletId and identityId (ourIdentityId). Replies through a key exchange, paid from the shielded account. A request sent to them before is taken as the reply, and nothing is paid then: the call does not say which. Asks first."
+        run={async () => {
+          await exchangeAccept.ask(
+            pairWith(exchangeSenderId),
+            async () => true,
+          );
+          return contactRequests.track(
+            paidRequest(exchangeSenderId, 'reply', exchangeAcceptAccount),
+            () =>
+              acceptContactRequestThroughKeyExchange(
+                managerId,
+                walletId,
+                identityId,
+                exchangeSenderId,
+                requiredNumberArg(exchangeAcceptAccount),
+              ),
+            () => ({ kind: 'sent' }),
+          );
+        }}
+      >
+        <TextField
+          testID="acceptContactRequestThroughKeyExchange-senderIdentityId-input"
+          label="senderIdentityId"
+          value={exchangeSenderId}
+          onChangeText={setExchangeSenderId}
+        />
+        <TextField
+          testID="acceptContactRequestThroughKeyExchange-account-input"
+          label="account (shielded; empty: passed as undefined)"
+          value={exchangeAcceptAccount}
+          onChangeText={setExchangeAcceptAccount}
+        />
+      </Action>
+      {exchangeAccept.question}
+
+      <Action
+        call="latestContactRequests"
+        note="Uses managerId, walletId and identityId. Local state: how the latest request in each direction went, and whether another one through a key exchange can follow ours (rotation). Only possible says that it can."
+        run={() =>
+          latestContactRequests(
+            managerId,
+            walletId,
+            identityId,
+            latestContactId,
+          )
+        }
+      >
+        <TextField
+          testID="latestContactRequests-contactId-input"
+          label="contactId"
+          value={latestContactId}
+          onChangeText={setLatestContactId}
+        />
+      </Action>
+
+      <Section
+        title="Contacts"
+        note="The session's identityId is our identity."
+      />
+
+      <Action
+        call="contactLists"
+        note="Uses managerId, walletId and identityId. Local state."
+        run={() => contactLists(managerId, walletId, identityId)}
+      />
+
+      <Action
+        call="acceptContactRequest"
+        pays
+        note="Uses managerId, walletId and identityId (ourIdentityId). Replies the way the request came: privately, paid from the shielded account, to a private one. Asks the wallet which it is (privateContact), and asks you before it pays. For a public one it calls acceptPublicContactRequest, which sends nothing where the wallet finds a private request after all: press again then."
+        run={async () => {
+          const pair = pairWith(acceptSenderIdentityId);
+          const hasAgreed = await accept.ask(pair, () =>
+            walletRepliesPrivately(pair),
+          );
+          return contactRequests.unlessBusy(pair, () =>
+            hasAgreed
+              ? acceptContactRequest(
+                  managerId,
+                  walletId,
+                  identityId,
+                  acceptSenderIdentityId,
+                  requiredNumberArg(acceptAccount),
+                )
+              : acceptPublicContactRequest(
+                  managerId,
+                  walletId,
+                  identityId,
+                  acceptSenderIdentityId,
+                ),
+          );
+        }}
+      >
+        <TextField
+          testID="acceptContactRequest-senderIdentityId-input"
+          label="senderIdentityId"
+          value={acceptSenderIdentityId}
+          onChangeText={setAcceptSenderIdentityId}
+        />
+        <TextField
+          testID="acceptContactRequest-account-input"
+          label="account (shielded; empty: passed as undefined)"
+          value={acceptAccount}
+          onChangeText={setAcceptAccount}
+        />
+      </Action>
+      {accept.question}
+
+      <Action
+        call="acceptPublicContactRequest"
+        pays
+        note="Uses managerId, walletId and identityId (ourIdentityId). Replies with a public contactRequest document, for a document fee, and never pays from the shielded balance: code 68, with nothing sent, for a request that came privately."
+        run={() =>
+          contactRequests.unlessBusy(pairWith(publicSenderId), () =>
+            acceptPublicContactRequest(
+              managerId,
+              walletId,
+              identityId,
+              publicSenderId,
+            ),
+          )
+        }
+      >
+        <TextField
+          testID="acceptPublicContactRequest-senderIdentityId-input"
+          label="senderIdentityId"
+          value={publicSenderId}
+          onChangeText={setPublicSenderId}
+        />
+      </Action>
+
+      <Action
+        call="privateContact"
+        note="Uses managerId, walletId and identityId (ourIdentityId). Local state."
+        run={() =>
+          privateContact(
+            managerId,
+            walletId,
+            identityId,
+            privateContactIdentityId,
+          )
+        }
+      >
+        <TextField
+          testID="privateContact-contactIdentityId-input"
+          label="contactIdentityId"
+          value={privateContactIdentityId}
+          onChangeText={setPrivateContactIdentityId}
+        />
+      </Action>
+
+      <Action
+        call="reserveContactPaymentAddress"
+        note="Uses managerId, walletId and identityId (fromIdentityId). Each call consumes an address for good."
+        run={() =>
+          reserveContactPaymentAddress(
+            managerId,
+            walletId,
+            identityId,
+            reserveToContactIdentityId,
+          )
+        }
+      >
+        <TextField
+          testID="reserveContactPaymentAddress-toContactIdentityId-input"
+          label="toContactIdentityId"
+          value={reserveToContactIdentityId}
+          onChangeText={setReserveToContactIdentityId}
+        />
+      </Action>
+    </>
+  );
+}

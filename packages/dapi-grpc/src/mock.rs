@@ -7,6 +7,8 @@
 #[cfg(feature = "mocks")]
 pub mod serde_mockable;
 
+#[cfg(feature = "mocks")]
+use tonic::metadata::MetadataValue;
 use tonic::Streaming;
 
 /// Mocking support for messages.
@@ -102,11 +104,29 @@ impl Mockable for Vec<u8> {
 struct MockableStatus {
     code: i32,
     message: Vec<u8>,
+    // Record only the application headers needed to replay broadcast refusals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    application_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_index: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    committed_height: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    consensus_error: Option<Vec<u8>>,
 }
 impl Mockable for crate::tonic::Status {
     #[cfg(feature = "mocks")]
     fn mock_serialize(&self) -> Option<Vec<u8>> {
+        let header = |key: &'static str| self.metadata().get(key)?.to_str().ok().map(str::to_owned);
         let mockable = MockableStatus {
+            application_code: header("code"),
+            item_index: header("dash-batch-item-index"),
+            committed_height: header("dash-committed-height"),
+            consensus_error: self
+                .metadata()
+                .get_bin("dash-serialized-consensus-error-bin")
+                .and_then(|value| value.to_bytes().ok())
+                .map(|bytes| bytes.to_vec()),
             code: self.code().into(),
             message: self.message().as_bytes().to_vec(),
         };
@@ -116,10 +136,27 @@ impl Mockable for crate::tonic::Status {
 
     #[cfg(feature = "mocks")]
     fn mock_deserialize(data: &[u8]) -> Option<Self> {
-        let MockableStatus { code, message } =
-            serde_json::from_slice(data).expect("unable to deserialize tonic::Status");
-        let message = std::str::from_utf8(&message).expect("invalid utf8 message in tonic::Status");
-        Some(Self::new(code.into(), message))
+        let recorded: MockableStatus = serde_json::from_slice(data).ok()?;
+        let mut status = Self::new(
+            recorded.code.into(),
+            String::from_utf8(recorded.message).ok()?,
+        );
+        for (name, value) in [
+            ("code", recorded.application_code),
+            ("dash-batch-item-index", recorded.item_index),
+            ("dash-committed-height", recorded.committed_height),
+        ] {
+            if let Some(value) = value {
+                status.metadata_mut().insert(name, value.parse().ok()?);
+            }
+        }
+        if let Some(bytes) = recorded.consensus_error {
+            status.metadata_mut().insert_bin(
+                "dash-serialized-consensus-error-bin",
+                MetadataValue::from_bytes(&bytes),
+            );
+        }
+        Some(status)
     }
 }
 

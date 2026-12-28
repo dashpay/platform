@@ -1,5 +1,7 @@
 //! Claim a data contract's fee pots on `IdentityWallet` (protocol version 14).
 
+use super::signing_key::SignerRef;
+use crate::WalletResult;
 use std::collections::BTreeSet;
 use std::future::Future;
 
@@ -20,7 +22,6 @@ use dpp::prelude::{DataContract, Identifier};
 
 use crate::error::PlatformWalletError;
 
-use super::document::SignerRef;
 use super::signing_key::SigningAttempts;
 use super::*;
 
@@ -91,7 +92,7 @@ impl IdentityWallet {
         contract_id: &Identifier,
         pot: ContractFeePot,
         signer: &S,
-    ) -> Result<ClaimedContractFees, PlatformWalletError>
+    ) -> WalletResult<ClaimedContractFees>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -104,7 +105,7 @@ impl IdentityWallet {
                 |claimant, key| async move {
                     Ok(claimant
                         .claim_contract_fees_with_metadata(
-                            &self.sdk,
+                            &self.core.sdk,
                             *contract_id,
                             pot,
                             Some(&key),
@@ -144,7 +145,7 @@ impl IdentityWallet {
     pub async fn contract_fee_claim_eligibility(
         &self,
         contract_id: &Identifier,
-    ) -> Result<ContractFeeClaimEligibility, PlatformWalletError> {
+    ) -> WalletResult<ContractFeeClaimEligibility> {
         let (contract, seated_team) = self.fetch_contract_and_seated_team(contract_id).await?;
         let wallet_identities = self.wallet_signing_identity_ids().await?;
         Ok(contract_fee_claim_eligibility(
@@ -166,26 +167,23 @@ impl IdentityWallet {
     pub(super) async fn wallet_signing_identity(
         &self,
         identity_id: &Identifier,
-    ) -> Result<Identity, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = self.current_wallet_info(&wm)?;
+    ) -> WalletResult<Identity> {
+        let info = self.core.ledger().read().await?;
         info.identity_manager
-            .wallet_identity(&self.wallet_id, identity_id)
+            .wallet_identity(&self.core.wallet_id, identity_id)
             .map(|managed| managed.identity.clone())
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
     }
 
-    /// The ids of the signing identities this wallet holds.
-    pub(super) async fn wallet_signing_identity_ids(
-        &self,
-    ) -> Result<Vec<Identifier>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+    pub(super) async fn wallet_signing_identity_ids(&self) -> WalletResult<Vec<Identifier>> {
+        let info = self.core.ledger().read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(
                 "Wallet info not found in wallet manager".to_string(),
             )
         })?;
-        Ok(info.identity_manager.wallet_identity_ids(&self.wallet_id))
+        Ok(info
+            .identity_manager
+            .wallet_identity_ids(&self.core.wallet_id))
     }
 
     pub(super) async fn sign_with_a_moderation_key<S, T, Submit, Submitted>(
@@ -193,11 +191,11 @@ impl IdentityWallet {
         identity_id: &Identifier,
         attempts: &SigningAttempts<'_, S>,
         submit: Submit,
-    ) -> Result<T, PlatformWalletError>
+    ) -> WalletResult<T>
     where
         S: Signer<IdentityPublicKey> + ?Sized,
         Submit: Fn(Identity, IdentityPublicKey) -> Submitted,
-        Submitted: Future<Output = Result<T, PlatformWalletError>>,
+        Submitted: Future<Output = WalletResult<T>>,
     {
         let chosen = std::sync::Mutex::new(None);
         let (chosen, submit) = (&chosen, &submit);
@@ -248,14 +246,14 @@ impl IdentityWallet {
     pub(super) async fn fetch_contract_and_seated_team(
         &self,
         contract_id: &Identifier,
-    ) -> Result<(DataContract, Option<ModerationTeam>), PlatformWalletError> {
-        let contract = DataContract::fetch(&self.sdk, *contract_id).await?.ok_or(
-            PlatformWalletError::ContractNotFound {
+    ) -> WalletResult<(DataContract, Option<ModerationTeam>)> {
+        let contract = DataContract::fetch(&self.core.sdk, *contract_id)
+            .await?
+            .ok_or(PlatformWalletError::ContractNotFound {
                 contract_id: *contract_id,
-            },
-        )?;
+            })?;
         let seated_team = if declares_elected_moderation(&contract) {
-            self.sdk.fetch_moderation_team(*contract_id).await?
+            self.core.sdk.fetch_moderation_team(*contract_id).await?
         } else {
             None
         };

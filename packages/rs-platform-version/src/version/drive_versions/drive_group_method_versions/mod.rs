@@ -85,4 +85,13 @@ pub struct DriveShieldedMethodVersions {
     pub has_nullifier: FeatureVersion,
     pub read_total_balance: FeatureVersion,
     pub notes_count: FeatureVersion,
+    pub read_latest_recorded_anchor: FeatureVersion,
+    pub read_anchors: FeatureVersion,
+    pub read_encrypted_notes: FeatureVersion,
+    pub prove_notes_count: FeatureVersion,
+    pub prove_pool_state: FeatureVersion,
+    pub prove_nullifiers: FeatureVersion,
+    pub prove_anchors: FeatureVersion,
+    pub prove_latest_recorded_anchor: FeatureVersion,
+    pub prove_encrypted_notes: FeatureVersion,
 }

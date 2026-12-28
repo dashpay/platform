@@ -164,7 +164,7 @@ fn platform_with_core(
         .drive_abci
         .methods
         .core_based_updates
-        .update_masternode_list
+        .update_state_masternode_list
         >= 2
     {
         platform

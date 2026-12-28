@@ -93,7 +93,7 @@ struct SelectMainNameView: View {
                     }
 
                     // Show current selection
-                    if let currentMain = identity.mainDpnsName {
+                    if let currentMain = identity.ownedMainDpnsName {
                         Section("Current Main Name") {
                             HStack {
                                 Text(currentMain)
@@ -143,8 +143,9 @@ struct SelectMainNameView: View {
                 }
             }
             .onAppear {
-                // Initialize with current main name
-                selectedName = identity.mainDpnsName
+                // Initialize with the current main name; a pick that was sold
+                // or transferred is no longer one.
+                selectedName = identity.ownedMainDpnsName
                 loadNamesFromWallet()
             }
         }

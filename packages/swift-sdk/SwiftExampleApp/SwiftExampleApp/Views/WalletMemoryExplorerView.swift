@@ -917,7 +917,12 @@ struct WalletMemoryDetailView: View {
         coreState = walletManager.coreWalletState(for: walletId)
         identityWalletState = walletManager.identityWalletState(for: walletId)
         providerState = walletManager.platformAddressProviderState(for: walletId)
-        trackedAssetLocks = walletManager.trackedAssetLocks(for: walletId)
+        do {
+            trackedAssetLocks = try walletManager.trackedAssetLocks(for: walletId)
+        } catch {
+            errors.append("Tracked asset locks failed: \(error.localizedDescription)")
+            trackedAssetLocks = []
+        }
         instantSendLocks = walletManager.instantSendLockTxids(for: walletId)
         outOfWalletIds = walletManager.identityManagerOutOfWalletIds(for: walletId)
         walletIdentityRows = walletManager.identityManagerWalletIdentities(for: walletId)
@@ -1431,6 +1436,9 @@ private func trackedAssetLockStatusLabel(_ tag: UInt8) -> String {
     case 2: return "InstantSendLocked"
     case 3: return "ChainLocked"
     case 4: return "Consumed"
+    case 5: return "RecoveredFromChain"
+    case 6: return "DrainCompleted"
+    case 7: return "Refunded"
     default: return "Unknown(\(tag))"
     }
 }

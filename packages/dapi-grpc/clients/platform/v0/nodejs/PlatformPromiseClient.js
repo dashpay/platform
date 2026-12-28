@@ -26,6 +26,8 @@ const {
           v0: {
             BroadcastStateTransitionRequest: PBJSBroadcastStateTransitionRequest,
             BroadcastStateTransitionResponse: PBJSBroadcastStateTransitionResponse,
+            GetAssetLockOutpointInfoRequest: PBJSGetAssetLockOutpointInfoRequest,
+            GetAssetLockOutpointInfoResponse: PBJSGetAssetLockOutpointInfoResponse,
             GetIdentityRequest: PBJSGetIdentityRequest,
             GetIdentityResponse: PBJSGetIdentityResponse,
             GetIdentitiesContractKeysRequest: PBJSGetIdentitiesContractKeysRequest,
@@ -82,8 +84,8 @@ const {
             GetOwnerTransactionsInBlockResponse: PBJSGetOwnerTransactionsInBlockResponse,
             GetBlocksRequest: PBJSGetBlocksRequest,
             GetBlocksResponse: PBJSGetBlocksResponse,
-            SubscribeToStateTransitionsRequest: PBJSSubscribeToStateTransitionsRequest,
-            SubscribeToStateTransitionsResponse: PBJSSubscribeToStateTransitionsResponse,
+            SubscribeToEventsRequest: PBJSSubscribeToEventsRequest,
+            SubscribeToEventsResponse: PBJSSubscribeToEventsResponse,
           },
         },
       },
@@ -93,6 +95,7 @@ const {
 
 const {
   BroadcastStateTransitionResponse: ProtocBroadcastStateTransitionResponse,
+  GetAssetLockOutpointInfoResponse: ProtocGetAssetLockOutpointInfoResponse,
   GetIdentityResponse: ProtocGetIdentityResponse,
   GetIdentitiesContractKeysResponse: ProtocGetIdentitiesContractKeysResponse,
   GetDataContractResponse: ProtocGetDataContractResponse,
@@ -120,7 +123,7 @@ const {
   GetRecentStateTransitionStatusResponse: ProtocGetRecentStateTransitionStatusResponse,
   GetOwnerTransactionsInBlockResponse: ProtocGetOwnerTransactionsInBlockResponse,
   GetBlocksResponse: ProtocGetBlocksResponse,
-  SubscribeToStateTransitionsResponse: ProtocSubscribeToStateTransitionsResponse,
+  SubscribeToEventsResponse: ProtocSubscribeToEventsResponse,
 } = require('./platform_protoc');
 
 const getPlatformDefinition = require('../../../../lib/getPlatformDefinition');
@@ -149,6 +152,10 @@ class PlatformPromiseClient {
 
     this.client.broadcastStateTransition = promisify(
       this.client.broadcastStateTransition.bind(this.client),
+    );
+
+    this.client.getAssetLockOutpointInfo = promisify(
+      this.client.getAssetLockOutpointInfo.bind(this.client),
     );
 
     this.client.getIdentity = promisify(
@@ -289,6 +296,46 @@ class PlatformPromiseClient {
           ),
         ],
         ...options,
+      },
+    );
+  }
+
+  /**
+   * @param {!GetAssetLockOutpointInfoRequest} getAssetLockOutpointInfoRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetAssetLockOutpointInfoResponse>}
+   */
+  getAssetLockOutpointInfo(
+    getAssetLockOutpointInfoRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    // Preserve the conversion interceptor when callers add authentication, tracing, or
+    // other interceptors of their own.
+    const { interceptors: callerInterceptors = [], ...callOptions } = options;
+
+    return this.client.getAssetLockOutpointInfo(
+      getAssetLockOutpointInfoRequest,
+      convertObjectToMetadata(metadata),
+      {
+        ...callOptions,
+        interceptors: [
+          ...callerInterceptors,
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetAssetLockOutpointInfoResponse,
+              PBJSGetAssetLockOutpointInfoResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetAssetLockOutpointInfoRequest,
+            ),
+          ),
+        ],
       },
     );
   }
@@ -1214,13 +1261,13 @@ class PlatformPromiseClient {
    * Committed state transitions matching the request's filters, block by block, with
    * checkpoints to resume from. The node asserts what it sends and does not prove it.
    *
-   * @param {!SubscribeToStateTransitionsRequest} subscribeToStateTransitionsRequest
+   * @param {!SubscribeToEventsRequest} subscribeToEventsRequest
    * @param {?Object<string, string>} metadata
    * @param {CallOptions} [options={}]
-   * @return {!grpc.web.ClientReadableStream<!SubscribeToStateTransitionsResponse>|undefined}
+   * @return {!grpc.web.ClientReadableStream<!SubscribeToEventsResponse>|undefined}
    */
-  subscribeToStateTransitions(
-    subscribeToStateTransitionsRequest,
+  subscribeToEvents(
+    subscribeToEventsRequest,
     metadata = {},
     options = {},
   ) {
@@ -1232,8 +1279,8 @@ class PlatformPromiseClient {
     // plain objects the service sends, so they see the messages and the conversion still runs.
     const { interceptors: callerInterceptors = [], ...callOptions } = options;
 
-    return this.client.subscribeToStateTransitions(
-      subscribeToStateTransitionsRequest,
+    return this.client.subscribeToEvents(
+      subscribeToEventsRequest,
       convertObjectToMetadata(metadata),
       {
         ...callOptions,
@@ -1241,11 +1288,11 @@ class PlatformPromiseClient {
           ...callerInterceptors,
           jsonToProtobufInterceptorFactory(
             jsonToProtobufFactory(
-              ProtocSubscribeToStateTransitionsResponse,
-              PBJSSubscribeToStateTransitionsResponse,
+              ProtocSubscribeToEventsResponse,
+              PBJSSubscribeToEventsResponse,
             ),
             protobufToJsonFactory(
-              PBJSSubscribeToStateTransitionsRequest,
+              PBJSSubscribeToEventsRequest,
             ),
           ),
         ],

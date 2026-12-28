@@ -3,7 +3,7 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
-use crate::execution::validation::state_transition::identity_create::identity_and_signatures::v0::IdentityCreateStateTransitionIdentityAndSignaturesValidationV0;
+use crate::execution::validation::state_transition::identity_create::identity_and_signatures::IdentityCreateStateTransitionIdentityAndSignaturesValidation;
 use dpp::consensus::basic::invalid_identifier_error::InvalidIdentifierError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
@@ -101,10 +101,13 @@ impl IdentityCreateStateTransitionAdvancedStructureValidationV1 for IdentityCrea
             ));
         }
 
-        let validation_result = self.validate_identity_create_state_transition_signatures_v0(
+        // In place: the version table selects the check that was called here by name, generation 0
+        // for every protocol version that selects this generation, so nothing changes.
+        let validation_result = self.validate_identity_create_state_transition_signatures(
             signable_bytes,
             execution_context,
-        );
+            platform_version,
+        )?;
 
         if validation_result.is_valid() {
             Ok(ConsensusValidationResult::new())

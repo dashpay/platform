@@ -11,7 +11,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 use dash_sdk::{
-    platform::transition::update_identity_key_limits::raised_key_limits,
+    platform::transition::update_identity_key_limits::raised_key_limits_at,
     query_types::IdentityNonceFetcher,
 };
 use dpp::{
@@ -35,10 +35,10 @@ use super::{
     super::{
         identity_handle::{derive_ecdsa_identity_auth_keypair_from_master, MASTER_KEY_INDEX},
         master_key_lookup::test_support::expect_index_lookups,
-        signing_key::tests::{CapturingStore, MismatchedStoredKeys},
     },
     IdentityWallet,
 };
+use crate::test_support::signing::{CapturingStore, MismatchedStoredKeys};
 use crate::{changeset::Merge, events::EventHandler, BlockTime};
 
 const SEED: [u8; 64] = [7; 64];
@@ -71,6 +71,9 @@ fn identity_at_revision_1() -> Identity {
     identity.add_public_key(key(0, SecurityLevel::MASTER));
     identity.add_public_key(key(1, SecurityLevel::HIGH));
     identity.add_public_key(key(2, SecurityLevel::CRITICAL));
+    // Second keys of the two levels, so that a test may disable 1 or 2.
+    identity.add_public_key(key(5, SecurityLevel::HIGH));
+    identity.add_public_key(key(6, SecurityLevel::CRITICAL));
     identity.set_revision(1);
     identity.set_balance(BALANCE_BEFORE);
     identity
@@ -123,8 +126,8 @@ async fn wallet_storing_to<P: PlatformWalletPersistence + 'static>(
 }
 
 async fn cached(wallet: &IdentityWallet) -> Identity {
-    let wm = wallet.wallet_manager.read().await;
-    wm.info(&wallet.wallet_id)
+    let wm = wallet.core.wallet_manager.read().await;
+    wm.info(&wallet.core.wallet_id)
         .identity_manager
         .identity(&Identifier::default())
         .unwrap()
@@ -148,16 +151,18 @@ async fn land_update(
             Some(0),
             transition_revision,
             added,
+            &[],
             disabled,
+            None,
         )
         .await
         .unwrap();
 }
 
 async fn balance_read_after_update(wallet: &IdentityWallet) {
-    let mut wm = wallet.wallet_manager.write().await;
+    let mut wm = wallet.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&wallet.wallet_id)
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
         .managed_identity_mut(&Identifier::default())
         .unwrap();
@@ -227,7 +232,7 @@ async fn run_fetch(wallet: &IdentityWallet, fetch: Fetch) {
         }
         Fetch::Refresh => {
             wallet
-                .refresh_identity(&Identifier::default())
+                .refresh_identity(&Identifier::default(), None)
                 .await
                 .unwrap();
         }
@@ -268,8 +273,8 @@ async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
         let wallet = wallet_on(sdk_answering(fetch, identity_at_revision_2()).await).await;
         let wallet = wallet.identity();
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
@@ -307,16 +312,16 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let wallet = wallet_on(sdk_answering(fetch, before.clone()).await).await;
         let wallet = wallet.identity();
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
                 .identity = before.clone();
         }
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
@@ -329,7 +334,15 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let key_3 = held.public_keys()[&3].clone();
         assert_eq!(key_3.total_budget(), Some(5_000), "{fetch:?}: budget kept");
         assert_eq!(key_3.expires_at(), Some(T2), "{fetch:?}: expiry kept");
-        let next_top_up = raised_key_limits(&held, 3, Some(500), None).unwrap();
+        let next_top_up = raised_key_limits_at(
+            &held,
+            3,
+            Some(500),
+            None,
+            Some(T2 - 1),
+            PlatformVersion::latest(),
+        )
+        .unwrap();
         assert_eq!(next_top_up.0, Some(5_500), "{fetch:?}");
     }
 }
@@ -411,8 +424,12 @@ impl Signer<IdentityPublicKey> for RecordingSigner {
     }
 }
 
+/// A mock SDK for an identity update, on a network proved at protocol version 15: the last
+/// that lets an update add the unlimited classical keys these tests add, which the wallet
+/// asks Platform's rules about before it signs.
 async fn sdk_for_update(answer: Option<Identity>, reach: bool) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock_verified_protocol_version(15).unwrap();
     if reach {
         sdk.mock()
             .expect_fetch(Identifier::default(), answer)
@@ -451,7 +468,15 @@ async fn update_until_broadcast(
     signer: &RecordingSigner,
 ) {
     let error = wallet
-        .update_identity_with_external_signer(&Identifier::default(), add, disable, signer, None)
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            add,
+            &[],
+            disable,
+            signer,
+            None,
+            None,
+        )
         .await
         .unwrap_err();
     assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
@@ -587,8 +612,10 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
+            &[],
             vec![1],
             &signer,
+            None,
             None,
         )
         .await
@@ -637,8 +664,10 @@ async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
             .update_identity_with_external_signer(
                 &Identifier::default(),
                 vec![],
+                &[],
                 vec![1],
                 &signer,
+                None,
                 None,
             )
             .await
@@ -650,6 +679,7 @@ async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
         assert_eq!(cached(wallet).await, before);
         assert_eq!(
             wallet
+                .core
                 .sdk
                 .get_identity_nonce(Identifier::default(), false, None)
                 .await
@@ -678,10 +708,6 @@ impl PlatformWalletPersistence for RefreshStore {
         self.stored.store(wallet_id, changeset)
     }
 
-    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(Default::default())
     }
@@ -705,8 +731,10 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
+            &[],
             vec![2],
             &signer,
+            None,
             None,
         )
         .await
@@ -719,6 +747,7 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
     assert!(signer.signed.lock().unwrap().is_empty());
     assert_eq!(
         wallet
+            .core
             .sdk
             .get_identity_nonce(Identifier::default(), false, None)
             .await
@@ -809,8 +838,10 @@ async fn should_send_an_update_once_signed_with_the_next_master_key() {
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
+            &[],
             vec![1],
             &signer,
+            None,
             None,
         )
         .await
@@ -833,8 +864,10 @@ async fn should_end_an_update_when_a_key_it_adds_is_unavailable() {
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![key(3, SecurityLevel::HIGH)],
+            &[],
             vec![],
             &signer,
+            None,
             None,
         )
         .await
@@ -856,8 +889,10 @@ async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
+            &[],
             vec![1],
             &signer,
+            None,
             None,
         )
         .await

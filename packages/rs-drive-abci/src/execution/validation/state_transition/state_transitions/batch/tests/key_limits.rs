@@ -3,6 +3,7 @@ use crate::execution::validation::state_transition::tests::setup_identity_withou
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::dashcore::Network;
 use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -113,6 +114,12 @@ impl LimitedKeySetup {
     /// An identity whose signing key is an ML_DSA_65_ECDSA_P384 authentication key at the HIGH
     /// security level, without limits: a post-quantum key, which needs none.
     fn with_an_ml_dsa_65_ecdsa_p384_key() -> Self {
+        Self::with_a_composite_key(KeyType::ML_DSA_65_ECDSA_P384)
+    }
+
+    /// The same, with a key of `key_type`, a key type whose private key is the 80 bytes of the
+    /// composite: ML_DSA_65_ECDSA_P384 or its hashed form.
+    fn with_a_composite_key(key_type: KeyType) -> Self {
         let version = PlatformVersion::latest();
         let platform = TestPlatformBuilder::new()
             .with_latest_protocol_version()
@@ -126,10 +133,11 @@ impl LimitedKeySetup {
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
             contract_bounds: None,
-            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            key_type,
             read_only: false,
-            data: ml_dsa_65_ecdsa_p384::public_key_from_private_key(&private_key)
-                .expect("expected a public key")
+            data: key_type
+                .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+                .expect("expected key data")
                 .into(),
             disabled_at: None,
         }
@@ -474,6 +482,44 @@ async fn should_accept_a_batch_signed_by_an_ml_dsa_65_ecdsa_p384_key() {
             >= secp256k1_fee.processing_fee + signature_fees.verify_signature_ml_dsa_65_ecdsa_p384
                 - signature_fees.verify_signature_ecdsa_secp256k1,
         "{composite_fee:?} against {secp256k1_fee:?}"
+    );
+}
+
+/// An ML_DSA_65_ECDSA_P384_HASH256 key signs a document batch: the signature field carries the
+/// 2,001 byte public key in front of the 3,405 byte signature, and the check is charged at the
+/// rate of the key type, above what the same batch signed by the full key pays.
+#[tokio::test]
+async fn should_accept_a_batch_signed_by_an_ml_dsa_65_ecdsa_p384_hash256_key() {
+    let mut processing_fees = vec![];
+    for (key_type, signature_size) in [
+        (
+            KeyType::ML_DSA_65_ECDSA_P384,
+            ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE,
+        ),
+        (
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            ml_dsa_65_ecdsa_p384::SIGNATURE_WITH_PUBLIC_KEY_SIZE,
+        ),
+    ] {
+        let setup = LimitedKeySetup::with_a_composite_key(key_type);
+        let tx = setup.platform.drive.grove.start_transaction();
+        let transition = setup.profile_creation(433, 0).await;
+        assert_eq!(
+            transition.signature().expect("expected a signature").len(),
+            signature_size,
+            "{key_type}"
+        );
+        let result = setup.process(&transition, BLOCK_TIME_MS, &tx);
+        let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } = result else {
+            panic!("expected the batch signed by an {key_type} key to succeed: {result:?}");
+        };
+        processing_fees.push(fee_result.processing_fee);
+    }
+    let signature_fees = &PlatformVersion::latest().fee_version.signature;
+    assert_eq!(
+        processing_fees[1] - processing_fees[0],
+        signature_fees.verify_signature_ml_dsa_65_ecdsa_p384_hash256
+            - signature_fees.verify_signature_ml_dsa_65_ecdsa_p384
     );
 }
 

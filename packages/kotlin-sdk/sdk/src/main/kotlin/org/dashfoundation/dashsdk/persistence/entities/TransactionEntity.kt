@@ -10,8 +10,11 @@ import java.util.Date
  *
  * Deliberately NOT scoped to a wallet or account (per the Swift doc): the
  * same on-chain tx can pay into several accounts/wallets. Funds membership
- * is recoverable through TXOs; payload-only provider membership is recorded
- * explicitly by [TransactionAccountInvolvementEntity].
+ * is recoverable through TXOs; every account Rust attributed it to,
+ * payload-only ones included, is recorded by
+ * [TransactionAccountInvolvementEntity]. A wallet's own amount, direction and
+ * fee are in [TransactionAccountingEntity]; read them through
+ * [org.dashfoundation.dashsdk.persistence.WalletTransaction].
  *
  * Swift `@Attribute(.unique)` on `txid` → primary key.
  * Swift `#Index([\.firstSeen])` → index below.
@@ -36,8 +39,12 @@ data class TransactionEntity(
     val blockPosition: Int = 0,
     /** False for unconfirmed and pre-v7 rows. */
     val hasBlockPosition: Boolean = false,
-    /** 0=incoming, 1=outgoing, 2=internal, 3=coinJoin. Swift `UInt32`. */
-    val direction: Int = 0,
+    /**
+     * Shared last-writer value, like [netAmount] and [fee]: that of whichever
+     * wallet stored this transaction last. Internal, as in Swift, so that no
+     * app shows it as a particular wallet's side.
+     */
+    internal val direction: Int = 0,
     /** Human-readable only — NOT a stable discriminant (see Swift doc). */
     val transactionType: String = "Standard",
     /**
@@ -45,10 +52,10 @@ data class TransactionEntity(
      * `0xFF` (255) is the "not yet populated" sentinel.
      */
     val transactionTypeKind: Int = 0xFF,
-    /** Signed net amount in duffs (positive=received, negative=sent). */
-    val netAmount: Long = 0,
-    /** Fee in duffs; Swift `UInt64?` → nullable [Long] (unsigned semantics). */
-    val fee: Long? = null,
+    /** Shared last-writer value; see [direction]. */
+    internal val netAmount: Long = 0,
+    /** Shared last-writer value; see [direction]. */
+    internal val fee: Long? = null,
     val label: String = "",
     /** Unix seconds first observed; Swift `UInt64` → [Long]. */
     val firstSeen: Long = 0,

@@ -189,6 +189,9 @@ impl ErrorWithCode for BasicError {
             Self::MultipleBatchShieldedBundlesError(_) => 10430,
             Self::BatchDocumentEraseError(_) => 10431,
             Self::BatchMintMissingRecipientError(_) => 10432,
+            Self::InvalidPrivateDocumentTargetCountError(_) => 10433,
+            Self::DuplicatePrivateDocumentTargetError(_) => 10434,
+            Self::DocumentGeneratedPropertiesTooLargeError(_) => 10435,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,
@@ -247,6 +250,8 @@ impl ErrorWithCode for BasicError {
             Self::IdentityKeyLimitsUpdateEmptyError(_) => 10539,
             Self::IdentityPublicKeyTypeNotAllowedForPurposeError(_) => 10540,
             Self::ClassicalIdentityPublicKeyNotAllowedError(_) => 10541,
+            Self::TemporaryIdentityPublicKeyBudgetError(_) => 10542,
+            Self::IdentityPublicKeyTypeNotAllowedForMasterError(_) => 10543,
 
             // State Transition Errors: 10600-10699
             Self::InvalidStateTransitionTypeError { .. } => 10600,
@@ -421,6 +426,7 @@ impl ErrorWithCode for StateError {
             Self::DocumentSumOverflowError(_) => 40154,
             Self::PrivateDocumentBucketNotFoundError(_) => 40155,
             Self::DocumentActionNotPermittedError(_) => 40156,
+            Self::DocumentReferencesTooManyContractsError(_) => 40157,
 
             // Identity Errors: 40200-40299
             Self::IdentityAlreadyExistsError(_) => 40200,
@@ -445,6 +451,7 @@ impl ErrorWithCode for StateError {
             Self::IdentityPublicKeyLimitNotSetError(_) => 40220,
             Self::IdentityPublicKeyLimitNotRaisedError(_) => 40221,
             Self::GasSponsorInsufficientBalanceError(_) => 40222,
+            Self::TemporaryIdentityPublicKeyLimitExceededError(_) => 40223,
 
             // Voting Errors: 40300-40399
             Self::MasternodeNotFoundError(_) => 40300,

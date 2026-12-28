@@ -31,6 +31,17 @@ batch must be inside the bounds:
 - `documentType`: document operations of that type on that contract. Token operations
   are contract-wide and are never covered by a document-type bound.
 
+From protocol 16 the bounds also cover the token a document operation is paid in. When
+the document type's `tokenCost` names another contract's token and the signer's balance
+pays it, the operation moves that token to the owner of the document's contract, and the
+key is held to what a transfer of the token asks: the CRITICAL security level
+(`InvalidSignaturePublicKeySecurityLevelError`), whatever level the document type asks
+for, and the token inside the bounds. A key bound to one contract or to one document type
+therefore cannot sign such an operation: it needs an unbounded key, or one bound to a
+contract group holding both the document type and the token. Paying in a token of the
+document's own contract, paying out of a token's shielded pool, and leaving out an
+optional cost ask nothing more than the document does.
+
 Anything else fails signature validation with `ContractBoundedKeyNonBatchError`
 (identity updates, contract writes, credit transfers and withdrawals, votes). A batch
 with a member outside the bounds fails as a paid validation failure with
@@ -61,7 +72,8 @@ level do not already allow.
   Consensus reads the group memberships of each distinct contract the batch touches
   once, however many members name that contract, and bills each read once; a member
   outside the group fails as a paid `ContractBoundedKeyOutOfBoundsError`, as for a
-  contract bound.
+  contract bound. From protocol 16 the contract issuing another contract's token that a
+  document operation is paid in is read and billed the same way.
 - Memberships are append-only, so what a group-bound key may sign grows whenever the
   group's owner or an admin adds a contract, document type or token. Binding a key to a
   group trusts the group's owner and admins with that growth.

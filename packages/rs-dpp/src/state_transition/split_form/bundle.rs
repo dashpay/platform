@@ -1,4 +1,6 @@
+use super::types::StateTransitionForm;
 use super::wire::{invalid, invalid_write, put_varint, take, varint};
+use crate::address_funds::encoded_length_size;
 use crate::shielded::SerializedAction;
 use crate::state_transition::batch_transition::batched_transition::{
     document_transition::DocumentTransitionV0Methods, token_transition::TokenTransitionV0Methods,
@@ -227,9 +229,22 @@ pub(super) fn bundles_mut(transition: &mut StateTransition) -> Vec<BundleMut<'_>
 }
 
 /// Fill the proof fields for a pre-proving size measurement.
-pub(crate) fn fill_proof_lengths(transition: &mut StateTransition) {
+pub(crate) fn fill_proof_lengths(transition: &mut StateTransition, form: StateTransitionForm) {
     for bundle in bundles_mut(transition) {
         *bundle.proof = vec![0; proof_len(bundle.actions)];
+    }
+    // V0 claims have no split encoding, so the split bundle walker skips their proofs.
+    if let (StateTransitionForm::Legacy, StateTransition::Batch(BatchTransition::V1(batch))) =
+        (form, transition)
+    {
+        for item in &mut batch.transitions {
+            if let BatchedTransition::Token(TokenTransition::ClaimToPool(
+                TokenClaimToPoolTransition::V0(claim),
+            )) = item
+            {
+                claim.proof = vec![0; proof_len(&claim.actions)];
+            }
+        }
     }
 }
 
@@ -254,9 +269,10 @@ impl Bundle<'_> {
     }
 
     pub(super) fn declared_entry_len(&self) -> usize {
-        // The allowed proofs have a three-byte length prefix. Each spend
-        // and binding signature has a one-byte prefix followed by 64 bytes.
-        3 + proof_len(self.actions) + 65 * (self.actions.len() + 1)
+        // The proof prefix grows from three to five bytes at 28 actions.
+        // Each spend and binding signature has a one-byte prefix followed by 64 bytes.
+        let proof = proof_len(self.actions);
+        encoded_length_size(proof) + proof + 65 * (self.actions.len() + 1)
     }
 
     pub(super) fn write_entry(&self, output: &mut Vec<u8>) -> Result<(), ProtocolError> {

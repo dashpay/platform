@@ -437,6 +437,9 @@ mod tests {
             query_testing: None,
             verify_state_transition_results: true,
             sign_instant_locks: true,
+            // Room for up to five identity creates of about 6 KB each, for their post-quantum
+            // master keys, beside the contract update of block three.
+            max_tx_bytes_per_block: 100_000,
             ..Default::default()
         };
 

@@ -1,16 +1,20 @@
 use crate::version::drive_versions::drive_verify_method_versions::{
-    DriveVerifyAddressFundsMethodVersions, DriveVerifyChainedDocumentMethodVersions,
-    DriveVerifyCompositeDocumentMethodVersions, DriveVerifyContractGroupMethodVersions,
-    DriveVerifyContractMethodVersions, DriveVerifyContractModerationMethodVersions,
-    DriveVerifyDocumentCountMethodVersions, DriveVerifyDocumentMethodVersions,
-    DriveVerifyDocumentRankedMethodVersions, DriveVerifyDocumentSumMethodVersions,
-    DriveVerifyGroupMethodVersions, DriveVerifyIdentityMethodVersions, DriveVerifyMethodVersions,
+    DriveVerifyAddressFundsMethodVersions, DriveVerifyAssetLockMethodVersions,
+    DriveVerifyChainedDocumentMethodVersions, DriveVerifyCompositeDocumentMethodVersions,
+    DriveVerifyContractGroupMethodVersions, DriveVerifyContractMethodVersions,
+    DriveVerifyContractModerationMethodVersions, DriveVerifyDocumentCountMethodVersions,
+    DriveVerifyDocumentMethodVersions, DriveVerifyDocumentRankedMethodVersions,
+    DriveVerifyDocumentSumMethodVersions, DriveVerifyGroupMethodVersions,
+    DriveVerifyIdentityMethodVersions, DriveVerifyMethodVersions,
     DriveVerifyShieldedMethodVersions, DriveVerifySingleDocumentMethodVersions,
     DriveVerifyStateTransitionMethodVersions, DriveVerifySystemMethodVersions,
     DriveVerifyTokenMethodVersions, DriveVerifyVoteMethodVersions,
 };
 
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
+    asset_lock: DriveVerifyAssetLockMethodVersions {
+        verify_asset_lock_outpoint_info: 0,
+    },
     contract: DriveVerifyContractMethodVersions {
         verify_contract: 0,
         verify_contract_history: 0,
@@ -151,7 +155,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
     },
     state_transition: DriveVerifyStateTransitionMethodVersions {
         verify_state_transition_was_executed_with_proof: 0,
-        verify_state_transition_prior_state_with_proof: 0,
+        verify_state_transition_prior_state_with_proof: None,
     },
     shielded: DriveVerifyShieldedMethodVersions {
         verify_shielded_pool_state: 0,

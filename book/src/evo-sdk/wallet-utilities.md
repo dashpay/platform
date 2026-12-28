@@ -106,7 +106,7 @@ const { publicKeys, signer } = await wallet.newIdentityKeys({
 });
 // publicKeys: AUTHENTICATION MASTER (id 0, ML_DSA_65_ECDSA_P384), AUTHENTICATION HIGH
 // (1, ML_DSA_44), AUTHENTICATION CRITICAL (2, ML_DSA_65), TRANSFER CRITICAL (3, ML_DSA_65),
-// DECRYPTION MEDIUM (4, ML_KEM_768_ECDH_P384) and AUTHENTICATION HIGH (5, ML_DSA_65_ECDSA_P384),
+// DECRYPTION MEDIUM (4, ML_KEM_768_ECDH_P384) and AUTHENTICATION MEDIUM (5, ECDSA_P384),
 // both bound to the key exchange contract's keyExchange type. Key 4 signs nothing, so the
 // signer holds 0-3 and 5. With protocolVersion: 15, the first four keys only.
 ```
@@ -203,10 +203,10 @@ const signature = await wallet.signMessage(
 
 ## DashPay contact keys
 
-For DashPay encrypted messaging, derive contact-specific keys:
+For a DashPay contact, derive the key of one payment address:
 
 ```typescript
-const contactKey = await wallet.deriveDashpayContactKey({
+const paymentKey = await wallet.deriveDashpayContactKey({
   mnemonic,
   network: 'testnet',
   senderIdentityId: '...',
@@ -216,7 +216,10 @@ const contactKey = await wallet.deriveDashpayContactKey({
 });
 ```
 
-The returned `xpub` is the contact payment public key that can be encrypted into
-a DashPay `contactRequest.encryptedPublicKey` field. See
-[DashPay Contact Requests](dashpay-contact-requests.md) for the end-to-end
-document payload shape.
+The returned `address` and keys are payment number `addressIndex` of the
+contact, at `m/9'/coin_type'/15'/account'/(sender id)/(receiver id)/(addressIndex)`.
+The returned `xpub` is that payment key's and is not the one a
+`contactRequest.encryptedPublicKey` carries: the request carries the key one
+level up, without `addressIndex`, which
+[DashPay Contact Requests](dashpay-contact-requests.md#derive-the-contact-payment-xpub)
+derives with `wallet.deriveKeyFromSeedWithExtendedPath`.

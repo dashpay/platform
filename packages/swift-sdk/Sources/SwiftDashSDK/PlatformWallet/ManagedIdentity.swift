@@ -267,10 +267,11 @@ public final class ManagedIdentity: @unchecked Sendable {
     }
 
     /// Get a sent contact request by recipient ID. Returns `nil` when
-    /// no such request exists.
+    /// no such request exists. Throws `.invalidHandle` when this snapshot is
+    /// gone, which says nothing about the request.
     public func getSentContactRequest(recipientId: Identifier) throws -> ContactRequest? {
         var requestHandle: Handle = NULL_HANDLE
-        let result = recipientId.withFFIBytes { idPtr in
+        let result = try recipientId.withFFIBytes { idPtr in
             PlatformWalletResult(
                 managed_identity_get_sent_contact_request(handle, idPtr, &requestHandle)
             )
@@ -285,10 +286,11 @@ public final class ManagedIdentity: @unchecked Sendable {
     }
 
     /// Get an incoming contact request by sender ID. Returns `nil`
-    /// when no such request exists.
+    /// when no such request exists. Throws `.invalidHandle` when this snapshot
+    /// is gone, which says nothing about the request.
     public func getIncomingContactRequest(senderId: Identifier) throws -> ContactRequest? {
         var requestHandle: Handle = NULL_HANDLE
-        let result = senderId.withFFIBytes { idPtr in
+        let result = try senderId.withFFIBytes { idPtr in
             PlatformWalletResult(
                 managed_identity_get_incoming_contact_request(handle, idPtr, &requestHandle)
             )
@@ -303,10 +305,11 @@ public final class ManagedIdentity: @unchecked Sendable {
     }
 
     /// Get an established contact by contact ID. Returns `nil` when
-    /// no such contact exists.
+    /// no such contact exists. Throws `.invalidHandle` when this snapshot is
+    /// gone, which says nothing about the contact.
     public func getEstablishedContact(contactId: Identifier) throws -> EstablishedContact? {
         var contactHandle: Handle = NULL_HANDLE
-        let result = contactId.withFFIBytes { idPtr in
+        let result = try contactId.withFFIBytes { idPtr in
             PlatformWalletResult(
                 managed_identity_get_established_contact(handle, idPtr, &contactHandle)
             )

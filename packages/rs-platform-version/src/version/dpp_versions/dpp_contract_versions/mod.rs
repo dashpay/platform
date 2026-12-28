@@ -66,6 +66,11 @@ pub struct DataContractMethodVersions {
     pub validate_update: FeatureVersion,
     pub schema: FeatureVersion,
     pub validate_groups: FeatureVersion,
+    /// `DataContract::validate_new_contract_description`: what the length of a new contract's
+    /// description is counted in. 0 counts bytes of UTF-8, 1 (protocol version 16) characters,
+    /// as an update does at every version. Contract create reads it in its shared
+    /// `validate_basic_structure` 0, which every later generation runs first.
+    pub validate_new_contract_description: FeatureVersion,
     /// `ContractModerationConfig::validate` (protocol version 14); never reached before.
     pub validate_moderation_config: FeatureVersion,
     pub equal_ignoring_time_fields: FeatureVersion,
@@ -86,6 +91,19 @@ pub struct DataContractMethodVersions {
     /// nothing there, so the shipped contract create and update and batch transformers that call
     /// it are inert.
     pub validate_no_transient_summed_property: OptionalFeatureVersion,
+    /// Registration and update require each property to appear once per index.
+    /// `None` leaves the contract unchanged.
+    pub validate_distinct_index_properties: OptionalFeatureVersion,
+    /// `DataContract::validate_added_tokens`: holds the tokens a contract update adds to the
+    /// rules of a new token that a stored token may not meet. The state validation of an update
+    /// runs it, with basic structure 3, which leaves those rules out. `None` on versions that
+    /// predate it, where basic structure holds every token to them: the method refuses nothing
+    /// there, so the shipped state validation that calls it is inert.
+    pub validate_added_tokens: OptionalFeatureVersion,
+    /// `DataContract::validate_other_contracts_named`: registration and update refuse a
+    /// document type naming more other contracts, in its references and roles, than
+    /// `max_referenced_contracts_per_document`. `None` refuses nothing.
+    pub validate_other_contracts_named: OptionalFeatureVersion,
     /// `DataContract::validate_gained_requirements`: refuses a contract that gains an object
     /// (in a type it has, in a type an update adds, or anywhere in a contract being registered)
     /// with a `required` list no document could meet, or a type whose parsed requiredness
@@ -194,7 +212,10 @@ pub struct DocumentTypeMethodVersions {
     /// created or replaced document leaves out, generated from its params,
     /// before anything reads the document's data. `None` on versions that predate the
     /// keyword: the method leaves the data untouched there, so the shipped action
-    /// transformers and proof verification that call it are inert.
+    /// transformers and proof verification that call it are inert. Generation 0 writes every
+    /// left-out value. Generation 1 (protocol version 16) writes them only when together they
+    /// take at most `max_document_generated_bytes` bytes, and otherwise writes nothing and
+    /// refuses the document.
     pub fill_generated_properties: OptionalFeatureVersion,
     /// `validate_generated_from_properties`: refuses a document whose
     /// `generatedFrom` property is not what its function generates from its

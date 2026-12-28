@@ -17,6 +17,7 @@ pub(crate) mod core_history;
 pub mod core_pool;
 pub mod core_state;
 pub mod dashpay;
+pub mod dashpay_backfill;
 pub mod dpns_name_states;
 pub mod identities;
 pub mod identity_keys;

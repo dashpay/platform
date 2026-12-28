@@ -238,20 +238,19 @@ fn distinct_element(element: Value, ordinal: u32) -> Value {
     }
 }
 
-/// Fills `properties` into `data`, recording each field in `fields`. A
-/// transient property, by top-level name, is judged on the transition and
-/// never stored (`drop_transient_values`): it is neither filled nor listed.
+/// Fills `properties` into `data`, recording each field in `fields`.
+/// The storage-only estimate skips transient properties by top-level name.
 fn fill(
     properties: &IndexMap<String, DocumentProperty>,
     prefix: &str,
     choices: &BTreeMap<String, FieldChoice>,
-    transient: &BTreeSet<String>,
+    skipped_fields: &BTreeSet<String>,
     data: &mut BTreeMap<String, Value>,
     fields: &mut Vec<FieldSize>,
     platform_version: &PlatformVersion,
 ) {
     for (name, property) in properties {
-        if prefix.is_empty() && transient.contains(name) {
+        if prefix.is_empty() && skipped_fields.contains(name) {
             continue;
         }
         let path = format!("{prefix}{name}");
@@ -282,7 +281,7 @@ fn fill(
                     sub_properties,
                     &format!("{path}."),
                     choices,
-                    transient,
+                    skipped_fields,
                     &mut sub_data,
                     fields,
                     platform_version,
@@ -313,6 +312,22 @@ pub fn sized_document(
     choices: &BTreeMap<String, FieldChoice>,
     platform_version: &PlatformVersion,
 ) -> Result<(Document, Vec<FieldSize>), Error> {
+    sized_document_skipping(
+        contract,
+        document_type,
+        choices,
+        document_type.transient_fields(),
+        platform_version,
+    )
+}
+
+pub(super) fn sized_document_skipping(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    choices: &BTreeMap<String, FieldChoice>,
+    skipped_fields: &BTreeSet<String>,
+    platform_version: &PlatformVersion,
+) -> Result<(Document, Vec<FieldSize>), Error> {
     if let Some(unknown) = choices
         .keys()
         .find(|path| !document_type.flattened_properties().contains_key(*path))
@@ -328,7 +343,7 @@ pub fn sized_document(
         document_type.properties(),
         "",
         choices,
-        document_type.transient_fields(),
+        skipped_fields,
         &mut data,
         &mut fields,
         platform_version,

@@ -111,3 +111,37 @@ public final class PersistentTokenHistoryEvent {
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 }
+
+// MARK: - Query Helpers
+extension PersistentTokenHistoryEvent {
+    /// The history events of the token row `tokenRowId` (a `PersistentToken.id`)
+    /// whose data contract is on `network`.
+    ///
+    /// A history row carries no network of its own and is reached only through
+    /// `token`, so a fetch by token row alone answers whatever network the
+    /// reader is on. This predicate scopes it by the token row's contract's
+    /// network, the condition the stored token list selects by
+    /// (`PersistentDataContract.networkRaw`). A token row with no contract is
+    /// on no network, so its events never match.
+    public static func historyPredicate(
+        tokenRowId: Data,
+        network: Network
+    ) -> Predicate<PersistentTokenHistoryEvent> {
+        // Foundation's predicate engine cannot capture `Network`, so compare
+        // the `UInt32` `networkRaw` shadow (see
+        // `PersistentDataContract.predicate(network:)`).
+        let target = network.rawValue
+        return #Predicate<PersistentTokenHistoryEvent> { event in
+            event.token?.id == tokenRowId && event.token?.dataContract?.networkRaw == target
+        }
+    }
+
+    /// A `FetchDescriptor` over ``historyPredicate(tokenRowId:network:)``. It
+    /// sets no order; set `sortBy` for one.
+    public static func historyFetchDescriptor(
+        tokenRowId: Data,
+        network: Network
+    ) -> FetchDescriptor<PersistentTokenHistoryEvent> {
+        FetchDescriptor(predicate: historyPredicate(tokenRowId: tokenRowId, network: network))
+    }
+}

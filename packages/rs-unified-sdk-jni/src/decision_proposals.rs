@@ -22,6 +22,7 @@ use crate::support::{
     guard, net_from_ord, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
     throw_sdk_exception, JCStringError,
 };
+use crate::wait_result::WaitResultOut;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyte, jbyteArray, jint, jlong, jstring};
 use jni::JNIEnv;
@@ -32,13 +33,14 @@ use platform_wallet_ffi::{
     platform_wallet_string_free, DecisionProposalEditFFI, DecisionProposalParamsFFI,
 };
 use rs_sdk_ffi::{
-    dash_sdk_decision_proposal_cast_vote, dash_sdk_decision_proposal_cast_vote_with_signer,
-    dash_sdk_decision_proposal_contract_id, dash_sdk_decision_proposal_contract_id_bytes,
-    dash_sdk_decision_proposal_document_type_name, dash_sdk_decision_proposal_fetch,
-    dash_sdk_decision_proposal_get_end_date, dash_sdk_decision_proposal_get_masternode_vote,
-    dash_sdk_decision_proposal_get_vote_poll_id, dash_sdk_decision_proposal_get_vote_poll_state,
-    dash_sdk_decision_proposal_list_by_created_at, dash_sdk_decision_proposal_list_by_end_date,
-    dash_sdk_decision_proposal_list_by_owner, DashSDKResult, SDKHandle, SignerHandle,
+    dash_sdk_decision_proposal_cast_vote_with_signer_with_wait_result,
+    dash_sdk_decision_proposal_cast_vote_with_wait_result, dash_sdk_decision_proposal_contract_id,
+    dash_sdk_decision_proposal_contract_id_bytes, dash_sdk_decision_proposal_document_type_name,
+    dash_sdk_decision_proposal_fetch, dash_sdk_decision_proposal_get_end_date,
+    dash_sdk_decision_proposal_get_masternode_vote, dash_sdk_decision_proposal_get_vote_poll_id,
+    dash_sdk_decision_proposal_get_vote_poll_state, dash_sdk_decision_proposal_list_by_created_at,
+    dash_sdk_decision_proposal_list_by_end_date, dash_sdk_decision_proposal_list_by_owner,
+    DashSDKResult, SDKHandle, SignerHandle,
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -738,33 +740,39 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
     voter_pro_tx_hash: JByteArray,
     voting_private_key: JByteArray,
     network_ord: jint,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_cstring(env, &proposal_id, "proposalId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(choice) = to_unsigned(env, vote_choice.into(), "voteChoice") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(pro_tx_hash) = read_bytes32(env, &voter_pro_tx_hash, "voterProTxHash") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(voting_key) = read_key32_zeroizing(env, &voting_private_key, "votingPrivateKey")
         else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::new();
         let result = unsafe {
-            dash_sdk_decision_proposal_cast_vote(
+            dash_sdk_decision_proposal_cast_vote_with_wait_result(
                 sdk as *const SDKHandle,
                 id.as_ptr(),
                 choice,
                 pro_tx_hash.as_ptr(),
                 voting_key.as_ptr(),
                 net_from_ord(network_ord),
+                evidence.slot(want_wait_result),
             )
         };
-        // Success carries no payload; take_error throws and frees on error.
-        unsafe { take_error(env, &result) };
+        // take_error throws and frees on error.
+        if unsafe { take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
     })
 }
 
@@ -790,32 +798,38 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
     voter_pro_tx_hash: JByteArray,
     voting_address: JByteArray,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_cstring(env, &proposal_id, "proposalId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(choice) = to_unsigned(env, vote_choice.into(), "voteChoice") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(pro_tx_hash) = read_bytes32(env, &voter_pro_tx_hash, "voterProTxHash") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(address) = read_fixed_bytes::<20>(env, &voting_address, "votingAddress") else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::new();
         let result = unsafe {
-            dash_sdk_decision_proposal_cast_vote_with_signer(
+            dash_sdk_decision_proposal_cast_vote_with_signer_with_wait_result(
                 sdk as *const SDKHandle,
                 id.as_ptr(),
                 choice,
                 pro_tx_hash.as_ptr(),
                 address.as_ptr(),
                 signer_handle as *const SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        // Success carries no payload; take_error throws and frees on error.
-        unsafe { take_error(env, &result) };
+        // take_error throws and frees on error.
+        if unsafe { take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
     })
 }
 
@@ -921,10 +935,11 @@ pub(crate) mod tests {
                     "ByteArray", // voter_pro_tx_hash
                     "ByteArray", // voting_address
                     "Long",      // signer_handle
+                    "Boolean",   // want_wait_result
                 ]
                 .map(String::from)
                 .to_vec(),
-                "Unit".to_string()
+                "String?".to_string()
             )
         );
     }

@@ -15,11 +15,13 @@ use crate::query::drive_document_average_query::{
 };
 use crate::query::drive_document_sum_query::mode_detection::detect_sum_mode_from_inputs;
 use crate::query::drive_document_sum_query::{
-    DocumentSumRequest, DocumentSumResponse, DriveDocumentSumQuery, SumMode, SumProofPlan,
+    DocumentSumMode, DocumentSumRequest, DocumentSumResponse, DriveDocumentSumQuery, SumMode,
+    SumProofPlan,
 };
 use crate::query::{
-    validate_and_canonicalize_where_clauses, CountMode, CountProofPlan, DocumentCountRequest,
-    DocumentCountResponse, DriveDocumentCountQuery, OrderClause, WhereClause, WhereOperator,
+    validate_and_canonicalize_where_clauses, CountMode, CountProofPlan, DocumentCountMode,
+    DocumentCountRequest, DocumentCountResponse, DriveDocumentCountQuery, OrderClause, WhereClause,
+    WhereOperator,
 };
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
@@ -223,6 +225,7 @@ fn count_by_mode(
         order_clauses,
         limit,
         Some(config.max_query_limit),
+        platform_version,
     )
     .map_err(|e| format!("{e:?}"))?;
     let query = |index| count_query(contract, document_type, &canonical, index);
@@ -503,6 +506,7 @@ fn should_prove_a_sum_or_average_plan_as_its_mode_proves_its_index() {
                             &order_clauses,
                             limit,
                             Some(config.max_query_limit),
+                            platform_version,
                         )
                         .map_err(refusal)?;
                         sum_plan_by_mode(
@@ -555,6 +559,7 @@ fn should_prove_a_sum_or_average_plan_as_its_mode_proves_its_index() {
                             &order_clauses,
                             limit,
                             Some(config.max_query_limit),
+                            platform_version,
                         )
                         .map_err(refusal)?;
                         sum_plan_by_mode(
@@ -582,4 +587,64 @@ fn should_prove_a_sum_or_average_plan_as_its_mode_proves_its_index() {
     }
     assert_eq!(sums_reached, BTreeSet::from(EVERY_PLAN));
     assert_eq!(averages_reached, BTreeSet::from(EVERY_PLAN));
+}
+
+#[test]
+fn should_plan_count_and_sum_with_the_active_index_shape_rules() {
+    let stored = PlatformVersion::get(15).unwrap();
+    let schemas = platform_value!({"widget":{
+        "type":"object",
+        "properties":{
+            "brand":{"type":"string","maxLength":20,"position":0},
+            "color":{"type":"string","maxLength":20,"position":1},
+            "amount":{"type":"integer","minimum":0,"maximum":1000,"position":2}
+        },
+        "required":["brand","color","amount"],
+        "indices":[{"name":"byBrand","properties":[{"brand":"asc"},{"brand":"asc"}],
+                    "countable":"countable","summable":"amount"}],
+        "additionalProperties":false
+    }});
+    let contract = DataContractFactory::new(stored.protocol_version)
+        .unwrap()
+        .create_with_value_config(Identifier::from([41u8; 32]), 0, schemas, None, None)
+        .unwrap()
+        .data_contract_owned();
+    let widget = contract.document_type_for_name("widget").unwrap();
+    let clauses =
+        ["brand", "color"].map(|name| clause(name, WhereOperator::Equal, Value::Text("a".into())));
+    for (platform_version, selected) in [(stored, true), (PlatformVersion::latest(), false)] {
+        let count = DriveDocumentCountQuery::proof_plan(
+            &widget,
+            &clauses,
+            &[],
+            DocumentCountMode::PointLookupProof,
+            &[],
+            None,
+            None,
+            platform_version,
+        );
+        let sum = DriveDocumentSumQuery::proof_plan(
+            &widget,
+            &clauses,
+            &[],
+            "amount",
+            DocumentSumMode::PointLookupProof,
+            &[],
+            None,
+            None,
+            platform_version,
+        );
+        assert_eq!(
+            count.is_ok(),
+            selected,
+            "count at {}",
+            platform_version.protocol_version
+        );
+        assert_eq!(
+            sum.is_ok(),
+            selected,
+            "sum at {}",
+            platform_version.protocol_version
+        );
+    }
 }

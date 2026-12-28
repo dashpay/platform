@@ -15,7 +15,7 @@ class IdentityRegistrationNativeResult(
 
 /**
  * One copied `TrackedAssetLockEntryFFI`; constructor descriptor
- * `([BIIBIZI[BZ)V`.
+ * `([BIIBIZI[BZZ)V`.
  *
  * [identityRecipient] is the 32-byte identity an unbound identity top-up pays
  * (`has_identity_recipient` / `identity_recipient`), null when the row records
@@ -23,6 +23,8 @@ class IdentityRegistrationNativeResult(
  * unbound top-up recording no identity, in a live status (Built through
  * ChainLocked), which no resume pays until one is assigned. False for a
  * RecoveredFromChain lock, whose consumption is unknown.
+ * [hasPlatformAddressRecipients] is `has_platform_address_recipients`: an
+ * external Platform-address funding that recorded the addresses it pays.
  */
 class TrackedAssetLockNativeData(
     @JvmField val outpointTxid: ByteArray,
@@ -34,6 +36,7 @@ class TrackedAssetLockNativeData(
     @JvmField val chainLockHeight: Int,
     @JvmField val identityRecipient: ByteArray?,
     @JvmField val identityRecipientUnassigned: Boolean,
+    @JvmField val hasPlatformAddressRecipients: Boolean,
 )
 
 /**

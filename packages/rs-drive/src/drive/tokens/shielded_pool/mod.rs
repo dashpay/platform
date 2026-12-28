@@ -189,6 +189,7 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::shielded::paths::token_shielded_pool_anchors_by_height_path_vec;
     use crate::util::estimated_layers::EstimatedLayers;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
@@ -841,7 +842,11 @@ mod tests {
             .expect("commit");
 
         let first_anchor = drive
-            .read_latest_recorded_token_shielded_pool_anchor(TOKEN_ID, None, platform_version)
+            .read_latest_recorded_shielded_pool_anchor(
+                token_shielded_pool_anchors_by_height_path_vec(TOKEN_ID),
+                None,
+                platform_version,
+            )
             .expect("read anchor")
             .expect("an anchor is recorded after the first write");
         assert!(drive
@@ -883,7 +888,11 @@ mod tests {
             .expect("commit");
 
         let second_anchor = drive
-            .read_latest_recorded_token_shielded_pool_anchor(TOKEN_ID, None, platform_version)
+            .read_latest_recorded_shielded_pool_anchor(
+                token_shielded_pool_anchors_by_height_path_vec(TOKEN_ID),
+                None,
+                platform_version,
+            )
             .expect("read anchor")
             .expect("an anchor is recorded");
         assert_ne!(first_anchor, second_anchor);

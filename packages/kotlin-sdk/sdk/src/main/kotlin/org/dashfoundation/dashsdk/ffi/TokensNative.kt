@@ -213,7 +213,7 @@ internal object TokensNative {
      * rs-dpp's JSON form of a `TokenPerpetualDistribution`, or
      * `{"perpetualDistribution":null}`; at protocol version 16 Platform
      * refuses every change of this item, consensus code 10006). The typed `TokenConfigChange` offers
-     * only MaxSupply so far. Group-gatable.
+     * every item but PerpetualDistribution. Group-gatable.
      * Returns the outcome JSON (see `TokenConfigUpdateOutcome.fromJson`).
      */
     external fun tokenUpdateConfigAndRefresh(
@@ -311,6 +311,21 @@ internal object TokensNative {
         contactIdentityId: ByteArray,
     )
 
+    /**
+     * The senders of the pending requests to [identityId] that came from a contact
+     * code it showed on this device
+     * (`platform_wallet_get_contact_requests_from_code`), as a `u32` count and
+     * 32 bytes for each. No network, but it can wait for the shielded store.
+     */
+    external fun contactRequestsFromCode(walletHandle: Long, identityId: ByteArray): ByteArray?
+
+    /**
+     * Whether the request of a `ContactRequest` handle carries the proof of a
+     * contact code of its own kind that was valid when it was sent
+     * (`contact_request_has_contact_code_proof`).
+     */
+    external fun contactRequestHasContactCodeProof(handle: Long): Boolean
+
     /** Release a `ContactRequest` handle from [sendContactRequest]. Safe on 0. */
     external fun contactRequestDestroy(handle: Long)
 
@@ -333,7 +348,10 @@ internal object TokensNative {
         coreSignerHandle: Long,
     ): ByteArray?
 
-    /** Sync DashPay profiles for every managed identity. Returns the synced count. */
+    /**
+     * Sync DashPay profiles for every managed identity. Returns how many of the
+     * wallet's identities have a profile on Platform; a failed fetch throws.
+     */
     external fun syncDashPayProfiles(walletHandle: Long): Int
 
     /**
@@ -350,6 +368,15 @@ internal object TokensNative {
      * on the wallet (applies them to in-memory state). Blocking.
      */
     external fun syncContactRequests(walletHandle: Long)
+
+    /**
+     * [syncContactRequests], and which identities the read did not cover
+     * (`platform_wallet_sync_contact_requests_reporting`). It returns also when
+     * Platform answered for none. Every number is big-endian: `u32` identities
+     * tried, `u8` is complete, `u8` reached none, then the failed, the degraded and
+     * the unpersisted ones, each a `u32` count and count x 32 id bytes. Blocking.
+     */
+    external fun syncContactRequestsReporting(walletHandle: Long): ByteArray
 
     /** Fetch the contact requests sent by [identityId] from Platform. Blocking. */
     external fun fetchSentContactRequests(walletHandle: Long, identityId: ByteArray)

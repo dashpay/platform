@@ -1,0 +1,7 @@
+[Unit]
+Description=Register the Dashmate home of %i for host updates
+
+[Service]
+Type=oneshot
+# Only the host timer runs updates. Its supervisor reads this unit's environment.
+ExecStart=/bin/true

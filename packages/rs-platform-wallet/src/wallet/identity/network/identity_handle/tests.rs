@@ -252,6 +252,11 @@ fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
             KeyType::ML_DSA_44,
             "m/9'/1'/5'/0'/12'/1'/2'",
         ),
+        (
+            Network::Mainnet,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            "m/9'/5'/5'/0'/14'/1'/2'",
+        ),
     ] {
         let derived = identity_key_derivation_path(network, key_type, 1, 2).unwrap();
         assert_eq!(derived.to_string(), path, "{key_type}");
@@ -415,6 +420,7 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_HASH256,
         KeyType::ML_DSA_44,
+        KeyType::ECDSA_P384,
         KeyType::ML_DSA_65_ECDSA_P384,
     ] {
         let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2).unwrap();
@@ -500,11 +506,7 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
             "{key_type}"
         );
     }
-    for key_type in [
-        KeyType::ML_KEM_768,
-        KeyType::ML_KEM_1024,
-        KeyType::ECDSA_P384,
-    ] {
+    for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
         let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2).unwrap();
         let own_path = identity_key_derivation_path(network, key_type, 1, 2).unwrap();
         assert!(

@@ -98,14 +98,21 @@ extension ManagedPlatformAddressWallet {
         qos: .userInitiated,
         attributes: .concurrent)
 
+    /// Run `call` on `p2pqkhQueue`, holding the manager's native-operation
+    /// admission under `name` for the whole call (see
+    /// `ManagedPlatformAddressWallet`). Every async call of this extension
+    /// goes through it.
     private func runP2pqkhCall<T: Sendable>(
+        _ name: String,
         _ call: @escaping @Sendable (ManagedPlatformAddressWallet) throws -> T
     ) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            Self.p2pqkhQueue.async { [self] in
-                // `deinit` destroys the handle, so the wallet must outlive
-                // the call.
-                continuation.resume(with: Result { try withExtendedLifetime(self) { try call(self) } })
+        try await withManagerAdmission(name) {
+            try await withCheckedThrowingContinuation { continuation in
+                Self.p2pqkhQueue.async { [self] in
+                    // `deinit` destroys the handle, so the wallet must outlive
+                    // the call.
+                    continuation.resume(with: Result { try withExtendedLifetime(self) { try call(self) } })
+                }
             }
         }
     }
@@ -161,7 +168,7 @@ extension ManagedPlatformAddressWallet {
         accountIndex: UInt32 = ManagedPlatformAddressWallet.defaultP2pqkhAccountIndex,
         keyType: UInt8 = ManagedPlatformAddressWallet.defaultP2pqkhKeyType
     ) async throws -> P2pqkhAddress {
-        try await runP2pqkhCall { wallet in
+        try await runP2pqkhCall("p2pqkhReceiveAddress") { wallet in
             var hash = [UInt8](repeating: 0, count: 32)
             try platform_address_wallet_p2pqkh_receive_address(
                 wallet.handle, accountIndex, keyType, &hash
@@ -183,7 +190,7 @@ extension ManagedPlatformAddressWallet {
     public func p2pqkhAddressesToDerive(
         keyType: UInt8 = ManagedPlatformAddressWallet.defaultP2pqkhKeyType
     ) async throws -> UInt64 {
-        try await runP2pqkhCall { wallet in
+        try await runP2pqkhCall("p2pqkhAddressesToDerive") { wallet in
             var count: UInt64 = 0
             try platform_address_wallet_p2pqkh_addresses_to_derive(
                 wallet.handle, keyType, &count
@@ -211,7 +218,7 @@ extension ManagedPlatformAddressWallet {
         storage: WalletStorage = WalletStorage()
     ) async throws -> [P2pqkhAddressRecord] {
         let resolver = MnemonicResolver(storage: storage)
-        return try await runP2pqkhCall { wallet in
+        return try await runP2pqkhCall("deriveP2pqkhAddresses") { wallet in
             // Rust calls back into `resolver`, which its handle does not
             // retain.
             try withExtendedLifetime(resolver) {
@@ -244,7 +251,7 @@ extension ManagedPlatformAddressWallet {
     public func refreshP2pqkhAddresses(
         _ addresses: [P2pqkhAddress]
     ) async throws -> [P2pqkhAddressRecord] {
-        try await runP2pqkhCall { wallet in
+        try await runP2pqkhCall("refreshP2pqkhAddresses") { wallet in
             try Self.withP2pqkhHashes(addresses) { hashes in
                 try wallet.p2pqkhRecords {
                     platform_address_wallet_refresh_p2pqkh_addresses(
@@ -285,7 +292,8 @@ extension ManagedPlatformAddressWallet {
         signer: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws -> [UpdatedBalance] {
-        try await spendWithP2pqkh(signer: signer, storage: storage) { wallet, signer, resolver, changeset in
+        try await spendWithP2pqkh("transferWithP2pqkh", signer: signer, storage: storage) {
+            wallet, signer, resolver, changeset in
             Self.withInputRows(inputs) { inputType, inputRows in
                 PlatformAddressDestinationMarshalling.withCreditRows(destinations) { outputRows in
                     platform_address_wallet_transfer_typed_with_mnemonic_resolver(
@@ -297,6 +305,91 @@ extension ManagedPlatformAddressWallet {
                         signer.handle, resolver.handle, changeset)
                 }
             }
+        }
+    }
+
+    /// `transferWithP2pqkh(accountIndex:inputs:destinations:signer:storage:)`,
+    /// refused when it would keep more for its fee than `maxFeeCredits`: the
+    /// `feeReserve` that
+    /// `preflightTransferWithP2pqkh(accountIndex:destinations:feeFromDestination:signer:)`
+    /// showed and the user approved.
+    ///
+    /// Rust chooses the inputs when the transfer runs, so they can differ
+    /// from the ones the fee was shown for: credits arrived on a P2PQKH
+    /// address, or the network began charging the archive fee. Such a
+    /// transfer throws `.addressFeeAboveLimit(feeCredits:maxFeeCredits:payment:)`
+    /// before anything is signed, and nothing is sent. Show `feeCredits` and,
+    /// once the user accepts it, call again with it as the limit.
+    ///
+    /// `feeFromDestination` false, the default, takes the fee from the first
+    /// input on top of what is sent; true takes it out of what the first
+    /// destination in address order receives. It must be the value the
+    /// preflight was given.
+    @discardableResult
+    public func transferWithP2pqkh(
+        accountIndex: UInt32,
+        inputs: [PlatformAddressDestinationCredit]? = nil,
+        destinations: [PlatformAddressDestinationCredit],
+        feeFromDestination: Bool = false,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> [UpdatedBalance] {
+        try await spendWithP2pqkh("transferWithP2pqkh", signer: signer, storage: storage) {
+            wallet, signer, resolver, changeset in
+            Self.withInputRows(inputs) { inputType, inputRows in
+                PlatformAddressDestinationMarshalling.withCreditRows(destinations) { outputRows in
+                    Self.withFeeStrategy(fromDestination: feeFromDestination) { steps in
+                        platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver(
+                            wallet.handle, accountIndex, inputType,
+                            inputRows.baseAddress, UInt(inputRows.count),
+                            outputRows.baseAddress, UInt(outputRows.count),
+                            steps.baseAddress, UInt(steps.count),
+                            maxFeeCredits,
+                            signer.handle, resolver.handle, changeset)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Preflight a transfer to `destinations` whose inputs Rust chooses: the
+    /// fee it would keep, how many addresses it would draw from, and the most
+    /// it could send, with the addresses of both kinds counted.
+    ///
+    /// No mnemonic is read and nothing is signed. `signer` is the one the
+    /// transfer will be given: Rust asks it which P2PKH addresses it can sign
+    /// for. This makes one proof query. An account that cannot fund the
+    /// destinations, or a balance that could not be read now, comes back as
+    /// `canTransfer == false` with the `reason`; `maxSendable` is still
+    /// reported where Rust could work it out.
+    ///
+    /// `feeFromDestination` is as in
+    /// `transferWithP2pqkh(accountIndex:inputs:destinations:feeFromDestination:maxFeeCredits:signer:storage:)`.
+    /// For "Max" with one destination, send `maxSendable` with the same
+    /// `feeFromDestination`.
+    public func preflightTransferWithP2pqkh(
+        accountIndex: UInt32,
+        destinations: [PlatformAddressDestinationCredit],
+        feeFromDestination: Bool = false,
+        signer: KeychainSigner
+    ) async throws -> TransferPreflight {
+        try await runP2pqkhCall("preflightTransferWithP2pqkh") { wallet in
+            var row = TransferPreflightFFI()
+            let result = withExtendedLifetime(signer) {
+                PlatformAddressDestinationMarshalling.withCreditRows(destinations) { outputRows in
+                    Self.withFeeStrategy(fromDestination: feeFromDestination) { steps in
+                        PlatformWalletResult(
+                            platform_address_wallet_preflight_transfer_with_p2pqkh(
+                                wallet.handle, accountIndex,
+                                outputRows.baseAddress, UInt(outputRows.count),
+                                steps.baseAddress, UInt(steps.count),
+                                signer.handle, &row))
+                    }
+                }
+            }
+            try result.throwIfError()
+            return TransferPreflight(row, message: result.message)
         }
     }
 
@@ -356,7 +449,8 @@ extension ManagedPlatformAddressWallet {
         storage: WalletStorage
     ) async throws -> [UpdatedBalance] {
         let coreAddress = try Self.coreAddressArgument(coreAddress)
-        return try await spendWithP2pqkh(signer: signer, storage: storage) { wallet, signer, resolver, changeset in
+        return try await spendWithP2pqkh("withdrawWithP2pqkh", signer: signer, storage: storage) {
+            wallet, signer, resolver, changeset in
             Self.withInputRows(optionalInputs) { inputType, inputRows in
                 coreAddress.withCString { coreAddress in
                     platform_address_wallet_withdraw_to_address_with_mnemonic_resolver(
@@ -389,11 +483,69 @@ extension ManagedPlatformAddressWallet {
         storage: WalletStorage = WalletStorage()
     ) async throws -> [UpdatedBalance] {
         let coreAddress = try Self.coreAddressArgument(coreAddress)
-        return try await spendWithP2pqkh(signer: signer, storage: storage) { wallet, signer, resolver, changeset in
+        return try await spendWithP2pqkh("withdrawWithP2pqkh", signer: signer, storage: storage) {
+            wallet, signer, resolver, changeset in
             coreAddress.withCString { coreAddress in
                 platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver(
                     wallet.handle, accountIndex, amountCredits, coreAddress, coreFeePerByte,
                     signer.handle, resolver.handle, changeset)
+            }
+        }
+    }
+
+    /// `withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:signer:storage:)`,
+    /// refused when its plan would keep more for the Platform fee than
+    /// `maxFeeCredits`: the `estimatedFee` that
+    /// `preflightWithdrawalWithP2pqkh(accountIndex:coreFeePerByte:signer:)`
+    /// showed and the user approved.
+    ///
+    /// Rust plans the withdrawal again from the balances Platform holds when
+    /// it runs. A plan that changed since the fee was shown throws
+    /// `.addressFeeAboveLimit(feeCredits:maxFeeCredits:payment:)` before
+    /// anything is signed, and nothing is sent.
+    @discardableResult
+    public func withdrawWithP2pqkh(
+        accountIndex: UInt32,
+        coreAddress: String,
+        coreFeePerByte: UInt32,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> [UpdatedBalance] {
+        let coreAddress = try Self.coreAddressArgument(coreAddress)
+        return try await spendWithP2pqkh("withdrawWithP2pqkh", signer: signer, storage: storage) {
+            wallet, signer, resolver, changeset in
+            coreAddress.withCString { coreAddress in
+                platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver(
+                    wallet.handle, accountIndex, coreAddress, coreFeePerByte, maxFeeCredits,
+                    signer.handle, resolver.handle, changeset)
+            }
+        }
+    }
+
+    /// `withdrawWithP2pqkh(accountIndex:coreAddress:amountCredits:coreFeePerByte:signer:storage:)`,
+    /// refused when its plan would keep more for the Platform fee than
+    /// `maxFeeCredits`: the `estimatedFee` that
+    /// `preflightWithdrawalWithP2pqkh(accountIndex:amountCredits:coreFeePerByte:signer:)`
+    /// showed and the user approved. Refused as in
+    /// `withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:maxFeeCredits:signer:storage:)`.
+    @discardableResult
+    public func withdrawWithP2pqkh(
+        accountIndex: UInt32,
+        coreAddress: String,
+        amountCredits: UInt64,
+        coreFeePerByte: UInt32,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> [UpdatedBalance] {
+        let coreAddress = try Self.coreAddressArgument(coreAddress)
+        return try await spendWithP2pqkh("withdrawWithP2pqkh", signer: signer, storage: storage) {
+            wallet, signer, resolver, changeset in
+            coreAddress.withCString { coreAddress in
+                platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver(
+                    wallet.handle, accountIndex, amountCredits, coreAddress, coreFeePerByte,
+                    maxFeeCredits, signer.handle, resolver.handle, changeset)
             }
         }
     }
@@ -416,7 +568,7 @@ extension ManagedPlatformAddressWallet {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> WithdrawalPreflight {
-        try await runP2pqkhCall { wallet in
+        try await runP2pqkhCall("preflightWithdrawalWithP2pqkh") { wallet in
             var row = WithdrawalPreflightFFI()
             let result = withExtendedLifetime(signer) {
                 PlatformWalletResult(
@@ -441,7 +593,7 @@ extension ManagedPlatformAddressWallet {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> WithdrawalPreflight {
-        try await runP2pqkhCall { wallet in
+        try await runP2pqkhCall("preflightWithdrawalWithP2pqkh") { wallet in
             var row = WithdrawalAmountPreflightFFI()
             let result = withExtendedLifetime(signer) {
                 PlatformWalletResult(
@@ -455,8 +607,9 @@ extension ManagedPlatformAddressWallet {
     }
 
     /// Run an export that spends with both signers and hands out a changeset,
-    /// copy its rows, and free it.
+    /// copy its rows, and free it, admitted under `name`.
     private func spendWithP2pqkh(
+        _ name: String,
         signer: KeychainSigner,
         storage: WalletStorage,
         _ call: @escaping @Sendable (
@@ -465,7 +618,7 @@ extension ManagedPlatformAddressWallet {
         ) -> PlatformWalletFFIResult
     ) async throws -> [UpdatedBalance] {
         let resolver = MnemonicResolver(storage: storage)
-        return try await runP2pqkhCall { wallet in
+        return try await runP2pqkhCall(name) { wallet in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
             // Rust calls back into both, which their handles do not retain.
             try withExtendedLifetime((signer, resolver)) {
@@ -477,6 +630,18 @@ extension ManagedPlatformAddressWallet {
     }
 
     // MARK: - Marshalling
+
+    /// Run `body` with the one fee step a transfer takes, valid for the
+    /// duration of `body` only: the fee from the first input, or out of the
+    /// first destination.
+    static func withFeeStrategy<R>(
+        fromDestination: Bool,
+        _ body: (UnsafeBufferPointer<FeeStrategyStepFFI>) throws -> R
+    ) rethrows -> R {
+        // 0 = DeductFromInput, 1 = ReduceOutput, as `FeeStrategyStepFFI` says.
+        let steps = [FeeStrategyStepFFI(step_type: fromDestination ? 1 : 0, index: 0)]
+        return try steps.withUnsafeBufferPointer(body)
+    }
 
     /// Run `body` with how Rust is to choose the inputs, and `inputs` as FFI
     /// rows valid for the duration of `body` only. `nil` leaves the choice to

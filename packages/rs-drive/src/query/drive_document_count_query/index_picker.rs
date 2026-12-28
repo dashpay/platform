@@ -16,8 +16,9 @@ use super::{
     prefix_to_last_count_reads_documents, terminal_reads_documents, DriveDocumentCountQuery,
 };
 use crate::query::ResolvedTimeRange;
-use crate::query::{index_admissible_for_query, pins_reach_chain, SkipIfAbsentBinding};
+use crate::query::{aggregate_index_admissible_for_query, pins_reach_chain, SkipIfAbsentBinding};
 use dpp::data_contract::document_type::Index;
+use dpp::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl DriveDocumentCountQuery<'_> {
@@ -66,6 +67,7 @@ impl DriveDocumentCountQuery<'_> {
         indexes: &'b BTreeMap<String, Index>,
         where_clauses: &[WhereClause],
         resolved_time_ranges: &[ResolvedTimeRange],
+        platform_version: &PlatformVersion,
     ) -> Option<&'b Index> {
         // A skip index serves only a query binding every skip property
         // ([`index_admissible_for_skip_if_absent`](crate::query::index_admissible_for_skip_if_absent)): a prefix match may stop
@@ -95,7 +97,13 @@ impl DriveDocumentCountQuery<'_> {
             // every document unless the query pins a single bucket, and only
             // a resolution-produced equality does that. Conversely a raw
             // clause must never bind to bucket keys.
-            if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+            if !aggregate_index_admissible_for_query(
+                index,
+                indexable_fields.len(),
+                resolved_time_ranges,
+                &skip_bindings,
+                platform_version,
+            ) {
                 continue;
             }
             if !point_count_reads_documents(index) {
@@ -104,10 +112,8 @@ impl DriveDocumentCountQuery<'_> {
             if index.properties.len() != indexable_fields.len() {
                 continue;
             }
-            // Every index property must have a matching where-clause
-            // field. Because lengths match, this also implies every
-            // where-clause field appears in the index (no orphan
-            // clauses).
+            // Match every index position to a field. The candidate check
+            // handles coverage in the other direction.
             let all_covered = index
                 .properties
                 .iter()
@@ -126,7 +132,13 @@ impl DriveDocumentCountQuery<'_> {
         // form: a clause on the LAST property with an earlier one free is
         // not a prefix and reads nothing meaningful.
         for index in indexes.values() {
-            if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+            if !aggregate_index_admissible_for_query(
+                index,
+                indexable_fields.len(),
+                resolved_time_ranges,
+                &skip_bindings,
+                platform_version,
+            ) {
                 continue;
             }
             // The terminal property-name tree's own element: its count on a
@@ -164,7 +176,13 @@ impl DriveDocumentCountQuery<'_> {
         // refuses to return. Pins landing ABOVE the shallowest `at`
         // level stay rejected — those levels are plain trees.
         for index in indexes.values() {
-            if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+            if !aggregate_index_admissible_for_query(
+                index,
+                indexable_fields.len(),
+                resolved_time_ranges,
+                &skip_bindings,
+                platform_version,
+            ) {
                 continue;
             }
             if !point_count_reads_documents(index) {
@@ -216,6 +234,7 @@ impl DriveDocumentCountQuery<'_> {
         indexes: &'b BTreeMap<String, Index>,
         where_clauses: &[WhereClause],
         resolved_time_ranges: &[ResolvedTimeRange],
+        platform_version: &PlatformVersion,
     ) -> Option<&'b Index> {
         // A skip index serves only a query binding every skip property
         // ([`index_admissible_for_skip_if_absent`](crate::query::index_admissible_for_skip_if_absent)): a prefix match may stop
@@ -275,7 +294,13 @@ impl DriveDocumentCountQuery<'_> {
             // indexes store one entry per containing bucket, so only a query
             // pinned to a single bucket by a resolution-produced equality may
             // walk them, and raw clauses may never bind to bucket keys.
-            if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+            if !aggregate_index_admissible_for_query(
+                index,
+                index.properties.len(),
+                resolved_time_ranges,
+                &skip_bindings,
+                platform_version,
+            ) {
                 continue;
             }
             if !terminal_reads_documents(index) {

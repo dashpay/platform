@@ -145,6 +145,15 @@ Platform.getDataContractsLatestVersions = {
   responseType: platform_pb.GetDataContractsLatestVersionsResponse
 };
 
+Platform.getAssetLockOutpointInfo = {
+  methodName: "getAssetLockOutpointInfo",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetAssetLockOutpointInfoRequest,
+  responseType: platform_pb.GetAssetLockOutpointInfoResponse
+};
+
 Platform.getDataContracts = {
   methodName: "getDataContracts",
   service: Platform,
@@ -748,13 +757,13 @@ Platform.getBlocks = {
   responseType: platform_pb.GetBlocksResponse
 };
 
-Platform.subscribeToStateTransitions = {
-  methodName: "subscribeToStateTransitions",
+Platform.subscribeToEvents = {
+  methodName: "subscribeToEvents",
   service: Platform,
   requestStream: false,
   responseStream: true,
-  requestType: platform_pb.SubscribeToStateTransitionsRequest,
-  responseType: platform_pb.SubscribeToStateTransitionsResponse
+  requestType: platform_pb.SubscribeToEventsRequest,
+  responseType: platform_pb.SubscribeToEventsResponse
 };
 
 exports.Platform = Platform;
@@ -1203,6 +1212,37 @@ PlatformClient.prototype.getDataContractsLatestVersions = function getDataContra
     callback = arguments[1];
   }
   var client = grpc.unary(Platform.getDataContractsLatestVersions, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getAssetLockOutpointInfo = function getAssetLockOutpointInfo(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getAssetLockOutpointInfo, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,
@@ -3306,13 +3346,13 @@ PlatformClient.prototype.getBlocks = function getBlocks(requestMessage, metadata
   };
 };
 
-PlatformClient.prototype.subscribeToStateTransitions = function subscribeToStateTransitions(requestMessage, metadata) {
+PlatformClient.prototype.subscribeToEvents = function subscribeToEvents(requestMessage, metadata) {
   var listeners = {
     data: [],
     end: [],
     status: []
   };
-  var client = grpc.invoke(Platform.subscribeToStateTransitions, {
+  var client = grpc.invoke(Platform.subscribeToEvents, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,

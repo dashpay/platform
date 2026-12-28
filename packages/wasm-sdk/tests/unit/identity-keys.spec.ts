@@ -70,8 +70,24 @@ describe('Post-quantum identity keys', () => {
         'ML_DSA_65',
         'ML_DSA_65',
         'ML_KEM_768_ECDH_P384',
-        'ML_DSA_65_ECDSA_P384',
+        'ECDSA_P384',
       ]);
+      expect(publicKeys.map((key) => key.securityLevel)).to.deep.equal([
+        'MASTER', 'HIGH', 'CRITICAL', 'CRITICAL', 'MEDIUM', 'MEDIUM',
+      ]);
+      // The key that signs key exchanges is derived at its key id in the P-384 tree: a 48 byte
+      // scalar and a 49 byte compressed public key
+      const signingKey = sdk.WasmSdk.deriveIdentityKey({
+        seed,
+        network: 'testnet',
+        keyType: 'ecdsa_p384',
+        identityIndex: 0,
+        keyIndex: 5,
+      });
+      expect(signingKey.privateKey.length).to.equal(48);
+      expect(signingKey.publicKeyData.length).to.equal(49);
+      expect(publicKeys[5].data.toLowerCase()).to.equal(hex(signingKey.publicKeyData));
+      signingKey.free();
       // The two key exchange keys are bound to the key exchange contract's `keyExchange` type
       expect(publicKeys.slice(0, 4).map((key) => key.contractBounds)).to.deep.equal(
         [undefined, undefined, undefined, undefined],

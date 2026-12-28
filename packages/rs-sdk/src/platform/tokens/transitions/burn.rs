@@ -4,7 +4,7 @@
 //! circulation by burning them.
 
 use crate::platform::tokens::builders::burn::TokenBurnTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::{Error, Sdk};
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::group::GroupSumPower;
@@ -64,6 +64,20 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<BurnResult, Error> {
+        self.token_burn_with_wait_result(burn_tokens_transition_builder, signing_key, signer)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::token_burn`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn token_burn_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        burn_tokens_transition_builder: TokenBurnTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<BurnResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = burn_tokens_transition_builder.settings;
@@ -72,15 +86,17 @@ impl Sdk {
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let proof_result = state_transition
+        state_transition
             // Whether this operation's proof binds execution depends on the token's
             // keeps-history configuration (and group usage), which the SDK cannot
             // know statically: accept the affected-state tag and treat no-history
             // results as height-pinned snapshots, not execution evidence.
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        BurnResult::from_proof_result(proof_result)
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(BurnResult::from_proof_result)
     }
 }
 

@@ -15,7 +15,8 @@ struct WalletKeyHealth: Identifiable {
     let storedPublicKeyHex: String
     let derivedPublicKeyHex: String
     let status: Status
-    /// Held so the re-derive action can write the new pkid back.
+    /// The key's row the report was built from. The re-derive action does
+    /// not write it: the SDK's repair records the stored copy on the row.
     let row: PersistentPublicKey
     /// What the check read of the key and judged: its identity and key id,
     /// its data, its type and whether this wallet claimed its slot. A
@@ -173,24 +174,6 @@ struct WalletIdentityKeyHealthReport: Identifiable {
 /// matches legacy entries.
 fileprivate func namespacedKeychainAccount(walletIdHex: String, derivationPath: String) -> String {
     "identity_privkey.\(walletIdHex).\(derivationPath)"
-}
-
-/// Best-effort delete of the legacy (no-walletId) keychain entry for
-/// `derivationPath`, gated on its metadata's `walletId` matching the
-/// wallet we just migrated from. Delegates to
-/// `KeychainManager.deleteLegacyKeychainEntryIfOwnedByWallet` so the
-/// "don't clobber data we don't own" safety check is centralized —
-/// shared with `KeychainManager.deleteIdentityPrivateKey`'s sweep.
-///
-/// Called after a successful re-derive in
-/// `WalletKeyHealthChecker.rederive` so the keychain ends up with a
-/// single new-format entry per `(wallet, path)`.
-@MainActor
-fileprivate func cleanupLegacyKeychainEntry(walletIdHex: String, derivationPath: String) {
-    _ = KeychainManager.shared.deleteLegacyKeychainEntryIfOwnedByWallet(
-        walletIdHex: walletIdHex,
-        derivationPath: derivationPath
-    )
 }
 
 /// The key health check. The derivations and Rust's match checks run off the
@@ -585,10 +568,9 @@ enum WalletKeyHealthChecker {
     }
 
     /// Per-key result of a rederive pass. `success` is the count of
-    /// keys whose Keychain entry was rewritten; `failures` lists each
-    /// key the pass tried and couldn't fix, with a reason — useful so
-    /// the sheet can show the user *which* key is stuck (not just
-    /// "Re-derived 0 keys").
+    /// keys the SDK repaired; `failures` lists each key the pass tried
+    /// and couldn't fix, with a reason, so the sheet can show the user
+    /// *which* key is stuck (not just "Re-derived 0 keys").
     struct RederiveOutcome {
         let success: Int
         /// `(keyId, reason)` for each `.needsRederive` key the loop
@@ -596,91 +578,39 @@ enum WalletKeyHealthChecker {
         let failures: [(UInt32, String)]
     }
 
-    /// Re-derive every key in `report` whose status is
-    /// `.needsRederive`, write fresh Keychain entries (at the new
-    /// walletId-namespaced account), and update each
-    /// `PersistentPublicKey.privateKeyKeychainIdentifier` to point
-    /// at the new account.
+    /// Repairs every key in `report` whose status is `.needsRederive`, one
+    /// at a time, with the SDK's repair
+    /// (`PlatformWalletManager.repairIdentityKey`): Rust derives the key
+    /// again from the wallet's recovery phrase at the slot its rows record
+    /// and refuses one that is not the stored key; the SDK stores the
+    /// private key at the wallet's own Keychain account, checks the stored
+    /// copy with Rust, records it on the key's row and sweeps this wallet's
+    /// legacy copy at the same path.
     ///
-    /// Returns a `RederiveOutcome` with both the count fixed and a
-    /// per-key list of failures. Individual key failures are
-    /// collected rather than thrown so one bad key doesn't block
-    /// repair of the rest of the identity's keys; throws only when
-    /// the whole batch is unrecoverable (e.g. the SwiftData save at
-    /// the end fails).
+    /// Returns a `RederiveOutcome` with the count repaired and a per-key
+    /// list of failures. Each key's failure is collected rather than thrown,
+    /// so one bad key doesn't block repair of the rest of the identity's
+    /// keys.
     @MainActor
     static func rederive(
         report: WalletIdentityKeyHealthReport,
-        wallet: ManagedPlatformWallet,
         walletId: Data,
-        network: Network,
-        modelContext: ModelContext
-    ) throws -> RederiveOutcome {
+        walletManager: PlatformWalletManager
+    ) async -> RederiveOutcome {
         var fixed = 0
         var failures: [(UInt32, String)] = []
         for key in report.keys {
             guard case .needsRederive = key.status else { continue }
-            guard let keyType = key.row.keyTypeEnum else {
-                failures.append((key.keyId, "key type \(key.row.keyType) can't be read"))
-                continue
-            }
-            let preview: ManagedPlatformWallet.DerivedIdentityKey
             do {
-                // Only the stored key is re-stored: Rust refuses a derived
-                // key that is not it.
-                preview = try wallet.deriveIdentityAuthKeyAtSlot(
-                    identityIndex: report.identityIndex,
-                    keyId: key.keyId,
-                    keyType: keyType,
-                    expectedPublicKeyData: key.row.publicKeyData,
-                    network: network
+                _ = try await walletManager.repairIdentityKey(
+                    walletId: walletId,
+                    identityId: report.id,
+                    keyId: key.keyId
                 )
+                fixed += 1
             } catch {
-                failures.append((key.keyId, "derivation failed: \(error.localizedDescription)"))
-                continue
+                failures.append((key.keyId, error.localizedDescription))
             }
-            // Rust's hash of the key (dpp's `public_key_hash`), the one the
-            // identity is found by: the typed preview's data is already the
-            // HASH160 for an `ECDSA_HASH160` key, so hashing it here would
-            // store a hash of the hash.
-            let pubkeyHashHex = preview.publicKeyHashHex
-            let metadata = IdentityPrivateKeyMetadata(
-                identityId: report.identityIdBase58,
-                keyId: key.keyId,
-                walletId: walletId.toHexString(),
-                identityIndex: report.identityIndex,
-                keyIndex: key.keyId,
-                derivationPath: preview.derivationPath,
-                publicKey: preview.publicKeyHex,
-                publicKeyHash: pubkeyHashHex,
-                keyType: keyType.rawValue,
-                purpose: key.purposeRaw,
-                securityLevel: key.securityLevelRaw
-            )
-            guard let pkid = KeychainManager.shared.storeIdentityPrivateKey(
-                preview.privateKeyData,
-                derivationPath: preview.derivationPath,
-                metadata: metadata
-            ) else {
-                failures.append((key.keyId, "Keychain write at \(preview.derivationPath) returned nil"))
-                continue
-            }
-            key.row.privateKeyKeychainIdentifier = pkid
-
-            // Sweep the legacy (no-walletId) account for the same
-            // derivation path. Only delete if its metadata's
-            // walletId matches THIS wallet — defensive guard against
-            // ever clobbering another wallet's keys, in case a
-            // future collision lands data we don't own at that
-            // account.
-            cleanupLegacyKeychainEntry(
-                walletIdHex: walletId.toHexString(),
-                derivationPath: preview.derivationPath
-            )
-            fixed += 1
-        }
-        if fixed > 0 {
-            try modelContext.save()
         }
         return RederiveOutcome(success: fixed, failures: failures)
     }
@@ -722,6 +652,8 @@ struct WalletKeyHealthSheet: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    /// The manager that loaded `wallet`, which repairs its identity keys.
+    @EnvironmentObject private var walletManager: PlatformWalletManager
 
     @State private var reports: [WalletIdentityKeyHealthReport] = []
     @State private var isRunning = false
@@ -732,6 +664,9 @@ struct WalletKeyHealthSheet: View {
     @State private var scanGeneration = 0
     /// A stored-copy delete is running; the delete controls are disabled.
     @State private var isDeleting = false
+    /// A re-derive pass is running; the re-derive and delete controls are
+    /// disabled until it ends.
+    @State private var isRederiving = false
     @State private var actionMessage: String?
     @State private var errorMessage: String?
     @State private var pendingStoredCopyDelete: WalletKeyHealth?
@@ -909,6 +844,7 @@ struct WalletKeyHealthSheet: View {
                 Label("Re-derive missing keys", systemImage: "arrow.triangle.2.circlepath")
                     .foregroundColor(.blue)
             }
+            .disabled(isRunning || isRederiving)
         }
     }
 
@@ -934,11 +870,11 @@ struct WalletKeyHealthSheet: View {
         KeychainSigner(modelContainer: modelContext.container, network: network)
     }
 
-    /// The delete controls are off while a scan or a delete runs, so a delete
-    /// never starts from a report a running scan is about to replace, and
-    /// never overlaps another delete.
+    /// The delete controls are off while a scan, a delete or a re-derive pass
+    /// runs, so a delete never starts from a report a running scan or repair
+    /// is about to replace, and never overlaps another delete.
     private var storedCopyDeletionBlocked: Bool {
-        isRunning || isDeleting
+        isRunning || isDeleting || isRederiving
     }
 
     /// Runs the check: snapshots the rows here, derives and asks Rust off the
@@ -973,32 +909,32 @@ struct WalletKeyHealthSheet: View {
         isRunning = false
     }
 
+    /// Repairs the identity's keys that need it through the SDK
+    /// (`WalletKeyHealthChecker.rederive`), then re-runs the check so the
+    /// report shows the new state (formerly orange rows turn green), and
+    /// shows the outcome after it: the check clears the messages when it
+    /// starts. Nothing starts while a scan or another pass runs.
     private func rederive(_ report: WalletIdentityKeyHealthReport) {
+        guard !isRunning, !isRederiving else { return }
+        isRederiving = true
         Task { @MainActor in
-            do {
-                let outcome = try WalletKeyHealthChecker.rederive(
-                    report: report,
-                    wallet: wallet,
-                    walletId: walletId,
-                    network: network,
-                    modelContext: modelContext
-                )
-                let fixed = outcome.success
-                var msg = "Re-derived \(fixed) key\(fixed == 1 ? "" : "s") for identity \(report.identityIdBase58.prefix(12))…"
-                if !outcome.failures.isEmpty {
-                    let detail = outcome.failures
-                        .map { "kid \($0.0): \($0.1)" }
-                        .joined(separator: "; ")
-                    msg += " — \(outcome.failures.count) failed: \(detail)"
-                }
-                actionMessage = msg
-                errorMessage = outcome.failures.isEmpty ? nil : msg
-                // Re-run the check so the report reflects the new
-                // state (formerly-orange rows should turn green).
-                await runCheck()
-            } catch {
-                errorMessage = "Re-derive failed: \(error.localizedDescription)"
+            let outcome = await WalletKeyHealthChecker.rederive(
+                report: report,
+                walletId: walletId,
+                walletManager: walletManager
+            )
+            let fixed = outcome.success
+            var msg = "Re-derived \(fixed) key\(fixed == 1 ? "" : "s") for identity \(report.identityIdBase58.prefix(12))…"
+            if !outcome.failures.isEmpty {
+                let detail = outcome.failures
+                    .map { "kid \($0.0): \($0.1)" }
+                    .joined(separator: "; ")
+                msg += "; \(outcome.failures.count) failed: \(detail)"
             }
+            isRederiving = false
+            await runCheck()
+            actionMessage = outcome.failures.isEmpty ? msg : nil
+            errorMessage = outcome.failures.isEmpty ? nil : msg
         }
     }
 

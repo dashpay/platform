@@ -1,3 +1,4 @@
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::address_funds::{
@@ -10,20 +11,32 @@ use dpp::prelude::AddressNonce;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::state_transition::validate_state_transition_size;
+use dpp::state_transition::StateTransitionType;
 use dpp::version::{PlatformVersion, ProtocolVersion};
 
 use crate::error::promote_address_nonce_error_or_sdk;
+use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
+use crate::wallet::identity::network::NoStoredKeyAddressSigner;
 use crate::wallet::PlatformAddressWallet;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
+use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
 
+use super::admission_reserve::{transfer_admission_reserve, transfer_storage_estimate};
 use super::archive_reserve::{archive_fee_of_size, ArchiveReserve};
+use super::p2pqkh::p2pqkh_addresses_since;
 pub use super::InputSelection;
 use super::{
     address_lookup_batches, checked_sum_credits, saturating_sum_credits, P2pqkhAddressBook,
 };
+
+mod plan;
+
+pub(crate) use plan::refuse_fee_above_limit;
+use plan::require_auto_fee_strategy;
+pub use plan::{TransferPlan, TransferPreflight};
 
 /// Address-keyed step in a fee strategy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -125,6 +138,43 @@ impl FeeStrategyStepByAddress {
 }
 
 impl PlatformAddressWallet {
+    /// As [`Self::transfer_needs_p2pqkh_seed`], but before asking for the seed refuse
+    /// outputs the SDK or the verified network version already rules out. This adds no
+    /// network query. [`Self::transfer`] still checks the current version before spending.
+    pub async fn transfer_with_outputs_needs_p2pqkh_seed(
+        &self,
+        account_index: u32,
+        inputs: &InputSelection,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+    ) -> WalletResult<bool> {
+        if !self
+            .transfer_needs_p2pqkh_seed(account_index, inputs)
+            .await?
+        {
+            return Ok(false);
+        }
+        // The input check may have learned that the network has reached the P2PQKH
+        // version even if this SDK is still cold. An older observation cannot rule
+        // out activation, so in that case check only the SDK's own output rules.
+        let verified = self
+            .sdk
+            .protocol_version_info()
+            .verified_version
+            .filter(|version| *version >= p2pqkh_addresses_since());
+        let version = self.sdk.version();
+        let credited: Vec<_> = outputs.keys().collect();
+        refuse_uncreditable_addresses(
+            &credited,
+            StateTransitionType::AddressFundsTransfer,
+            version,
+            verified.is_some(),
+            || std::future::ready(Ok(verified.unwrap_or(version.protocol_version))),
+        )
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
+        Ok(true)
+    }
+
     /// Transfer credits between platform addresses.
     ///
     /// Input addresses can be specified explicitly or selected automatically from the account via
@@ -183,41 +233,97 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
-        if outputs.is_empty() {
-            return Err(PlatformWalletError::AddressOperation(
-                "Transfer requires at least one output address".to_string(),
-            ));
-        }
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        self.transfer_within_fee_limit(
+            account_index,
+            input_selection,
+            outputs,
+            fee_strategy,
+            None,
+            platform_version,
+            address_signer,
+        )
+        .await
+    }
 
-        // Refused before anything is asked or built: a node of a network without the address
-        // type refuses even the nonce lookup of such an input. Inputs picked automatically are
-        // held to the same answer where they are picked.
-        if names_a_p2pqkh_address(&input_selection, &outputs) {
-            self.require_p2pqkh_addresses_active(
-                "the transfer names a P2PQKH address and was not built",
-            )
+    /// [`Self::transfer`], refused when it would keep more for its fee than the caller agreed
+    /// to: `max_fee_credits` is the highest [`TransferPlan::fee_reserve`] the transfer may have,
+    /// the figure [`Self::preflight_transfer`] showed. `None` sets no limit.
+    ///
+    /// The limit is checked once the inputs are known and before anything is signed, so a
+    /// transfer whose inputs or protocol version changed since the fee was shown (credits
+    /// arrived on a `P2pqkh` address, the network began charging the archive fee) is refused
+    /// with [`PlatformWalletError::AddressFeeAboveLimit`] and sends nothing.
+    ///
+    /// With a limit the figure is worked out at the protocol version the SDK holds once the
+    /// inputs were looked up, the version it builds the transfer under, and `platform_version`
+    /// is not used. A signer that asks Platform to store an input's public key, which the
+    /// figure does not cover, is refused too.
+    #[allow(clippy::too_many_arguments)] // `transfer` and the limit
+    pub async fn transfer_within_fee_limit<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        account_index: u32,
+        input_selection: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        let Some(max_fee_credits) = max_fee_credits else {
+            return self
+                .transfer_with_no_fee_limit(
+                    account_index,
+                    input_selection,
+                    outputs,
+                    fee_strategy,
+                    platform_version,
+                    address_signer,
+                )
+                .await;
+        };
+        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+        self.transfer_held_to(
+            account_index,
+            input_selection,
+            outputs,
+            fee_strategy,
+            max_fee_credits,
+            &address_signer,
+        )
+        .await
+        .map_err(|error| {
+            if address_signer.refused_a_stored_key() {
+                stored_input_key_transfer_refusal()
+            } else {
+                error
+            }
+        })
+    }
+
+    /// The transfer with no limit on its fee.
+    async fn transfer_with_no_fee_limit<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        account_index: u32,
+        input_selection: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        self.require_transfer_can_be_asked(&input_selection, &outputs)
             .await?;
-        }
 
         let (address_infos, proof_height) = match input_selection {
             InputSelection::Explicit(inputs) => {
-                if inputs.is_empty() {
-                    return Err(PlatformWalletError::AddressOperation(
-                        "Transfer requires at least one input address".to_string(),
-                    ));
-                }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
                     .await
                     .map_err(promote_address_nonce_error_or_sdk)?
             }
             InputSelection::ExplicitWithNonces(inputs) => {
-                if inputs.is_empty() {
-                    return Err(PlatformWalletError::AddressOperation(
-                        "Transfer requires at least one input address".to_string(),
-                    ));
-                }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .transfer_address_funds_with_nonce(
                         inputs,
@@ -233,28 +339,26 @@ impl PlatformAddressWallet {
                 return Err(amount_selection_is_withdrawal_only());
             }
             InputSelection::Auto => {
-                if !matches!(
-                    fee_strategy.as_slice(),
-                    [AddressFundsFeeStrategyStep::DeductFromInput(0)]
-                        | [AddressFundsFeeStrategyStep::ReduceOutput(0)]
-                ) {
-                    return Err(PlatformWalletError::AddressOperation(
-                        "InputSelection::Auto supports fee_strategy = [DeductFromInput(0)] \
-                         or [ReduceOutput(0)]; for other strategies use InputSelection::Explicit"
-                            .to_string(),
-                    ));
-                }
-                let inputs = self
-                    .auto_select_inputs(
+                require_auto_fee_strategy(&fee_strategy)?;
+                let (plan, _) = self
+                    .plan_transfer(
                         account_index,
                         &outputs,
                         &fee_strategy,
                         address_signer,
                         platform_version,
                     )
-                    .await?;
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                self.ensure_no_pending_spend(plan.inputs.keys())?;
                 self.sdk
-                    .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
+                    .transfer_address_funds(
+                        plan.inputs,
+                        outputs,
+                        fee_strategy,
+                        address_signer,
+                        None,
+                    )
                     .await
                     .map_err(promote_address_nonce_error_or_sdk)?
             }
@@ -263,6 +367,173 @@ impl PlatformAddressWallet {
         Ok(self
             .reconcile_address_infos(&address_infos, proof_height, "address transfer")
             .await)
+    }
+
+    /// The transfer, refused where it would keep more than `max_fee_credits` for its fee.
+    ///
+    /// The fee is compared at the protocol version the transfer is built under. The SDK learns
+    /// the network's version from the answers it reads, so the wallet reads the nonces of the
+    /// inputs itself, compares the fee at the version the SDK holds then, and hands the SDK the
+    /// nonces: nothing is read between the comparison and the build.
+    async fn transfer_held_to<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        account_index: u32,
+        input_selection: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Credits,
+        address_signer: &S,
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        self.require_transfer_can_be_asked(&input_selection, &outputs)
+            .await?;
+
+        let inputs = match input_selection {
+            InputSelection::Explicit(inputs) => {
+                self.ensure_no_pending_spend(inputs.keys())?;
+                let with_nonces = self.with_next_nonces(&inputs).await?;
+                refuse_fee_above_limit(
+                    self.fee_reserve_of_named_inputs(
+                        &inputs,
+                        &outputs,
+                        &fee_strategy,
+                        self.sdk.version(),
+                    )?,
+                    Some(max_fee_credits),
+                )?;
+                with_nonces
+            }
+            InputSelection::ExplicitWithNonces(inputs) => {
+                self.ensure_no_pending_spend(inputs.keys())?;
+                let taken: BTreeMap<PlatformAddress, Credits> = inputs
+                    .iter()
+                    .map(|(address, (_, credits))| (*address, *credits))
+                    .collect();
+                // Read for the network's version alone: the nonces are the caller's.
+                self.with_next_nonces(&taken).await?;
+                refuse_fee_above_limit(
+                    self.fee_reserve_of_named_inputs(
+                        &taken,
+                        &outputs,
+                        &fee_strategy,
+                        self.sdk.version(),
+                    )?,
+                    Some(max_fee_credits),
+                )?;
+                inputs
+            }
+            InputSelection::AutoForAmount(_) => {
+                return Err(amount_selection_is_withdrawal_only());
+            }
+            InputSelection::Auto => {
+                require_auto_fee_strategy(&fee_strategy)?;
+                // The version the fee was worked out at, and not one read afterwards.
+                let (plan, planned_at) = self
+                    .plan_transfer(account_index, &outputs, &fee_strategy, address_signer, None)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                self.ensure_no_pending_spend(plan.inputs.keys())?;
+                refuse_fee_above_limit(plan.fee_reserve, Some(max_fee_credits))?;
+                let with_nonces = self.with_next_nonces(&plan.inputs).await?;
+                let built_at = self.sdk.version().protocol_version;
+                if built_at != planned_at {
+                    return Err(PlatformWalletError::AddressOperation(format!(
+                        "the network moved from protocol version {planned_at} to {built_at} \
+                         while the transfer was planned, so its fee is not the one that was \
+                         compared with the limit; nothing was sent. Send it again."
+                    ))
+                    .before_dispatch());
+                }
+                with_nonces
+            }
+        };
+
+        let (address_infos, proof_height) = self
+            .sdk
+            .transfer_address_funds_with_nonce(inputs, outputs, fee_strategy, address_signer, None)
+            .await
+            .map_err(promote_address_nonce_error_or_sdk)?;
+        Ok(self
+            .reconcile_address_infos(&address_infos, proof_height, "address transfer")
+            .await)
+    }
+
+    /// What every transfer is held to before anything is asked of the network or built.
+    async fn require_transfer_can_be_asked(
+        &self,
+        input_selection: &InputSelection,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+    ) -> WalletResult<()> {
+        if outputs.is_empty() {
+            return Err(PlatformWalletError::AddressOperation(
+                "Transfer requires at least one output address".to_string(),
+            ));
+        }
+        let names_no_input = match input_selection {
+            InputSelection::Explicit(inputs) => inputs.is_empty(),
+            InputSelection::ExplicitWithNonces(inputs) => inputs.is_empty(),
+            InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
+        };
+        if names_no_input {
+            return Err(PlatformWalletError::AddressOperation(
+                "Transfer requires at least one input address".to_string(),
+            ));
+        }
+        // A request that is wrong whatever the network runs is refused before it is asked.
+        if matches!(input_selection, InputSelection::AutoForAmount(_)) {
+            return Err(amount_selection_is_withdrawal_only());
+        }
+
+        // Refused before anything is asked or built: a node of a network without the address
+        // types refuses even the nonce lookup of such an input, and the transfer that pays to
+        // one. Inputs picked automatically are held to the same answer where they are picked.
+        if names_a_post_quantum_address(input_selection, outputs) {
+            self.require_p2pqkh_addresses_active(
+                "the transfer names a post-quantum address and was not built",
+                "broadcast_state_transition",
+                "a transfer that names a post-quantum Platform address",
+            )
+            .await?;
+        }
+        // An output of a type that is no longer credited is refused here, with the consensus
+        // error a node gives the transfer, so that the refusal also says that nothing was sent.
+        // It is judged at this SDK's version and at the version the network runs now (one
+        // proved query, as before an asset lock is funded): an SDK that has not learned the
+        // network's version yet, or is pinned below it, would otherwise build and send what
+        // the network refuses, or refuse it itself only after it was built.
+        let credited: Vec<&PlatformAddress> = outputs.keys().collect();
+        refuse_uncreditable_addresses(
+            &credited,
+            StateTransitionType::AddressFundsTransfer,
+            self.sdk.version(),
+            true,
+            || self.sdk.network_protocol_version_now(),
+        )
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
+        Ok(())
+    }
+
+    /// `inputs` with the nonce each is spent with next, read from Platform. The proved answer
+    /// also brings an SDK that tracks the network up to the network's version. A failure here
+    /// is before anything was signed.
+    async fn with_next_nonces(
+        &self,
+        inputs: &BTreeMap<PlatformAddress, Credits>,
+    ) -> WalletResult<BTreeMap<PlatformAddress, (AddressNonce, Credits)>> {
+        fetch_inputs_with_nonce(self.sdk.as_ref(), inputs)
+            .await
+            .map_err(|error| promote_address_nonce_error_or_sdk(error).before_dispatch())?
+            .into_iter()
+            .map(|(address, (nonce, credits))| {
+                let next = nonce.checked_add(1).ok_or_else(|| {
+                    PlatformWalletError::AddressOperation(format!(
+                        "address {address} has no nonce left to spend with"
+                    ))
+                    .before_dispatch()
+                })?;
+                Ok((address, (next, credits)))
+            })
+            .collect()
     }
 
     /// Transfer credits with an address-keyed fee strategy and an optional
@@ -316,7 +587,7 @@ impl PlatformAddressWallet {
         fee_strategy: FeeStrategyByAddress,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddressChangeSet> {
         if fee_strategy.0.is_empty() {
             return Err(PlatformWalletError::AddressOperation(
                 "fee_strategy must contain at least one step".to_string(),
@@ -389,6 +660,19 @@ impl PlatformAddressWallet {
                     version,
                 )
                 .saturating_add(archive_reserve);
+                // Alone, this output pays all of it, and the network asks at least its
+                // estimate of the storage (platform#3040).
+                let estimated_fee = if indexed_fee_strategy.len() == 1 {
+                    estimated_fee.max(
+                        transfer_storage_estimate(
+                            inputs_for_resolve.keys().chain(final_outputs.keys()),
+                            version,
+                        )
+                        .saturating_add(archive_reserve),
+                    )
+                } else {
+                    estimated_fee
+                };
                 if target < estimated_fee {
                     return Err(PlatformWalletError::AddressOperation(format!(
                         "ReduceOutput target at index {} ({} credits) cannot absorb \
@@ -431,6 +715,7 @@ impl PlatformAddressWallet {
         .await
     }
 
+    #[cfg(test)]
     async fn auto_select_inputs<S: Signer<PlatformAddress>>(
         &self,
         account_index: u32,
@@ -438,7 +723,7 @@ impl PlatformAddressWallet {
         fee_strategy: &[AddressFundsFeeStrategyStep],
         address_signer: &S,
         explicit_version: Option<&PlatformVersion>,
-    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+    ) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
         let total_output: Credits = saturating_sum_credits(outputs.values().copied());
         let (candidates, p2pqkh_key_types, platform_version) = self
             .auto_select_candidates(account_index, outputs, address_signer, explicit_version)
@@ -469,9 +754,9 @@ impl PlatformAddressWallet {
         create_size: impl Fn(
             &BTreeMap<PlatformAddress, Credits>,
             &BTreeMap<PlatformAddress, KeyType>,
-        ) -> Result<usize, PlatformWalletError>,
+        ) -> WalletResult<usize>,
         address_signer: &S,
-    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError>
+    ) -> WalletResult<BTreeMap<PlatformAddress, Credits>>
     where
         S: Signer<PlatformAddress>,
         F: Fn(&AutoSelectCandidates) -> Credits,
@@ -495,13 +780,10 @@ impl PlatformAddressWallet {
         account_index: u32,
         address_signer: &S,
         explicit_version: Option<&PlatformVersion>,
-    ) -> Result<
-        (
-            BTreeSet<PlatformAddress>,
-            BTreeMap<PlatformAddress, KeyType>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        BTreeSet<PlatformAddress>,
+        BTreeMap<PlatformAddress, KeyType>,
+    )> {
         let p2pkh_addresses = self.candidate_address_set(account_index).await?;
         let p2pqkh_addresses = p2pqkh_addresses_of_account(&self.p2pqkh_book(), account_index);
         let (mut candidate_addresses, mut p2pqkh_key_types) =
@@ -525,26 +807,20 @@ impl PlatformAddressWallet {
         outputs: &BTreeMap<PlatformAddress, Credits>,
         address_signer: &S,
         explicit_version: Option<&'v PlatformVersion>,
-    ) -> Result<
-        (
-            AutoSelectCandidates,
-            BTreeMap<PlatformAddress, KeyType>,
-            &'v PlatformVersion,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        AutoSelectCandidates,
+        BTreeMap<PlatformAddress, KeyType>,
+        &'v PlatformVersion,
+    )> {
         let (candidate_addresses, p2pqkh_key_types) = self
             .spendable_candidate_addresses(account_index, address_signer, explicit_version)
             .await?;
 
-        let platform_version = explicit_version.unwrap_or_else(|| self.sdk.version());
-        let min_input_amount = platform_version
-            .dpp
-            .state_transitions
-            .address_funds
-            .min_input_amount;
-
-        let lookup_limit = platform_version.drive_abci.query.max_returned_elements as usize;
+        let lookup_limit = explicit_version
+            .unwrap_or_else(|| self.sdk.version())
+            .drive_abci
+            .query
+            .max_returned_elements as usize;
         let mut address_balances: Vec<(PlatformAddress, Credits)> = Vec::new();
         for batch in address_lookup_batches(candidate_addresses, lookup_limit) {
             let on_chain: dash_sdk::query_types::AddressInfos =
@@ -555,6 +831,14 @@ impl PlatformAddressWallet {
                     .map(|(address, info)| (address, info.map(|i| i.balance).unwrap_or(0))),
             );
         }
+        // Read after the lookup, which brings an SDK that tracks the network up to the network's
+        // version: the fee is worked out at the version the transfer is sent under.
+        let platform_version = explicit_version.unwrap_or_else(|| self.sdk.version());
+        let min_input_amount = platform_version
+            .dpp
+            .state_transitions
+            .address_funds
+            .min_input_amount;
         let candidates = build_auto_select_candidates(
             address_balances.iter().copied(),
             outputs,
@@ -573,45 +857,17 @@ impl PlatformAddressWallet {
 
         Ok((candidates, p2pqkh_key_types, platform_version))
     }
+}
 
-    /// Simulate the fee strategy to determine how much additional balance
-    /// the inputs need beyond the output amounts. Walks the strategy steps
-    /// in order and returns the residual fee inputs must cover.
-    fn estimate_fee_for_inputs(
-        input_count: usize,
-        output_count: usize,
-        fee_strategy: &[AddressFundsFeeStrategyStep],
-        outputs: &BTreeMap<PlatformAddress, Credits>,
-        platform_version: &PlatformVersion,
-    ) -> Credits {
-        let total_fee = AddressFundsTransferTransition::estimate_min_fee(
-            input_count,
-            output_count,
-            platform_version,
-        );
-
-        let mut remaining_fee = total_fee;
-        let output_amounts: Vec<Credits> = outputs.values().copied().collect();
-
-        for step in fee_strategy {
-            if remaining_fee == 0 {
-                break;
-            }
-            match step {
-                AddressFundsFeeStrategyStep::ReduceOutput(index) => {
-                    if let Some(&amount) = output_amounts.get(*index as usize) {
-                        let reduction = remaining_fee.min(amount);
-                        remaining_fee -= reduction;
-                    }
-                }
-                AddressFundsFeeStrategyStep::DeductFromInput(_) => {
-                    break;
-                }
-            }
-        }
-
-        remaining_fee
-    }
+/// A signer asked Platform to store an input's public key in a transfer held to a fee limit.
+fn stored_input_key_transfer_refusal() -> PlatformWalletError {
+    PlatformWalletError::AddressOperation(
+        "The address signer asked Platform to store an input's public key, which costs more \
+         than the fee the transfer was limited to; nothing was sent. Sign without storing \
+         keys, or give no fee limit."
+            .to_string(),
+    )
+    .before_dispatch()
 }
 
 pub(super) fn amount_selection_is_withdrawal_only() -> PlatformWalletError {
@@ -641,7 +897,7 @@ where
 fn enforce_max_address_inputs(
     selected: &BTreeMap<PlatformAddress, Credits>,
     platform_version: &PlatformVersion,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let max_address_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     if selected.len() > max_address_inputs {
         return Err(PlatformWalletError::AddressOperation(format!(
@@ -689,21 +945,28 @@ fn auto_select_candidate_addresses<S: Signer<PlatformAddress>>(
     (candidates, p2pqkh_key_types)
 }
 
-/// Whether a transfer names a `P2pqkh` address before any input is selected for it: among the
-/// inputs the caller chose, or among `outputs`.
-fn names_a_p2pqkh_address(
+/// Whether a transfer names an address of a type that exists from the version `P2pqkh`
+/// addresses do (`P2pqkh` or `P2pqsh`) before any input is selected for it: a `P2pqkh` address
+/// among the inputs the caller chose, or either type among `outputs`.
+fn names_a_post_quantum_address(
     input_selection: &InputSelection,
     outputs: &BTreeMap<PlatformAddress, Credits>,
 ) -> bool {
-    names_a_p2pqkh_input(input_selection) || outputs.keys().any(PlatformAddress::is_p2pqkh)
+    names_a_post_quantum_input(input_selection)
+        || outputs
+            .keys()
+            .any(|address| address.initial_protocol_version() >= p2pqkh_addresses_since())
 }
 
-/// Whether the caller chose a `P2pqkh` address as an input. Inputs the wallet is to choose name
-/// none.
-pub(super) fn names_a_p2pqkh_input(input_selection: &InputSelection) -> bool {
+/// Whether the caller chose an address of a type that exists from the version of the
+/// post-quantum addresses (`P2pqkh`, `P2pqsh`) as an input: the same reading of an address as
+/// for an output. Inputs the wallet is to choose name none.
+pub(super) fn names_a_post_quantum_input(input_selection: &InputSelection) -> bool {
+    let post_quantum =
+        |address: &PlatformAddress| address.initial_protocol_version() >= p2pqkh_addresses_since();
     match input_selection {
-        InputSelection::Explicit(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
-        InputSelection::ExplicitWithNonces(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
+        InputSelection::Explicit(inputs) => inputs.keys().any(post_quantum),
+        InputSelection::ExplicitWithNonces(inputs) => inputs.keys().any(post_quantum),
         InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
     }
 }
@@ -731,7 +994,7 @@ fn select_auto_inputs_within_limits(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let size_of = |selected: &BTreeMap<PlatformAddress, Credits>| {
         selected_transfer_size(
             selected,
@@ -804,23 +1067,66 @@ fn smallest_selection_that_fits(
     total_output: Credits,
     first_input_pays_the_fee: bool,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
-    select: impl Fn(
-        AutoSelectCandidates,
-    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError>,
-    size_of: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<usize, PlatformWalletError>,
+    select: impl Fn(AutoSelectCandidates) -> WalletResult<BTreeMap<PlatformAddress, Credits>>,
+    size_of: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> WalletResult<usize>,
     platform_version: &PlatformVersion,
-) -> Result<Option<BTreeMap<PlatformAddress, Credits>>, PlatformWalletError> {
+) -> WalletResult<Option<BTreeMap<PlatformAddress, Credits>>> {
     if saturating_sum_credits(candidates.iter().map(|(_, balance)| *balance)) < total_output {
         return Ok(None);
     }
+    let mut looked_at: BTreeSet<Vec<PlatformAddress>> = BTreeSet::new();
+    let mut best: Option<(usize, usize, BTreeMap<PlatformAddress, Credits>)> = None;
+    each_input_set_by_witness_kind(
+        candidates,
+        first_input_pays_the_fee,
+        p2pqkh_key_types,
+        platform_version,
+        |subset| {
+            if saturating_sum_credits(subset.iter().map(|(_, balance)| *balance)) < total_output {
+                return Ok(());
+            }
+            let Ok(selected) = select(subset) else {
+                return Ok(());
+            };
+            if !looked_at.insert(selected.keys().copied().collect()) {
+                return Ok(());
+            }
+            let size = size_of(&selected)?;
+            if validate_state_transition_size(size as u64, platform_version).is_err() {
+                return Ok(());
+            }
+            let fewer_or_smaller = best
+                .as_ref()
+                .is_none_or(|(inputs, bytes, _)| (selected.len(), size) < (*inputs, *bytes));
+            if fewer_or_smaller {
+                best = Some((selected.len(), size, selected));
+            }
+            Ok(())
+        },
+    )?;
+    Ok(best.map(|(_, _, selected)| selected))
+}
+
+/// Hands `visit` every set of inputs [`smallest_selection_that_fits`] selects from, largest
+/// balance first: so many of the largest of each witness kind, within the inputs the version
+/// allows. Where the first input pays the fee, each candidate takes that place in turn, beside
+/// candidates of higher addresses.
+///
+/// The preflight's most that can be sent goes through the same sets, so that the most it finds
+/// is the most of a set the selection can take.
+pub(super) fn each_input_set_by_witness_kind(
+    candidates: &[(PlatformAddress, Credits)],
+    first_input_pays_the_fee: bool,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
+    mut visit: impl FnMut(AutoSelectCandidates) -> WalletResult<()>,
+) -> WalletResult<()> {
     let first_inputs: Vec<Option<(PlatformAddress, Credits)>> = if first_input_pays_the_fee {
         candidates.iter().copied().map(Some).collect()
     } else {
         vec![None]
     };
     let max_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
-    let mut looked_at: BTreeSet<Vec<PlatformAddress>> = BTreeSet::new();
-    let mut best: Option<(usize, usize, BTreeMap<PlatformAddress, Credits>)> = None;
     for first in first_inputs {
         let beside: AutoSelectCandidates = match first {
             Some((first_address, _)) => candidates
@@ -843,29 +1149,11 @@ fn smallest_selection_that_fits(
                         .flat_map(|(kind, count)| kind[..*count].iter().copied()),
                 )
                 .collect();
-            if saturating_sum_credits(subset.iter().map(|(_, balance)| *balance)) < total_output {
-                continue;
-            }
             subset.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
-            let Ok(selected) = select(subset) else {
-                continue;
-            };
-            if !looked_at.insert(selected.keys().copied().collect()) {
-                continue;
-            }
-            let size = size_of(&selected)?;
-            if validate_state_transition_size(size as u64, platform_version).is_err() {
-                continue;
-            }
-            let fewer_or_smaller = best
-                .as_ref()
-                .is_none_or(|(inputs, bytes, _)| (selected.len(), size) < (*inputs, *bytes));
-            if fewer_or_smaller {
-                best = Some((selected.len(), size, selected));
-            }
+            visit(subset)?;
         }
     }
-    Ok(best.map(|(_, _, selected)| selected))
+    Ok(())
 }
 
 pub(super) type AutoSelectCandidates = Vec<(PlatformAddress, Credits)>;
@@ -909,7 +1197,7 @@ fn transfer_size_with_full_witnesses(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
-) -> Result<Option<usize>, PlatformWalletError> {
+) -> WalletResult<Option<usize>> {
     let Some(input_witnesses) = inputs
         .keys()
         .map(|address| {
@@ -1024,7 +1312,7 @@ fn selected_transfer_size(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     transfer_size_with_full_witnesses(
         selected,
         outputs,
@@ -1103,7 +1391,7 @@ fn select_inputs_deduct_from_input(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     archive_reserve: &ArchiveReserve,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     if !matches!(
         fee_strategy,
         [AddressFundsFeeStrategyStep::DeductFromInput(0)]
@@ -1116,16 +1404,13 @@ fn select_inputs_deduct_from_input(
                 .to_string(),
         ));
     }
-    let output_count = outputs.len();
     select_inputs_paying_the_fee_from_the_first_input(
         candidates,
         total_output,
         |inputs| {
-            PlatformAddressWallet::estimate_fee_for_inputs(
-                inputs.len(),
-                output_count,
-                fee_strategy,
-                outputs,
+            transfer_admission_reserve(
+                inputs.iter().map(|(address, _)| address),
+                outputs.keys(),
                 platform_version,
             )
             .saturating_add(archive_reserve.for_inputs(inputs))
@@ -1139,7 +1424,7 @@ pub(crate) fn select_inputs_paying_the_fee_from_the_first_input(
     total_output: Credits,
     fee_for_inputs: impl Fn(&AutoSelectCandidates) -> Credits,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
 
     let min_input_amount = platform_version
@@ -1303,7 +1588,7 @@ pub(crate) fn select_identity_funding_inputs(
     amount: Credits,
     fee_for_inputs: impl Fn(&AutoSelectCandidates) -> Credits,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let select = |candidates: AutoSelectCandidates| {
         select_inputs_paying_the_fee_from_the_first_input(
             candidates,
@@ -1343,7 +1628,7 @@ pub(crate) fn select_identity_funding_inputs_within_limits(
     create_size: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<usize, PlatformWalletError>,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let select = |candidates: AutoSelectCandidates| {
         select_inputs_paying_the_fee_from_the_first_input(
             candidates,
@@ -1409,7 +1694,7 @@ fn select_inputs_reduce_output(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     archive_reserve: &ArchiveReserve,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     if !matches!(fee_strategy, [AddressFundsFeeStrategyStep::ReduceOutput(0)]) {
         return Err(PlatformWalletError::AddressOperation(
@@ -1421,7 +1706,6 @@ fn select_inputs_reduce_output(
         ));
     }
 
-    let output_count = outputs.len();
     let min_input_amount = platform_version
         .dpp
         .state_transitions
@@ -1509,25 +1793,11 @@ fn select_inputs_reduce_output(
         selected.insert(last_addr, last_consumed.saturating_add(shift));
     }
 
-    // TODO(platform#3040): replace with chain-time fee API. Static estimate
-    // can be ~2.3x below chain-time, leaving small `output[0]` at risk.
-    let estimated_fee = if archive_reserve.is_charged() {
-        let inputs = selected.iter().map(|(a, credits)| (*a, *credits)).collect();
-        AddressFundsTransferTransition::estimate_min_fee(
-            selected.len(),
-            output_count,
-            platform_version,
-        )
-        .saturating_add(archive_reserve.for_inputs(&inputs))
-    } else {
-        PlatformAddressWallet::estimate_fee_for_inputs(
-            selected.len(),
-            output_count,
-            fee_strategy,
-            outputs,
-            platform_version,
-        )
-    };
+    // Output 0 pays the whole fee, so it is held to all the network asks for (platform#3040).
+    let inputs = selected.iter().map(|(a, credits)| (*a, *credits)).collect();
+    let estimated_fee =
+        transfer_admission_reserve(selected.keys(), outputs.keys(), platform_version)
+            .saturating_add(archive_reserve.for_inputs(&inputs));
     let output_0 = outputs.values().next().copied().unwrap_or(0);
     if output_0 < estimated_fee {
         return Err(PlatformWalletError::AddressOperation(format!(
@@ -1535,26 +1805,6 @@ fn select_inputs_reduce_output(
              under [ReduceOutput(0)]; raise output 0 or use a different fee strategy",
             output_0, estimated_fee,
         )));
-    }
-
-    // TODO(platform#3040): drop the heuristic 3x safety band once chain-time
-    // fee API lands; current ~2.3x observed gap is not a proven boundary.
-    const REDUCE_OUTPUT_FEE_SAFETY_MULTIPLE: Credits = 3;
-    let safe_threshold = estimated_fee.saturating_mul(REDUCE_OUTPUT_FEE_SAFETY_MULTIPLE);
-    if output_0 < safe_threshold {
-        tracing::warn!(
-            output_0,
-            estimated_fee,
-            safety_multiple = REDUCE_OUTPUT_FEE_SAFETY_MULTIPLE,
-            tracking_issue = "platform#3040",
-            "[ReduceOutput(0)] output 0 ({} credits) is within {}x of the static estimated \
-             fee ({} credits); chain-time fee may exceed the static estimate (platform#3040), \
-             risking on-chain rejection. Consider raising output 0 or switching to \
-             [DeductFromInput(0)].",
-            output_0,
-            REDUCE_OUTPUT_FEE_SAFETY_MULTIPLE,
-            estimated_fee,
-        );
     }
 
     let inputs_sum: Credits = selected.values().copied().sum();
@@ -1571,7 +1821,7 @@ fn validate_change_address<'a, I>(
     change_addr: &PlatformAddress,
     user_outputs: &BTreeMap<PlatformAddress, Credits>,
     inputs: I,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     I: IntoIterator<Item = &'a PlatformAddress>,
 {
@@ -1601,7 +1851,7 @@ fn augment_outputs_with_change(
     change_addr: PlatformAddress,
     input_sum: Credits,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     if user_outputs.contains_key(&change_addr) {
         return Err(PlatformWalletError::AddressOperation(format!(
             "output_change_address {change_addr:?} already appears in user_outputs; \

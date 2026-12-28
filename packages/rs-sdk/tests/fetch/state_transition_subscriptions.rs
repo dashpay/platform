@@ -16,7 +16,7 @@ mod online {
             .setup_api("should_start_a_subscription_with_a_checkpoint")
             .await;
         let mut subscription = sdk
-            .subscribe_to_state_transitions(
+            .subscribe_to_events(
                 vec![StateTransitionFilter::Documents(DocumentFilter::new(
                     cfg.existing_data_contract_id,
                 ))],

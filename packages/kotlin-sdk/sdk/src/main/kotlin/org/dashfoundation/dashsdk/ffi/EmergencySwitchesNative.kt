@@ -49,7 +49,8 @@ internal object EmergencySwitchesNative {
         voterProTxHash: ByteArray,
         votingPrivateKey: ByteArray,
         networkOrd: Int,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Flip [switchName] for an evonode, or withdraw its flip, with a host signer and wait for
@@ -68,5 +69,6 @@ internal object EmergencySwitchesNative {
         voterProTxHash: ByteArray,
         votingAddress: ByteArray,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

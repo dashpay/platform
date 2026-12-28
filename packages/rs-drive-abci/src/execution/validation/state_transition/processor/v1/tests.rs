@@ -1,6 +1,6 @@
 //! Generation 1 of the processing held to generation 0's results: the same transitions, from
-//! the same state, checked and processed at protocol version 16 and at the mock that selects
-//! the generations separating authorization from execution.
+//! the same state, checked and processed with the PV16 rules before and after separating
+//! authorization from execution. Both controls consume the legacy wire form.
 //!
 //! Two platforms are built alike and kept alike: every block runs on both, one at each version,
 //! and must give the same check tx answer at both levels, the same result, fee and
@@ -10,6 +10,7 @@
 
 pub(in crate::execution::validation::state_transition) mod archive_settlement;
 
+use super::address_witness_and_proof_tests::master_key_type;
 use super::execute_state_transition;
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
@@ -81,16 +82,16 @@ use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dpp::withdrawal::Pooling;
 use drive::util::test_helpers::setup_contract;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
+use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use rand::prelude::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Two platforms built and kept alike: `latest` processes at protocol version 16, `split` at
-/// the mock that separates authorization from execution.
+/// Two platforms with the same state and fees, one per processor generation.
 pub(super) struct Twins {
-    latest: TempPlatform<MockCoreRPCLike>,
+    legacy: TempPlatform<MockCoreRPCLike>,
     split: TempPlatform<MockCoreRPCLike>,
 }
 
@@ -117,7 +118,7 @@ pub(in crate::execution::validation::state_transition) fn platform() -> TempPlat
         .set_genesis_state()
 }
 
-pub(in crate::execution::validation::state_transition) fn state_at(
+pub(in crate::execution) fn state_at(
     platform: &TempPlatform<MockCoreRPCLike>,
     protocol_version: u32,
 ) -> PlatformState {
@@ -191,7 +192,7 @@ fn process_block(
 impl Twins {
     pub(super) fn new() -> Self {
         let twins = Twins {
-            latest: platform(),
+            legacy: platform(),
             split: platform(),
         };
         twins.assert_alike();
@@ -200,19 +201,19 @@ impl Twins {
 
     fn assert_alike(&self) {
         assert_eq!(
-            state_root(&self.latest),
+            state_root(&self.legacy),
             state_root(&self.split),
             "the twins' states differ"
         );
     }
 
     /// Runs the same setup on both platforms; it is seeded, so both end alike. Returns what it
-    /// returned on `latest`.
+    /// returned on `legacy`.
     pub(super) fn setup<T>(
         &mut self,
         setup: impl Fn(&mut TempPlatform<MockCoreRPCLike>) -> T,
     ) -> T {
-        let result = setup(&mut self.latest);
+        let result = setup(&mut self.legacy);
         setup(&mut self.split);
         self.assert_alike();
         result
@@ -233,8 +234,8 @@ impl Twins {
                     .expect("expected to serialize")
             })
             .collect::<Vec<_>>();
-        let latest_version = PlatformVersion::latest();
-        let latest_state = state_at(&self.latest, latest_version.protocol_version);
+        let legacy_version = &TEST_PLATFORM_V9;
+        let legacy_state = state_at(&self.legacy, legacy_version.protocol_version);
         let split_state = state_at(&self.split, TEST_PROTOCOL_VERSION_7);
         assert_eq!(
             split_state
@@ -257,22 +258,22 @@ impl Twins {
                         &TEST_PLATFORM_V7
                     ),
                     check_tx(
-                        &self.latest,
-                        &latest_state,
+                        &self.legacy,
+                        &legacy_state,
                         raw_transition,
                         level,
-                        latest_version
+                        legacy_version
                     ),
                     "check tx {level:?} of transition {index} differs"
                 );
             }
         }
 
-        let latest = process_block(
-            &self.latest,
-            &latest_state,
+        let legacy = process_block(
+            &self.legacy,
+            &legacy_state,
             &raw_transitions,
-            latest_version,
+            legacy_version,
         );
         let split = process_block(
             &self.split,
@@ -280,13 +281,13 @@ impl Twins {
             &raw_transitions,
             &TEST_PLATFORM_V7,
         );
-        assert_eq!(split.execution_results, latest.execution_results);
-        assert_eq!(split.processing_result, latest.processing_result);
+        assert_eq!(split.execution_results, legacy.execution_results);
+        assert_eq!(split.processing_result, legacy.processing_result);
         assert_eq!(
-            split.state_root, latest.state_root,
+            split.state_root, legacy.state_root,
             "the state roots differ"
         );
-        latest.execution_results
+        legacy.execution_results
     }
 }
 
@@ -326,7 +327,7 @@ pub(in crate::execution::validation::state_transition) fn sender(
 }
 
 /// Signs `transition` with `key`, which names the key in the transition
-pub(in crate::execution::validation::state_transition) async fn signed_with(
+pub(in crate::execution) async fn signed_with(
     mut transition: StateTransition,
     signer: &SimpleSigner,
     key: &IdentityPublicKey,
@@ -524,7 +525,7 @@ async fn should_process_identity_signed_transitions_alike_under_both_generations
 }
 
 /// The note contract, owned by `owner_id`, written to the state
-pub(in crate::execution::validation::state_transition) fn note_contract(
+pub(in crate::execution) fn note_contract(
     platform: &mut TempPlatform<MockCoreRPCLike>,
     owner_id: Identifier,
 ) -> DataContract {
@@ -571,7 +572,7 @@ pub(in crate::execution::validation::state_transition) async fn contract_create(
 }
 
 /// A create of a random note of `owner_id`, signed with `key`
-pub(in crate::execution::validation::state_transition) async fn note_create(
+pub(in crate::execution) async fn note_create(
     note_contract: &DataContract,
     owner_id: Identifier,
     key: &IdentityPublicKey,
@@ -827,12 +828,16 @@ async fn identity_create_with_lock(
     let mut signer = SimpleSigner::default();
     let mut public_keys = BTreeMap::new();
     for (id, security_level) in [(0, SecurityLevel::MASTER), (1, SecurityLevel::CRITICAL)] {
-        let (key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
+        let (key, private_key) = IdentityPublicKey::random_key_with_private_key_bytes(
             id,
             &mut rng,
             Purpose::AUTHENTICATION,
             security_level,
-            key_type,
+            if security_level == SecurityLevel::MASTER {
+                master_key_type(key_type)
+            } else {
+                key_type
+            },
             None,
             platform_version,
         )
@@ -1162,17 +1167,17 @@ async fn voter(platform: &mut TempPlatform<MockCoreRPCLike>) -> Voter {
 async fn should_process_masternode_votes_alike_under_both_generations() {
     let platform_version = PlatformVersion::latest();
     let mut twins = Twins::new();
-    let voter_on_latest = voter(&mut twins.latest).await;
+    let voter_on_legacy = voter(&mut twins.legacy).await;
     let voter_on_split = voter(&mut twins.split).await;
     twins.assert_alike();
-    assert_eq!(voter_on_latest.pro_tx_hash, voter_on_split.pro_tx_hash);
+    assert_eq!(voter_on_legacy.pro_tx_hash, voter_on_split.pro_tx_hash);
     let Voter {
         dpns_contract,
         contender_id,
         pro_tx_hash,
         signer,
         voting_key,
-    } = voter_on_latest;
+    } = voter_on_legacy;
     let vote = StateTransition::deserialize_from_bytes_untrusted(
         &serialized_dpns_name_vote(
             &dpns_contract,

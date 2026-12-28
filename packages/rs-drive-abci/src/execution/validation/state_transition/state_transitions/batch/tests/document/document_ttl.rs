@@ -590,7 +590,7 @@ mod document_ttl_tests {
             proposed_app_version: protocol_version,
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
-            raw_state_transitions: &raw_state_transitions,
+            raw_state_transitions: (&raw_state_transitions).into(),
         };
         // What the proposal does after the block-end cleanups (its validator set update
         // against this test's empty quorum hash) is not under test.
@@ -668,7 +668,7 @@ mod document_ttl_tests {
             proposed_app_version: protocol_version,
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
-            raw_state_transitions: &raw_state_transitions,
+            raw_state_transitions: (&raw_state_transitions).into(),
         };
         // What the proposal does after its fees are processed (its validator set update
         // against this test's empty quorum hash) is not under test.

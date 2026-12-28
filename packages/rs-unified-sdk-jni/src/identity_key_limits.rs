@@ -10,6 +10,8 @@
 //!   `platform_wallet_update_identity_key_limits_as_reviewed_with_signer`
 //!   (`updateIdentityKeyLimits(asReviewed:)`): signs exactly the reviewed limits, or nothing.
 //! - `refreshIdentity` -> `platform_wallet_refresh_identity` (`refreshIdentity`).
+//! - `latestKeyExpiry` -> `platform_wallet_latest_key_expiry` (`latestKeyExpiry`): the latest
+//!   expiry the network takes for a key, for the form's date picker.
 //!
 //! Rust decides everything (which key signs, whether a change is a raise, whether the key
 //! would be expired). This module copies values between the JVM and the C struct; a JVM value
@@ -27,12 +29,12 @@ use jni::sys::{jboolean, jint, jlong, jlongArray};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_key_limits::{
-    platform_wallet_preview_identity_key_limits_update,
+    platform_wallet_latest_key_expiry, platform_wallet_preview_identity_key_limits_update,
     platform_wallet_update_identity_key_limits_as_reviewed_with_signer,
     IdentityKeyLimitsUpdatePreviewFFI,
 };
 use platform_wallet_ffi::platform_wallet_refresh_identity;
-use rs_sdk_ffi::SignerHandle;
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use std::ptr;
 
 /// Number of `long` slots a preview crosses JNI in.
@@ -251,21 +253,71 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNati
 
 /// Fetch `identityId` from Platform with a proof and fold it into the wallet
 /// (`platform_wallet_refresh_identity`): keys added or raised on another client are taken
-/// in, and changed key rows reach Room through the persister. Throws on failure.
+/// in, and changed key rows reach Room through the persister. `mnemonicResolverHandle` (0 for
+/// none) lets Rust check the keys against the wallet's seed, to store each one it derives with
+/// the coordinates of its slot. Throws on failure.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNative_refreshIdentity(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
     identity_id: JByteArray,
+    mnemonic_resolver_handle: jlong,
 ) {
     guard(&mut env, (), |env| {
         let Some(id) = read_fixed_bytes::<32>(env, &identity_id, "identityId") else {
             return;
         };
-        let result =
-            unsafe { platform_wallet_refresh_identity(wallet_handle as Handle, id.as_ptr()) };
+        let result = unsafe {
+            platform_wallet_refresh_identity(
+                wallet_handle as Handle,
+                id.as_ptr(),
+                mnemonic_resolver_handle as *mut MnemonicResolverHandle,
+            )
+        };
         take_pwffi_error(env, result);
+    })
+}
+
+/// The latest expiry a key limits update may give key `keyId` of `identityId` now
+/// (`platform_wallet_latest_key_expiry`): one `u64` bit pattern, block time in milliseconds,
+/// or an empty array when the network does not bound the expiry of such a key; null after
+/// throwing. Asks the network nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityKeyLimitsNative_latestKeyExpiry(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+    key_id: jint,
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(id) = read_fixed_bytes::<32>(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let mut has_latest = false;
+        let mut latest = 0u64;
+        let result = unsafe {
+            platform_wallet_latest_key_expiry(
+                wallet_handle as Handle,
+                id.as_ptr(),
+                key_id as u32,
+                &mut has_latest,
+                &mut latest,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let values = [latest as i64];
+        let values = if has_latest { &values[..] } else { &[] };
+        let Ok(out) = env.new_long_array(values.len() as i32) else {
+            return ptr::null_mut();
+        };
+        if env.set_long_array_region(&out, 0, values).is_err() {
+            return ptr::null_mut();
+        }
+        out.into_raw()
     })
 }
 
@@ -312,7 +364,14 @@ mod tests {
         );
         assert_eq!(
             kotlin_signature_in(IDENTITY_KEY_LIMITS_NATIVE_KT, "refreshIdentity"),
-            (types(&["Long", "ByteArray"]), "Unit".to_string())
+            (types(&["Long", "ByteArray", "Long"]), "Unit".to_string())
+        );
+        assert_eq!(
+            kotlin_signature_in(IDENTITY_KEY_LIMITS_NATIVE_KT, "latestKeyExpiry"),
+            (
+                types(&["Long", "ByteArray", "Int"]),
+                "LongArray".to_string()
+            )
         );
     }
 

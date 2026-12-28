@@ -1,10 +1,8 @@
 use crate::error::Error;
-use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
+use crate::execution::check_tx::{inactive_batch_error, CheckTxLevel, CheckTxResult};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
-use crate::execution::validation::state_transition::check_tx_verification::{
-    state_transition_to_execution_event_for_check_tx, CheckTxExecutionEvent,
-};
+use crate::execution::validation::state_transition::check_tx_verification::state_transition_to_execution_event_for_check_tx;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::ShieldedProofAdmissionKey;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
     validate_batch_token_pool_nullifiers_unspent, StateTransitionHasShieldedProofValidationV0,
@@ -122,6 +120,36 @@ where
         platform_ref: &PlatformRef<C>,
         platform_version: &PlatformVersion,
     ) -> Result<ValidationResult<CheckTxResult, ConsensusError>, Error> {
+        let (check_tx_result, decoded) =
+            self.decode_for_check_tx(raw_tx, check_tx_level, platform_version)?;
+        match decoded {
+            Ok(state_transition) => self.check_decoded_tx(
+                raw_tx,
+                state_transition,
+                check_tx_result,
+                platform_ref,
+                platform_version,
+            ),
+            Err(error) => Ok(ValidationResult::new_with_data_and_errors(
+                check_tx_result,
+                vec![error],
+            )),
+        }
+    }
+
+    /// The first half of check tx: decode a transaction and report what its bytes alone say of
+    /// it. Generation 1 looks at the decoded transition before the second half,
+    /// [`Self::check_decoded_tx`], so the bytes are decoded once.
+    ///
+    /// # Returns
+    ///
+    /// * The result so far, and the state transition or the consensus error its bytes earn.
+    pub(super) fn decode_for_check_tx(
+        &self,
+        raw_tx: &[u8],
+        check_tx_level: CheckTxLevel,
+        platform_version: &PlatformVersion,
+    ) -> Result<(CheckTxResult, Result<StateTransition, ConsensusError>), Error> {
         let mut state_transition_hash = None;
         if tracing::enabled!(tracing::Level::TRACE) {
             state_transition_hash = Some(hash_single(raw_tx));
@@ -129,6 +157,7 @@ where
 
         let mut check_tx_result = CheckTxResult {
             level: check_tx_level,
+            item_index: None,
             fee_result: None,
             gas_wanted: 0,
             unique_identifiers: vec![],
@@ -154,10 +183,7 @@ where
                 ..
             }) => decoded,
             DecodedStateTransition::InvalidEncoding(InvalidStateTransition { error, .. }) => {
-                return Ok(ValidationResult::new_with_data_and_errors(
-                    check_tx_result,
-                    vec![error],
-                ));
+                return Ok((check_tx_result, Err(error)));
             }
             DecodedStateTransition::FailedToDecode(InvalidWithProtocolErrorStateTransition {
                 error,
@@ -181,6 +207,28 @@ where
         check_tx_result.state_transition_name = Some(state_transition.name().to_string());
 
         check_tx_result.unique_identifiers = state_transition.unique_identifiers();
+
+        Ok((check_tx_result, Ok(state_transition)))
+    }
+
+    /// The second half of check tx: validate a transition [`Self::decode_for_check_tx`] decoded
+    /// and check that its fees can be paid.
+    pub(super) fn check_decoded_tx(
+        &self,
+        raw_tx: &[u8],
+        state_transition: StateTransition,
+        mut check_tx_result: CheckTxResult,
+        platform_ref: &PlatformRef<C>,
+        platform_version: &PlatformVersion,
+    ) -> Result<ValidationResult<CheckTxResult, ConsensusError>, Error> {
+        let check_tx_level = check_tx_result.level;
+
+        if let Some(error) = inactive_batch_error(&state_transition, platform_version) {
+            return Ok(ValidationResult::new_with_data_and_errors(
+                check_tx_result,
+                vec![error],
+            ));
+        }
 
         let validation_result = state_transition_to_execution_event_for_check_tx(
             platform_ref,
@@ -207,13 +255,9 @@ where
 
         // We should run the execution event in dry run (estimated fees)
         // to see if we would have enough fees for the transition
-        if let Some(CheckTxExecutionEvent {
-            event: execution_event,
-            reserved_bounds,
-        }) = validation_result.into_data()?
-        {
+        if let Some(checked) = validation_result.into_data()? {
             let validation_result = self.validate_fees_of_event(
-                &execution_event,
+                &checked.event,
                 platform_ref.state.last_block_info(),
                 None,
                 platform_version,
@@ -223,7 +267,7 @@ where
 
             check_tx_result.gas_wanted = gas_wanted_without_reservations(
                 &estimated_fee_result,
-                &reserved_bounds,
+                &checked.reserved_bounds,
                 state_transition.user_fee_increase(),
                 platform_version,
             )?;
@@ -245,10 +289,24 @@ where
                     .state_transition_processing
                     .validate_fees_of_event,
                 &state_transition,
-                &execution_event,
+                &checked.event,
             ) {
                 check_tx_result.gas_wanted =
                     check_tx_result.gas_wanted.saturating_sub(*registration);
+            }
+
+            // The estimate says whether the signer of a sponsored batch could pay for a refusal
+            // of it. If not, its state is validated now, before any proof it carries.
+            if errors.is_empty() {
+                let result = checked.validate_state_unless_signer_covers_a_refusal(
+                    &estimated_fee_result,
+                    platform_ref,
+                    &state_transition,
+                    None,
+                    check_tx_level,
+                    platform_version,
+                )?;
+                errors.extend(result.errors);
             }
             check_tx_result.fee_result = Some(estimated_fee_result);
 
@@ -271,6 +329,7 @@ where
                     let result = validate_batch_token_pool_nullifiers_unspent(
                         batch,
                         platform_ref.drive,
+                        &mut vec![],
                         platform_version,
                     )?;
                     errors.extend(result.errors);
@@ -285,22 +344,8 @@ where
                 if let Some(admission_key) =
                     state_transition.shielded_proof_identity_nonce_admission_key()
                 {
-                    let committed_nonce = match admission_key {
-                        ShieldedProofAdmissionKey::Identity { identity_id, .. } => platform_ref
-                            .drive
-                            .fetch_identity_nonce(identity_id, true, None, platform_version)?,
-                        ShieldedProofAdmissionKey::IdentityContract {
-                            identity_id,
-                            contract_id,
-                            ..
-                        } => platform_ref.drive.fetch_identity_contract_nonce(
-                            identity_id,
-                            contract_id,
-                            true,
-                            None,
-                            platform_version,
-                        )?,
-                    };
+                    let committed_nonce =
+                        committed_nonce(admission_key, platform_ref, platform_version)?;
                     // CheckTx admission is node-local and not consensus, so every
                     // protocol version uses this path in place.
                     let verification = self
@@ -337,6 +382,30 @@ where
     }
 }
 
+pub(super) fn committed_nonce<C: CoreRPCLike>(
+    admission_key: ShieldedProofAdmissionKey,
+    platform_ref: &PlatformRef<C>,
+    platform_version: &PlatformVersion,
+) -> Result<Option<u64>, Error> {
+    let committed_nonce = match admission_key {
+        ShieldedProofAdmissionKey::Identity { identity_id, .. } => platform_ref
+            .drive
+            .fetch_identity_nonce(identity_id, true, None, platform_version)?,
+        ShieldedProofAdmissionKey::IdentityContract {
+            identity_id,
+            contract_id,
+            ..
+        } => platform_ref.drive.fetch_identity_contract_nonce(
+            identity_id,
+            contract_id,
+            true,
+            None,
+            platform_version,
+        )?,
+    };
+    Ok(committed_nonce)
+}
+
 /// The `gas_wanted` check tx reports for a transition whose estimate, raised by its
 /// `user_fee_increase`, is `estimated_fee_result`: that estimate without the bounds check tx
 /// reserved on top of it (`reserved_bounds`) for state it did not validate, raised as fee
@@ -347,7 +416,7 @@ where
 /// Tenderdash reads it to reap transactions into a proposal and to refuse one wanting more than
 /// a block's gas (its post-check), so leaving the bounds out also admits a transition only they
 /// made want more than that.
-fn gas_wanted_without_reservations(
+pub(super) fn gas_wanted_without_reservations(
     estimated_fee_result: &FeeResult,
     reserved_bounds: &[ValidationOperation],
     user_fee_increase: UserFeeIncrease,
@@ -838,7 +907,9 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018224000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            28018604100
         );
 
         let check_result = platform
@@ -1544,7 +1615,9 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28036448000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+760_200 in fees).
+            28037208200
         );
 
         let check_result = platform
@@ -2307,7 +2380,9 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018224000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            28018604100
         );
 
         platform
@@ -2424,7 +2499,9 @@ mod tests {
             // and DashPay v4 adds the private type `privateContactRequestV2`: a sixth document
             // type in the updated contract, without an index, and its definition's bytes, read
             // and stored
-            33003679570
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+415_100 in fees).
+            33004094670
         );
 
         let check_result = platform
@@ -3240,7 +3317,7 @@ mod tests {
             )
             .expect("expected to get key pair");
 
-        signer.add_identity_public_key(key.clone(), private_key);
+        signer.add_identity_public_key(key.clone(), &private_key);
 
         let (_, pk) = ECDSA_SECP256K1
             .random_public_and_private_key_data(&mut rng, platform_version)

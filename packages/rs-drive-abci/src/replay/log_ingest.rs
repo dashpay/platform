@@ -1,4 +1,6 @@
+use crate::replay::chain_answer::{parse_response_log, LoggedAnswer};
 use crate::replay::{LoadedRequest, ReplayItem};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use hex::encode as hex_encode;
 use serde::de::value;
 use serde::de::Error as DeError;
@@ -9,8 +11,9 @@ use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Lines};
+use std::io::{self, BufRead, BufReader, Lines};
 use std::path::{Path, PathBuf};
+use tenderdash_abci::proto::abci::RequestInitChain;
 use tenderdash_abci::proto::serializers::timestamp::to_rfc3339_nanos;
 use time::OffsetDateTime;
 
@@ -18,6 +21,8 @@ pub struct LogRequestStream {
     path: PathBuf,
     lines: Lines<BufReader<File>>,
     line_number: usize,
+    /// A line read ahead of its turn, while looking for the answer to a request
+    held_line: Option<String>,
     buffered: Option<ReplayItem>,
 }
 
@@ -29,6 +34,7 @@ impl LogRequestStream {
             path: canonical,
             lines: BufReader::new(file).lines(),
             line_number: 0,
+            held_line: None,
             buffered: None,
         })
     }
@@ -77,10 +83,107 @@ impl LogRequestStream {
         Ok(skipped)
     }
 
+    /// The next line of the log. `line_number` is then that line's.
+    fn next_line(&mut self) -> Result<Option<String>, io::Error> {
+        if let Some(line) = self.held_line.take() {
+            // Counted when it was read
+            return Ok(Some(line));
+        }
+        match self.lines.next() {
+            Some(line) => {
+                self.line_number += 1;
+                line.map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// The node's answer to the `ProcessProposal` request that was just read, whose line says
+    /// that the thread `asked_by` logged it.
+    ///
+    /// The lines after the request are read one by one. Passed over are a line of white
+    /// space only and an entry of the log that is neither a request nor an answer (an
+    /// exception is an answer here). The first line that is anything else decides:
+    ///
+    /// - an answer that names the request's thread is the request's: an answer to a
+    ///   proposal that can be read is held against the replay's, and any other (an exception,
+    ///   an answer to another kind of request, one that is cut short or empty) is nothing to hold;
+    /// - a request, an answer that names another thread or none, or a line of text that
+    ///   cannot be read as an entry of the log gives the request no answer;
+    /// - a line that is not text, or that the file does not give, ends the reading of the
+    ///   log with an error, here as anywhere in it;
+    /// - the end of the log gives the request no answer.
+    ///
+    /// This is the request's answer because the node's handler (`tenderdash_abci`) logs a
+    /// request and the answer to it in one call, so on one thread and with no request or
+    /// answer line of that thread between the two: the first such line a thread logs after
+    /// a request is the answer to that request, whatever other threads log, and where a node
+    /// was stopped in a request, the first such line of a thread of its next start is a
+    /// request. Not judged here: the log of something that does not log this way, and a log
+    /// that two running nodes wrote into at one time, whose threads cannot be told apart.
+    fn read_logged_answer(
+        &mut self,
+        asked_by: Option<&LogThread>,
+    ) -> Result<LoggedAnswer, io::Error> {
+        let Some(asked_by) = asked_by else {
+            return Ok(LoggedAnswer::Unreadable(format!(
+                "line {} of the log does not name the thread that logged it, so no answer can be told to be this request's",
+                self.line_number
+            )));
+        };
+        while let Some(line) = self.next_line()? {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(entry) = serde_json::from_str::<LogEntry>(&line) else {
+                return Ok(LoggedAnswer::Unreadable(format!(
+                    "line {} of the log, after the request, cannot be read",
+                    self.line_number
+                )));
+            };
+            let by_the_same_thread = entry.thread().as_ref() == Some(asked_by);
+            let Some(fields) = entry.fields else {
+                continue;
+            };
+            let answer = match fields.message.as_deref() {
+                Some("received ABCI request") => {
+                    self.held_line = Some(line);
+                    return Ok(if by_the_same_thread {
+                        // The thread went on to another request: the node was stopped in
+                        // this one
+                        LoggedAnswer::Absent
+                    } else {
+                        LoggedAnswer::Unreadable(format!(
+                            "line {} of the log, after the request, is a request that does not name the request's thread",
+                            self.line_number
+                        ))
+                    });
+                }
+                // The node answered with an error, which is no answer to hold
+                Some("sending ABCI exception") => LoggedAnswer::Absent,
+                Some("sending ABCI response") => {
+                    match fields.response_log.as_deref().map(parse_response_log) {
+                        Some(Ok(Some(answer))) => LoggedAnswer::Proposal(answer),
+                        Some(Ok(None)) | None => LoggedAnswer::Absent,
+                        Some(Err(reason)) => LoggedAnswer::Unreadable(reason),
+                    }
+                }
+                _ => continue,
+            };
+            return Ok(if by_the_same_thread {
+                answer
+            } else {
+                LoggedAnswer::Unreadable(format!(
+                    "line {} of the log, after the request, is an answer that does not name the request's thread",
+                    self.line_number
+                ))
+            });
+        }
+        Ok(LoggedAnswer::Absent)
+    }
+
     fn read_next_request(&mut self) -> Result<Option<ReplayItem>, Box<dyn std::error::Error>> {
-        while let Some(line_result) = self.lines.next() {
-            let line = line_result?;
-            self.line_number += 1;
+        while let Some(line) = self.next_line()? {
             if line.trim().is_empty() {
                 continue;
             }
@@ -98,10 +201,12 @@ impl LogRequestStream {
                 }
             };
 
+            let logged_by = entry.thread();
             let LogEntry {
                 timestamp,
                 fields,
                 span,
+                ..
             } = entry;
 
             let Some(fields) = fields else {
@@ -120,13 +225,16 @@ impl LogRequestStream {
 
             match parse_logged_request(raw_request) {
                 Ok(Some(loaded)) => {
-                    return Ok(Some(ReplayItem::from_log(
-                        self.path(),
-                        self.line_number,
-                        timestamp,
-                        endpoint,
-                        loaded,
-                    )));
+                    let line_number = self.line_number;
+                    let logged_answer = if matches!(loaded, LoadedRequest::Process(_)) {
+                        self.read_logged_answer(logged_by.as_ref())?
+                    } else {
+                        LoggedAnswer::Absent
+                    };
+                    return Ok(Some(
+                        ReplayItem::from_log(self.path(), line_number, timestamp, endpoint, loaded)
+                            .with_logged_answer(logged_answer),
+                    ));
                 }
                 Ok(None) => {
                     // tracing::trace!(
@@ -155,12 +263,27 @@ struct LogEntry {
     timestamp: Option<String>,
     fields: Option<LogFields>,
     span: Option<LogSpan>,
+    #[serde(rename = "threadName")]
+    thread_name: Option<serde_json::Value>,
+    #[serde(rename = "threadId")]
+    thread_id: Option<serde_json::Value>,
+}
+
+/// The thread a line of the log says it was logged by: its name, if it has one, and its id.
+type LogThread = (Option<serde_json::Value>, serde_json::Value);
+
+impl LogEntry {
+    /// The thread that logged the line, if the line names it.
+    fn thread(&self) -> Option<LogThread> {
+        Some((self.thread_name.clone(), self.thread_id.clone()?))
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct LogFields {
     message: Option<String>,
     request: Option<String>,
+    response_log: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -202,7 +325,32 @@ fn parse_request_variant(
     let normalized = tag.trim_start_matches("Request");
 
     match normalized {
-        "InitChain" => deserialize_to_loaded(inner, LoadedRequest::InitChain).map(Some),
+        "InitChain" => {
+            // Read the old version before deserialization. The current VersionParams
+            // only contains consensus_version, so serde discards app_version.
+            let legacy_version = inner
+                .field("consensus_params")
+                .and_then(|params| params.field("version"))
+                .and_then(|version| version.field("app_version"))
+                .map(ParsedValue::to_string_value);
+            let mut request = RequestInitChain::deserialize(inner)?;
+            let public =
+                request.chain_id == "evo1" || request.chain_id.starts_with("dash-testnet-");
+            if !public && request.app_state_bytes.is_empty() {
+                if let Some(version) = legacy_version
+                    .transpose()?
+                    .as_deref()
+                    .map(str::parse::<u32>)
+                    .transpose()?
+                    .filter(|v| *v > 0)
+                {
+                    request.app_state_bytes =
+                        format!(r#"{{"version":1,"initial_protocol_version":{version}}}"#)
+                            .into_bytes();
+                }
+            }
+            Ok(Some(LoadedRequest::InitChain(request)))
+        }
         "Info" => deserialize_to_loaded(inner, LoadedRequest::Info).map(Some),
         "PrepareProposal" => deserialize_to_loaded(inner, LoadedRequest::Prepare).map(Some),
         "ProcessProposal" => deserialize_to_loaded(inner, LoadedRequest::Process).map(Some),
@@ -245,7 +393,7 @@ impl<'a> DebugValueParser<'a> {
         if self.consume("Some(") {
             let value = self.parse_value()?;
             self.skip_ws();
-            self.expect(')')?;
+            self.require_char(')')?;
             return Ok(value);
         }
 
@@ -278,7 +426,7 @@ impl<'a> DebugValueParser<'a> {
                 self.pos += 1;
                 let value = self.parse_value()?;
                 self.skip_ws();
-                self.expect(')')?;
+                self.require_char(')')?;
                 Ok(ParsedValue::Tagged {
                     tag: ident,
                     value: Box::new(value),
@@ -289,7 +437,7 @@ impl<'a> DebugValueParser<'a> {
     }
 
     fn parse_object(&mut self, tag: Option<String>) -> Result<ParsedValue, ParseError> {
-        self.expect('{')?;
+        self.require_char('{')?;
         let mut map = BTreeMap::new();
         loop {
             self.skip_ws();
@@ -299,7 +447,7 @@ impl<'a> DebugValueParser<'a> {
             }
             let key = normalize_field_key(self.parse_identifier()?);
             self.skip_ws();
-            self.expect(':')?;
+            self.require_char(':')?;
             let value = self.parse_value()?;
             map.insert(key, value);
             self.skip_ws();
@@ -317,7 +465,7 @@ impl<'a> DebugValueParser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<ParsedValue, ParseError> {
-        self.expect('[')?;
+        self.require_char('[')?;
         let mut values = Vec::new();
         loop {
             self.skip_ws();
@@ -336,7 +484,7 @@ impl<'a> DebugValueParser<'a> {
     }
 
     fn parse_string(&mut self) -> Result<ParsedValue, ParseError> {
-        self.expect('"')?;
+        self.require_char('"')?;
         let mut output = String::new();
         while let Some(ch) = self.next_char() {
             match ch {
@@ -391,7 +539,7 @@ impl<'a> DebugValueParser<'a> {
         }
     }
 
-    fn expect(&mut self, expected: char) -> Result<(), ParseError> {
+    fn require_char(&mut self, expected: char) -> Result<(), ParseError> {
         self.skip_ws();
         match self.peek_char() {
             Some(ch) if ch == expected => {
@@ -449,6 +597,14 @@ enum ParsedValue {
 }
 
 impl ParsedValue {
+    fn field(&self, name: &str) -> Option<&Self> {
+        match self {
+            Self::Tagged { value, .. } => value.field(name),
+            Self::Object(map) => map.get(name),
+            _ => None,
+        }
+    }
+
     fn into_object(self) -> Result<BTreeMap<String, ParsedValue>, Box<dyn std::error::Error>> {
         match self {
             ParsedValue::Object(map) => Ok(map),
@@ -470,6 +626,24 @@ impl ParsedValue {
         match normalize_type_tag(&tag) {
             "Timestamp" => Ok(ParsedValue::String(format_timestamp(value)?)),
             "Duration" => Ok(ParsedValue::String(format_duration(value)?)),
+            "Data" => {
+                // Block.Data uses a base64 serde adapter for its transaction list.
+                // Debug prints byte arrays, which the generic string visitor reads as hex.
+                let mut fields = value.into_object()?;
+                if let Some(ParsedValue::Array(txs)) = fields.get_mut("txs") {
+                    for tx in txs {
+                        if let ParsedValue::Array(bytes) = tx {
+                            let bytes = array_to_bytes(std::mem::take(bytes))
+                                .map_err(|err| ParseError::new(err.to_string()))?;
+                            *tx = ParsedValue::String(STANDARD.encode(bytes));
+                        }
+                    }
+                }
+                Ok(ParsedValue::Tagged {
+                    tag,
+                    value: Box::new(ParsedValue::Object(fields)),
+                })
+            }
             "VoteExtension" => Ok(ParsedValue::Tagged {
                 tag,
                 value: Box::new(normalize_vote_extension(value)?),
@@ -869,7 +1043,10 @@ impl<'de> Deserializer<'de> for ParsedValue {
             }
             ParsedValue::Object(map) => {
                 if map.len() == 1 {
-                    let (tag, value) = map.into_iter().next().unwrap();
+                    let (tag, value) = map
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| value::Error::custom("empty enum representation"))?;
                     visitor.visit_enum(TaggedEnumAccess { tag, value })
                 } else {
                     Err(value::Error::custom(format!(
@@ -1033,6 +1210,10 @@ fn parse_number_value(value: ParsedValue, field: &str) -> Result<i128, ParseErro
 }
 
 fn array_to_hex(values: Vec<ParsedValue>) -> Result<String, value::Error> {
+    array_to_bytes(values).map(hex_encode)
+}
+
+fn array_to_bytes(values: Vec<ParsedValue>) -> Result<Vec<u8>, value::Error> {
     let mut bytes = Vec::with_capacity(values.len());
     for value in values {
         let byte = match value {
@@ -1052,8 +1233,9 @@ fn array_to_hex(values: Vec<ParsedValue>) -> Result<String, value::Error> {
         };
         bytes.push(byte);
     }
-    Ok(hex_encode(bytes))
+    Ok(bytes)
 }
+
 fn deserialize_to_loaded<T, F>(
     value: ParsedValue,
     wrap: F,
@@ -1086,6 +1268,39 @@ mod tests {
         parse_logged_request(raw)
             .expect("log line should parse")
             .expect("request should not be filtered out")
+    }
+
+    #[test]
+    fn should_preserve_private_genesis_version_from_legacy_logs() {
+        for (chain, version, expected) in [
+            (
+                "private",
+                12,
+                br#"{"version":1,"initial_protocol_version":12}"#.as_slice(),
+            ),
+            ("private", 0, &[]),
+            ("dash-testnet-51", 12, &[]),
+            ("evo1", 12, &[]),
+        ] {
+            let raw = TESTNET_INIT_CHAIN
+                .replace("dash-testnet-51", chain)
+                .replace("app_version: 1", &format!("app_version: {version}"));
+            let LoadedRequest::InitChain(request) = parse_from_log(&raw) else {
+                panic!("expected InitChain");
+            };
+            assert_eq!(request.app_state_bytes, expected);
+        }
+    }
+
+    #[test]
+    fn should_keep_explicit_private_genesis_state() {
+        let raw = TESTNET_INIT_CHAIN
+            .replace("dash-testnet-51", "private")
+            .replace("app_state_bytes: []", "app_state_bytes: [123, 125]");
+        let LoadedRequest::InitChain(request) = parse_from_log(&raw) else {
+            panic!("expected InitChain");
+        };
+        assert_eq!(request.app_state_bytes, b"{}");
     }
 
     #[test]

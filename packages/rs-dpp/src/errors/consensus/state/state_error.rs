@@ -83,6 +83,7 @@ use crate::consensus::state::document::referenced_document_requirement_not_met_e
 use crate::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
 use crate::consensus::state::document::referenced_document_type_moderated_error::ReferencedDocumentTypeModeratedError;
 use crate::consensus::state::document::referenced_document_type_index_only_error::ReferencedDocumentTypeIndexOnlyError;
+use crate::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
 use crate::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
 use crate::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use crate::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
@@ -113,6 +114,7 @@ use crate::consensus::state::identity::identity_public_key_budget_exceeded_error
 use crate::consensus::state::identity::identity_public_key_limit_not_raised_error::IdentityPublicKeyLimitNotRaisedError;
 use crate::consensus::state::document::document_immutable_property_changed_error::DocumentImmutablePropertyChangedError;
 use crate::consensus::state::identity::identity_public_key_limit_not_set_error::IdentityPublicKeyLimitNotSetError;
+use crate::consensus::state::identity::temporary_identity_public_key_limit_exceeded_error::TemporaryIdentityPublicKeyLimitExceededError;
 use crate::consensus::state::identity::gas_sponsor_insufficient_balance_error::GasSponsorInsufficientBalanceError;
 use crate::consensus::state::token::{TokenClaimToPoolAmountMismatchError, GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
 use crate::consensus::state::identity::identity_to_freeze_does_not_exist_error::IdentityToFreezeDoesNotExistError;
@@ -833,6 +835,16 @@ pub enum StateError {
 
     #[error(transparent)]
     TokenClaimToPoolAmountMismatchError(TokenClaimToPoolAmountMismatchError),
+
+    // A temporary classical key given an expiry or a budget above what such a key may carry
+    // (protocol version 16).
+    #[error(transparent)]
+    TemporaryIdentityPublicKeyLimitExceededError(TemporaryIdentityPublicKeyLimitExceededError),
+
+    // The references of a document write name more different contracts than one write reads
+    // (protocol version 16).
+    #[error(transparent)]
+    DocumentReferencesTooManyContractsError(DocumentReferencesTooManyContractsError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1886,6 +1898,25 @@ mod tests {
                 TokenClaimToPoolAmountMismatchError::new(identity_id, 444, 445)
             )),
             193
+        );
+        // A temporary classical key given a limit above what it may carry (protocol version
+        // 16).
+        assert_eq!(
+            discriminant_of(StateError::TemporaryIdentityPublicKeyLimitExceededError(
+                TemporaryIdentityPublicKeyLimitExceededError::new(1, KeyLimit::Expiry, Some(3), 2)
+            )),
+            194
+        );
+        // The contracts the references of one document write read (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::DocumentReferencesTooManyContractsError(
+                DocumentReferencesTooManyContractsError::new(
+                    "note".to_string(),
+                    "reasons[16]".to_string(),
+                    16
+                )
+            )),
+            195
         );
     }
 }

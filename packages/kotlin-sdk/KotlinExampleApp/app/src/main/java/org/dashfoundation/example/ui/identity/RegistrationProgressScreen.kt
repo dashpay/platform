@@ -39,6 +39,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.IdentityDetail
 import org.dashfoundation.example.services.IdentityRegistrationController
 import org.dashfoundation.example.services.IdentityRegistrationController.Phase
+import org.dashfoundation.example.ui.components.BackArrow
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.ui.wallet.toHexString
 
@@ -98,7 +99,12 @@ fun RegistrationProgressScreen(
     val controller = container.registrationCoordinator.controller(walletId, identityIndex)
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Registration") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Registration") },
+                navigationIcon = { BackArrow(navController) },
+            )
+        },
     ) { padding ->
         if (controller == null) {
             Column(

@@ -20,7 +20,7 @@ mod tests {
     use dpp::consensus::ConsensusError;
     use dpp::dash_to_credits;
     use dpp::fee::Credits;
-    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::signer::Signer;
     use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
@@ -42,6 +42,7 @@ mod tests {
 
     use crate::execution::check_tx::CheckTxLevel;
     use crate::platform_types::platform::PlatformRef;
+    use crate::platform_types::platform_state::PlatformStateV0Methods;
 
     use crate::execution::check_tx::CheckTxResult;
     use dpp::validation::ValidationResult;
@@ -2441,6 +2442,75 @@ mod tests {
             // Check TX should accept this valid transition
             let is_valid = check_tx_is_valid(&platform, &result, platform_version);
             assert!(is_valid, "check_tx should accept valid transition");
+        }
+
+        /// A block charges the input addresses for a create with an expired key. check_tx
+        /// refuses it unpaid when the last block's time already shows that it has expired.
+        #[tokio::test]
+        async fn should_refuse_at_check_tx_a_create_with_an_already_expired_key() {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .with_latest_protocol_version()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let last_block_time_ms = platform.state.load().last_block_info().time_ms;
+
+            let mut address_signer = TestAddressSigner::new();
+            let address = address_signer.add_p2pkh([42u8; 32]);
+            let input_amount = dash_to_credits!(1.0);
+            setup_address_with_balance(
+                &mut platform,
+                address,
+                0,
+                input_amount + dash_to_credits!(0.1),
+            );
+
+            for (expires_at, expired) in
+                [(last_block_time_ms, true), (last_block_time_ms + 1, false)]
+            {
+                let mut rng = StdRng::seed_from_u64(582);
+                let (mut identity, mut identity_signer) =
+                    create_identity_with_keys([42u8; 32], &mut rng, platform_version);
+                let (key, private_key) =
+                    IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
+                        1,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("should create critical key");
+                let key = key.with_limits(None, Some(expires_at));
+                identity_signer.add_identity_public_key(key.clone(), private_key);
+                identity.public_keys_mut().insert(1, key);
+
+                let transition = create_signed_identity_create_from_addresses_transition(
+                    &identity,
+                    &address_signer,
+                    &identity_signer,
+                    BTreeMap::from([(address, (1 as AddressNonce, input_amount))]),
+                    None,
+                    None,
+                    platform_version,
+                )
+                .await;
+                let errors = run_check_tx(
+                    &platform,
+                    &transition.serialize_to_bytes().expect("should serialize"),
+                    platform_version,
+                )
+                .errors;
+
+                if expired {
+                    assert_matches!(
+                        errors.as_slice(),
+                        [ConsensusError::StateError(
+                            StateError::IdentityPublicKeyAlreadyExpiredError(error)
+                        )] if error.public_key_id() == 1,
+                        "{errors:?}"
+                    );
+                } else {
+                    assert_eq!(errors, vec![]);
+                }
+            }
         }
     }
 
@@ -8115,6 +8185,132 @@ mod tests {
             );
         }
 
+        /// An address-funded identity create registering a master key that rests on ML-DSA alone
+        /// fails the key structure check: check_tx refuses it, and a block charges its input
+        /// address like any other key structure failure. With a master key of an allowed type
+        /// the same transition creates the identity.
+        #[tokio::test]
+        async fn should_charge_the_input_address_for_an_ml_dsa_master_key() {
+            let platform_version = PlatformVersion::latest();
+            for (key_type, allowed) in [
+                (KeyType::ML_DSA_65, false),
+                (KeyType::ML_DSA_65_HASH256, false),
+                (KeyType::ML_DSA_44, false),
+                (KeyType::ML_DSA_65_ECDSA_P384, true),
+                (KeyType::SLH_DSA_SHA2_128S, true),
+            ] {
+                let mut platform = TestPlatformBuilder::new()
+                    .with_latest_protocol_version()
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+                let mut address_signer = TestAddressSigner::new();
+                let address = address_signer.add_p2pkh([51u8; 32]);
+                let input_amount = dash_to_credits!(1.0);
+                let initial_balance = input_amount + dash_to_credits!(0.1);
+                setup_address_with_balance(&mut platform, address, 0, initial_balance);
+
+                let (master_key, private_key) =
+                    IdentityPublicKey::random_key_with_private_key_bytes(
+                        0,
+                        &mut StdRng::seed_from_u64(4705),
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::MASTER,
+                        key_type,
+                        None,
+                        platform_version,
+                    )
+                    .expect("should create key");
+                let mut identity_signer = SimpleSigner::default();
+                identity_signer.add_identity_public_key(master_key.clone(), private_key);
+                let identity: Identity = IdentityV0 {
+                    id: [51u8; 32].into(),
+                    revision: 0,
+                    balance: 0,
+                    public_keys: BTreeMap::from([(0, master_key)]),
+                }
+                .into();
+                let transition =
+                    IdentityCreateFromAddressesTransition::try_from_inputs_with_signer(
+                        &identity,
+                        BTreeMap::from([(address, (1 as AddressNonce, input_amount))]),
+                        None,
+                        AddressFundsFeeStrategy::from(vec![
+                            AddressFundsFeeStrategyStep::DeductFromInput(0),
+                        ]),
+                        &identity_signer,
+                        &address_signer,
+                        0,
+                        platform_version,
+                    )
+                    .await
+                    .expect("should create transition");
+                let raw_tx = transition.serialize_to_bytes().expect("should serialize");
+
+                let errors = run_check_tx(&platform, &raw_tx, platform_version).errors;
+                if allowed {
+                    assert!(errors.is_empty(), "{key_type}: {errors:?}");
+                } else {
+                    assert_matches!(
+                        errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(error)
+                        )] if error.public_key_id() == 0 && error.key_type() == key_type,
+                        "{key_type}"
+                    );
+                }
+
+                let platform_state = platform.state.load();
+                let transaction = platform.drive.grove.start_transaction();
+                let processing_result = platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &[raw_tx],
+                        &platform_state,
+                        &BlockInfo::default(),
+                        &transaction,
+                        platform_version,
+                        false,
+                        None,
+                    )
+                    .expect("expected to process state transition");
+                platform
+                    .drive
+                    .grove
+                    .commit_transaction(transaction)
+                    .unwrap()
+                    .expect("should commit");
+                let (nonce, balance) = platform
+                    .drive
+                    .fetch_balance_and_nonce(&address, None, platform_version)
+                    .expect("should fetch")
+                    .expect("the input keeps a balance");
+                assert_eq!(nonce, 1, "{key_type}");
+                if allowed {
+                    assert_matches!(
+                        processing_result.execution_results().as_slice(),
+                        [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                        "{key_type}"
+                    );
+                } else {
+                    assert_matches!(
+                        processing_result.execution_results().as_slice(),
+                        [StateTransitionExecutionResult::PaidConsensusError {
+                            error: ConsensusError::BasicError(
+                                BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(_)
+                            ),
+                            ..
+                        }],
+                        "{key_type}"
+                    );
+                    // The fee and no more: the input is not spent.
+                    assert!(
+                        balance < initial_balance && balance > input_amount,
+                        "{key_type}: {balance}"
+                    );
+                }
+            }
+        }
+
         /// Tests that ECDSA keys with invalid data (wrong length) are rejected.
         /// This validation happens in advanced_structure via validate_identity_public_keys_structure.
         #[tokio::test]
@@ -11094,7 +11290,7 @@ mod tests {
     mod witness_validation_module {
         use super::*;
         use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
-        use crate::execution::validation::state_transition::state_transitions::identity_create_from_addresses::public_key_signatures::v0::IdentityCreateFromAddressesStateTransitionSignaturesValidationV0;
+        use crate::execution::validation::state_transition::state_transitions::identity_create_from_addresses::public_key_signatures::IdentityCreateFromAddressesStateTransitionSignaturesValidation;
         use crate::execution::validation::state_transition::state_transitions::identity_create_from_addresses::advanced_structure::v0::IdentityCreateFromAddressesStateTransitionAdvancedStructureValidationV0;
         use drive::state_transition_action::identity::identity_create_from_addresses::IdentityCreateFromAddressesTransitionAction;
         use platform_version::DefaultForPlatformVersion;
@@ -11182,10 +11378,12 @@ mod tests {
                 StateTransitionExecutionContext::default_for_platform_version(platform_version)
                     .expect("should create execution context");
             let result = transition
-                .validate_identity_create_from_addresses_state_transition_signatures_v0(
+                .validate_identity_create_from_addresses_state_transition_signatures(
                     signable_bytes,
                     &mut execution_context,
-                );
+                    platform_version,
+                )
+                .expect("should select the signature check");
 
             // Result depends on whether keys have valid signatures
             assert!(
@@ -12760,14 +12958,27 @@ mod tests {
         use super::*;
         use dpp::prelude::UserFeeIncrease;
 
-        /// The fee an identity create registering `roles` takes from its single input, at the
-        /// latest protocol version, with an output to a new address when `with_output`,
+        /// The fee an identity create registering `roles` takes from its single P2PKH input, at
+        /// the latest protocol version, with an output to a new address when `with_output`,
         /// submitted with `user_fee_increase`, and the keys it registered.
         async fn fee_taken_from_the_input(
             roles: &[(Purpose, SecurityLevel, KeyType)],
             with_output: bool,
             user_fee_increase: UserFeeIncrease,
         ) -> (Credits, Vec<IdentityPublicKey>) {
+            fee_taken_from_an_input(roles, with_output, user_fee_increase, false)
+                .await
+                .0
+        }
+
+        /// [`fee_taken_from_the_input`], from a `P2pqkh` input of an `ML_DSA_65` key when
+        /// `p2pqkh_input`, with the length of the transaction submitted.
+        async fn fee_taken_from_an_input(
+            roles: &[(Purpose, SecurityLevel, KeyType)],
+            with_output: bool,
+            user_fee_increase: UserFeeIncrease,
+            p2pqkh_input: bool,
+        ) -> ((Credits, Vec<IdentityPublicKey>), usize) {
             let platform_version = PlatformVersion::latest();
             let mut platform = TestPlatformBuilder::new()
                 .with_config(PlatformConfig {
@@ -12784,7 +12995,11 @@ mod tests {
             let mut address_signer = TestAddressSigner::new();
             let mut seed = [0u8; 32];
             seed[0] = 21;
-            let address = address_signer.add_p2pkh(seed);
+            let address = if p2pqkh_input {
+                address_signer.add_p2pqkh(seed)
+            } else {
+                address_signer.add_p2pkh(seed)
+            };
             let input_amount = dash_to_credits!(1.0);
             let initial_balance = input_amount + dash_to_credits!(0.1);
             setup_address_with_balance(&mut platform, address, 0, initial_balance);
@@ -12793,7 +13008,7 @@ mod tests {
             let mut identity_signer = SimpleSigner::default();
             let mut public_keys = BTreeMap::new();
             for (id, (purpose, security_level, key_type)) in (0u32..).zip(roles) {
-                let (key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
+                let (key, private_key) = IdentityPublicKey::random_key_with_private_key_bytes(
                     id,
                     &mut rng,
                     *purpose,
@@ -12832,12 +13047,14 @@ mod tests {
             .await
             .expect("should create transition");
 
+            let serialized = transition.serialize_to_bytes().expect("should serialize");
+            let serialized_len = serialized.len();
             let platform_state = platform.state.load();
             let transaction = platform.drive.grove.start_transaction();
             let processing_result = platform
                 .platform
                 .process_raw_state_transitions(
-                    &[transition.serialize_to_bytes().expect("should serialize")],
+                    &[serialized],
                     &platform_state,
                     &BlockInfo::default(),
                     &transaction,
@@ -12864,23 +13081,89 @@ mod tests {
                 .expect("should fetch")
                 .expect("the input keeps its remaining balance");
             (
-                initial_balance - input_amount - remaining,
-                identity.public_keys().values().cloned().collect(),
+                (
+                    initial_balance - input_amount - remaining,
+                    identity.public_keys().values().cloned().collect(),
+                ),
+                serialized_len,
             )
         }
 
-        /// For one `ML_DSA_65` key and for the four of a new identity, with and without an
+        /// The estimate takes each input as a P2PKH one with its witness. For a master key alone
+        /// and for the four keys of a new identity, with and without an output, paid from a `P2pqkh`
+        /// input, whose witness is several KB larger, the estimate falls short of the fee Drive
+        /// takes by up to some 20 million credits; with the archive fee of the transaction bytes
+        /// it does not count added (`estimated_transaction_bytes_for_keys`), it is never below
+        /// that fee, and at most a quarter above it.
+        #[tokio::test]
+        async fn should_cover_the_fee_taken_from_a_p2pqkh_input_with_the_archive_fee_of_its_uncounted_bytes(
+        ) {
+            use KeyType::{ML_DSA_65, ML_DSA_65_ECDSA_P384};
+            use Purpose::{AUTHENTICATION, TRANSFER};
+            use SecurityLevel::{CRITICAL, HIGH, MASTER};
+            let four = [
+                (AUTHENTICATION, MASTER, ML_DSA_65_ECDSA_P384),
+                (AUTHENTICATION, HIGH, ML_DSA_65),
+                (AUTHENTICATION, CRITICAL, ML_DSA_65),
+                (TRANSFER, CRITICAL, ML_DSA_65),
+            ];
+            let platform_version = PlatformVersion::latest();
+            let credit_per_byte = platform_version
+                .fee_version
+                .archive
+                .transaction_credit_per_byte;
+            for (roles, with_output) in [
+                (&four[..1], false),
+                (&four[..1], true),
+                (&four[..], false),
+                (&four[..], true),
+            ] {
+                let ((taken, keys), transaction_bytes) =
+                    fee_taken_from_an_input(roles, with_output, 0, true).await;
+                let estimate = IdentityCreateFromAddressesTransition::estimated_fee_for_keys(
+                    &keys,
+                    1,
+                    with_output,
+                    0,
+                    platform_version,
+                )
+                .expect("an estimate");
+                let counted =
+                    IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys(
+                        &keys, 1,
+                    )
+                    .expect("the counted bytes");
+                let uncounted =
+                    (transaction_bytes as Credits).saturating_sub(counted) * credit_per_byte;
+                let reserved = estimate + uncounted;
+                assert!(
+                    reserved >= taken,
+                    "{} keys, output {with_output}: the estimate {estimate} and the archive fee \
+                     {uncounted} of the uncounted bytes are below the {taken} credits taken",
+                    roles.len()
+                );
+                assert!(
+                    reserved <= taken + taken / 4,
+                    "{} keys, output {with_output}: the estimate {estimate} and the archive fee \
+                     {uncounted} of the uncounted bytes are more than a quarter above the \
+                     {taken} credits taken",
+                    roles.len()
+                );
+            }
+        }
+
+        /// For a master key alone and for the four keys of a new identity, with and without an
         /// output, and for the four submitted with a user fee increase of 100 percent (which
         /// Drive applies to the processing component only), the estimate is never below the fee
         /// Drive takes from the paying input, and at most a quarter above it.
         #[tokio::test]
         async fn should_estimate_at_least_the_fee_taken_from_the_paying_input_and_at_most_a_quarter_more(
         ) {
-            use KeyType::ML_DSA_65;
+            use KeyType::{ML_DSA_65, ML_DSA_65_ECDSA_P384};
             use Purpose::{AUTHENTICATION, TRANSFER};
             use SecurityLevel::{CRITICAL, HIGH, MASTER};
             let four = [
-                (AUTHENTICATION, MASTER, ML_DSA_65),
+                (AUTHENTICATION, MASTER, ML_DSA_65_ECDSA_P384),
                 (AUTHENTICATION, HIGH, ML_DSA_65),
                 (AUTHENTICATION, CRITICAL, ML_DSA_65),
                 (TRANSFER, CRITICAL, ML_DSA_65),

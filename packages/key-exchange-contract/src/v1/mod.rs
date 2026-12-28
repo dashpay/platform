@@ -9,7 +9,7 @@ pub mod document_types {
     pub mod key_exchange {
         pub const NAME: &str = "keyExchange";
         /// Bytes per encrypted entry, excluding the block header added by Drive.
-        pub const ENTRY_SIZE: u32 = 5120;
+        pub const ENTRY_SIZE: u32 = 1371;
         /// Clients choose a bucket. Consensus checks its range, not the routing rule.
         pub const BUCKETS: u16 = 256;
 

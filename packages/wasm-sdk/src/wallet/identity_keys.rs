@@ -138,7 +138,8 @@ pub struct DerivedIdentityKeyWasm {
 impl DerivedIdentityKeyWasm {
     /// The private key, in the form the SDK keeps it: 32 bytes for `ML_DSA_65` and `ML_DSA_44`
     /// (the seed of the key pair), 80 for `ML_DSA_65_ECDSA_P384` (the ML-DSA seed, then the
-    /// P-384 scalar), 112 for `ML_KEM_768_ECDH_P384` (the ML-KEM seed, then the P-384 scalar). A
+    /// P-384 scalar), 112 for `ML_KEM_768_ECDH_P384` (the ML-KEM seed, then the P-384 scalar),
+    /// 48 for `ECDSA_P384` (the P-384 scalar). A
     /// copy made straight into JavaScript memory, so no unwiped copy is left in the module's:
     /// the object wipes its own when it is freed (`free()`), the copy is the caller's to clear.
     #[wasm_bindgen(getter = "privateKey")]
@@ -176,7 +177,7 @@ impl NewIdentityKeysWasm {
     /// HIGH (1, `ML_DSA_44`), AUTHENTICATION CRITICAL (2, `ML_DSA_65`) and TRANSFER CRITICAL (3,
     /// `ML_DSA_65`), then, where the protocol version has the key exchange contract, the key
     /// key exchanges are written to (4, `ML_KEM_768_ECDH_P384` DECRYPTION MEDIUM) and the key
-    /// that signs them (5, `ML_DSA_65_ECDSA_P384` AUTHENTICATION HIGH), both bound to the key
+    /// that signs them (5, `ECDSA_P384` AUTHENTICATION MEDIUM), both bound to the key
     /// exchange contract's `keyExchange` type. Add them to the identity.
     #[wasm_bindgen(getter = "publicKeys")]
     pub fn public_keys(&self) -> Vec<IdentityPublicKeyWasm> {
@@ -351,13 +352,20 @@ impl WasmSdk {
     /// Finds the identities a wallet's seed registered, on the SDK's network: for each identity
     /// index from `startIndex` on, it looks up the identity holding the MASTER key derived
     /// there (key id 0), a proved query by the key's unique hash, and stops after `gapLimit`
-    /// indices in a row hold none. The index is looked up by the `ML_DSA_65` key
+    /// indices in a row hold none. The index is looked up by the `ML_DSA_65_ECDSA_P384` key
     /// `newIdentityKeys` registers, by the secp256k1 key of a wallet's BIP32 identity path
     /// (every identity a wallet registered before protocol version 16 carries it), and by a
-    /// MASTER key of each other post-quantum signature type the seed derives and Platform
-    /// indexes by its hash (`SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`). Resolves
-    /// to the identities found, in index order, each with its index. Identities registered at
-    /// the same index with MASTER keys of different types are all returned, under that index.
+    /// MASTER key of each other type the seed derives and Platform takes a new MASTER key of
+    /// (`SLH_DSA_SHA2_128S`). Where none of these finds an identity, it is looked up by the hash of
+    /// the secp256k1 key (`ECDSA_HASH160`), which older versions of Dash Evo Tool registered, and
+    /// by a hashed composite key (`ML_DSA_65_ECDSA_P384_HASH256`).
+    /// Anyone can register an identity naming a hash, so one found by it is returned only when the
+    /// seed gives every key that can sign for it; its index counts as used either way. No more than
+    /// 101 identities holding one hash are read: one beyond them is not returned, and nothing in
+    /// the result says so. Resolves to the identities found, in index order, each with its index.
+    /// Identities registered at the same index with MASTER keys of different types are returned
+    /// under that index, except one found only by a hash, which is not looked for where another was
+    /// found.
     ///
     /// Finding an identity is not having its keys: `identitySignerFromSeed` signs with the keys
     /// of the seed's own trees, and holds none for an identity registered with the BIP32
@@ -365,8 +373,10 @@ impl WasmSdk {
     ///
     /// Each index costs a key pair and a proved query for each of those key types, the
     /// queries sent together, for every index from `startIndex` to the end of the first run of
-    /// `gapLimit` empty indices. The nodes answering learn the hash of each MASTER key asked
-    /// for, the empty indices included, so they can link the identities found in one search.
+    /// `gapLimit` empty indices, and an index where these find nothing one query more for each
+    /// of the two hashes, and one for each identity that holds one. The nodes answering learn the
+    /// hash of each MASTER key asked for, the empty indices included, so they can link the
+    /// identities found in one search.
     #[wasm_bindgen(
         js_name = "findIdentitiesFromSeed",
         unchecked_return_type = "Array<FoundIdentity>"
@@ -404,7 +414,7 @@ mod binding_tests {
     use bip39::Mnemonic;
     use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dash_sdk::dpp::identity::signer::Signer;
-    use dash_sdk::dpp::util::{ml_dsa_44, ml_dsa_65, ml_dsa_65_ecdsa_p384};
+    use dash_sdk::dpp::util::{ecdsa_p384, ml_dsa_44, ml_dsa_65, ml_dsa_65_ecdsa_p384};
     use js_sys::{Object, Reflect, Uint8Array};
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
@@ -548,7 +558,7 @@ mod binding_tests {
                 (2, KeyType::ML_DSA_65),
                 (3, KeyType::ML_DSA_65),
                 (4, KeyType::ML_KEM_768_ECDH_P384),
-                (5, KeyType::ML_DSA_65_ECDSA_P384),
+                (5, KeyType::ECDSA_P384),
             ]
         );
         assert_eq!(signer.key_count(), 5);
@@ -568,6 +578,9 @@ mod binding_tests {
                 }
                 KeyType::ML_DSA_65 => {
                     ml_dsa_65::verify_data_signature(data, signature, public_key).is_ok()
+                }
+                KeyType::ECDSA_P384 => {
+                    ecdsa_p384::verify_data_signature(data, signature, public_key).is_ok()
                 }
                 other => panic!("key {} of type {other:?} signs", key.id()),
             };

@@ -22,6 +22,8 @@ use crate::version::fee::state_transition_min_fees::{
     StateTransitionMinFees, StateTransitionMinFeesBeforeProtocolVersion11,
 };
 use crate::version::fee::storage::FeeStorageVersion;
+use crate::version::fee::time_range_ttl::v1::FEE_TIME_RANGE_TTL_VERSION1;
+use crate::version::fee::time_range_ttl::FeeTimeRangeTtlVersion;
 use crate::version::fee::v1::FEE_VERSION1;
 use crate::version::fee::vote_resolution_fund_fees::{
     VoteResolutionFundFees, VoteResolutionFundFeesFieldsBeforeVersion4,
@@ -39,6 +41,7 @@ mod processing;
 pub mod signature;
 pub mod state_transition_min_fees;
 pub mod storage;
+pub mod time_range_ttl;
 pub mod v1;
 pub mod v2;
 pub mod v3;
@@ -90,6 +93,12 @@ pub struct FeeVersion {
     /// Archive rates do not affect the schedule stored for refunds.
     /// To preserve the legacy wire format, `FeeVersionFieldsBeforeVersion4` must not gain this field.
     pub archive: FeeArchiveVersion,
+    /// Processing charge for one paid rewind in process_batch generation 0.
+    pub batch_rewind_fee: u64,
+    /// Fees of `timeRange` indexes that declare a `ttl` (read from protocol version 16).
+    /// Fee versions are stored by number only, so this group does not touch any stored
+    /// format; `FeeVersionFieldsBeforeVersion4` must not gain it.
+    pub time_range_ttl: FeeTimeRangeTtlVersion,
 }
 
 impl FeeVersion {
@@ -198,6 +207,9 @@ impl From<FeeVersionFieldsBeforeVersion4> for FeeVersion {
             // Nor do they admit a private document entry; the group is unread there too.
             private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
             archive: FEE_ARCHIVE_VERSION1,
+            batch_rewind_fee: 0,
+            // Nor do they remove expired windows after a block; the group is unread there too.
+            time_range_ttl: FEE_TIME_RANGE_TTL_VERSION1,
         }
     }
 }
@@ -214,6 +226,7 @@ mod tests {
         for n in 1..=15 {
             let version = PlatformVersion::get(n).unwrap();
             assert_eq!(version.fee_version.archive, FeeArchiveVersion::default());
+            assert_eq!(version.fee_version.batch_rewind_fee, 0);
             assert_eq!(version.dpp.methods.archive_fee, None);
         }
     }

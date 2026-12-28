@@ -41,7 +41,8 @@ pub(crate) struct ActedOnVersions<'a> {
 /// stored owner as the lookup owner, which no role reads. A by-id leaf is resolved as the
 /// reference to the document whose id the acted-on document holds. A leaf the actor does not
 /// hold, its found document missing or past its `ttl`, its contract or type missing, or its
-/// `where` unmet, is not held; a failure of Drive is an `Err`.
+/// `where` unmet, is not held. From protocol version 16 a lookup no index can serve
+/// finds no document, so the leaf is not held. Other Drive errors propagate.
 pub(crate) struct DocumentPermissionResolver<'a> {
     platform: &'a PlatformStateRef<'a>,
     block_info: &'a BlockInfo,

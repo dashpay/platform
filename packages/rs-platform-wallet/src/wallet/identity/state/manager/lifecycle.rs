@@ -1,5 +1,6 @@
 //! Construction & lifecycle for [`IdentityManager`].
 
+use crate::WalletResult;
 use std::collections::BTreeSet;
 
 use super::{IdentityLocation, IdentityManager};
@@ -47,7 +48,7 @@ impl NewIdentityKeyOrigin {
         }
     }
 
-    fn takes_a_breadcrumb(&self, key: &IdentityPublicKey) -> bool {
+    pub(crate) fn takes_a_breadcrumb(&self, key: &IdentityPublicKey) -> bool {
         self.seed_verified().contains(&key.id())
             || matches!(self, Self::DerivedAtKeyId { .. })
                 && takes_a_derivation_breadcrumb(key.key_type())
@@ -71,7 +72,7 @@ impl IdentityManager {
         identity_index: u32,
         wallet_id: WalletId,
         persister: &WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let identity_id = identity.id();
         self.add_identity_unstored(identity, identity_index, wallet_id)?;
         let managed_identity = self
@@ -94,7 +95,7 @@ impl IdentityManager {
             ..Default::default()
         };
 
-        if let Err(e) = persister.store(cs) {
+        if let Err(e) = persister.store_or_owe(cs) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
 
@@ -160,21 +161,13 @@ impl IdentityManager {
         identity: Identity,
         identity_index: u32,
         wallet_id: WalletId,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let identity_id = identity.id();
 
         if self.identity(&identity_id).is_some() {
             return Err(PlatformWalletError::IdentityAlreadyExists(identity_id));
         }
-        if self
-            .identity_id_at_index(&wallet_id, identity_index)
-            .is_some()
-        {
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "identity index {identity_index} of this wallet already holds another \
-                 identity; this one is not added over it"
-            )));
-        }
+        self.refuse_a_held_index(&wallet_id, identity_index)?;
 
         let mut managed_identity = ManagedIdentity::new(identity, identity_index);
         managed_identity.wallet_id = Some(wallet_id);
@@ -199,6 +192,75 @@ impl IdentityManager {
         Ok(())
     }
 
+    /// Hold `identity` as `wallet_id`'s own at `identity_index`, in memory only: one the manager
+    /// does not know is added, one it only observes is moved to that slot with all it holds, and
+    /// one already there stays. An identity held elsewhere, or a slot that holds another one, is
+    /// refused with nothing changed.
+    pub(crate) fn take_into_wallet(
+        &mut self,
+        identity: &Identity,
+        identity_index: u32,
+        wallet_id: WalletId,
+    ) -> WalletResult<()> {
+        let identity_id = identity.id();
+        let slot = IdentityLocation::InWallet {
+            wallet_id,
+            registration_index: identity_index,
+        };
+        match self.location_index().get(&identity_id).copied() {
+            Some(held) if held == slot => Ok(()),
+            Some(IdentityLocation::InWallet { .. }) => {
+                Err(PlatformWalletError::IdentityAlreadyExists(identity_id))
+            }
+            None => self.add_identity_unstored(identity.clone(), identity_index, wallet_id),
+            Some(IdentityLocation::OutOfWallet) => {
+                self.take_observed_into_wallet(&identity_id, identity_index, wallet_id)
+            }
+        }
+    }
+
+    /// Move the observed identity `identity_id` to `wallet_id`'s slot `identity_index`, with all it
+    /// holds. A slot that holds another identity is refused with nothing changed.
+    pub(super) fn take_observed_into_wallet(
+        &mut self,
+        identity_id: &Identifier,
+        identity_index: u32,
+        wallet_id: WalletId,
+    ) -> WalletResult<()> {
+        self.refuse_a_held_index(&wallet_id, identity_index)?;
+        let mut managed = self
+            .out_of_wallet_identities
+            .remove(identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        managed.identity_index = Some(identity_index);
+        managed.wallet_id = Some(wallet_id);
+        self.wallet_identities
+            .entry(wallet_id)
+            .or_default()
+            .insert(identity_index, managed);
+        self.location_index_insert(
+            *identity_id,
+            IdentityLocation::InWallet {
+                wallet_id,
+                registration_index: identity_index,
+            },
+        );
+        Ok(())
+    }
+
+    fn refuse_a_held_index(&self, wallet_id: &WalletId, identity_index: u32) -> WalletResult<()> {
+        if self
+            .identity_id_at_index(wallet_id, identity_index)
+            .is_some()
+        {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "identity index {identity_index} of this wallet already holds another \
+                 identity; this one is not added over it"
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn retain_private_payment_markers(
         &mut self,
         owners: impl IntoIterator<Item = Identifier>,
@@ -218,7 +280,7 @@ impl IdentityManager {
         &mut self,
         identity: Identity,
         persister: &WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let identity_id = identity.id();
 
         if self.identity(&identity_id).is_some() {
@@ -233,7 +295,7 @@ impl IdentityManager {
         let mut id_cs = IdentityChangeSet::default();
         id_cs.identities.insert(identity_id, entry);
 
-        if let Err(e) = persister.store(id_cs.into()) {
+        if let Err(e) = persister.store_or_owe(id_cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
 
@@ -255,7 +317,7 @@ impl IdentityManager {
         &mut self,
         identity_id: &Identifier,
         persister: &WalletPersister,
-    ) -> Result<Identity, PlatformWalletError> {
+    ) -> WalletResult<Identity> {
         self.check_removable(identity_id, persister)?;
         let location = self
             .location_index_remove(identity_id)
@@ -299,7 +361,7 @@ impl IdentityManager {
         &self,
         identity_id: &Identifier,
         persister: &WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let Some(managed) = self.managed_identity(identity_id) else {
             return Ok(());
         };
@@ -328,7 +390,7 @@ impl IdentityManager {
     fn persist_removal(&self, identity_id: Identifier, persister: &WalletPersister) {
         let mut cs = IdentityChangeSet::default();
         cs.removed.insert(identity_id);
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }

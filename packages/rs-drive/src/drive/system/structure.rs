@@ -1,5 +1,6 @@
 use crate::drive::balances::{TOTAL_SYSTEM_CREDITS_STORAGE_KEY, TOTAL_TOKEN_SUPPLIES_STORAGE_KEY};
 use crate::drive::document::expiration::paths::DOCUMENTS_EXPIRATIONS_KEY;
+use crate::drive::document::time_range_ttl_windows::paths::TIME_RANGE_TTL_WINDOWS_KEY;
 use crate::drive::initialization::genesis_core_height::GENESIS_CORE_HEIGHT_KEY;
 use crate::drive::system::core_fork_activations::CORE_FORK_V24_ACTIVATION_KEY;
 use crate::drive::RootTree;
@@ -13,8 +14,9 @@ pub(crate) fn structure() -> StructureNode {
         .describe(
             "Chain wide values: total credits, total token \
              supplies, the genesis core height, the Core forks \
-             Platform has seen active, and the documents waiting \
-             to expire.",
+             Platform has seen active, the documents waiting \
+             to expire, and the windows of time range indexes \
+             waiting to expire.",
         )
         .children(vec![
             StructureNode::fixed(
@@ -93,6 +95,41 @@ pub(crate) fn structure() -> StructureNode {
                              whoever deletes it. No flags: the document's creation paid \
                              for the time it lives.",
                         ),
+                ),
+            ),
+            StructureNode::fixed(
+                "time_range_ttl_windows",
+                TIME_RANGE_TTL_WINDOWS_KEY,
+                "TimeRangeTtlWindows",
+                "TIME_RANGE_TTL_WINDOWS_KEY",
+            )
+            .ascii()
+            .kind(ElementKind::Tree)
+            .since(16)
+            .source("packages/rs-drive/src/drive/document/time_range_ttl_windows/paths.rs")
+            .book("drive/time-range-ttl.md")
+            .describe(
+                "Every window a write created under a `timeRange` index that \
+                 declares a `ttl`, by the time it expires. After each block's \
+                 state transitions the platform drops the expired windows, \
+                 oldest first, a versioned number of trees per block.",
+            )
+            .child(
+                StructureNode::dynamic(
+                    "window",
+                    "expires_at_and_grid",
+                    KeyMatcher::Any,
+                    KeyEncoding::Raw,
+                    "When the window expires, in ms as a big endian u64, then the \
+                     contract id (32 bytes), the document type name, a zero byte and \
+                     the key of the index level the window is under",
+                )
+                .kind(ElementKind::Item)
+                .value("empty")
+                .describe(
+                    "One window. Removed once no expired window is left under its \
+                     index level. No flags: the write that created the window paid \
+                     for the entry's removal.",
                 ),
             ),
             StructureNode::fixed(

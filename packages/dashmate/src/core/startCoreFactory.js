@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import { isOwnMiner } from '../config/getLocalSeedConfig.js';
+import writeWalletCoreConfig from './writeWalletCoreConfig.js';
 import CoreService from './CoreService.js';
 
 /**
@@ -7,6 +10,8 @@ import CoreService from './CoreService.js';
  * @param {DockerCompose} dockerCompose
  * @param {getConnectionHost} getConnectionHost
  * @param {ensureFileMountExists} ensureFileMountExists
+ * @param {HomeDir} homeDir
+ * @param {renderTemplate} renderTemplate
  * @return {startCore}
  */
 export default function startCoreFactory(
@@ -16,6 +21,8 @@ export default function startCoreFactory(
   dockerCompose,
   getConnectionHost,
   ensureFileMountExists,
+  homeDir,
+  renderTemplate,
 ) {
   /**
    * @typedef startCore
@@ -23,6 +30,7 @@ export default function startCoreFactory(
    * @param {Object} [options]
    * @param {boolean} [options.wallet=false]
    * @param {boolean} [options.addressIndex=false]
+   * @param {string} [options.expectedImageId]
    * @return {CoreService}
    */
   async function startCore(config, options = {}) {
@@ -35,7 +43,8 @@ export default function startCoreFactory(
 
     const isMasternode = config.get('core.masternode.enable');
 
-    if (isMasternode) {
+    const walletOverride = options.wallet && isOwnMiner(config);
+    if (isMasternode && !options.wallet) {
       // Check operatorPrivateKey is set (error will be thrown if not)
       config.get('core.masternode.operator.privateKey', true);
     }
@@ -50,10 +59,11 @@ export default function startCoreFactory(
     }
 
     if (options.wallet) {
-      if (isMasternode) {
+      if (isMasternode && !walletOverride) {
         throw new Error('You cannot run masternode with wallet mode on');
       }
 
+      if (walletOverride) { coreCommand.push('-conf=/dash.wallet.conf', '-allowignoredconf=1'); }
       coreCommand.push('--disablewallet=0');
     } else {
       coreCommand.push('--disablewallet=1');
@@ -64,35 +74,28 @@ export default function startCoreFactory(
       ensureFileMountExists(logFilePath, 0o666);
     }
 
-    const coreContainer = await dockerCompose.runService(
-      config,
-      'core',
-      coreCommand,
-      [
-        '--service-ports',
-        '--detach',
-      ],
-    );
-
-    const rpcClient = createRpcClient(
-      {
+    const runOptions = ['--service-ports', '--detach'];
+    const walletFile = walletOverride && writeWalletCoreConfig(config, homeDir, renderTemplate);
+    try {
+      if (walletFile) { runOptions.push('--volume', `${walletFile}:/dash.wallet.conf:ro`); }
+      const container = await dockerCompose.runService(config, 'core', coreCommand, runOptions, options.expectedImageId);
+      const rpcClient = createRpcClient({
         port: config.get('core.rpc.port'),
         user: 'dashmate',
         pass: config.get('core.rpc.users.dashmate.password'),
         host: await getConnectionHost(config, 'core', 'core.rpc.host'),
-      },
-    );
-
-    const coreService = new CoreService(
-      config,
-      rpcClient,
-      coreContainer,
-    );
-
-    // Wait Core to start
-    await waitForCoreStart(coreService);
-
-    return coreService;
+      });
+      const service = new CoreService(config, rpcClient, container);
+      try {
+        await waitForCoreStart(service);
+        return service;
+      } catch (error) {
+        await service.stop();
+        throw error;
+      }
+    } finally {
+      if (walletFile) { fs.rmSync(walletFile, { force: true }); }
+    }
   }
 
   return startCore;

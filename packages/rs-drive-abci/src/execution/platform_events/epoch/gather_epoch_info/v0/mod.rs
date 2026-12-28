@@ -70,7 +70,7 @@ mod tests {
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
             block_time_ms,
-            raw_state_transitions: raw,
+            raw_state_transitions: raw.into(),
         }
     }
 

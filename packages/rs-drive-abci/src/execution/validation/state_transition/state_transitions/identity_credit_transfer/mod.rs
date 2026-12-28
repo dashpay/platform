@@ -75,7 +75,7 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreditTransferTransit
         {
             Some(0) => {
                 // There is nothing expensive here
-                self.validate_basic_structure_v0()
+                self.validate_basic_structure_v0(platform_version)
             }
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity credit transfer transition: validate_basic_structure".to_string(),
@@ -346,7 +346,7 @@ mod tests {
         let transfer_bytes = create_signed_transfer(
             identity.id(),
             Identifier::random(), // any valid recipient
-            99_999,               // below MIN_TRANSFER_AMOUNT of 100_000
+            99_999,               // below min_identity_credit_transfer_amount (100_000)
             1,
             &signer,
             &transfer_key,

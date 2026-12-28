@@ -298,7 +298,7 @@ final class IdentityKeyContractBoundsTests: XCTestCase {
             contractBounds: .contractGroup(id: boundId))
 
         let observed: (kind: UInt8, id: Data, hasDocumentType: Bool) =
-            ManagedPlatformWallet.withPubkeyFFIArray(
+            try ManagedPlatformWallet.withPubkeyFFIArray(
                 [pubkey], buffers: [publicKeyData]
             ) { rows, count in
                 guard let rows = rows, count == 1 else {

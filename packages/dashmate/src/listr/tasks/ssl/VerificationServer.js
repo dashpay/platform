@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import dots from 'dot';
 import os from 'os';
+import { verificationServerImage } from '../../../update/images/direct.js';
 import { TEMPLATES_DIR } from '../../../constants.js';
 import wait from '../../../util/wait.js';
 
@@ -14,13 +15,13 @@ export default class VerificationServer {
   /**
    *
    * @param {Docker} docker
-   * @param {dockerPull} dockerPull
+   * @param {prepareDockerImage} prepareDockerImage
    * @param {StartedContainers} startedContainers
    * @param {HomeDir} homeDir
    */
-  constructor(docker, dockerPull, startedContainers, homeDir) {
+  constructor(docker, prepareDockerImage, startedContainers, homeDir) {
     this.docker = docker;
-    this.dockerPull = dockerPull;
+    this.prepareDockerImage = prepareDockerImage;
     this.startedContainers = startedContainers;
     this.homeDir = homeDir;
     this.container = null;
@@ -84,7 +85,7 @@ export default class VerificationServer {
       return false;
     }
 
-    const image = this.config.get('platform.gateway.docker.image');
+    const image = await verificationServerImage(this.config, this.homeDir);
 
     const name = 'dashmate-zerossl-validation';
 
@@ -93,6 +94,7 @@ export default class VerificationServer {
     const opts = {
       name,
       Image: image,
+      platform: await this.prepareDockerImage(image),
       Tty: false,
       Env: [`ENVOY_UID=${uid}`, `ENVOY_GID=${gid}`],
       ExposedPorts: { '80/tcp': {} },
@@ -102,8 +104,6 @@ export default class VerificationServer {
         PortBindings: { '80/tcp': [{ HostPort: '80' }] },
       },
     };
-
-    await this.dockerPull(image);
 
     let retries = 0;
     const MAX_RETRIES = 3;
@@ -183,7 +183,7 @@ export default class VerificationServer {
         if (response.ok) {
           return true;
         }
-      } catch (e) {
+      } catch {
         // Ignore errors and continue retrying
       }
 

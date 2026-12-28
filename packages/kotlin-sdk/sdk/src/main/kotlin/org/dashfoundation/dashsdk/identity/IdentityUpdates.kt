@@ -68,21 +68,23 @@ enum class KeyType(val ffiValue: Int) {
      * ECDSA on NIST P-384 with SHA-384, from protocol version 16, an
      * AUTHENTICATION key only. Its data is the 49-byte compressed public key,
      * its private key the 48-byte scalar, and each of its signatures is
-     * 96 bytes (`r || s`). The wallet derives it from its seed and stores its
-     * private key, but does not sign with this type yet.
+     * 96 bytes (`r || s`). The wallet derives it from its seed (Rust's P-384
+     * tree) and signs with the stored private key, through Rust. The key
+     * that signs an identity's key exchanges is of this type.
      */
     ECDSA_P384(10),
 
     /**
      * Post-quantum composite of [ML_DSA_65] and [ECDSA_P384] (RFC 10073), from
      * protocol version 16; a signature is valid only when both halves verify.
-     * Allowed wherever [ML_DSA_65] is: every signing purpose and security
-     * level, MASTER included, never ENCRYPTION or DECRYPTION. Its data is the
+     * Allowed for every signing purpose at the security levels Platform gives
+     * that purpose (TRANSFER at CRITICAL only), never ENCRYPTION or
+     * DECRYPTION; the type of a new identity's MASTER key. Its data is the
      * 2,001-byte public key (the 1,952-byte ML-DSA-65 key, then the 49-byte
      * compressed P-384 point), its private key 80 bytes (the 32-byte ML-DSA-65
      * seed, then the 48-byte P-384 scalar), and each of its signatures is
-     * 3,405 bytes. The wallet derives it from its seed and stores its private
-     * key, but does not sign with this type yet.
+     * 3,405 bytes. The wallet derives it from its seed and signs with the
+     * stored private key, through Rust.
      */
     ML_DSA_65_ECDSA_P384(11),
 
@@ -109,6 +111,16 @@ enum class KeyType(val ffiValue: Int) {
      * key.
      */
     ML_KEM_768_ECDH_P384(13),
+
+    /**
+     * The hashed form of [ML_DSA_65_ECDSA_P384], from protocol version 16. Its
+     * data is the 32-byte SHA-256 of the 2,001-byte composite public key, and
+     * a signature carries the public key in front of the signature, 5,406
+     * bytes. Its private key is 80 bytes in the form of
+     * [ML_DSA_65_ECDSA_P384]'s. The wallet derives it from its seed, in a
+     * branch of its own, and signs with the stored private key, through Rust.
+     */
+    ML_DSA_65_ECDSA_P384_HASH256(14),
 }
 
 /**
@@ -201,10 +213,15 @@ sealed class ContractBounds {
 /**
  * One public key to add to an identity — Kotlin mirror of Swift's
  * `ManagedPlatformWallet.IdentityPubkey` (built by
- * `AddIdentityKeyView.submit` / `IdentityKeyAddition.prepareKeys`). The
- * private half must already be derived + persisted to the Keystore BEFORE
- * the update is submitted (the signer only signs the update transition with
- * an existing MASTER key).
+ * `AddIdentityKeyView.submit` / `IdentityKeyAddition.prepareKeys`).
+ *
+ * A key of a type that signs, such as [KeyType.ECDSA_SECP256K1], signs the
+ * update too, to prove who holds it. Its private half must already be
+ * persisted to the Keystore BEFORE the update is submitted, also when
+ * `externalKeyIds` names it. A key of a hash type, such as the
+ * [KeyType.ECDSA_HASH160] login key of a browser, or of an encryption type
+ * proves nothing: store its private half only if this wallet is to use the
+ * key later.
  *
  * @property pubkeyBytes the on-chain public payload — the 33-byte compressed
  *   pubkey, or the 20-byte HASH160 for an [KeyType.ECDSA_HASH160] key.
@@ -264,6 +281,24 @@ data class IdentityPubkey(
     }
 }
 
+/** Seam over [TransactionsNative.updateIdentity], so a test can capture the call. */
+internal fun interface UpdateIdentityNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        addPubkeysBlob: ByteArray,
+        disablePublicKeyIds: IntArray,
+        signerHandle: Long,
+        externalKeyIds: IntArray,
+        mnemonicResolverHandle: Long,
+    )
+}
+
+/** Seam over [IdentityKeyLimitsNative.refreshIdentity], so a test can capture the call. */
+internal fun interface RefreshIdentityNativeCall {
+    fun call(walletHandle: Long, identityId: ByteArray, mnemonicResolverHandle: Long)
+}
+
 /**
  * Identity add/disable-keys bridge — port of the identity-update slice of
  * `ManagedPlatformWallet.swift` (`updateIdentity(addPublicKeys:...)`, driven
@@ -274,17 +309,28 @@ data class IdentityPubkey(
  */
 class IdentityUpdates internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
+    private val updateIdentityNative: UpdateIdentityNativeCall =
+        UpdateIdentityNativeCall(TransactionsNative::updateIdentity),
     /**
      * The owning manager's signer handle, read inside [gate] by the key limits calls: the
      * manager closes that signer only after the gate has drained, so a call holding the gate
      * can never borrow a freed signer. Null for a facade without a manager.
      */
     private val managerSignerHandle: (() -> Long)? = null,
+    /**
+     * The owning manager's mnemonic resolver handle, read inside [gate] as
+     * [managerSignerHandle] is. Null for a facade without a manager.
+     */
+    private val managerMnemonicResolverHandle: (() -> Long)? = null,
+    private val refreshIdentityNative: RefreshIdentityNativeCall =
+        RefreshIdentityNativeCall(IdentityKeyLimitsNative::refreshIdentity),
 ) {
 
     /**
      * Add a single public key to [identityId], signed via [signerHandle].
-     * Convenience over [update] for the single-key `AddIdentityKeyView` flow.
+     * Convenience over [update] for the single-key `AddIdentityKeyView` flow,
+     * whose key the wallet derived; add any other key with [update], naming it
+     * in `externalKeyIds`.
      */
     suspend fun addKey(
         walletHandle: Long,
@@ -304,9 +350,38 @@ class IdentityUpdates internal constructor(
     ) = update(walletHandle, identityId, emptyList(), keyIds, signerHandle)
 
     /**
+     * Why the wallet does not let key [keyId] of [identityId] be disabled on its own, or null
+     * when it may be: port of Swift's
+     * `ManagedPlatformWallet.identityKeyDisableRefusal(identityId:keyId:)`, bridging
+     * `platform_wallet_identity_key_disable_refusal`. Every rule is Rust's, judged on the
+     * identity as the wallet holds it; [update] refreshes the identity and checks again before
+     * anything is signed. Throws when the wallet or the identity is unknown.
+     */
+    suspend fun keyDisableRefusal(walletHandle: Long, identityId: ByteArray, keyId: Int): String? {
+        val id = identityId.copyOf()
+        require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        require(keyId >= 0) { "keyId must be non-negative, got $keyId" }
+        return gate.op {
+            mapNativeErrors { TransactionsNative.identityKeyDisableRefusal(walletHandle, id, keyId) }
+        }
+    }
+
+    /**
      * Add [addPublicKeys] and/or disable [disablePublicKeyIds] on
      * [identityId] in a single `IdentityUpdateTransition`, signed via
      * [signerHandle]. At least one of add / disable must be non-empty.
+     *
+     * [externalKeyIds] names the added keys that are not the key the wallet
+     * derives at the identity's index and the key's id: a key generated or
+     * received outside the wallet, or derived at another path, such as an
+     * app's session key. They are stored without derivation coordinates. Name
+     * every such key: any other added key of type [KeyType.ECDSA_SECP256K1],
+     * [KeyType.ECDSA_HASH160] or [KeyType.EDDSA_25519_HASH160] is stored with
+     * the coordinates of its slot unchecked. A key of another type the wallet
+     * derives, such as [KeyType.ML_DSA_65], gets them only when Rust, reading
+     * the wallet's seed once Platform accepted, derives that very key there. An
+     * id that names no added key is refused before anything is signed. Port of
+     * the `externalKeyIds` argument of Swift `ManagedPlatformWallet.updateIdentity`.
      *
      * An update that completed is returned even when the caller is cancelled while it runs
      * (`opReturningCompletedResult`), so a landed update is not mistaken for one that never
@@ -318,6 +393,7 @@ class IdentityUpdates internal constructor(
         addPublicKeys: List<IdentityPubkey> = emptyList(),
         disablePublicKeyIds: List<Int> = emptyList(),
         signerHandle: Long,
+        externalKeyIds: List<Int> = emptyList(),
     ) = gate.opReturningCompletedResult {
         require(identityId.size == 32) {
             "identityId must be 32 bytes, got ${identityId.size}"
@@ -329,12 +405,14 @@ class IdentityUpdates internal constructor(
             "every disabled key id must be non-negative, got $disablePublicKeyIds"
         }
         mapNativeErrors {
-            TransactionsNative.updateIdentity(
+            updateIdentityNative.call(
                 walletHandle,
                 identityId,
                 IdentityPubkeyCodec.encode(addPublicKeys),
                 disablePublicKeyIds.toIntArray(),
                 signerHandle,
+                externalKeyIds.toIntArray(),
+                managerMnemonicResolverHandle?.invoke() ?: 0L,
             )
         }
     }
@@ -473,14 +551,49 @@ class IdentityUpdates internal constructor(
      * [walletHandle]: port of Swift's `ManagedPlatformWallet.refreshIdentity(identityId:)`,
      * bridging `platform_wallet_refresh_identity`. Keys added or raised on another client
      * are taken in, and a node behind the wallet's copy cannot roll it back. Changed key rows
-     * reach Room through the persister. A failed store is thrown and leaves the wallet's
-     * copy as it was, so a retry still includes those keys: success means the wallet's copy
-     * is current and the rows were stored.
+     * reach Room through the persister. A failed store of those rows is thrown and leaves the
+     * wallet's copy as it was, so a retry still includes those keys: success means the wallet's
+     * copy is current and the rows were stored.
+     *
+     * Rust reads the wallet's seed through the manager's resolver when the identity holds a key
+     * no refresh has checked since the wallet was loaded. A key added on another device with the
+     * same recovery phrase is then stored with its derivation coordinates, and this device can
+     * sign with it. The seed is read without a prompt; when it cannot be read, the refresh still
+     * succeeds and the next one tries again. A failed store of these coordinates is thrown after
+     * the wallet took the refresh in, and the next refresh checks the keys again.
+     *
+     * The key's private half is derived and stored in the same step. When only that fails, the
+     * refresh still succeeds and the key is a pending identity key, as after a load. Repair it: a
+     * further refresh checks the key again, and stores it, only once the wallet was loaded anew.
      */
     suspend fun refreshIdentity(walletHandle: Long, identityId: ByteArray) {
         val id = identityId.copyOf()
         require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
-        gate.op { mapNativeErrors { IdentityKeyLimitsNative.refreshIdentity(walletHandle, id) } }
+        gate.op {
+            mapNativeErrors {
+                refreshIdentityNative.call(walletHandle, id, managerMnemonicResolverHandle?.invoke() ?: 0L)
+            }
+        }
+    }
+
+    /**
+     * The latest expiry a key limits update may give key [keyId] of [identityId] now, block
+     * time in milliseconds, for a form to start its date picker from; null when the network
+     * does not bound the expiry of such a key: port of Swift's
+     * `ManagedPlatformWallet.latestKeyExpiry(identityId:keyId:)`, bridging
+     * `platform_wallet_latest_key_expiry`.
+     *
+     * Which keys are bounded, by how much and from when is Rust's answer. It bounds the expiry
+     * alone: [previewKeyLimitsUpdate] still judges the change. Asks the network nothing;
+     * [refreshIdentity] moves the time it counts from. Throws when the wallet, the identity or
+     * the key is unknown, or no block time was proved for the identity yet.
+     */
+    suspend fun latestKeyExpiry(walletHandle: Long, identityId: ByteArray, keyId: Int): ULong? {
+        val id = identityId.copyOf()
+        require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        return gate.op {
+            mapNativeErrors { IdentityKeyLimitsNative.latestKeyExpiry(walletHandle, id, keyId) }
+        }.firstOrNull()?.toULong()
     }
 
     /** The manager's signer handle; call only inside [gate]. */

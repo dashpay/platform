@@ -1,17 +1,15 @@
-use crate::test_support::prelude::*;
-
+use crate::{test_support::prelude::*, WalletResult};
 use dpp::prelude::AssetLockProof;
-
+use futures::FutureExt;
 use key_wallet::signer::ExtendedPubKeySigner;
-
-use std::sync::{atomic::Ordering, mpsc, Mutex};
+use key_wallet::Seed;
+use std::sync::{atomic::Ordering, Mutex};
 
 use dashcore::{consensus::serialize, OutPoint};
-
 use key_wallet::{
     bip32::{ChildNumber, DerivationPath},
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
-    transaction_checking::TransactionType,
+    transaction_checking::{TransactionType, WalletTransactionChecker},
     wallet::{
         managed_wallet_info::{
             asset_lock_builder::AssetLockFundingAccount,
@@ -20,17 +18,21 @@ use key_wallet::{
         ManagedWalletInfo, Wallet,
     },
 };
-
 use tokio::sync::Notify;
 
 use async_trait::async_trait;
-
 use dashcore::{Transaction, Txid};
-
 use tokio::sync::RwLock;
 
 #[cfg(feature = "shielded")]
 use crate::test_support::orchard_address_fixture;
+use crate::test_support::pinned_mock_sdk_on_network_at;
+use crate::wallet::asset_lock::shielded_fee::{
+    drain_lock_floor, shield_from_asset_lock_num_actions,
+};
+use crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs;
+use crate::wallet::PlatformWallet;
+use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 
 use crate::wallet::asset_lock::funding_account::funding_account_type;
 
@@ -42,7 +44,6 @@ use crate::{
     broadcaster::{BroadcastError, TransactionBroadcaster},
     changeset::ClientWalletStartState,
 };
-
 use crate::{
     test_support::{
         funded_wallet_manager_dual_standard, funded_wallet_manager_with_contact,
@@ -57,7 +58,7 @@ use crate::{
         },
         core::core_fee_rate,
     },
-    AssetLockFundingType, ASSET_LOCK_FUNDING_SOURCES,
+    AssetLockFundingType, PaymentDelivery, ASSET_LOCK_FUNDING_SOURCES,
 };
 
 use crate::{
@@ -65,10 +66,9 @@ use crate::{
     manager::restore_account_address_pools,
     wallet::address_pool_restore::{derive_through, MAX_RESTORE_GAP_FILL},
 };
-
 use key_wallet::managed_account::address_pool::AddressState;
 
-use super::{AssetLockBuildAmount, AssetLockOperationContext};
+use super::{AssetLockBuildAmount, AssetLockOperationContext, DurableCursor};
 
 impl<B: TransactionBroadcaster> AssetLockManager<B> {
     async fn build_registration(
@@ -125,8 +125,8 @@ impl<B: TransactionBroadcaster> AssetLockManager<B> {
 
 #[test]
 fn should_refuse_a_funding_key_below_a_row_the_restore_could_not_reach() {
-    let wallet = Wallet::from_seed_bytes(
-        [5u8; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([5u8; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -240,33 +240,22 @@ fn coin_selection_shortfalls_map_to_typed_insufficient_funds() {
 }
 
 /// Persistence stub that records every stored changeset so tests can assert what the asset-lock
-/// flow queued. `fail_flush` simulates a backend whose durability boundary fails; `flushes` counts
-/// `flush` calls so tests can assert the invitation gate drove one.
+/// flow stored.
 #[derive(Default)]
 struct CapturingPersistence {
     stored: Mutex<Vec<PlatformWalletChangeSet>>,
-    flushes: std::sync::atomic::AtomicUsize,
-    fail_flush: bool,
     fail_load: std::sync::atomic::AtomicBool,
     fail_next_pool_store: std::sync::atomic::AtomicBool,
-    fail_on_flush: Option<usize>,
     restored_wallet: Option<(Wallet, ManagedWalletInfo)>,
     before_remove: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Run as a recipient assignment reaches the backend.
     on_assign: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     restore_stored_locks: std::sync::atomic::AtomicBool,
-    commits_inline: bool,
     fail_remove_store: bool,
-    committed_stores: std::sync::atomic::AtomicUsize,
     fail_lock_store: std::sync::atomic::AtomicBool,
     /// With `fail_lock_store`: refuse the lock store as transient (a
     /// retryable condition) rather than fatal.
     lock_store_failure_is_transient: std::sync::atomic::AtomicBool,
-    /// Fail flushes from now on, without touching `fail_flush`.
-    fail_flushes: std::sync::atomic::AtomicBool,
-    /// With `fail_flushes`: fail them as transient (the backend keeps
-    /// what it buffered) rather than fatal.
-    flush_failure_is_transient: std::sync::atomic::AtomicBool,
     failed_lock_stores: Mutex<Vec<PlatformWalletChangeSet>>,
     /// Recipients committed through `assign_asset_lock_identity_recipient`.
     assigned: Mutex<Vec<(OutPoint, dpp::prelude::Identifier)>>,
@@ -278,15 +267,8 @@ struct CapturingPersistence {
     capabilities_override: Option<crate::changeset::PersistenceCapabilities>,
     /// Whether the backend also attests `ASSET_LOCK_SHIELDED_RECIPIENTS`.
     records_shielded_recipients: bool,
-    overtaken_by: Mutex<Option<WalletPersister>>,
-    overtaking_puts_back: std::sync::atomic::AtomicBool,
-    flush_drops_buffer: std::sync::atomic::AtomicBool,
-    flush_keeps_buffer: std::sync::atomic::AtomicBool,
-    overtaking_commits: std::sync::atomic::AtomicBool,
-    lock_store_fails_after_writing: bool,
-    stalled_by: Mutex<Option<WalletPersister>>,
-    stall_point: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-    stalled_flush: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    /// Fail a lock store with this kind once its row is written.
+    lock_store_fails_after_writing: Option<crate::changeset::PersistenceErrorKind>,
 }
 
 impl CapturingPersistence {
@@ -298,7 +280,6 @@ impl CapturingPersistence {
         let (wallet, info) = manager.get_wallet_and_info(&wallet_id).unwrap();
         Self {
             restored_wallet: Some((wallet.clone(), info.core_wallet.clone())),
-            commits_inline: true,
             ..Default::default()
         }
     }
@@ -320,7 +301,6 @@ impl CapturingPersistence {
             .lock()
             .unwrap()
             .iter()
-            .take(self.committed_stores.load(Ordering::SeqCst))
             .filter_map(|cs| cs.asset_locks.as_ref())
         {
             rows.extend(locks.asset_locks.keys().copied());
@@ -329,14 +309,6 @@ impl CapturingPersistence {
             }
         }
         rows.into_iter().collect()
-    }
-
-    fn let_stalled_flush_write(&self) {
-        let stalled = self.stalled_flush.lock().unwrap().take();
-        if let Some((let_go, has_returned)) = stalled {
-            let_go.send(()).unwrap();
-            has_returned.recv_timeout(Duration::from_secs(10)).unwrap();
-        }
     }
 
     fn stored_outpoints(&self) -> Vec<OutPoint> {
@@ -396,10 +368,6 @@ impl CapturingPersistence {
 }
 
 impl PlatformWalletPersistence for CapturingPersistence {
-    fn store_commits_inline(&self) -> bool {
-        self.commits_inline
-    }
-
     fn release_unsent_pool_address(
         &self,
         _wallet_id: WalletId,
@@ -416,10 +384,8 @@ impl PlatformWalletPersistence for CapturingPersistence {
     }
 
     /// The recipient alone, at once: refused like a lock store under
-    /// `fail_lock_store` and like a flush under `fail_flushes` (the
-    /// backend writes what it buffered first), and refused as a
-    /// constraint for a row it does not store or one recording another
-    /// identity. Nothing of a refused one is kept.
+    /// `fail_lock_store`, and refused as a constraint for a row it does not store or one recording
+    /// another identity. Nothing of a refused one is kept.
     fn assign_asset_lock_identity_recipient(
         &self,
         _wallet_id: WalletId,
@@ -445,9 +411,6 @@ impl PlatformWalletPersistence for CapturingPersistence {
             return Err(PersistenceError::backend(
                 "simulated recipient assignment rollback",
             ));
-        }
-        if !self.commits_inline && self.fail_flushes.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(PersistenceError::backend("simulated flush failure"));
         }
         match self.stored_recipient(&out_point) {
             (false, _) => Err(PersistenceError::backend_with_kind(
@@ -517,105 +480,26 @@ impl PlatformWalletPersistence for CapturingPersistence {
             .as_ref()
             .is_some_and(|locks| !locks.removed.is_empty())
         {
-            if self.fail_remove_store {
-                return Err(PersistenceError::backend("simulated removal store failure"));
-            }
             if let Some(hook) = self.before_remove.lock().unwrap().as_ref() {
                 hook();
             }
+            if self.fail_remove_store {
+                return Err(PersistenceError::backend("simulated removal store failure"));
+            }
         }
-        let fails_after_writing = self.lock_store_fails_after_writing
-            && changeset
+        let fails_after_writing = self.lock_store_fails_after_writing.filter(|_| {
+            changeset
                 .asset_locks
                 .as_ref()
-                .is_some_and(|locks| !locks.asset_locks.is_empty());
-        let mut stored = self.stored.lock().unwrap();
-        stored.push(changeset);
-        if self.commits_inline || fails_after_writing {
-            self.committed_stores.store(stored.len(), Ordering::SeqCst);
-        }
-        if fails_after_writing {
-            return Err(PersistenceError::backend(
+                .is_some_and(|locks| !locks.asset_locks.is_empty())
+        });
+        self.stored.lock().unwrap().push(changeset);
+        if let Some(kind) = fails_after_writing {
+            return Err(PersistenceError::backend_with_kind(
+                kind,
                 "simulated failure after the row was written",
             ));
         }
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        let count = self.flushes.fetch_add(1, Ordering::SeqCst) + 1;
-        let stall_point = self.stall_point.lock().unwrap().take();
-        if let Some((entered, let_go)) = stall_point {
-            let taken = self.stored.lock().unwrap().clone();
-            entered.send(()).unwrap();
-            let_go.recv_timeout(Duration::from_secs(10)).unwrap();
-            let mut stored = self.stored.lock().unwrap();
-            stored.extend(taken);
-            self.committed_stores.store(stored.len(), Ordering::SeqCst);
-            return Ok(());
-        }
-        let stalled_by = self.stalled_by.lock().unwrap().take();
-        if let Some(persister) = stalled_by {
-            let (entered, has_entered) = mpsc::channel();
-            let (let_go, released) = mpsc::channel();
-            let (returned, has_returned) = mpsc::channel();
-            *self.stall_point.lock().unwrap() = Some((entered, released));
-            std::thread::spawn(move || {
-                let flushed = persister.flush();
-                flushed.as_ref().unwrap();
-                let _ = returned.send(());
-            });
-            has_entered
-                .recv_timeout(Duration::from_secs(10))
-                .expect("the other flush is inside the backend");
-            *self.stalled_flush.lock().unwrap() = Some((let_go, has_returned));
-            return Ok(());
-        }
-        let overtaking = self.overtaken_by.lock().unwrap().take();
-        if let Some(persister) = overtaking {
-            if self.overtaking_commits.load(Ordering::SeqCst) {
-                persister.flush().unwrap();
-                return Err(PersistenceError::backend("simulated flush failure"));
-            } else if self.overtaking_puts_back.load(Ordering::SeqCst) {
-                self.flush_keeps_buffer.store(true, Ordering::SeqCst);
-                let overtook = persister.flush();
-                self.flush_keeps_buffer.store(false, Ordering::SeqCst);
-                assert!(overtook.is_err_and(|error| error.is_transient()));
-            } else {
-                self.flush_drops_buffer.store(true, Ordering::SeqCst);
-                let overtook = persister.flush();
-                self.flush_drops_buffer.store(false, Ordering::SeqCst);
-                assert!(overtook.is_err_and(|error| !error.is_transient()));
-                return Ok(());
-            }
-        }
-        if self.flush_drops_buffer.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend("the database is corrupt"));
-        }
-        if self.flush_keeps_buffer.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend_with_kind(
-                PersistenceErrorKind::Transient,
-                "the database is busy",
-            ));
-        }
-        if self.fail_flush
-            || self.fail_on_flush == Some(count)
-            || self.fail_flushes.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            if self
-                .flush_failure_is_transient
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                return Err(PersistenceError::backend_with_kind(
-                    crate::changeset::PersistenceErrorKind::Transient,
-                    "simulated busy flush",
-                ));
-            }
-            return Err(PersistenceError::backend("simulated flush failure"));
-        }
-        self.committed_stores
-            .store(self.stored.lock().unwrap().len(), Ordering::SeqCst);
-        self.let_stalled_flush_write();
         Ok(())
     }
 
@@ -645,7 +529,6 @@ impl PlatformWalletPersistence for CapturingPersistence {
                 .lock()
                 .unwrap()
                 .iter()
-                .take(self.committed_stores.load(Ordering::SeqCst))
                 .filter_map(|cs| cs.asset_locks.as_ref())
             {
                 for entry in cs.asset_locks.values() {
@@ -656,6 +539,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
                         .insert(
                             entry.out_point,
                             TrackedAssetLock {
+                                platform_address_recipients: None,
                                 operation_id: entry.operation_id,
                                 out_point: entry.out_point,
                                 transaction: entry.transaction.clone(),
@@ -960,8 +844,8 @@ async fn undersized_drain_abandoned_before_broadcast() {
     assert_eq!(err.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_eq!(broadcaster.calls(), 0);
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert!(
             info.tracked_asset_locks.is_empty(),
             "an abandoned drain must not leave a tracked row, got {:?}",
@@ -1064,10 +948,11 @@ async fn should_report_the_built_outpoint_before_persisting_or_broadcast() {
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| {
         let tracked = manager
+            .core
             .wallet_manager
             .try_read()
             .expect("the build holds no wallet-manager lock while observing")
-            .get_wallet_and_info(&manager.wallet_id)
+            .get_wallet_and_info(&manager.core.wallet_id)
             .is_some_and(|(_, info)| info.tracked_asset_locks.contains_key(&out_point));
         let stored = persistence.stored_outpoints().contains(&out_point);
         seen.lock()
@@ -1140,11 +1025,12 @@ async fn should_not_broadcast_a_lock_built_on_a_wallet_since_replaced() {
                 *claim.lock().unwrap() = Some(manager.claim_resume_dispatch(out_point));
             }
             let mut wm = manager
+                .core
                 .wallet_manager
                 .try_write()
                 .expect("the build holds no wallet-manager lock while observing");
             let info = wm
-                .get_wallet_info_mut(&manager.wallet_id)
+                .get_wallet_info_mut(&manager.core.wallet_id)
                 .expect("wallet info");
             if !replacement_tracks_row {
                 info.tracked_asset_locks.remove(&out_point);
@@ -1196,7 +1082,6 @@ async fn should_keep_a_recipient_lock_built_on_a_wallet_since_replaced() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -1209,11 +1094,12 @@ async fn should_keep_a_recipient_lock_built_on_a_wallet_since_replaced() {
     // tracking finds the replacement.
     let observer = |out_point: OutPoint| {
         let mut wm = manager
+            .core
             .wallet_manager
             .try_write()
             .expect("the build holds no wallet-manager lock while observing");
         let info = wm
-            .get_wallet_info_mut(&manager.wallet_id)
+            .get_wallet_info_mut(&manager.core.wallet_id)
             .expect("wallet info");
         let old = std::mem::replace(&mut info.generation, Arc::new(WalletGeneration::new()));
         *built_on.lock().unwrap() = Some((out_point, old));
@@ -1267,7 +1153,6 @@ async fn should_refuse_to_build_on_a_wallet_since_replaced() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -1276,8 +1161,8 @@ async fn should_refuse_to_build_on_a_wallet_since_replaced() {
     )
     .await;
     let replaced = {
-        let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&manager.wallet_id).unwrap();
+        let mut wm = manager.core.wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&manager.core.wallet_id).unwrap();
         std::mem::replace(&mut info.generation, Arc::new(WalletGeneration::new()))
     };
 
@@ -1297,10 +1182,11 @@ async fn should_refuse_to_build_on_a_wallet_since_replaced() {
     assert!(manager.list_tracked_locks().await.is_empty());
 
     manager
+        .core
         .wallet_manager
         .write()
         .await
-        .get_wallet_info_mut(&manager.wallet_id)
+        .get_wallet_info_mut(&manager.core.wallet_id)
         .unwrap()
         .generation = replaced;
     fund_unbound_top_up(
@@ -1339,8 +1225,8 @@ async fn should_keep_a_reported_lock_whose_broadcast_may_have_been_sent() {
     assert_eq!(seen.len(), 1);
     assert!(persistence.removed_outpoints().is_empty());
     assert!(persistence.stored_outpoints().contains(&seen[0]));
-    let wm = manager.wallet_manager.read().await;
-    let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+    let wm = manager.core.wallet_manager.read().await;
+    let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
     assert!(info.tracked_asset_locks.contains_key(&seen[0]));
 }
 
@@ -1406,15 +1292,14 @@ async fn should_refuse_a_lock_whose_funding_address_its_key_does_not_derive() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) =
         funded_asset_lock_manager_with_persistence(Arc::clone(&broadcaster), persistence).await;
     {
-        let mut wm = manager.wallet_manager.write().await;
+        let mut wm = manager.core.wallet_manager.write().await;
         let info = &mut wm
-            .get_wallet_info_mut(&manager.wallet_id)
+            .get_wallet_info_mut(&manager.core.wallet_id)
             .unwrap()
             .core_wallet;
         let foreign = info
@@ -1446,13 +1331,12 @@ async fn should_refuse_a_lock_whose_funding_address_its_key_does_not_derive() {
         dpp::prelude::Identifier::from([0x64; 32]),
     ));
 
-    let refused = fund_unbound_top_up(&manager, &signer, recipient).await;
+    let refused = fund_unbound_top_up(&manager, &signer, recipient.clone()).await;
 
-    assert!(
-        matches!(refused, Err(PlatformWalletError::AssetLockTransaction(ref message))
-                if message.contains("is not the one its derivation path")),
-        "{refused:?}"
-    );
+    let refused = refused.unwrap_err();
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::AssetLockTransaction(message)
+        if message.contains("is not the one its derivation path"));
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(broadcaster.calls(), 0, "nothing was sent");
     assert!(manager.list_tracked_locks().await.is_empty());
     fund_unbound_top_up(&manager, &signer, recipient)
@@ -1477,7 +1361,6 @@ async fn should_refuse_an_unbound_top_up_lock_that_could_not_keep_its_recipient(
         let broadcaster = Arc::new(CountingOkBroadcaster::default());
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: records,
-            commits_inline: true,
             ..Default::default()
         });
         let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -1486,7 +1369,7 @@ async fn should_refuse_an_unbound_top_up_lock_that_could_not_keep_its_recipient(
         )
         .await;
 
-        let error = fund_unbound_top_up(&manager, &signer, recipient)
+        let error = fund_unbound_top_up(&manager, &signer, recipient.clone())
             .await
             .expect_err("the lock must be refused");
 
@@ -1496,12 +1379,10 @@ async fn should_refuse_an_unbound_top_up_lock_that_could_not_keep_its_recipient(
                 "{recipient:?}: {error}"
             );
         } else {
-            assert!(
-                matches!(&error, PlatformWalletError::Persistence(message)
-                        if message.contains("asset_lock_identity_recipients")),
-                "{error}"
-            );
+            assert_matches!(error.dispatched_source(), PlatformWalletError::Persistence(message)
+                if message.contains("asset_lock_identity_recipients"));
         }
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert!(
             persistence.stored.lock().unwrap().is_empty(),
             "{recipient:?}"
@@ -1511,22 +1392,18 @@ async fn should_refuse_an_unbound_top_up_lock_that_could_not_keep_its_recipient(
 }
 
 /// The identity an unbound top-up lock pays is on its row, durable,
-/// before the lock is broadcast: at its store on an inline-committing
-/// backend (no flush needed), after a flush on a buffered one. A row that
-/// cannot be made durable stops the funding before the broadcaster and
-/// leaves the lock untracked.
+/// before the lock is broadcast. A row that the store refuses stops the funding before the
+/// broadcaster and leaves the lock untracked.
 #[tokio::test]
 async fn should_record_the_identity_recipient_with_the_lock_before_dispatch() {
     use crate::changeset::AssetLockRecipient;
 
     let identity = dpp::prelude::Identifier::from([0x43; 32]);
-    for (commits_inline, fail_on_flush) in [(true, None), (false, None), (false, Some(1))] {
-        let fail_flush = fail_on_flush.is_some();
+    for row_refused in [false, true] {
         let broadcaster = Arc::new(CountingOkBroadcaster::default());
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: true,
-            commits_inline,
-            fail_on_flush,
+            fail_lock_store: std::sync::atomic::AtomicBool::new(row_refused),
             ..Default::default()
         });
         let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -1542,29 +1419,35 @@ async fn should_record_the_identity_recipient_with_the_lock_before_dispatch() {
         )
         .await;
 
-        let stored: Vec<_> = persistence
-            .stored
+        let offered = if row_refused {
+            &persistence.failed_lock_stores
+        } else {
+            &persistence.stored
+        };
+        let stored: Vec<_> = offered
             .lock()
             .unwrap()
             .iter()
             .filter_map(|cs| cs.asset_locks.as_ref())
             .flat_map(|locks| locks.asset_locks.values().cloned())
             .collect();
-        let first = stored.first().expect("the lock's row was stored");
+        let first = stored
+            .first()
+            .expect("the lock's row was offered to the store");
         assert_eq!(
             first.funding_type,
             AssetLockFundingType::IdentityTopUpNotBound
         );
         assert_eq!(first.identity_recipient, Some(identity));
         assert_eq!(first.status, AssetLockStatus::Built);
-        if fail_flush {
+        if row_refused {
             assert!(
                 matches!(&result, Err(PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. })
                         if message.contains("identity recipient was not made durable")),
                 "{:?}",
                 result.as_ref().err()
             );
-            // The flush failed for good: a new call is safe, but meets the
+            // The store failed for good: a new call is safe, but meets the
             // same refusal, so it is not retryable.
             assert!(
                 !result.as_ref().unwrap_err().is_retryable(),
@@ -1575,14 +1458,6 @@ async fn should_record_the_identity_recipient_with_the_lock_before_dispatch() {
             assert!(manager.list_tracked_locks().await.is_empty());
         } else {
             assert_eq!(broadcaster.calls(), 1);
-            assert_eq!(
-                persistence
-                    .flushes
-                    .load(std::sync::atomic::Ordering::SeqCst)
-                    >= 1,
-                !commits_inline,
-                "only a buffered backend needs a flush to make the row durable"
-            );
             let tracked = manager.list_tracked_locks().await;
             assert_eq!(tracked.len(), 1);
             assert_eq!(tracked[0].identity_recipient, Some(identity));
@@ -1593,8 +1468,7 @@ async fn should_record_the_identity_recipient_with_the_lock_before_dispatch() {
 /// The stored address pool is the only record of an unbound top-up's
 /// credit-output key, which a resume after a restart signs the top-up
 /// with, so it is stored in the same durable write as the row recording
-/// the recipient: the two reach disk together or not at all, and no flush
-/// between two separate writes can commit the row without it. A write
+/// the recipient: the two reach disk together or not at all. A write
 /// that fails stops the funding before the broadcaster: nothing is tracked
 /// and the inputs are released, so an immediate retry funds the lock.
 #[tokio::test]
@@ -1605,7 +1479,6 @@ async fn should_refuse_an_unbound_top_up_whose_funding_pool_was_not_stored() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         fail_next_pool_store: std::sync::atomic::AtomicBool::new(true),
         ..Default::default()
     });
@@ -1677,7 +1550,6 @@ async fn should_hand_back_the_funding_index_of_an_unbound_top_up_whose_pool_was_
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -1730,7 +1602,6 @@ async fn should_refuse_a_top_up_lock_below_the_minimum_at_the_builder() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -1763,7 +1634,6 @@ async fn should_refuse_a_fee_capped_top_up_lock_below_the_minimum() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -1809,7 +1679,6 @@ async fn should_hold_the_build_only_api_to_the_top_up_minimum() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -1873,7 +1742,6 @@ async fn should_refuse_an_unbound_top_up_on_a_backend_without_atomic_changesets(
     let identity = dpp::prelude::Identifier::from([0x45; 32]);
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
-        commits_inline: true,
         capabilities_override: Some(
             PersistenceCapabilities::ASSET_LOCK_FUNDING_INDICES
                 .union(PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS),
@@ -1893,20 +1761,14 @@ async fn should_refuse_an_unbound_top_up_on_a_backend_without_atomic_changesets(
     )
     .await;
 
-    assert!(
-        matches!(&result, Err(PlatformWalletError::Persistence(message))
-                if message.contains("atomic_changesets")),
-        "{result:?}"
-    );
+    let error = result.unwrap_err();
+    assert_matches!(error.dispatched_source(), PlatformWalletError::Persistence(message)
+        if message.contains("atomic_changesets"));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(broadcaster.calls(), 0);
     assert!(persistence.stored.lock().unwrap().is_empty());
 }
 
-/// The row's flush fails after another flush may have committed it, and
-/// the wallet is removed and loaded again before the removal lands: the
-/// replacement may track the lock and resume it, so the call reports an
-/// unknown outcome, not a build that is safe to retry, and keeps the
-/// funding index and inputs.
 /// A send that reaches the lifecycle gate while a teardown is queued for it
 /// does not wait there: a shielded funding arrives holding `shield_guard`,
 /// and a bind holding the gate can be waiting on that, so waiting behind
@@ -1917,13 +1779,18 @@ async fn should_not_wait_on_the_lifecycle_gate_behind_a_queued_teardown() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
     // An operation holding the gate keeps the teardown queued.
-    let held = manager.generation.payment_guard_owned().await;
-    let generation = Arc::clone(&manager.generation);
+    let held = manager.core.generation().payment_guard_owned().await;
+    let generation = Arc::clone(manager.core.generation());
     let teardown = tokio::spawn(async move {
         let _guard = generation.teardown_guard().await;
     });
     tokio::time::timeout(Duration::from_secs(5), async {
-        while manager.generation.try_payment_guard_owned().is_some() {
+        while manager
+            .core
+            .generation()
+            .try_payment_guard_owned()
+            .is_some()
+        {
             tokio::task::yield_now().await;
         }
     })
@@ -1945,8 +1812,7 @@ async fn should_not_wait_on_the_lifecycle_gate_behind_a_queued_teardown() {
     assert!(
         matches!(
             &result,
-            Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
-                if message.contains("being removed")
+            Err(PlatformWalletError::WalletRemovedBeforeSend(_))
         ),
         "{result:?}"
     );
@@ -1965,7 +1831,7 @@ async fn should_not_wait_on_the_lifecycle_gate_behind_a_queued_teardown() {
 async fn should_send_under_the_callers_gate_when_a_teardown_queues_behind_it() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
-    let generation = Arc::clone(&manager.generation);
+    let generation = Arc::clone(manager.core.generation());
     let held = generation.payment_guard().await;
     let teardown_generation = Arc::clone(&generation);
     let torn_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2004,8 +1870,8 @@ async fn should_send_under_the_callers_gate_when_a_teardown_queues_behind_it() {
         "the teardown waits for the caller's permit"
     );
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         let row = info
             .tracked_asset_locks
             .get(&out_point)
@@ -2020,6 +1886,98 @@ async fn should_send_under_the_callers_gate_when_a_teardown_queues_behind_it() {
     drop(held);
     teardown.await.expect("teardown completes");
     assert!(torn_down.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// Broadcaster that queues a teardown on the generation while the send is
+/// in flight, and reports whether that teardown got through before the
+/// broadcast returned.
+#[derive(Default)]
+struct TeardownQueuingBroadcaster {
+    generation: std::sync::OnceLock<Arc<WalletGeneration>>,
+    calls: std::sync::atomic::AtomicUsize,
+    torn_down: Arc<std::sync::atomic::AtomicBool>,
+    torn_down_during_send: std::sync::atomic::AtomicBool,
+    teardown: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+#[async_trait]
+impl TransactionBroadcaster for TeardownQueuingBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let generation = Arc::clone(self.generation.get().expect("generation set"));
+        let teardown_generation = Arc::clone(&generation);
+        let torn_down = Arc::clone(&self.torn_down);
+        let teardown = tokio::spawn(async move {
+            let _guard = teardown_generation.teardown_guard().await;
+            torn_down.store(true, Ordering::SeqCst);
+        });
+        *self.teardown.lock().unwrap() = Some(teardown);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while generation.try_payment_guard_owned().is_some()
+                && !self.torn_down.load(Ordering::SeqCst)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the teardown queues for the gate");
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        self.torn_down_during_send
+            .store(self.torn_down.load(Ordering::SeqCst), Ordering::SeqCst);
+        Ok(transaction.txid())
+    }
+}
+
+#[tokio::test]
+async fn should_hold_the_gate_taken_at_admission_until_the_lock_is_sent() {
+    let broadcaster = Arc::new(TeardownQueuingBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+    assert!(broadcaster
+        .generation
+        .set(Arc::clone(manager.core.generation()))
+        .is_ok());
+
+    let (_, out_point) = tokio::time::timeout(
+        Duration::from_secs(10),
+        manager.broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityTopUp,
+            0,
+            &signer,
+        ),
+    )
+    .await
+    .expect("the send must not wait behind the teardown it holds off")
+    .unwrap();
+
+    assert_eq!(
+        broadcaster.calls.load(Ordering::SeqCst),
+        1,
+        "the lock was sent"
+    );
+    assert!(
+        !broadcaster.torn_down_during_send.load(Ordering::SeqCst),
+        "a teardown queued after admission waits for the send"
+    );
+    {
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
+        let row = info
+            .tracked_asset_locks
+            .get(&out_point)
+            .expect("the sent lock stays tracked");
+        assert_ne!(row.status, AssetLockStatus::Built);
+    }
+
+    let teardown = broadcaster.teardown.lock().unwrap().take().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), teardown)
+        .await
+        .expect("the teardown runs once the send has released the gate")
+        .unwrap();
+    assert!(broadcaster.torn_down.load(Ordering::SeqCst));
 }
 
 /// [`AlwaysRejectedBroadcaster`] that counts its calls, so a test can tell a
@@ -2072,7 +2030,10 @@ async fn should_not_report_an_accepted_lock_as_not_found() {
     let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
     broadcaster
         .wallet
-        .set((Arc::clone(&manager.wallet_manager), manager.wallet_id))
+        .set((
+            Arc::clone(&manager.core.wallet_manager),
+            manager.core.wallet_id,
+        ))
         .unwrap_or_else(|_| panic!("wallet set once"));
 
     let error = manager
@@ -2114,12 +2075,12 @@ async fn should_not_report_an_accepted_lock_as_not_found_while_awaiting_its_proo
             .await
             .expect("the send is accepted");
         {
-            let mut wm = manager.wallet_manager.write().await;
+            let mut wm = manager.core.wallet_manager.write().await;
             if remove_wallet {
-                wm.remove_wallet(&manager.wallet_id)
+                wm.remove_wallet(&manager.core.wallet_id)
                     .expect("wallet removed");
             } else {
-                wm.get_wallet_info_mut(&manager.wallet_id)
+                wm.get_wallet_info_mut(&manager.core.wallet_id)
                     .expect("wallet present")
                     .tracked_asset_locks
                     .remove(&out_point)
@@ -2131,6 +2092,18 @@ async fn should_not_report_an_accepted_lock_as_not_found_while_awaiting_its_proo
             .wait_for_funded_asset_lock_proof(&out_point, 0)
             .await
             .expect_err("the proof wait finds no wallet or row");
+        if remove_wallet {
+            // A removed wallet ends the proof wait with `WalletNotFound`,
+            // reported as maybe sent.
+            assert!(
+                matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::WalletNotFound(_)
+                ) && error.payment_delivery() == PaymentDelivery::MaybeSent,
+                "remove_wallet={remove_wallet}: unexpected error: {error:?}"
+            );
+            continue;
+        }
         assert!(
             matches!(
                 &error,
@@ -2154,7 +2127,6 @@ async fn should_settle_an_abandoned_pin_even_when_the_caller_is_cancelled() {
         let broadcaster = Arc::new(CountingOkBroadcaster::default());
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: true,
-            commits_inline: true,
             ..Default::default()
         });
         let (manager, signer) =
@@ -2174,9 +2146,9 @@ async fn should_settle_an_abandoned_pin_even_when_the_caller_is_cancelled() {
             let manager = manager.shared_handle();
             let path = path.clone();
             async move {
-                let wm = manager.wallet_manager.read().await;
+                let wm = manager.core.wallet_manager.read().await;
                 let info = wm
-                    .get_wallet_info(&manager.wallet_id)
+                    .get_wallet_info(&manager.core.wallet_id)
                     .expect("wallet present");
                 info.core_wallet
                     .accounts
@@ -2207,10 +2179,12 @@ async fn should_settle_an_abandoned_pin_even_when_the_caller_is_cancelled() {
             output: vec![],
             special_transaction_payload: None,
         };
-        let pin = manager.generation.pin_in_broadcast(&tx);
+        let pin = manager.core.generation().pin_in_broadcast(&tx);
 
-        let gate = Arc::clone(&manager.build_persist_serial).lock_owned().await;
-        let held = manager.wallet_manager.write().await;
+        let gate = Arc::clone(&manager.operations.build_persist_serial)
+            .lock_owned()
+            .await;
+        let held = manager.core.wallet_manager.write().await;
         let check = manager.settle_abandoned_build(
             pin,
             removal_durable,
@@ -2219,6 +2193,7 @@ async fn should_settle_an_abandoned_pin_even_when_the_caller_is_cancelled() {
                 funding_type: AssetLockFundingType::IdentityTopUpNotBound,
                 identity_index: ChildIndex::ZERO,
                 path: path.clone(),
+                pool_stored: true,
             },
         );
         // Cancelled by the timeout. An uncertain removal reads nothing,
@@ -2232,18 +2207,21 @@ async fn should_settle_an_abandoned_pin_even_when_the_caller_is_cancelled() {
         drop(finished);
         drop(held);
 
-        let mut state = manager.generation.in_broadcast_fence_state(&input);
+        let mut state = manager.core.generation().in_broadcast_fence_state(&input);
         for _ in 0..200 {
             if state.is_none() || state.is_some_and(|(dispatching, _, _)| dispatching == 0) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
-            state = manager.generation.in_broadcast_fence_state(&input);
+            state = manager.core.generation().in_broadcast_fence_state(&input);
         }
         assert!(
-            tokio::time::timeout(Duration::from_secs(1), manager.build_persist_serial.lock())
-                .await
-                .is_ok(),
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                manager.operations.build_persist_serial.lock()
+            )
+            .await
+            .is_ok(),
             "removal_durable={removal_durable}: the task releases the build gate \
                  its cancelled caller handed it"
         );
@@ -2281,8 +2259,7 @@ async fn should_not_report_a_lock_abandoned_when_the_wallet_turned_over_meanwhil
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: false,
-        fail_on_flush: Some(1),
+        fail_lock_store: std::sync::atomic::AtomicBool::new(true),
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -2290,8 +2267,8 @@ async fn should_not_report_a_lock_abandoned_when_the_wallet_turned_over_meanwhil
         Arc::clone(&persistence),
     )
     .await;
-    let wallet_manager = manager.wallet_manager.clone();
-    let wallet_id = manager.wallet_id;
+    let wallet_manager = manager.core.wallet_manager.clone();
+    let wallet_id = manager.core.wallet_id;
     *persistence.before_remove.lock().unwrap() = Some(Box::new(move || {
         let mut wm = wallet_manager
             .try_write()
@@ -2315,12 +2292,9 @@ async fn should_not_report_a_lock_abandoned_when_the_wallet_turned_over_meanwhil
     assert_eq!(persistence.removed_outpoints().len(), 1);
 }
 
-/// A lock row whose store or flush failed before the broadcast has its
-/// removal stored behind it, and made durable, before the inputs are
-/// released, so the abandoned lock never comes back. On a buffered backend
-/// the row's flush fails and the removal's own flush succeeds; on an
-/// inline-committing one the row's store is refused and the removal is
-/// durable at its store. When the store refuses that removal, the row may
+/// A lock row whose store failed before the broadcast has its removal
+/// stored behind it before the inputs are released, so the abandoned lock
+/// never comes back. When the store refuses that removal, the row may
 /// survive a restart and be re-broadcast after the user's retry, so the
 /// inputs stay reserved and the error says so.
 #[tokio::test]
@@ -2347,40 +2321,8 @@ async fn should_durably_remove_a_lock_row_that_was_not_made_durable() {
     };
     let persistence = || CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     };
-
-    // The row's flush fails: its removal is stored behind it, and the
-    // inputs are released.
-    let row_flush_fails = Arc::new(CapturingPersistence {
-        commits_inline: false,
-        fail_on_flush: Some(1),
-        ..persistence()
-    });
-    let result = fund(Arc::clone(&row_flush_fails)).await;
-    assert!(
-        matches!(&result, Err(PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. })
-                if message.contains("identity recipient was not made durable")
-                    && !message.contains("stay reserved")),
-        "{result:?}"
-    );
-    assert_eq!(row_flush_fails.removed_outpoints().len(), 1);
-
-    // The store also refuses the removal: the inputs stay reserved, and
-    // the outcome is unknown rather than a retry-safe persistence error.
-    let result = fund(Arc::new(CapturingPersistence {
-        commits_inline: false,
-        fail_on_flush: Some(1),
-        fail_remove_store: true,
-        ..persistence()
-    }))
-    .await;
-    assert!(
-        matches!(&result, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
-                if message.contains("stay reserved")),
-        "{result:?}"
-    );
 
     // The store refuses the row itself, which a host without atomic
     // changesets may still have written in part: it is removed the same
@@ -2412,22 +2354,19 @@ async fn should_durably_remove_a_lock_row_that_was_not_made_durable() {
     );
 }
 
-/// On a buffered backend, an abandoned row's removal is released only once
-/// flushed: another flush may already have committed the row, and a
-/// removal left only buffered would be lost with a crash, bringing the
-/// lock back resumable while the released inputs funded the retry. When
-/// that flush fails the inputs stay reserved and fenced, and the error
-/// says so. Nothing reaches the broadcaster either way.
+/// When neither the row nor its removal can be stored, the row may survive on a host without atomic
+/// changesets: the inputs stay reserved and fenced, and the error says so. Nothing reaches the
+/// broadcaster.
 #[tokio::test]
-async fn should_keep_inputs_reserved_when_an_abandoned_row_removal_cannot_be_flushed() {
+async fn should_keep_inputs_reserved_when_an_abandoned_row_removal_is_refused() {
     use crate::changeset::AssetLockRecipient;
 
     let identity = dpp::prelude::Identifier::from([0x5c; 32]);
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: false,
-        fail_flush: true,
+        fail_lock_store: std::sync::atomic::AtomicBool::new(true),
+        fail_remove_store: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -2451,15 +2390,19 @@ async fn should_keep_inputs_reserved_when_an_abandoned_row_removal_cannot_be_flu
     );
     assert_eq!(broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
-    let removed = persistence.removed_outpoints();
-    assert_eq!(
-        removed.len(),
-        1,
-        "the removal is still stored behind the row"
-    );
-    let tx = stored_lock_transaction(&persistence, &removed[0]);
+    let tx = persistence.failed_lock_stores.lock().unwrap()[0]
+        .asset_locks
+        .as_ref()
+        .and_then(|locks| locks.asset_locks.values().next())
+        .expect("the refused row")
+        .transaction
+        .clone();
     assert!(
-        manager.generation.in_broadcast_conflict(&tx).is_some(),
+        manager
+            .core
+            .generation()
+            .in_broadcast_conflict(&tx)
+            .is_some(),
         "the inputs stay fenced"
     );
 }
@@ -2473,10 +2416,11 @@ async fn assign_on_current_generation<B: TransactionBroadcaster>(
 ) -> Result<(), PlatformWalletError> {
     let generation = Arc::clone(
         &manager
+            .core
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&manager.wallet_id)
+            .get_wallet_info(&manager.core.wallet_id)
             .expect("wallet info")
             .generation,
     );
@@ -2499,7 +2443,6 @@ async fn should_assign_an_unassigned_unbound_top_up_lock_once() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -2516,9 +2459,9 @@ async fn should_assign_an_unassigned_unbound_top_up_lock_once() {
     .expect("an unbound top-up lock builds and broadcasts");
     // Forget the recipient, as a lock rebuilt from the chain has none.
     {
-        let mut wm = manager.wallet_manager.write().await;
+        let mut wm = manager.core.wallet_manager.write().await;
         let lock = wm
-            .get_wallet_info_mut(&manager.wallet_id)
+            .get_wallet_info_mut(&manager.core.wallet_id)
             .unwrap()
             .tracked_asset_locks
             .get_mut(&out_point)
@@ -2576,7 +2519,6 @@ async fn should_refuse_to_assign_a_recipient_on_a_wallet_since_replaced() {
     let assigned = dpp::prelude::Identifier::from([0x5a; 32]);
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -2595,8 +2537,8 @@ async fn should_refuse_to_assign_a_recipient_on_a_wallet_since_replaced() {
     // which tracks the same lock unassigned (as one restored from the
     // store without its recipient would).
     let stale = {
-        let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&manager.wallet_id).unwrap();
+        let mut wm = manager.core.wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&manager.core.wallet_id).unwrap();
         info.tracked_asset_locks
             .get_mut(&out_point)
             .unwrap()
@@ -2614,7 +2556,15 @@ async fn should_refuse_to_assign_a_recipient_on_a_wallet_since_replaced() {
         "{result:?}"
     );
     assert_eq!(
-        manager.list_tracked_locks().await[0].identity_recipient,
+        manager
+            .core
+            .wallet_manager
+            .read()
+            .await
+            .get_wallet_info(&manager.core.wallet_id)
+            .unwrap()
+            .tracked_asset_locks[&out_point]
+            .identity_recipient,
         None
     );
     assert_eq!(persistence.stored.lock().unwrap().len(), stores_before);
@@ -2622,9 +2572,9 @@ async fn should_refuse_to_assign_a_recipient_on_a_wallet_since_replaced() {
 
 /// A lock recording its recipient was stored durably before the
 /// broadcast, so a definite rejection removes its row durably too: a
-/// removal left queued could be lost, and the `Built` row would come back
+/// best-effort removal could be lost, and the `Built` row would come back
 /// after a restart, resumable to the same recipient while its inputs fund
-/// the user's next attempt. A removal a buffered backend cannot flush is
+/// the user's next attempt. A refused removal is
 /// reported, not swallowed.
 #[tokio::test]
 async fn should_durably_remove_a_rejected_lock_that_records_its_recipient() {
@@ -2649,7 +2599,6 @@ async fn should_durably_remove_a_rejected_lock_that_records_its_recipient() {
 
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (result, tracked) = fund(Arc::clone(&persistence)).await;
@@ -2660,25 +2609,15 @@ async fn should_durably_remove_a_rejected_lock_that_records_its_recipient() {
     assert!(tracked.is_empty());
     assert_eq!(persistence.removed_outpoints().len(), 1);
     assert_eq!(
-        persistence
-            .committed_stores
-            .load(std::sync::atomic::Ordering::SeqCst),
-        persistence.stored.lock().unwrap().len(),
-        "the removal was committed at its store, not left queued"
-    );
-    assert_eq!(
         persistence.released.lock().unwrap().len(),
         1,
         "a durably removed lock hands its funding index back"
     );
 
-    // A buffered backend whose flush of the removal fails may not have
-    // committed it. The row's flush is the first; the removal's is the
-    // second.
+    // A refused removal leaves the row on disk.
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: false,
-        fail_on_flush: Some(2),
+        fail_remove_store: true,
         ..Default::default()
     });
     let (result, tracked) = fund(Arc::clone(&persistence)).await;
@@ -2696,22 +2635,9 @@ async fn should_durably_remove_a_rejected_lock_that_records_its_recipient() {
     };
     assert_eq!(row.status, AssetLockStatus::Built);
     assert_eq!(row.identity_recipient, Some(identity));
-    // Stored again behind the removal, so the store keeps it too.
-    let stored = persistence.stored.lock().unwrap();
-    let removal = stored
-        .iter()
-        .rposition(|cs| {
-            cs.asset_locks
-                .as_ref()
-                .is_some_and(|locks| locks.removed.contains(&row.out_point))
-        })
-        .expect("the removal was stored");
     assert!(
-        stored[removal + 1..].iter().any(|cs| cs
-            .asset_locks
-            .as_ref()
-            .is_some_and(|locks| locks.asset_locks.contains_key(&row.out_point))),
-        "the row is stored again after its removal"
+        persistence.rows_on_disk().contains(&row.out_point),
+        "the store keeps the row too"
     );
 }
 
@@ -2726,8 +2652,7 @@ async fn should_resume_a_rejected_lock_whose_removal_was_not_durable() {
     let identity = dpp::prelude::Identifier::from([0x57; 32]);
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: false,
-        fail_on_flush: Some(2),
+        fail_remove_store: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -2764,7 +2689,7 @@ async fn should_resume_a_rejected_lock_whose_removal_was_not_durable() {
 }
 
 /// A rejected lock carrying its recipient is put back only once it is
-/// durable again: when no flush commits after its removal, the restored
+/// durable again: when no store succeeds from its removal on, the restored
 /// row would be resumable with nothing on disk to recover its recipient,
 /// so it stays out and the outcome says the row may survive a restart.
 #[tokio::test]
@@ -2773,7 +2698,7 @@ async fn should_not_put_back_a_recipient_row_that_cannot_be_made_durable_again()
 
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: false,
+        fail_remove_store: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -2781,12 +2706,12 @@ async fn should_not_put_back_a_recipient_row_that_cannot_be_made_durable_again()
         Arc::clone(&persistence),
     )
     .await;
-    // From the removal on, every flush fails.
+    // From the removal on, every store of the row fails too.
     let weak = Arc::downgrade(&persistence);
     *persistence.before_remove.lock().unwrap() = Some(Box::new(move || {
         if let Some(persistence) = weak.upgrade() {
             persistence
-                .fail_flushes
+                .fail_lock_store
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }));
@@ -2811,23 +2736,278 @@ async fn should_not_put_back_a_recipient_row_that_cannot_be_made_durable_again()
     );
 }
 
-/// Only a drain or a lock recording the identity it pays is removed
-/// durably on a rejection. Every other funding type keeps its
-/// best-effort removal and the retry-safe rejection,
-/// even when the removal cannot be flushed: its row, if it came back,
-/// pays the wallet's own identity or address (the lost-removal case is
-/// tracked under #6308).
+/// The locks that pay one of the wallet's own identities. Their rows record
+/// no recipient, and are made durable all the same.
+const OWN_IDENTITY_FUNDINGS: [AssetLockFundingType; 2] = [
+    AssetLockFundingType::IdentityRegistration,
+    AssetLockFundingType::IdentityTopUp,
+];
+
+async fn fund_own_identity<B: TransactionBroadcaster>(
+    manager: &AssetLockManager<B>,
+    signer: &WalletSigner,
+    funding_type: AssetLockFundingType,
+) -> WalletResult<(DerivationPath, OutPoint)> {
+    manager
+        .broadcast_funded_asset_lock_tracked(
+            AssetLockBuildAmount::Exact(1_000_000),
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            funding_type,
+            0,
+            None,
+            signer,
+            None,
+            None,
+            |_| {},
+        )
+        .await
+}
+
+/// Accepts every transaction, and notes the lock rows on disk at that
+/// moment: what a crash right after the send would leave.
+struct DiskAtSendBroadcaster {
+    persistence: Arc<CapturingPersistence>,
+    rows_at_send: Mutex<Vec<(OutPoint, Vec<OutPoint>)>>,
+}
+
+#[async_trait]
+impl TransactionBroadcaster for DiskAtSendBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        let txid = transaction.txid();
+        self.rows_at_send
+            .lock()
+            .unwrap()
+            .push((OutPoint::new(txid, 0), self.persistence.rows_on_disk()));
+        Ok(txid)
+    }
+}
+
+/// A crash at the send must leave the lock's `Built` row on disk, and with it
+/// the used mark of the address its credit output pays: a resume finds the
+/// signing key only through the stored pool.
 #[tokio::test]
-async fn should_keep_a_best_effort_removal_for_a_lock_paying_no_recorded_identity() {
-    for funding_type in [
-        AssetLockFundingType::IdentityRegistration,
-        AssetLockFundingType::IdentityTopUp,
-        AssetLockFundingType::AssetLockAddressTopUp,
-    ] {
-        for flush_fails in [false, true] {
+async fn should_store_an_own_identity_lock_and_its_key_index_before_the_broadcast() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        let persistence = Arc::new(CapturingPersistence::default());
+        let broadcaster = Arc::new(DiskAtSendBroadcaster {
+            persistence: Arc::clone(&persistence),
+            rows_at_send: Mutex::default(),
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let (path, out_point) = fund_own_identity(&manager, &signer, funding_type)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *broadcaster.rows_at_send.lock().unwrap(),
+            [(out_point, vec![out_point])],
+            "{funding_type:?}: the row was on disk at the send"
+        );
+        let stored = persistence.stored.lock().unwrap();
+        let (row, pools) = stored
+            .iter()
+            .find_map(|cs| {
+                let row = cs.asset_locks.as_ref()?.asset_locks.get(&out_point)?;
+                Some((row, &cs.account_address_pools))
+            })
+            .unwrap();
+        assert_eq!(row.status, AssetLockStatus::Built);
+        let account = funding_account_type(funding_type, ChildIndex::ZERO);
+        assert!(
+            pools
+                .iter()
+                .filter(|pool| pool.account_type == account)
+                .flat_map(|pool| &pool.addresses)
+                .any(|address| address.path == path && address.is_used()),
+            "{funding_type:?}: the lock's key index is in the row's own write"
+        );
+    }
+}
+
+/// A row the store refuses stops the funding before the send. Nothing is
+/// tracked, the inputs are free, and the next call funds the lock.
+#[tokio::test]
+async fn should_not_send_an_own_identity_lock_whose_row_the_store_refuses() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        for transient in [false, true] {
             let persistence = Arc::new(CapturingPersistence {
-                commits_inline: false,
-                fail_flush: flush_fails,
+                fail_lock_store: std::sync::atomic::AtomicBool::new(true),
+                lock_store_failure_is_transient: std::sync::atomic::AtomicBool::new(transient),
+                ..Default::default()
+            });
+            let broadcaster = Arc::new(CountingOkBroadcaster::default());
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::clone(&broadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+
+            let error = fund_own_identity(&manager, &signer, funding_type)
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            assert_matches!(
+                error,
+                PlatformWalletError::AssetLockAbandonedBeforeSend { reason, retryable, .. }
+                    if retryable == transient && reason.contains("its row was not made durable")
+            );
+            assert_eq!(broadcaster.calls(), 0, "{funding_type:?}: nothing was sent");
+            assert!(manager.list_tracked_locks().await.is_empty());
+            assert!(persistence.rows_on_disk().is_empty());
+
+            persistence.fail_lock_store.store(false, Ordering::SeqCst);
+            let (path, _) = fund_own_identity(&manager, &signer, funding_type)
+                .await
+                .expect("the refused build released its inputs");
+            assert_eq!(broadcaster.calls(), 1);
+            assert_eq!(
+                path.into_iter().last(),
+                Some(&ChildNumber::Normal(ChildIndex::ZERO)),
+                "{funding_type:?}: the refused build gave its funding index back"
+            );
+        }
+    }
+}
+
+/// The pool travels in the row's write, so a pool the store refuses stops the
+/// send too: a row alone could not be resumed after a restart.
+#[tokio::test]
+async fn should_not_send_a_registration_lock_whose_key_index_was_not_stored() {
+    let persistence = Arc::new(CapturingPersistence {
+        fail_next_pool_store: std::sync::atomic::AtomicBool::new(true),
+        ..Default::default()
+    });
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer) = funded_asset_lock_manager_with_persistence(
+        Arc::clone(&broadcaster),
+        Arc::clone(&persistence),
+    )
+    .await;
+
+    let result = manager.prove_registration(1_000_000, &signer).await;
+
+    assert_matches!(
+        result,
+        Err(PlatformWalletError::AssetLockAbandonedBeforeSend { .. })
+    );
+    assert_eq!(broadcaster.calls(), 0);
+    assert!(manager.list_tracked_locks().await.is_empty());
+    assert!(persistence.stored_outpoints().is_empty());
+}
+
+/// When neither the row nor its removal is known to be on disk, a restart may
+/// still find the row and send the lock. The inputs stay reserved, so no
+/// second lock is funded from them, and the outcome is unknown.
+#[tokio::test]
+async fn should_keep_the_inputs_of_an_unsent_own_identity_lock_whose_row_may_survive() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        let persistence = Arc::new(CapturingPersistence {
+            lock_store_fails_after_writing: Some(crate::changeset::PersistenceErrorKind::Fatal),
+            fail_remove_store: true,
+            ..Default::default()
+        });
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let refused = fund_own_identity(&manager, &signer, funding_type).await;
+        assert_matches!(
+            &refused,
+            Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+                if message.contains("a restart may still resume it")
+        );
+        assert_eq!(persistence.rows_on_disk().len(), 1);
+
+        let again = fund_own_identity(&manager, &signer, funding_type).await;
+        assert_matches!(
+            again,
+            Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
+        );
+        assert_eq!(broadcaster.calls(), 0, "{funding_type:?}: nothing was sent");
+    }
+}
+
+/// A definite rejection leaves no row on disk: one that came back after a restart would be sent beside the lock
+/// the user funded instead.
+#[tokio::test]
+async fn should_durably_remove_a_rejected_own_identity_lock() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        let persistence = Arc::new(CapturingPersistence::default());
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::new(AlwaysRejectedBroadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let result = fund_own_identity(&manager, &signer, funding_type).await;
+
+        assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
+        assert!(manager.list_tracked_locks().await.is_empty());
+        assert_eq!(persistence.removed_outpoints().len(), 1);
+        assert!(persistence.rows_on_disk().is_empty(), "{funding_type:?}");
+    }
+}
+
+/// A rejected lock whose removal is not durable stays tracked, `Built`: the
+/// unknown outcome asks for a resume, and the resume sends that same lock.
+#[tokio::test]
+async fn should_resume_a_rejected_own_identity_lock_whose_removal_was_not_durable() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        let persistence = Arc::new(CapturingPersistence {
+            fail_remove_store: true,
+            ..Default::default()
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::new(crate::test_support::RejectFirstBroadcaster::new()),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let result = fund_own_identity(&manager, &signer, funding_type).await;
+
+        assert_matches!(
+            &result,
+            Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+                if message.contains("the row is kept")
+        );
+        let kept = manager.list_tracked_locks().await;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].status, AssetLockStatus::Built);
+        assert_eq!(persistence.rows_on_disk(), [kept[0].out_point]);
+
+        // The resume sends the kept lock; its proof wait then expires.
+        let _ = manager
+            .resume_asset_lock(&kept[0].out_point, Some(Duration::from_millis(50)))
+            .await;
+        let tracked = manager.list_tracked_locks().await;
+        assert_eq!(tracked.len(), 1, "{funding_type:?}: still the one lock");
+        assert_eq!(tracked[0].out_point, kept[0].out_point);
+        assert_eq!(tracked[0].status, AssetLockStatus::Broadcast);
+    }
+}
+
+/// Only a drain, a lock that funds an identity and one that records external
+/// Platform-address recipients are removed durably on a rejection. A funding
+/// of the wallet's own Platform address keeps its best-effort removal and the
+/// retry-safe rejection, even when the removal is refused: its row, if
+/// it came back, pays the wallet itself (the lost-removal case is tracked
+/// under #6308).
+#[tokio::test]
+async fn should_keep_a_best_effort_removal_for_a_lock_funding_no_identity() {
+    for funding_type in [AssetLockFundingType::AssetLockAddressTopUp] {
+        for removal_refused in [false, true] {
+            let persistence = Arc::new(CapturingPersistence {
+                fail_remove_store: removal_refused,
                 ..Default::default()
             });
             let broadcaster = Arc::new(CountingRejectedBroadcaster::default());
@@ -2854,24 +3034,24 @@ async fn should_keep_a_best_effort_removal_for_a_lock_paying_no_recorded_identit
 
             assert!(
                 matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
-                "{funding_type:?}, flush fails={flush_fails}: retry-safe: {result:?}"
+                "{funding_type:?}, removal refused={removal_refused}: retry-safe: {result:?}"
             );
             assert_eq!(
                 persistence.removed_outpoints().len(),
-                1,
-                "{funding_type:?}: the removal was queued"
+                usize::from(!removal_refused),
+                "{funding_type:?}: the removal was stored"
             );
             assert!(
                 manager.list_tracked_locks().await.is_empty(),
                 "{funding_type:?}: nothing is put back"
             );
             assert_eq!(broadcaster.calls(), 1, "{funding_type:?}: sent once");
-            // Its removal is only queued, so the row may come back after
+            // Its removal may be refused, so the row may come back after
             // a restart: the funding index stays used,
             // and the next lock cannot share its funding address.
             assert!(
                 persistence.released.lock().unwrap().is_empty(),
-                "{funding_type:?}, flush fails={flush_fails}: the funding index is not \
+                "{funding_type:?}, removal refused={removal_refused}: the funding index is not \
                      handed back after a best-effort removal"
             );
         }
@@ -2881,7 +3061,7 @@ async fn should_keep_a_best_effort_removal_for_a_lock_paying_no_recorded_identit
 /// The two cases the narrowing was for keep the best-effort removal too:
 /// a rejected invitation, and a shielded funding that records its
 /// recipient, get the retry-safe rejection and are not put back when
-/// their removal cannot be flushed, so no catch-up can send them.
+/// their removal is refused, so no catch-up can send them.
 #[tokio::test]
 async fn should_not_put_back_a_rejected_invitation_or_recorded_shielded_lock() {
     use crate::changeset::AssetLockRecipient;
@@ -2894,7 +3074,7 @@ async fn should_not_put_back_a_rejected_invitation_or_recorded_shielded_lock() {
         ),
     ] {
         let persistence = Arc::new(CapturingPersistence {
-            commits_inline: false,
+            fail_remove_store: true,
             records_shielded_recipients: true,
             ..Default::default()
         });
@@ -2903,16 +3083,6 @@ async fn should_not_put_back_a_rejected_invitation_or_recorded_shielded_lock() {
             Arc::clone(&persistence),
         )
         .await;
-        // From the removal on, every flush fails.
-        let weak = Arc::downgrade(&persistence);
-        *persistence.before_remove.lock().unwrap() = Some(Box::new(move || {
-            if let Some(persistence) = weak.upgrade() {
-                persistence
-                    .fail_flushes
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-        }));
-
         let result = manager
             .broadcast_funded_asset_lock_tracked(
                 super::AssetLockBuildAmount::Exact(1_000_000),
@@ -2932,11 +3102,6 @@ async fn should_not_put_back_a_rejected_invitation_or_recorded_shielded_lock() {
             matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
             "{funding_type:?}: retry-safe: {result:?}"
         );
-        assert_eq!(
-            persistence.removed_outpoints().len(),
-            1,
-            "{funding_type:?}: the removal was queued"
-        );
         assert!(
             manager.list_tracked_locks().await.is_empty(),
             "{funding_type:?}: nothing is put back for catch-up to send"
@@ -2944,20 +3109,15 @@ async fn should_not_put_back_a_rejected_invitation_or_recorded_shielded_lock() {
     }
 }
 
-/// On a backend whose store commits inline, a rejected lock's removal is
-/// durable once stored, so no flush is asked of it: a backend whose
-/// flushes would all fail must not keep the inputs fenced, since the row
-/// is gone and no observed spend could ever clear the fence. The call
-/// reports the rejection, and the inputs are free for the next attempt.
+/// A rejected lock's removal is durable once stored, so the inputs are free for the next attempt
+/// and nothing keeps them fenced.
 #[tokio::test]
-async fn should_release_a_rejected_lock_removed_inline_despite_a_failed_flush() {
+async fn should_release_a_rejected_lock_once_its_removal_is_stored() {
     use crate::changeset::AssetLockRecipient;
 
     let identity = dpp::prelude::Identifier::from([0x5b; 32]);
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
-        fail_flush: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -2977,17 +3137,10 @@ async fn should_release_a_rejected_lock_removed_inline_despite_a_failed_flush() 
         matches!(&result, Err(PlatformWalletError::TransactionBroadcast(_))),
         "{result:?}"
     );
-    assert_eq!(
-        persistence
-            .flushes
-            .load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "an inline store is durable: neither the row nor its removal is flushed"
-    );
     let removed = persistence.removed_outpoints();
     assert_eq!(removed.len(), 1);
     let tx = stored_lock_transaction(&persistence, &removed[0]);
-    assert_eq!(manager.generation.in_broadcast_conflict(&tx), None);
+    assert_eq!(manager.core.generation().in_broadcast_conflict(&tx), None);
     assert!(manager.list_tracked_locks().await.is_empty());
 }
 
@@ -3023,7 +3176,6 @@ async fn should_abandon_a_top_up_as_retryable_only_after_a_transient_store_failu
         let broadcaster = Arc::new(CountingOkBroadcaster::default());
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: true,
-            commits_inline: true,
             ..Default::default()
         });
         persistence
@@ -3073,17 +3225,15 @@ async fn should_abandon_a_top_up_as_retryable_only_after_a_transient_store_failu
 }
 
 /// An assignment the backend did not commit is not published, and leaves
-/// nothing behind: a failed one (here transiently, on an inline backend
-/// and on a buffered one) does not pin the identity it tried, so the user
+/// nothing behind: a failed one (here transiently) does not pin the identity it tried, so the user
 /// can assign another, which is then committed and published.
 #[tokio::test]
 async fn should_leave_nothing_behind_after_a_failed_assignment() {
     let tried = dpp::prelude::Identifier::from([0x54; 32]);
     let chosen = dpp::prelude::Identifier::from([0x55; 32]);
-    for commits_inline in [true, false] {
+    {
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: true,
-            commits_inline,
             ..Default::default()
         });
         let (manager, out_point) =
@@ -3180,7 +3330,6 @@ async fn should_release_a_rejected_lock_funding_index_only_under_the_build_persi
     let release = Arc::new(tokio::sync::Barrier::new(2));
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -3208,7 +3357,7 @@ async fn should_release_a_rejected_lock_funding_index_only_under_the_build_persi
     let other_build = async {
         entered.wait().await;
         // Another build holds the gate while the lock is rejected.
-        let gate = manager.build_persist_serial.lock().await;
+        let gate = manager.operations.build_persist_serial.lock().await;
         release.wait().await;
         for _ in 0..50 {
             tokio::task::yield_now().await;
@@ -3232,12 +3381,12 @@ async fn should_release_a_rejected_lock_funding_index_only_under_the_build_persi
     );
 }
 
-/// A lock Core rejects before sending, whose row is then durably gone (a
-/// top-up recording its identity), hands its funding index back, in
-/// memory and in the backend. Other types' removal is only queued, so
-/// they keep the index used (see
-/// `should_keep_a_best_effort_removal_for_a_lock_paying_no_recorded_identity`): however many are rejected, the next lock that goes out
-/// signs with the first funding address, so rejections cannot use up the
+/// A lock Core rejects before sending, whose row is then durably gone (one
+/// that funds an identity), hands its funding index back, in memory and in
+/// the backend. Other types' removal is best effort, so they keep the index
+/// used (see `should_keep_a_best_effort_removal_for_a_lock_funding_no_identity`):
+/// however many are rejected, the next lock that goes out signs with the first
+/// funding address, so rejections cannot use up the
 /// pool, nor push a restarted wallet's next lock past the addresses a
 /// restore from the seed scans.
 #[tokio::test]
@@ -3246,13 +3395,16 @@ async fn should_hand_back_the_funding_index_of_a_rejected_lock() {
     use key_wallet::bip32::ChildNumber;
 
     let identity = dpp::prelude::Identifier::from([0x46; 32]);
-    for (funding_type, recipient) in [(
-        AssetLockFundingType::IdentityTopUpNotBound,
-        Some(AssetLockRecipient::Identity(identity)),
-    )] {
+    for (funding_type, recipient) in [
+        (
+            AssetLockFundingType::IdentityTopUpNotBound,
+            Some(AssetLockRecipient::Identity(identity)),
+        ),
+        (AssetLockFundingType::IdentityRegistration, None),
+        (AssetLockFundingType::IdentityTopUp, None),
+    ] {
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: true,
-            commits_inline: true,
             ..Default::default()
         });
         let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -3269,7 +3421,7 @@ async fn should_hand_back_the_funding_index_of_a_rejected_lock() {
                 0,
                 funding_type,
                 0,
-                recipient,
+                recipient.clone(),
                 &signer,
                 None,
                 None,
@@ -3330,9 +3482,9 @@ async fn unassigned_top_up_lock(
     .await
     .expect("an unbound top-up lock builds and broadcasts");
     {
-        let mut wm = manager.wallet_manager.write().await;
+        let mut wm = manager.core.wallet_manager.write().await;
         let lock = wm
-            .get_wallet_info_mut(&manager.wallet_id)
+            .get_wallet_info_mut(&manager.core.wallet_id)
             .unwrap()
             .tracked_asset_locks
             .get_mut(&out_point)
@@ -3345,31 +3497,23 @@ async fn unassigned_top_up_lock(
 }
 
 /// An assignment the backend refuses for good (here a fatal store
-/// failure, as a store refusing a conflicting recipient reports, or a
-/// fatal flush on a buffered backend, which dropped what it held) is never
+/// failure, as a store refusing a conflicting recipient reports) is never
 /// published: the lock stays unassigned, and the refused identity cannot
 /// poison later snapshots or block the user's next choice.
 #[tokio::test]
 async fn should_not_publish_an_assignment_the_backend_refused() {
     let refused = dpp::prelude::Identifier::from([0x5a; 32]);
     let chosen = dpp::prelude::Identifier::from([0x5b; 32]);
-    for buffered_flush_fails in [false, true] {
+    {
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: true,
-            commits_inline: !buffered_flush_fails,
             ..Default::default()
         });
         let (manager, out_point) =
             unassigned_top_up_lock(Arc::clone(&persistence), AssetLockStatus::Broadcast).await;
-        if buffered_flush_fails {
-            persistence
-                .fail_flushes
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        } else {
-            persistence
-                .fail_lock_store
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
+        persistence
+            .fail_lock_store
+            .store(true, std::sync::atomic::Ordering::SeqCst);
 
         let result = assign_on_current_generation(&manager, &out_point, refused).await;
 
@@ -3383,9 +3527,6 @@ async fn should_not_publish_an_assignment_the_backend_refused() {
 
         persistence
             .fail_lock_store
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        persistence
-            .fail_flushes
             .store(false, std::sync::atomic::Ordering::SeqCst);
         assign_on_current_generation(&manager, &out_point, chosen)
             .await
@@ -3406,7 +3547,6 @@ async fn should_refuse_an_assignment_for_a_lock_the_backend_no_longer_stores() {
     let identity = dpp::prelude::Identifier::from([0x5c; 32]);
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, out_point) =
@@ -3456,17 +3596,17 @@ async fn should_assign_a_recipient_less_lock_only_when_acknowledged() {
     ] {
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: true,
-            commits_inline: true,
             ..Default::default()
         });
         let (manager, out_point) =
             unassigned_top_up_lock(Arc::clone(&persistence), status.clone()).await;
         let generation = Arc::clone(
             &manager
+                .core
                 .wallet_manager
                 .read()
                 .await
-                .get_wallet_info(&manager.wallet_id)
+                .get_wallet_info(&manager.core.wallet_id)
                 .expect("wallet info")
                 .generation,
         );
@@ -3512,43 +3652,6 @@ async fn should_assign_a_recipient_less_lock_only_when_acknowledged() {
     }
 }
 
-/// On a backend that commits inline the assignment is a committed round
-/// of its own, so nothing is flushed for it: a backend whose flushes would
-/// all fail still assigns, and the assignment is published.
-#[tokio::test]
-async fn should_assign_without_a_flush_on_an_inline_backend() {
-    let identity = dpp::prelude::Identifier::from([0x5d; 32]);
-    let persistence = Arc::new(CapturingPersistence {
-        records_identity_recipients: true,
-        commits_inline: true,
-        ..Default::default()
-    });
-    let (manager, out_point) =
-        unassigned_top_up_lock(Arc::clone(&persistence), AssetLockStatus::Broadcast).await;
-    persistence
-        .fail_flushes
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-
-    let flushes_before = persistence
-        .flushes
-        .load(std::sync::atomic::Ordering::SeqCst);
-
-    let result = assign_on_current_generation(&manager, &out_point, identity).await;
-
-    assert!(result.is_ok(), "{result:?}");
-    assert_eq!(
-        persistence
-            .flushes
-            .load(std::sync::atomic::Ordering::SeqCst),
-        flushes_before,
-        "an inline store needs no flush"
-    );
-    assert_eq!(
-        manager.list_tracked_locks().await[0].identity_recipient,
-        Some(identity)
-    );
-}
-
 /// An assignment the backend has committed is published even when the
 /// call is dropped while it waits for the manager lock: memory would
 /// otherwise show no recipient where the store holds one, so a resume
@@ -3559,13 +3662,12 @@ async fn should_publish_a_committed_assignment_whose_call_was_dropped() {
     let identity = dpp::prelude::Identifier::from([0x5f; 32]);
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, out_point) =
         unassigned_top_up_lock(Arc::clone(&persistence), AssetLockStatus::Broadcast).await;
 
-    let held = manager.wallet_manager.read().await;
+    let held = manager.core.wallet_manager.read().await;
     let assignment = assign_on_current_generation(&manager, &out_point, identity);
     let timed_out = tokio::time::timeout(Duration::from_millis(200), assignment).await;
     assert!(
@@ -3601,22 +3703,22 @@ async fn should_authorize_a_resume_on_the_row_it_claims() {
     let rebuilt_for = dpp::prelude::Identifier::from([0x63; 32]);
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, out_point) =
         unassigned_top_up_lock(Arc::clone(&persistence), AssetLockStatus::Built).await;
     manager
+        .core
         .wallet_manager
         .write()
         .await
-        .get_wallet_info_mut(&manager.wallet_id)
+        .get_wallet_info_mut(&manager.core.wallet_id)
         .unwrap()
         .tracked_asset_locks
         .get_mut(&out_point)
         .unwrap()
         .identity_recipient = Some(rebuilt_for);
-    let sends_before = manager.broadcaster.calls();
+    let sends_before = manager.core.broadcaster.calls();
 
     let result =
         manager
@@ -3641,7 +3743,7 @@ async fn should_authorize_a_resume_on_the_row_it_claims() {
         "{result:?}"
     );
     assert_eq!(
-        manager.broadcaster.calls(),
+        manager.core.broadcaster.calls(),
         sends_before,
         "nothing was sent"
     );
@@ -3662,13 +3764,12 @@ async fn should_not_publish_an_assignment_over_a_recreated_rows_recipient() {
     let rebuilt_for = dpp::prelude::Identifier::from([0x61; 32]);
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, out_point) =
         unassigned_top_up_lock(Arc::clone(&persistence), AssetLockStatus::Built).await;
-    let wallet_manager = Arc::clone(&manager.wallet_manager);
-    let wallet_id = manager.wallet_id;
+    let wallet_manager = Arc::clone(&manager.core.wallet_manager);
+    let wallet_id = manager.core.wallet_id;
     *persistence.on_assign.lock().unwrap() = Some(Box::new(move || {
         // The row recreated for another identity, as its build tracks it.
         let mut wm = wallet_manager
@@ -3717,7 +3818,6 @@ async fn should_refuse_to_assign_a_consumed_lock_and_not_list_a_recovered_one() 
     ] {
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: true,
-            commits_inline: true,
             ..Default::default()
         });
         let (manager, out_point) =
@@ -3752,7 +3852,6 @@ async fn should_refuse_to_assign_a_recipient_a_lock_cannot_keep() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
-        commits_inline: true,
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -3884,7 +3983,7 @@ async fn drain_shortfall_reports_the_minimum_lock_floor_as_required() {
         coinjoin_funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
 
     let (_tx, _path, _token, _accounts) = manager
-        .build_asset_lock_transaction_with_funding(
+        .build_unsent_asset_lock_transaction(
             super::AssetLockBuildAmount::DrainAll {
                 minimum_lock_duffs: None,
             },
@@ -3898,7 +3997,7 @@ async fn drain_shortfall_reports_the_minimum_lock_floor_as_required() {
         .unwrap();
 
     let shortfall = manager
-        .build_asset_lock_transaction_with_funding(
+        .build_unsent_asset_lock_transaction(
             super::AssetLockBuildAmount::DrainAll {
                 minimum_lock_duffs: Some(12_345),
             },
@@ -3960,6 +4059,157 @@ async fn funded_asset_lock_manager_with_persistence<
     (manager, signer)
 }
 
+/// An identity's top-up account starts with five addresses. Each top-up the wallet sees extends
+/// it, so the sixth and every later one can be built, each on an address of its own.
+#[tokio::test]
+async fn should_fund_more_top_ups_of_one_identity_than_its_account_starts_with() {
+    const IDENTITY_INDEX: u32 = 3;
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(broadcaster).await;
+    let mut funding_paths = std::collections::BTreeSet::new();
+
+    for height in 0..7 {
+        let (path, out_point) = manager
+            .broadcast_funded_asset_lock(
+                1_000_000,
+                0,
+                AssetLockFundingType::IdentityTopUp,
+                IDENTITY_INDEX,
+                &signer,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("top-up {}: {error}", height + 1));
+        assert!(funding_paths.insert(path), "an address is used twice");
+
+        let mut wm = manager.core.wallet_manager.write().await;
+        let (wallet, info) = wm
+            .get_wallet_mut_and_info_mut(&manager.core.wallet_id)
+            .unwrap();
+        let transaction = info.tracked_asset_locks[&out_point].transaction.clone();
+        let context = TransactionContext::InBlock(BlockInfo::new(
+            100 + height,
+            dashcore::BlockHash::all_zeros(),
+            1_700_000_000,
+        ));
+        info.check_core_transaction(&transaction, context, wallet, true, true)
+            .await;
+    }
+}
+
+/// An identity's first top-up adds its account, which rewinds the scan. The rewound position is
+/// stored with the account, or a restart before the scan is done would never run it.
+#[tokio::test]
+async fn should_store_the_rewound_scan_with_the_account_a_first_top_up_adds() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, persistence) = funded_asset_lock_manager(broadcaster).await;
+    manager
+        .core
+        .wallet_manager
+        .write()
+        .await
+        .info_mut(&manager.core.wallet_id)
+        .core_wallet
+        .metadata
+        .synced_height = 500;
+
+    manager
+        .broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .unwrap();
+
+    let stored: Vec<_> = persistence
+        .stored
+        .lock()
+        .unwrap()
+        .drain(..)
+        .filter(|changeset| !changeset.account_registrations.is_empty())
+        .map(|changeset| changeset.core.expect("the scan position"))
+        .map(|core| (core.synced_height, core.synced_height_is_rewind))
+        .collect();
+    assert_eq!(stored, [(Some(0), true)]);
+    let cursors = manager.durable_cursors.lock().await;
+    assert_eq!(cursors[&manager.core.wallet_id], DurableCursor::at(0));
+}
+
+/// With no address to fund the lock from, nothing is built: the failure says so instead of
+/// "may have been sent", and the inputs stay free.
+#[tokio::test]
+async fn should_report_a_top_up_without_a_funding_address_as_not_sent() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+    let top_up = || {
+        manager.broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityTopUp,
+            0,
+            &signer,
+        )
+    };
+    top_up().await.unwrap();
+    {
+        let mut wm = manager.core.wallet_manager.write().await;
+        let account = wm
+            .info_mut(&manager.core.wallet_id)
+            .core_wallet
+            .accounts
+            .identity_topup
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap();
+        while let Ok(address) = account.next_address(None) {
+            account.mark_address_used(&address);
+        }
+    }
+
+    let error = top_up().await.unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockTransaction(message)
+            if message.contains("No unused addresses available")
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!error.is_retryable());
+    assert_eq!(broadcaster.calls(), 1, "only the first top-up was sent");
+    assert_eq!(manager.list_tracked_locks().await.len(), 1);
+}
+
+#[tokio::test]
+async fn should_end_funding_before_building_a_new_lock_when_teardown_is_queued() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, persistence) = funded_asset_lock_manager(broadcaster.clone()).await;
+    let generation = manager.core.generation();
+    let binding = generation.payment_guard().await;
+    let mut removal = Box::pin(generation.teardown_guard());
+    assert!(futures::poll!(removal.as_mut()).is_pending());
+    let error = manager
+        .broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .now_or_never()
+        .expect("funding must not wait behind teardown")
+        .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::WalletRemovedBeforeSend(_)
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(broadcaster.calls(), 0);
+    assert!(persistence.stored.lock().unwrap().is_empty());
+    drop(binding);
+    drop(removal.await);
+}
+
 #[tokio::test]
 async fn asset_lock_build_persists_funding_account_used_index() {
     let (manager, signer, persistence) =
@@ -3999,8 +4249,8 @@ async fn rejected_asset_lock_broadcast_untracks_row_and_releases_reservation() {
     assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
 
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert!(
             info.tracked_asset_locks.is_empty(),
             "rejected lock must be untracked, got {:?}",
@@ -4031,8 +4281,8 @@ async fn ambiguous_asset_lock_broadcast_keeps_reservation_and_built_row() {
     );
 
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert_eq!(info.tracked_asset_locks.len(), 1);
         let lock = info.tracked_asset_locks.values().next().unwrap();
         assert_eq!(lock.status, AssetLockStatus::Built);
@@ -4111,7 +4361,7 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
 
     {
         let wm = wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert_eq!(info.tracked_asset_locks.len(), 1);
         let lock = info.tracked_asset_locks.values().next().unwrap();
         assert_eq!(lock.status, AssetLockStatus::Broadcast);
@@ -4241,7 +4491,7 @@ impl PlatformWalletPersistence for GatedPoolPersistence {
         Ok(())
     }
 
-    noop_persistence!(flush, load);
+    noop_persistence!(load);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4307,7 +4557,7 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
 
     loop {
         let regressed = persistence.pool_stores_seen.load(Ordering::SeqCst) >= 2;
-        let serialized = manager.build_serial_gate.load(Ordering::SeqCst) >= 2;
+        let serialized = manager.operations.build_serial_gate.load(Ordering::SeqCst) >= 2;
         if regressed || serialized {
             break;
         }
@@ -4352,9 +4602,9 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
 }
 
 #[tokio::test]
-async fn invitation_gate_aborts_before_broadcast_when_flush_fails() {
+async fn invitation_gate_aborts_before_broadcast_when_its_pool_is_refused() {
     let persistence = Arc::new(CapturingPersistence {
-        fail_flush: true,
+        fail_next_pool_store: std::sync::atomic::AtomicBool::new(true),
         ..Default::default()
     });
     // The broadcaster rejects loudly: reaching it at all would surface as
@@ -4382,7 +4632,9 @@ async fn invitation_gate_aborts_before_broadcast_when_flush_fails() {
         ),
         other => panic!("expected the pre-broadcast durability abort, got {other:?}"),
     }
-    assert!(persistence.flushes.load(Ordering::SeqCst) >= 1);
+    persistence
+        .fail_next_pool_store
+        .store(true, Ordering::SeqCst);
 
     // The abort released the pooled reservations across every
     // contributing account: an IMMEDIATE rebuild must get through coin
@@ -4414,9 +4666,9 @@ async fn invitation_gate_aborts_before_broadcast_when_flush_fails() {
 }
 
 #[tokio::test]
-async fn flush_failure_does_not_gate_non_invitation_funding() {
+async fn should_not_gate_a_platform_address_funding_on_a_refused_pool() {
     let persistence = Arc::new(CapturingPersistence {
-        fail_flush: true,
+        fail_next_pool_store: std::sync::atomic::AtomicBool::new(true),
         ..Default::default()
     });
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
@@ -4425,51 +4677,20 @@ async fn flush_failure_does_not_gate_non_invitation_funding() {
     )
     .await;
 
-    let result = manager.prove_registration(1_000_000, &signer).await;
-    assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
-}
-
-#[tokio::test]
-async fn should_abort_an_invitation_whose_funding_index_another_flush_dropped() {
-    let persistence = Arc::new(CapturingPersistence::default());
-    let broadcaster = Arc::new(CountingOkBroadcaster::default());
-    let (manager, signer) = funded_asset_lock_manager_with_persistence(
-        Arc::clone(&broadcaster),
-        Arc::clone(&persistence),
-    )
-    .await;
-    *persistence.overtaken_by.lock().unwrap() = Some(manager.persister.clone());
-
-    let refused = manager
-        .broadcast_funded_asset_lock(
+    let result = manager
+        .create_funded_asset_lock_proof(
             1_000_000,
             0,
-            AssetLockFundingType::IdentityInvitation,
+            AssetLockFundingType::AssetLockAddressTopUp,
             0,
             &signer,
         )
         .await;
-    assert_matches!(&refused, Err(PlatformWalletError::AssetLockTransaction(message))
-            if message.contains("aborted before broadcast"));
-    assert!(persistence.overtaken_by.lock().unwrap().is_none());
-    assert_eq!(broadcaster.calls(), 0);
-    assert!(manager.list_tracked_locks().await.is_empty());
-
-    manager
-        .broadcast_funded_asset_lock(
-            1_000_000,
-            0,
-            AssetLockFundingType::IdentityInvitation,
-            0,
-            &signer,
-        )
-        .await
-        .unwrap();
-    assert_eq!(broadcaster.calls(), 1);
+    assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
 }
 
 #[tokio::test]
-async fn should_not_send_a_shielded_funding_whose_recipient_row_another_flush_dropped() {
+async fn should_not_send_a_shielded_funding_whose_recipient_row_was_refused() {
     let persistence = Arc::new(CapturingPersistence {
         records_shielded_recipients: true,
         ..Default::default()
@@ -4494,18 +4715,15 @@ async fn should_not_send_a_shielded_funding_whose_recipient_row_another_flush_dr
             |_| {},
         )
     };
-    *persistence.overtaken_by.lock().unwrap() = Some(manager.persister.clone());
+    persistence.fail_lock_store.store(true, Ordering::SeqCst);
 
     let refused = fund().await;
     assert_matches!(&refused, Err(PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. })
             if message.contains("shielded recipient was not made durable before dispatch"));
-    assert!(persistence.overtaken_by.lock().unwrap().is_none());
     assert_eq!(broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
-    assert_eq!(
-        persistence.removed_outpoints(),
-        persistence.stored_outpoints()
-    );
+    assert_eq!(persistence.removed_outpoints().len(), 1);
+    persistence.fail_lock_store.store(false, Ordering::SeqCst);
     assert!(persistence.rows_on_disk().is_empty());
 
     let (_, out_point) = fund().await.unwrap();
@@ -4525,7 +4743,7 @@ async fn should_not_send_a_shielded_funding_whose_recipient_row_another_flush_dr
 async fn should_leave_no_row_on_disk_for_a_shielded_funding_abandoned_after_its_row_was_written() {
     let persistence = Arc::new(CapturingPersistence {
         records_shielded_recipients: true,
-        overtaking_puts_back: std::sync::atomic::AtomicBool::new(true),
+        lock_store_fails_after_writing: Some(crate::changeset::PersistenceErrorKind::Fatal),
         ..Default::default()
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
@@ -4534,7 +4752,6 @@ async fn should_leave_no_row_on_disk_for_a_shielded_funding_abandoned_after_its_
         Arc::clone(&persistence),
     )
     .await;
-    *persistence.overtaken_by.lock().unwrap() = Some(manager.persister.clone());
 
     let refused = manager
         .broadcast_funded_asset_lock_tracked(
@@ -4553,7 +4770,6 @@ async fn should_leave_no_row_on_disk_for_a_shielded_funding_abandoned_after_its_
     assert_matches!(&refused, Err(PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. })
             if message.contains("shielded recipient was not made durable before dispatch")
                 && !message.contains("restart"));
-    assert!(persistence.overtaken_by.lock().unwrap().is_none());
     assert_eq!(broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
     assert_eq!(persistence.stored_outpoints().len(), 1);
@@ -4564,8 +4780,8 @@ async fn should_leave_no_row_on_disk_for_a_shielded_funding_abandoned_after_its_
 async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_is_not_durable() {
     let persistence = Arc::new(CapturingPersistence {
         records_shielded_recipients: true,
-        overtaking_puts_back: std::sync::atomic::AtomicBool::new(true),
-        fail_on_flush: Some(3),
+        lock_store_fails_after_writing: Some(crate::changeset::PersistenceErrorKind::Fatal),
+        fail_remove_store: true,
         ..Default::default()
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
@@ -4588,7 +4804,6 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
             |_| {},
         )
     };
-    *persistence.overtaken_by.lock().unwrap() = Some(manager.persister.clone());
 
     let refused = fund().await;
     assert_matches!(&refused, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
@@ -4608,8 +4823,8 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
         .next()
         .unwrap();
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert!(info.generation.in_broadcast_conflict(&unsent).is_some());
     }
 
@@ -4622,153 +4837,7 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
 }
 
 #[tokio::test]
-async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_was_refused() {
-    let persistence = Arc::new(CapturingPersistence {
-        records_shielded_recipients: true,
-        flush_keeps_buffer: std::sync::atomic::AtomicBool::new(true),
-        fail_remove_store: true,
-        ..Default::default()
-    });
-    let broadcaster = Arc::new(CountingOkBroadcaster::default());
-    let (manager, signer) = funded_asset_lock_manager_with_persistence(
-        Arc::clone(&broadcaster),
-        Arc::clone(&persistence),
-    )
-    .await;
-    let fund = || {
-        manager.broadcast_funded_asset_lock_tracked(
-            super::AssetLockBuildAmount::Exact(1_000_000),
-            &ASSET_LOCK_FUNDING_SOURCES,
-            0,
-            AssetLockFundingType::AssetLockShieldedAddressTopUp,
-            0,
-            Some(AssetLockRecipient::Shielded([7; 43])),
-            &signer,
-            None,
-            None,
-            |_| {},
-        )
-    };
-
-    let refused = fund().await;
-    assert_matches!(&refused, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
-            if message.contains("a restart may still resume it"));
-    assert_eq!(broadcaster.calls(), 0);
-    assert!(manager.list_tracked_locks().await.is_empty());
-    assert!(persistence.removed_outpoints().is_empty());
-
-    persistence
-        .flush_keeps_buffer
-        .store(false, Ordering::SeqCst);
-    manager.persister.flush().unwrap();
-    assert_eq!(persistence.rows_on_disk().len(), 1);
-
-    let rebuild = fund().await;
-    assert_matches!(
-        rebuild,
-        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
-    );
-    assert_eq!(broadcaster.calls(), 0);
-}
-
-async fn expect_an_abandoned_shielded_funding_to_keep_its_inputs(
-    manager: &AssetLockManager<CountingOkBroadcaster>,
-    signer: &WalletSigner,
-    broadcaster: &CountingOkBroadcaster,
-) {
-    let fund = || {
-        manager.broadcast_funded_asset_lock_tracked(
-            super::AssetLockBuildAmount::Exact(1_000_000),
-            &ASSET_LOCK_FUNDING_SOURCES,
-            0,
-            AssetLockFundingType::AssetLockShieldedAddressTopUp,
-            0,
-            Some(AssetLockRecipient::Shielded([7; 43])),
-            signer,
-            None,
-            None,
-            |_| {},
-        )
-    };
-    let refused = fund().await;
-    assert_matches!(&refused, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
-            if message.contains("a restart may still resume it"));
-    assert!(manager.list_tracked_locks().await.is_empty());
-    let rebuild = fund().await;
-    assert_matches!(
-        rebuild,
-        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
-    );
-    assert_eq!(broadcaster.calls(), 0);
-}
-
-#[tokio::test]
-async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_refused_store_wrote_its_row()
-{
-    let persistence = Arc::new(CapturingPersistence {
-        records_shielded_recipients: true,
-        commits_inline: true,
-        lock_store_fails_after_writing: true,
-        fail_remove_store: true,
-        ..Default::default()
-    });
-    let broadcaster = Arc::new(CountingOkBroadcaster::default());
-    let (manager, signer) = funded_asset_lock_manager_with_persistence(
-        Arc::clone(&broadcaster),
-        Arc::clone(&persistence),
-    )
-    .await;
-
-    expect_an_abandoned_shielded_funding_to_keep_its_inputs(&manager, &signer, &broadcaster).await;
-    assert_eq!(persistence.rows_on_disk().len(), 1);
-}
-
-#[tokio::test]
-async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_row_another_flush_wrote() {
-    let persistence = Arc::new(CapturingPersistence {
-        records_shielded_recipients: true,
-        overtaking_commits: std::sync::atomic::AtomicBool::new(true),
-        fail_on_flush: Some(3),
-        ..Default::default()
-    });
-    let broadcaster = Arc::new(CountingOkBroadcaster::default());
-    let (manager, signer) = funded_asset_lock_manager_with_persistence(
-        Arc::clone(&broadcaster),
-        Arc::clone(&persistence),
-    )
-    .await;
-    *persistence.overtaken_by.lock().unwrap() = Some(manager.persister.clone());
-
-    expect_an_abandoned_shielded_funding_to_keep_its_inputs(&manager, &signer, &broadcaster).await;
-    assert!(persistence.overtaken_by.lock().unwrap().is_none());
-    assert_eq!(persistence.rows_on_disk().len(), 1);
-}
-
-#[tokio::test]
-async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_row_a_flush_in_progress_took(
-) {
-    let persistence = Arc::new(CapturingPersistence {
-        records_shielded_recipients: true,
-        ..Default::default()
-    });
-    let broadcaster = Arc::new(CountingOkBroadcaster::default());
-    let (manager, signer) = funded_asset_lock_manager_with_persistence(
-        Arc::clone(&broadcaster),
-        Arc::clone(&persistence),
-    )
-    .await;
-    *persistence.stalled_by.lock().unwrap() = Some(manager.persister.clone());
-
-    expect_an_abandoned_shielded_funding_to_keep_its_inputs(&manager, &signer, &broadcaster).await;
-    assert!(persistence.stalled_by.lock().unwrap().is_none());
-    assert!(persistence.rows_on_disk().is_empty());
-
-    persistence.let_stalled_flush_write();
-    assert_eq!(persistence.rows_on_disk().len(), 1);
-}
-
-#[tokio::test]
-async fn broadcast_half_leaves_broadcast_row_and_flushed_pool() {
+async fn broadcast_half_leaves_broadcast_row_and_stored_pool() {
     let persistence = Arc::new(CapturingPersistence::default());
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
         Arc::new(AlwaysOkBroadcaster),
@@ -4788,12 +4857,17 @@ async fn broadcast_half_leaves_broadcast_row_and_flushed_pool() {
         .unwrap();
 
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         let lock = info.tracked_asset_locks.get(&out_point).unwrap();
         assert_eq!(lock.status, AssetLockStatus::Broadcast);
     }
-    assert!(persistence.flushes.load(Ordering::SeqCst) >= 1);
+    assert!(persistence
+        .stored
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|cs| !cs.account_address_pools.is_empty()));
 }
 
 #[tokio::test]
@@ -4876,8 +4950,16 @@ fn asset_lock_manager_over<B: TransactionBroadcaster>(
     wallet_id: WalletId,
     broadcaster: Arc<B>,
 ) -> (Arc<AssetLockManager<B>>, Arc<CapturingPersistence>) {
+    asset_lock_manager_with_sdk(wallet_manager, wallet_id, broadcaster, fixtures::mock_sdk())
+}
+
+fn asset_lock_manager_with_sdk<B: TransactionBroadcaster>(
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    broadcaster: Arc<B>,
+    sdk: Arc<dash_sdk::Sdk>,
+) -> (Arc<AssetLockManager<B>>, Arc<CapturingPersistence>) {
     let persistence = Arc::new(CapturingPersistence::for_wallet(&wallet_manager, wallet_id));
-    let sdk = fixtures::mock_sdk();
     let generation = crate::test_support::wallet_generation(&wallet_manager, &wallet_id);
     let manager = Arc::new(AssetLockManager::new(
         sdk,
@@ -4915,7 +4997,7 @@ async fn pooled_asset_lock_spans_the_standard_families() {
         .await
         .unwrap();
 
-    let wm = manager.wallet_manager.read().await;
+    let wm = manager.core.wallet_manager.read().await;
     let (_, info) = wm.get_wallet_and_info(&wallet_id).unwrap();
     let tracked = info.tracked_asset_locks.get(&out_point).unwrap();
     assert!(
@@ -4946,7 +5028,7 @@ async fn pooled_asset_lock_spends_dashpay_contact_funds() {
         .await
         .unwrap();
 
-    let wm = manager.wallet_manager.read().await;
+    let wm = manager.core.wallet_manager.read().await;
     let (_, info) = wm.get_wallet_and_info(&wallet_id).unwrap();
     let tracked = info.tracked_asset_locks.get(&out_point).unwrap();
     assert!(tracked.transaction.input.len() >= 2);
@@ -4965,7 +5047,7 @@ async fn rejected_pooled_broadcast_releases_every_contributing_account() {
     let rejected = manager.prove_registration(1_000_000, &signer).await;
     assert_matches!(rejected, Err(PlatformWalletError::TransactionBroadcast(_)));
     {
-        let wm = manager.wallet_manager.read().await;
+        let wm = manager.core.wallet_manager.read().await;
         let (_, info) = wm.get_wallet_and_info(&wallet_id).unwrap();
         assert!(info.tracked_asset_locks.is_empty());
     }
@@ -5076,7 +5158,7 @@ impl PlatformWalletPersistence for ObservableLocalProofPersistence {
         Ok(())
     }
 
-    noop_persistence!(flush, load);
+    noop_persistence!(load);
 
     fn get_core_tx_record(
         &self,
@@ -5416,8 +5498,8 @@ async fn cancelling_after_observing_local_proof_keeps_cleanup_excluded() {
         Arc::clone(&persistence),
     )
     .await;
-    let wallet_manager = Arc::clone(&manager.wallet_manager);
-    let wallet_id = manager.wallet_id;
+    let wallet_manager = Arc::clone(&manager.core.wallet_manager);
+    let wallet_id = manager.core.wallet_id;
 
     let build = async { manager.prove_registration(1_000_000, &signer).await };
     let coordinator = async {
@@ -5497,7 +5579,8 @@ async fn a_released_dispatch_claim_lets_the_cleanup_remove_the_row() {
         funded_asset_lock_manager(Arc::new(AlwaysMaybeSentBroadcaster)).await;
 
     let _ = manager.prove_registration(1_000_000, &signer).await;
-    let out_point = the_only_tracked_outpoint(&manager.wallet_manager, manager.wallet_id).await;
+    let out_point =
+        the_only_tracked_outpoint(&manager.core.wallet_manager, manager.core.wallet_id).await;
 
     let first = manager.claim_resume_dispatch(out_point);
     let second = manager.claim_resume_dispatch(out_point);
@@ -5520,8 +5603,8 @@ async fn a_released_dispatch_claim_lets_the_cleanup_remove_the_row() {
         .await
         .removed
         .contains(&out_point));
-    let wm = manager.wallet_manager.read().await;
-    let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+    let wm = manager.core.wallet_manager.read().await;
+    let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
     assert!(!info.tracked_asset_locks.contains_key(&out_point));
 }
 
@@ -5538,7 +5621,6 @@ async fn should_wallet_drain_refuse_missing_durable_wallet_snapshot() {
         WalletPersister::new(
             wallet_id,
             Arc::new(CapturingPersistence {
-                commits_inline: true,
                 ..Default::default()
             }),
         ),
@@ -5612,7 +5694,7 @@ async fn should_wallet_drain_release_only_the_last_matching_prebuild_registratio
     );
     let _retry = manager.register_wallet_drain_operation(operation.clone());
     assert_eq!(manager.begin_wallet_drain(&operation).await.unwrap(), None);
-    assert_eq!(manager.broadcaster.calls(), 0);
+    assert_eq!(manager.core.broadcaster.calls(), 0);
 }
 
 #[tokio::test]
@@ -5650,7 +5732,7 @@ async fn should_wallet_drain_retry_after_prebuild_load_failure() {
         let _registration = manager.register_wallet_drain_operation(retry.clone());
         assert_eq!(manager.begin_wallet_drain(&retry).await.unwrap(), None);
     }
-    assert_eq!(manager.broadcaster.calls(), 0);
+    assert_eq!(manager.core.broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
 }
 
@@ -5658,7 +5740,7 @@ async fn should_wallet_drain_retry_after_prebuild_load_failure() {
 async fn should_wallet_drain_pool_standard_families_without_change() {
     let (wallet_manager, wallet_id, _, signer) =
         funded_wallet_manager_dual_standard(&[700_000, 900_000], &[800_000]).await;
-    let (manager, persistence) = asset_lock_manager_over(
+    let (manager, _persistence) = asset_lock_manager_over(
         wallet_manager,
         wallet_id,
         Arc::new(CountingOkBroadcaster::default()),
@@ -5689,7 +5771,6 @@ async fn should_wallet_drain_pool_standard_families_without_change() {
     assert_eq!(lock.transaction.output[0].value, lock.amount);
     assert!(lock.amount < 2_400_000);
     assert_eq!(lock.operation_id, Some([11; 16]));
-    assert!(persistence.flushes.load(Ordering::SeqCst) >= 2);
     assert_eq!(operation.snapshot().out_point, Some(outpoint));
     let replay = Arc::new(AssetLockOperationContext::new([11; 16]));
     let _replay_registration = manager.register_wallet_drain_operation(replay.clone());
@@ -5699,12 +5780,18 @@ async fn should_wallet_drain_pool_standard_families_without_change() {
     );
     let second = Arc::new(AssetLockOperationContext::new([12; 16]));
     let _second_registration = manager.register_wallet_drain_operation(second.clone());
-    assert!(manager.begin_wallet_drain(&second).await.is_err());
+    let refused = manager.begin_wallet_drain(&second).await.unwrap_err();
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::AssetLockTransaction(message)
+            if message.contains("another wallet drain is pending")
+    );
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_eq!(
         second.snapshot().state,
         super::AssetLockOperationState::NotSent
     );
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
     assert!(manager.consume_asset_lock(&outpoint).await.is_err());
     assert_eq!(
         manager
@@ -5775,7 +5862,7 @@ async fn should_wallet_drain_refuse_101_inputs_before_dispatch_and_allow_100() {
                 result.as_ref().unwrap_err().payment_delivery(),
                 crate::PaymentDelivery::NotSent
             );
-            assert_eq!(manager.broadcaster.calls(), 0);
+            assert_eq!(manager.core.broadcaster.calls(), 0);
             assert!(manager.list_tracked_locks().await.is_empty());
         } else {
             result.as_ref().unwrap();
@@ -5840,11 +5927,11 @@ async fn should_refuse_a_fixed_amount_lock_over_100_inputs_before_dispatch() {
                 max: 100,
                 resumed: false,
             }) if count > 100);
-    assert_eq!(manager.broadcaster.calls(), 0);
+    assert_eq!(manager.core.broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
     let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 33).await;
     retry.as_ref().unwrap();
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
 }
 
 #[tokio::test]
@@ -5862,7 +5949,7 @@ async fn should_reuse_the_funding_index_after_repeated_input_cap_refusals() {
 
     let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 48).await;
     let (path, _) = retry.unwrap();
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
     assert_eq!(
         path.into_iter().last(),
         Some(&ChildNumber::Normal(ChildIndex::ZERO))
@@ -5883,8 +5970,8 @@ async fn should_hand_back_only_the_refused_funding_index() {
     );
 
     {
-        let wm = manager.wallet_manager.read().await;
-        let info = wm.info(&manager.wallet_id);
+        let wm = manager.core.wallet_manager.read().await;
+        let info = wm.info(&manager.core.wallet_id);
         let account = info
             .core_wallet
             .accounts
@@ -5921,7 +6008,7 @@ async fn should_broadcast_a_fixed_amount_lock_of_exactly_100_inputs() {
     let result = broadcast_exact_registration_lock(&manager, &signer, 98_000_000, 50).await;
 
     result.as_ref().unwrap();
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
     let locks = manager.list_tracked_locks().await;
     assert_eq!(locks[0].transaction.input.len(), 100);
 }
@@ -6020,8 +6107,7 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
                     key_wallet::managed_account::address_pool::AddressState::Used
                 )))));
     }
-    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 2);
-    assert_eq!(manager.broadcaster.calls(), 0);
+    assert_eq!(manager.core.broadcaster.calls(), 0);
     drop(future);
     drop(registration);
     drop(blocker);
@@ -6049,6 +6135,7 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
         AssetLockFundingType::AssetLockShieldedAddressTopUp
     );
     manager
+        .core
         .sdk
         .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
         .unwrap();
@@ -6059,7 +6146,7 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
         !matches!(result, Err(PlatformWalletError::AssetLockNotTracked(_))),
         "{result:?}"
     );
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
     let locks = manager.list_tracked_locks().await;
     assert_eq!(locks.len(), 1);
     assert_eq!(locks[0].out_point, outpoint);
@@ -6077,20 +6164,14 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
 
 #[tokio::test]
 async fn should_wallet_drain_pool_store_failure_release_inputs_for_retry() {
-    assert_wallet_drain_pool_failure_can_retry(true).await;
+    assert_wallet_drain_pool_failure_can_retry().await;
 }
 
-#[tokio::test]
-async fn should_wallet_drain_pool_flush_failure_release_inputs_for_retry() {
-    assert_wallet_drain_pool_failure_can_retry(false).await;
-}
-
-async fn assert_wallet_drain_pool_failure_can_retry(fail_store: bool) {
+async fn assert_wallet_drain_pool_failure_can_retry() {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager_dual_standard(&[700_000, 900_000], &[800_000]).await;
     let persistence = Arc::new(CapturingPersistence {
-        fail_next_pool_store: std::sync::atomic::AtomicBool::new(fail_store),
-        fail_on_flush: (!fail_store).then_some(1),
+        fail_next_pool_store: std::sync::atomic::AtomicBool::new(true),
         ..CapturingPersistence::for_wallet(&wallet_manager, wallet_id)
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
@@ -6172,9 +6253,6 @@ async fn should_publish_not_sent_before_cancelled_rejection_cleanup() {
     let mut future = Box::pin(manager.drain_to_shielded(1, &signer, &operation));
     assert!(futures::poll!(&mut future).is_pending());
     assert_eq!(persistence.removed_outpoints().len(), 1);
-    // The pool's flush and the row's; the removal is durable at its store
-    // on this inline-committing backend, so it asks for no flush.
-    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 2);
     drop(future);
     drop(registration);
     blocked_manager.lock().unwrap().take();
@@ -6212,9 +6290,6 @@ async fn should_wallet_drain_definite_rejection_clear_only_after_durable_cleanup
     assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
     assert!(manager.list_tracked_locks().await.is_empty());
     assert_eq!(persistence.removed_outpoints().len(), 1);
-    // The pool's flush and the row's; the removal is durable at its store
-    // on this inline-committing backend, so it asks for no flush.
-    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 2);
     assert_eq!(
         operation.snapshot().state,
         super::AssetLockOperationState::NotSent
@@ -6236,12 +6311,9 @@ async fn should_wallet_drain_definite_rejection_clear_only_after_durable_cleanup
 async fn should_release_rejected_drain_only_when_removal_committed() {
     for fail_remove_store in [false, true] {
         {
-            let commits_inline = true;
             let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
             let persistence = Arc::new(CapturingPersistence {
-                commits_inline,
                 fail_remove_store,
-                fail_on_flush: Some(3),
                 restore_stored_locks: std::sync::atomic::AtomicBool::new(true),
                 ..CapturingPersistence::for_wallet(&wallet_manager, wallet_id)
             });
@@ -6258,11 +6330,11 @@ async fn should_release_rejected_drain_only_when_removal_committed() {
             let registration = manager.register_wallet_drain_operation(operation.clone());
             manager.begin_wallet_drain(&operation).await.unwrap();
             let result = manager.drain_to_shielded(1, &signer, &operation).await;
-            let released = commits_inline && !fail_remove_store;
+            let released = !fail_remove_store;
             assert_eq!(
                 matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
                 released,
-                "inline={commits_inline}, store failure={fail_remove_store}: {result:?}"
+                "store failure={fail_remove_store}: {result:?}"
             );
             if !released {
                 // The row may survive: the unknown outcome, not a
@@ -6315,7 +6387,6 @@ async fn should_release_rejected_drain_only_when_removal_committed() {
 async fn should_report_a_wallet_drain_lock_before_its_row_is_stored() {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(CapturingPersistence {
-        commits_inline: true,
         fail_lock_store: std::sync::atomic::AtomicBool::new(true),
         restore_stored_locks: std::sync::atomic::AtomicBool::new(true),
         ..CapturingPersistence::for_wallet(&wallet_manager, wallet_id)
@@ -6337,10 +6408,11 @@ async fn should_report_a_wallet_drain_lock_before_its_row_is_stored() {
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| {
         let tracked = manager
+            .core
             .wallet_manager
             .try_read()
             .expect("the build holds no wallet-manager lock while observing")
-            .get_wallet_and_info(&manager.wallet_id)
+            .get_wallet_and_info(&manager.core.wallet_id)
             .is_some_and(|(_, info)| info.tracked_asset_locks.contains_key(&out_point));
         let stored = persistence.stored_outpoints().contains(&out_point)
             || !persistence.failed_lock_stores.lock().unwrap().is_empty();
@@ -6404,7 +6476,6 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
     {
         let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
         let persistence = Arc::new(CapturingPersistence {
-            commits_inline: true,
             fail_lock_store: std::sync::atomic::AtomicBool::new(true),
             restore_stored_locks: std::sync::atomic::AtomicBool::new(true),
             ..CapturingPersistence::for_wallet(&wallet_manager, wallet_id)
@@ -6489,6 +6560,7 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
         assert_eq!(durable.transaction, original_tx);
         assert_eq!(broadcaster.calls(), 0);
         manager
+            .core
             .sdk
             .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
             .unwrap();
@@ -6514,10 +6586,10 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
 }
 
 #[tokio::test]
-async fn should_wallet_drain_failed_row_flush_never_publish_resumable_lock() {
+async fn should_never_publish_a_resumable_drain_lock_whose_row_was_refused() {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(CapturingPersistence {
-        fail_on_flush: Some(2),
+        fail_lock_store: std::sync::atomic::AtomicBool::new(true),
         restore_stored_locks: std::sync::atomic::AtomicBool::new(true),
         ..CapturingPersistence::for_wallet(&wallet_manager, wallet_id)
     });
@@ -6538,10 +6610,9 @@ async fn should_wallet_drain_failed_row_flush_never_publish_resumable_lock() {
     assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
     assert_eq!(broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
-    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 2);
     let point = operation.snapshot().out_point.unwrap();
     assert!(persistence
-        .stored
+        .failed_lock_stores
         .lock()
         .unwrap()
         .iter()
@@ -6558,10 +6629,8 @@ async fn should_wallet_drain_failed_row_flush_never_publish_resumable_lock() {
             .state,
         super::AssetLockOperationState::Pending
     );
-    assert!(persistence.load().unwrap().wallets[&wallet_id]
-        .unused_asset_locks
-        .values()
-        .any(|locks| locks.contains_key(&point)));
+    assert!(persistence.rows_on_disk().is_empty());
+    persistence.fail_lock_store.store(false, Ordering::SeqCst);
     assert_eq!(
         manager.begin_wallet_drain(&operation).await.unwrap(),
         Some(point)
@@ -6581,7 +6650,7 @@ struct DrainPanicBroadcaster {
 #[async_trait]
 impl TransactionBroadcaster for DrainPanicBroadcaster {
     async fn broadcast(&self, _transaction: &Transaction) -> Result<Txid, BroadcastError> {
-        assert!(self.persistence.flushes.load(Ordering::SeqCst) >= 2);
+        assert!(!self.persistence.rows_on_disk().is_empty());
         panic!("simulated panic after dispatch may have started")
     }
 }
@@ -6641,9 +6710,6 @@ impl PlatformWalletPersistence for RecordThenFailPersistence {
     ) -> Result<(), PersistenceError> {
         Ok(())
     }
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(ClientStartState::default())
     }
@@ -6682,8 +6748,8 @@ async fn should_hold_the_lock_when_the_proof_half_fails_after_the_broadcast() {
         .await
         .unwrap();
     let transaction = {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         info.tracked_asset_locks[&out_point].transaction.clone()
     };
     *persistence.record.lock().unwrap() = Some(TransactionRecord::new(
@@ -6741,7 +6807,7 @@ async fn should_fund_an_asset_lock_without_the_masternode_collateral() {
     );
 
     let (tx, _path, _token, _accounts) = manager
-        .build_asset_lock_transaction_with_funding(
+        .build_unsent_asset_lock_transaction(
             super::AssetLockBuildAmount::DrainAll {
                 minimum_lock_duffs: None,
             },
@@ -6757,6 +6823,1064 @@ async fn should_fund_an_asset_lock_without_the_masternode_collateral() {
     assert_eq!(inputs, vec![spare]);
 }
 
+fn verify_network_at_sdk_version<B: TransactionBroadcaster>(manager: &AssetLockManager<B>) {
+    manager
+        .core
+        .sdk
+        .mock_verified_protocol_version(manager.core.sdk.version().protocol_version)
+        .expect("a mock SDK takes a verified version");
+}
+
+#[derive(Default)]
+struct CapturingRejectedBroadcaster {
+    captured: Mutex<Vec<Transaction>>,
+}
+
+#[async_trait]
+impl TransactionBroadcaster for CapturingRejectedBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        self.captured
+            .lock()
+            .expect("captured mutex")
+            .push(transaction.clone());
+        Err(BroadcastError::Rejected {
+            reason: "test capture".to_string(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn should_create_funded_asset_lock_proof_with_sources_drain_pooled_without_change() {
+    let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+        funded_wallet_manager_with_contact(&[4_999_547], &[5_000_000]).await;
+    let broadcaster = Arc::new(CapturingRejectedBroadcaster::default());
+    let (manager, _persistence) =
+        asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+    verify_network_at_sdk_version(&manager);
+
+    let err = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .expect_err("capturing broadcaster rejects after recording the signed lock");
+    assert!(
+        matches!(err, PlatformWalletError::TransactionBroadcast(_)),
+        "expected broadcast rejection, got {err:?}"
+    );
+
+    {
+        let captured = broadcaster.captured.lock().expect("captured mutex");
+        assert_eq!(captured.len(), 1);
+        let tx = &captured[0];
+        assert_eq!(
+            tx.input.len(),
+            2,
+            "must spend both BIP44 and contact inputs"
+        );
+        assert_eq!(
+            tx.output.len(),
+            1,
+            "pooled drain must emit only the burn output, no change"
+        );
+        assert!(tx.output[0].script_pubkey.is_op_return());
+        let total = 4_999_547 + 5_000_000;
+        let locked = tx.output[0].value;
+        let fee = total - locked;
+        let tx_bytes = dashcore::consensus::encode::serialize(tx).len() as u64;
+        assert!(
+            fee > 0 && fee < total,
+            "drain must deduct miner fee from locked amount (fee {fee}, locked {locked})"
+        );
+        assert!(
+            tx_bytes < 400,
+            "2-input drain with no change output should be under 400 bytes, got {tx_bytes}"
+        );
+        match &tx.special_transaction_payload {
+            Some(
+                dashcore::blockdata::transaction::special_transaction::TransactionPayload::AssetLockPayloadType(payload),
+            ) => {
+                assert_eq!(payload.credit_outputs.len(), 1);
+                assert_eq!(payload.credit_outputs[0].value, locked);
+            }
+            other => panic!("expected AssetLockPayloadType, got {other:?}"),
+        }
+    }
+
+    let second_err = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .expect_err("rejection must have released reservations in every contributing account");
+    assert!(
+        matches!(second_err, PlatformWalletError::TransactionBroadcast(_)),
+        "retry after rejection must rebuild across both accounts, got {second_err:?}"
+    );
+    {
+        let captured = broadcaster.captured.lock().expect("captured mutex");
+        assert_eq!(captured.len(), 2);
+        let mut first_inputs: Vec<OutPoint> = captured[0]
+            .input
+            .iter()
+            .map(|input| input.previous_output)
+            .collect();
+        let mut retry_inputs: Vec<OutPoint> = captured[1]
+            .input
+            .iter()
+            .map(|input| input.previous_output)
+            .collect();
+        first_inputs.sort_unstable();
+        retry_inputs.sort_unstable();
+        assert_eq!(
+            retry_inputs, first_inputs,
+            "retry after rejection must re-select the same inputs across every contributing account"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_pooled_drain_below_minimum_and_coinjoin_pooling() {
+    let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+        funded_wallet_manager_with_contact(&[500_000], &[500_000]).await;
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, _persistence) =
+        asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+    verify_network_at_sdk_version(&manager);
+
+    for missing_floor in [None, Some(0)] {
+        let refused = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: missing_floor,
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(PlatformWalletError::InvalidParameter(_))),
+            "expected InvalidParameter for DrainAll floor {missing_floor:?}, got {refused:?}"
+        );
+        let single_refused = manager
+            .create_funded_asset_lock_proof_with_funding(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: missing_floor,
+                },
+                AssetLockFundingAccount::Bip44 {
+                    account_index: ChildIndex::ZERO,
+                },
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                single_refused,
+                Err(PlatformWalletError::InvalidParameter(_))
+            ),
+            "expected InvalidParameter for single-account DrainAll floor {missing_floor:?}, got {single_refused:?}"
+        );
+    }
+    assert_eq!(broadcaster.calls(), 0);
+
+    let undersized = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1_000_000),
+            },
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .await;
+    assert!(
+        matches!(
+            undersized,
+            Err(PlatformWalletError::AssetLockInsufficientFunds { .. })
+        ),
+        "expected insufficient funds below drain floor, got {undersized:?}"
+    );
+    assert_eq!(broadcaster.calls(), 0);
+
+    let mixed_pool = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            &[
+                AccountTypePreference::BIP44,
+                AccountTypePreference::CoinJoin,
+            ],
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .await;
+    let mixed_pool = mixed_pool.unwrap_err();
+    assert_matches!(mixed_pool.dispatched_source(), PlatformWalletError::AssetLockTransaction(msg)
+        if msg.contains("CoinJoin funding cannot be pooled with other sources"));
+    assert_eq!(mixed_pool.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(broadcaster.calls(), 0);
+}
+
+#[tokio::test]
+async fn should_refuse_small_public_drain_below_protocol_redemption_floor() {
+    let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+        funded_wallet_manager_with_contact(&[25_000], &[24_000]).await;
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, _persistence) =
+        asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+    verify_network_at_sdk_version(&manager);
+
+    let shielded_lock_fee = PlatformWallet::lock_floor_fee(
+        shield_from_asset_lock_num_actions(0),
+        None,
+        manager.core.sdk.version(),
+    )
+    .expect("shielded lock fee");
+    let shielded_floor = drain_lock_floor(Some(1), shielded_lock_fee);
+    let address_floor =
+        minimum_address_funding_asset_lock_duffs(1, manager.core.sdk.version()).unwrap();
+    let top_up_floor = super::min_top_up_duffs().expect("identity top-up floor");
+
+    let shielded_pooled = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .await;
+    assert!(
+        matches!(
+            shielded_pooled,
+            Err(PlatformWalletError::AssetLockInsufficientFunds {
+                available,
+                required,
+            }) if available > 0 && available < required && required == shielded_floor
+        ),
+        "expected pre-broadcast refusal at shielded floor {shielded_floor}, got {shielded_pooled:?}"
+    );
+
+    let address_pooled = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+            &signer,
+        )
+        .await;
+    assert!(
+        matches!(
+            address_pooled,
+            Err(PlatformWalletError::AssetLockInsufficientFunds {
+                available,
+                required,
+            }) if available > 0 && available < required && required == address_floor
+        ),
+        "expected pre-broadcast refusal at address floor {address_floor}, got {address_pooled:?}"
+    );
+
+    let top_up_pooled = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::IdentityTopUp,
+            0,
+            &signer,
+        )
+        .await;
+    assert!(
+        matches!(
+            top_up_pooled,
+            Err(PlatformWalletError::AssetLockInsufficientFunds {
+                available,
+                required,
+            }) if available > 0 && available < required && required == top_up_floor
+        ),
+        "expected pre-broadcast refusal at top-up floor {top_up_floor}, got {top_up_pooled:?}"
+    );
+
+    let unbound_top_up = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::IdentityTopUpNotBound,
+            0,
+            &signer,
+        )
+        .await;
+    assert!(
+        matches!(
+            &unbound_top_up,
+            Err(PlatformWalletError::InvalidParameter(msg))
+                if msg.contains("must name the identity it pays")
+        ),
+        "an unbound top-up with no named identity must be refused, got {unbound_top_up:?}"
+    );
+
+    let (create_wallet_manager, create_wallet_id, _gen_create, create_signer, _) =
+        funded_wallet_manager_with_contact(&[80_000], &[80_000]).await;
+    let create_broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (create_manager, _persistence_create) = asset_lock_manager_over(
+        create_wallet_manager,
+        create_wallet_id,
+        Arc::clone(&create_broadcaster),
+    );
+    for create_type in [
+        AssetLockFundingType::IdentityRegistration,
+        AssetLockFundingType::IdentityInvitation,
+    ] {
+        let create_pooled = create_manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                create_type,
+                0,
+                &create_signer,
+            )
+            .await;
+        assert!(
+            matches!(create_pooled, Err(PlatformWalletError::InvalidParameter(_))),
+            "expected InvalidParameter for DrainAll {create_type:?}, got {create_pooled:?}"
+        );
+        let create_single = create_manager
+            .create_funded_asset_lock_proof_with_funding(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                AssetLockFundingAccount::Bip44 {
+                    account_index: ChildIndex::ZERO,
+                },
+                create_type,
+                0,
+                &create_signer,
+            )
+            .await;
+        assert!(
+            matches!(create_single, Err(PlatformWalletError::InvalidParameter(_))),
+            "expected InvalidParameter for single-account DrainAll {create_type:?}, got {create_single:?}"
+        );
+    }
+
+    let (single_wallet_manager, single_wallet_id, _gen2, single_signer) =
+        funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[49_000]).await;
+    let single_broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (single_manager, _persistence2) = asset_lock_manager_over(
+        single_wallet_manager,
+        single_wallet_id,
+        Arc::clone(&single_broadcaster),
+    );
+    verify_network_at_sdk_version(&single_manager);
+    let shielded_single = single_manager
+        .create_funded_asset_lock_proof_with_funding(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            AssetLockFundingAccount::Bip44 {
+                account_index: ChildIndex::ZERO,
+            },
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &single_signer,
+        )
+        .await;
+    assert!(
+        matches!(
+            shielded_single,
+            Err(PlatformWalletError::AssetLockInsufficientFunds {
+                available,
+                required,
+            }) if available > 0 && available < required && required == shielded_floor
+        ),
+        "expected single-account pre-broadcast refusal at shielded floor {shielded_floor}, got {shielded_single:?}"
+    );
+    assert_eq!(broadcaster.calls(), 0);
+    assert_eq!(create_broadcaster.calls(), 0);
+    assert_eq!(single_broadcaster.calls(), 0);
+}
+
 use dashcore::Address as DashAddress;
 
 use key_wallet::managed_account::address_pool::AddressPoolType;
+
+/// A Platform-address funding records its recipient map only when it
+/// names one; the map is refused on any other funding type, and a
+/// Platform-address funding records no other kind of recipient.
+#[test]
+fn should_record_platform_address_recipients_only_for_an_address_funding() {
+    use super::{recorded_recipients, RecordedRecipients};
+    use crate::changeset::PlatformAddressRecipients;
+
+    let recipients = PlatformAddressRecipients::new(
+        [
+            (PlatformAddress::P2pkh([0x31; 20]), Some(1_000)),
+            (PlatformAddress::P2pkh([0x32; 20]), None),
+        ]
+        .into(),
+    )
+    .unwrap();
+    assert_eq!(
+        recorded_recipients(
+            AssetLockFundingType::AssetLockAddressTopUp,
+            Some(AssetLockRecipient::PlatformAddresses(recipients.clone())),
+        )
+        .unwrap(),
+        RecordedRecipients {
+            platform_addresses: Some(recipients.clone()),
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        recorded_recipients(AssetLockFundingType::AssetLockAddressTopUp, None).unwrap(),
+        RecordedRecipients::default()
+    );
+    for (funding_type, recipient) in [
+        (
+            AssetLockFundingType::IdentityRegistration,
+            AssetLockRecipient::PlatformAddresses(recipients.clone()),
+        ),
+        (
+            AssetLockFundingType::IdentityTopUp,
+            AssetLockRecipient::PlatformAddresses(recipients.clone()),
+        ),
+        (
+            AssetLockFundingType::IdentityTopUpNotBound,
+            AssetLockRecipient::PlatformAddresses(recipients.clone()),
+        ),
+        (
+            AssetLockFundingType::IdentityInvitation,
+            AssetLockRecipient::PlatformAddresses(recipients.clone()),
+        ),
+        (
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            AssetLockRecipient::PlatformAddresses(recipients.clone()),
+        ),
+        (
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockRecipient::Identity(dpp::prelude::Identifier::from([0x33; 32])),
+        ),
+        (
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockRecipient::Shielded([0x34; 43]),
+        ),
+    ] {
+        assert!(
+            matches!(
+                recorded_recipients(funding_type, Some(recipient)),
+                Err(PlatformWalletError::InvalidParameter(_))
+            ),
+            "{funding_type:?}"
+        );
+    }
+}
+
+/// The three kinds of lock whose row must be durable before it is sent,
+/// with the recipient each records and the name its refusal gives it.
+fn recorded_recipient_fundings(
+    tag: u8,
+) -> [(AssetLockFundingType, AssetLockRecipient, &'static str); 3] {
+    use crate::changeset::PlatformAddressRecipients;
+
+    [
+        (
+            AssetLockFundingType::IdentityTopUpNotBound,
+            AssetLockRecipient::Identity(dpp::prelude::Identifier::from([tag; 32])),
+            "identity",
+        ),
+        (
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockRecipient::PlatformAddresses(
+                PlatformAddressRecipients::new([(PlatformAddress::P2pkh([tag; 20]), None)].into())
+                    .unwrap(),
+            ),
+            "Platform-address",
+        ),
+        (
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            AssetLockRecipient::Shielded([tag; 43]),
+            "shielded",
+        ),
+    ]
+}
+
+/// A backend that records every kind of recipient.
+fn recipient_recording_persistence() -> CapturingPersistence {
+    use crate::changeset::PersistenceCapabilities;
+
+    CapturingPersistence {
+        capabilities_override: Some(
+            PersistenceCapabilities::WALLET_DRAIN
+                .union(PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP)
+                .union(PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING)
+                .union(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS),
+        ),
+        ..Default::default()
+    }
+}
+
+/// Every lock whose row must be durable before it is sent (a recorded
+/// identity, Platform-address or shielded recipient) stores its funding
+/// pool in that row's own write: the pool is the only record of the
+/// credit-output key a resume after a restart signs with. A pool write
+/// that fails stops the funding before the broadcaster, with no lock row
+/// stored and nothing tracked, for each kind of recipient.
+#[tokio::test]
+async fn should_refuse_a_recipient_lock_whose_funding_pool_was_not_stored() {
+    for (funding_type, recipient, kind) in recorded_recipient_fundings(0x46) {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let persistence = Arc::new(CapturingPersistence {
+            fail_next_pool_store: std::sync::atomic::AtomicBool::new(true),
+            ..recipient_recording_persistence()
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let result = manager
+            .broadcast_funded_asset_lock_tracked(
+                super::AssetLockBuildAmount::Exact(1_000_000),
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                funding_type,
+                0,
+                Some(recipient),
+                &signer,
+                None,
+                None,
+                |_| {},
+            )
+            .await;
+
+        assert!(
+            matches!(&result, Err(PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. })
+                    if message.contains(&format!("{kind} recipient was not made durable"))),
+            "{kind}: {result:?}"
+        );
+        assert_eq!(broadcaster.calls(), 0, "{kind}");
+        assert!(manager.list_tracked_locks().await.is_empty(), "{kind}");
+        assert!(
+            persistence.stored_outpoints().is_empty(),
+            "{kind}: no lock row was stored"
+        );
+    }
+}
+
+/// A store that is busy keeps nothing of the row, so the inputs of the
+/// unsent lock are free again at once, also while the store would refuse a
+/// removal: the next call funds the lock from the wallet's only coins.
+#[tokio::test]
+async fn should_free_the_inputs_of_a_recipient_lock_a_busy_store_refused() {
+    for (funding_type, recipient, kind) in recorded_recipient_fundings(0x4a) {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let persistence = Arc::new(CapturingPersistence {
+            fail_lock_store: std::sync::atomic::AtomicBool::new(true),
+            lock_store_failure_is_transient: std::sync::atomic::AtomicBool::new(true),
+            fail_remove_store: true,
+            ..recipient_recording_persistence()
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+        let fund = || {
+            manager.broadcast_funded_asset_lock_tracked(
+                super::AssetLockBuildAmount::Exact(1_000_000),
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                funding_type,
+                0,
+                Some(recipient.clone()),
+                &signer,
+                None,
+                None,
+                |_| {},
+            )
+        };
+
+        let refused = fund().await.map(|_| ()).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                PlatformWalletError::AssetLockAbandonedBeforeSend {
+                    retryable: true,
+                    ..
+                }
+            ),
+            "{kind}: {refused:?}"
+        );
+        assert_eq!(broadcaster.calls(), 0, "{kind}");
+        assert!(manager.list_tracked_locks().await.is_empty(), "{kind}");
+
+        assert!(
+            persistence.released.lock().unwrap().is_empty(),
+            "{kind}: the busy store holds no used mark to clear"
+        );
+
+        persistence.fail_lock_store.store(false, Ordering::SeqCst);
+        fund()
+            .await
+            .map(|_| ())
+            .unwrap_or_else(|error| panic!("{kind}: {error:?}"));
+        assert_eq!(broadcaster.calls(), 1, "{kind}");
+    }
+}
+
+/// A failed commit may have left the row on disk. Its removal is stored before
+/// the inputs are free again, and while that is refused they stay reserved: a
+/// restart could send the lock and pay the recipient beside a second one.
+#[tokio::test]
+async fn should_not_free_the_inputs_of_a_recipient_lock_that_may_be_on_disk() {
+    for removal_refused in [false, true] {
+        for (funding_type, recipient, kind) in recorded_recipient_fundings(0x4b) {
+            let broadcaster = Arc::new(CountingOkBroadcaster::default());
+            let persistence = Arc::new(CapturingPersistence {
+                lock_store_fails_after_writing: Some(
+                    crate::changeset::PersistenceErrorKind::Unsettled,
+                ),
+                fail_remove_store: removal_refused,
+                ..recipient_recording_persistence()
+            });
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::clone(&broadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+            let fund = || {
+                manager.broadcast_funded_asset_lock_tracked(
+                    super::AssetLockBuildAmount::Exact(1_000_000),
+                    &ASSET_LOCK_FUNDING_SOURCES,
+                    0,
+                    funding_type,
+                    0,
+                    Some(recipient.clone()),
+                    &signer,
+                    None,
+                    None,
+                    |_| {},
+                )
+            };
+
+            let refused = fund().await.map(|_| ()).unwrap_err();
+            let again = fund().await.map(|_| ()).unwrap_err();
+
+            if removal_refused {
+                assert_matches!(
+                    &refused,
+                    PlatformWalletError::TransactionBroadcastUnconfirmed(_),
+                    "{kind}: {refused:?}"
+                );
+                assert_matches!(
+                    &again,
+                    PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. },
+                    "{kind}: {again:?}"
+                );
+                assert_eq!(persistence.rows_on_disk().len(), 1, "{kind}");
+            } else {
+                for refused in [&refused, &again] {
+                    assert_matches!(
+                        refused,
+                        PlatformWalletError::AssetLockAbandonedBeforeSend {
+                            retryable: true,
+                            ..
+                        },
+                        "{kind}: {refused:?}"
+                    );
+                }
+                assert!(persistence.rows_on_disk().is_empty(), "{kind}");
+                assert_eq!(persistence.released.lock().unwrap().len(), 2, "{kind}");
+            }
+            assert_eq!(broadcaster.calls(), 0, "{kind}");
+        }
+    }
+}
+
+/// The pool stored with a recipient lock's row is the one a resume signs
+/// with: the funding account of the lock's type, with the credit-output
+/// address the build used marked used. Any other pool in the same write
+/// would not let a restarted wallet rederive that key.
+#[tokio::test]
+async fn should_store_the_signing_pool_with_a_recipient_lock_row() {
+    for (funding_type, recipient, kind) in recorded_recipient_fundings(0x47) {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let persistence = Arc::new(recipient_recording_persistence());
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let (path, out_point) = manager
+            .broadcast_funded_asset_lock_tracked(
+                super::AssetLockBuildAmount::Exact(1_000_000),
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                funding_type,
+                0,
+                Some(recipient),
+                &signer,
+                None,
+                None,
+                |_| {},
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{kind}: {error:?}"));
+
+        let stored = persistence.stored.lock().unwrap();
+        let row_write = stored
+            .iter()
+            .find(|cs| {
+                cs.asset_locks
+                    .as_ref()
+                    .is_some_and(|locks| locks.asset_locks.contains_key(&out_point))
+            })
+            .unwrap_or_else(|| panic!("{kind}: the row was stored"));
+        let account_type = funding_account_type(funding_type, ChildIndex::ZERO);
+        let signing_address = row_write
+            .account_address_pools
+            .iter()
+            .filter(|pool| pool.account_type == account_type)
+            .flat_map(|pool| pool.addresses.iter())
+            .find(|info| info.path == path)
+            .unwrap_or_else(|| {
+                panic!("{kind}: the row's write holds the {account_type:?} pool with {path}")
+            });
+        assert!(
+            signing_address.is_used(),
+            "{kind}: the credit-output address is stored used"
+        );
+    }
+}
+
+/// An external Platform-address funding is built only on a backend that
+/// keeps its recipients, the row and the funding key together
+/// (`EXTERNAL_PLATFORM_ADDRESS_FUNDING`): any other is refused before
+/// anything is built, stored or sent, and the refusal names what is missing.
+#[tokio::test]
+async fn should_build_no_platform_address_recipient_lock_on_a_backend_that_cannot_keep_it() {
+    use crate::changeset::PersistenceCapabilities as C;
+
+    let (funding_type, recipient, _) = recorded_recipient_fundings(0x48)
+        .into_iter()
+        .nth(1)
+        .unwrap();
+    let without = |dropped: C| {
+        C::from_bits_retain(C::EXTERNAL_PLATFORM_ADDRESS_FUNDING.bits() & !dropped.bits())
+    };
+    for (declared, missing) in [
+        (
+            C::IDENTITY_RECIPIENT_TOP_UP,
+            "asset_lock_platform_address_recipients",
+        ),
+        (without(C::ATOMIC_CHANGESETS), "atomic_changesets"),
+        (without(C::TRACKED_ASSET_LOCKS), "tracked_asset_locks"),
+        (without(C::WALLET_RESTORE), "wallet_restore"),
+        (
+            without(C::ASSET_LOCK_FUNDING_INDICES),
+            "asset_lock_funding_indices",
+        ),
+    ] {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let persistence = Arc::new(CapturingPersistence {
+            capabilities_override: Some(declared),
+            ..Default::default()
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let result = manager
+            .broadcast_funded_asset_lock_tracked(
+                super::AssetLockBuildAmount::Exact(1_000_000),
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                funding_type,
+                0,
+                Some(recipient.clone()),
+                &signer,
+                None,
+                None,
+                |_| {},
+            )
+            .await;
+
+        let error = result.unwrap_err();
+        assert_matches!(error.dispatched_source(), PlatformWalletError::Persistence(message)
+            if message.contains(missing));
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{missing}"
+        );
+        assert_eq!(broadcaster.calls(), 0, "{missing}");
+        assert!(persistence.stored.lock().unwrap().is_empty(), "{missing}");
+        assert!(manager.list_tracked_locks().await.is_empty(), "{missing}");
+    }
+}
+
+/// A lock recording the Platform addresses it pays is removed durably
+/// after a rejected broadcast, as one recording an identity is: stored best effort,
+/// the removal could be lost and the `Built` row come back after a restart,
+/// resumable to the same payees while its inputs fund the user's next
+/// attempt. When the removal cannot be made durable the row is kept, with
+/// its recipients, for the resume the unknown outcome asks for.
+#[tokio::test]
+async fn should_durably_remove_a_rejected_lock_that_records_platform_address_recipients() {
+    let (funding_type, recipient, _) = recorded_recipient_fundings(0x49)
+        .into_iter()
+        .nth(1)
+        .unwrap();
+    let AssetLockRecipient::PlatformAddresses(recorded) = recipient.clone() else {
+        unreachable!("the Platform-address funding")
+    };
+    let fund = |persistence: Arc<CapturingPersistence>| {
+        let recipient = recipient.clone();
+        async move {
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::new(AlwaysRejectedBroadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+            let result = manager
+                .broadcast_funded_asset_lock_tracked(
+                    super::AssetLockBuildAmount::Exact(1_000_000),
+                    &ASSET_LOCK_FUNDING_SOURCES,
+                    0,
+                    funding_type,
+                    0,
+                    Some(recipient),
+                    &signer,
+                    None,
+                    None,
+                    |_| {},
+                )
+                .await
+                .map(|_| ());
+            (result, manager.list_tracked_locks().await)
+        }
+    };
+
+    let persistence = Arc::new(recipient_recording_persistence());
+    let (result, tracked) = fund(Arc::clone(&persistence)).await;
+    assert!(
+        matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
+        "the row is gone and the inputs free, so the rejection is retry-safe: {result:?}"
+    );
+    assert!(tracked.is_empty());
+    assert_eq!(persistence.removed_outpoints().len(), 1);
+    assert_eq!(
+        persistence.released.lock().unwrap().len(),
+        1,
+        "a durably removed lock hands its funding index back"
+    );
+
+    let persistence = Arc::new(CapturingPersistence {
+        fail_remove_store: true,
+        ..recipient_recording_persistence()
+    });
+    let (result, tracked) = fund(Arc::clone(&persistence)).await;
+    assert!(
+        matches!(&result, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+                if message.contains("could not be made durable")
+                    && message.contains("the row is kept")),
+        "{result:?}"
+    );
+    let [row] = tracked.as_slice() else {
+        panic!("the rejected row is tracked again: {tracked:?}");
+    };
+    assert_eq!(row.status, AssetLockStatus::Built);
+    assert_eq!(row.platform_address_recipients, Some(recorded));
+}
+
+#[tokio::test]
+async fn should_refuse_public_drain_without_a_verified_network_version() {
+    let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+        funded_wallet_manager_with_contact(&[500_000], &[500_000]).await;
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, _persistence) =
+        asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+
+    for funding_type in [
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+        AssetLockFundingType::AssetLockAddressTopUp,
+    ] {
+        let pooled = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                funding_type,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                &pooled,
+                Err(PlatformWalletError::RefusedBeforeDispatch { source })
+                    if matches!(**source, PlatformWalletError::Sdk(_))
+            ) && pooled.as_ref().unwrap_err().payment_delivery() == crate::PaymentDelivery::NotSent,
+            "a {funding_type:?} drain must not price its floor without the network's version, got {pooled:?}"
+        );
+        let single = manager
+            .create_funded_asset_lock_proof_with_funding(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                AssetLockFundingAccount::Bip44 {
+                    account_index: ChildIndex::ZERO,
+                },
+                funding_type,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                &single,
+                Err(PlatformWalletError::RefusedBeforeDispatch { source })
+                    if matches!(**source, PlatformWalletError::Sdk(_))
+            ) && single.as_ref().unwrap_err().payment_delivery() == crate::PaymentDelivery::NotSent,
+            "a single-account {funding_type:?} drain must not price its floor without the network's version, got {single:?}"
+        );
+    }
+    assert_eq!(broadcaster.calls(), 0);
+}
+
+#[tokio::test]
+async fn should_refuse_public_shielded_drain_when_the_sdk_and_network_fee_schedules_differ() {
+    let latest = PlatformVersion::latest();
+    let num_actions = shield_from_asset_lock_num_actions(0);
+    let latest_fee =
+        PlatformWallet::lock_floor_fee(num_actions, None, latest).expect("latest lock fee");
+    let network = PLATFORM_VERSIONS
+        .iter()
+        .find(|version| {
+            version.protocol_version != latest.protocol_version
+                && PlatformWallet::lock_floor_fee(num_actions, None, version)
+                    .is_ok_and(|fee| fee != latest_fee)
+        })
+        .expect("a supported protocol version prices the shield lock differently");
+
+    let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+        funded_wallet_manager_with_contact(&[500_000], &[500_000]).await;
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, _persistence) = asset_lock_manager_with_sdk(
+        wallet_manager,
+        wallet_id,
+        Arc::clone(&broadcaster),
+        Arc::new(pinned_mock_sdk_on_network_at(network.protocol_version)),
+    );
+
+    let refused = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(PlatformWalletError::ShieldedProtocolVersionMismatch {
+                sdk_version,
+                network_version,
+            }) if sdk_version == latest.protocol_version
+                && network_version == network.protocol_version
+        ),
+        "expected a fee-schedule mismatch refusal, got {refused:?}"
+    );
+    assert_eq!(broadcaster.calls(), 0);
+}
+
+#[tokio::test]
+async fn should_refuse_a_drain_in_the_build_only_form() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+
+    for funding_type in [
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+        AssetLockFundingType::AssetLockAddressTopUp,
+        AssetLockFundingType::IdentityRegistration,
+        AssetLockFundingType::IdentityInvitation,
+        AssetLockFundingType::IdentityTopUp,
+    ] {
+        let refused = manager
+            .build_asset_lock_transaction_with_funding(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                funding_type,
+                0,
+                &signer,
+            )
+            .await;
+        assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
+    }
+
+    manager
+        .build_asset_lock_transaction_with_funding(
+            super::AssetLockBuildAmount::Exact(1_000_000),
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::IdentityRegistration,
+            0,
+            &signer,
+        )
+        .await
+        .expect("the refused drains reserved nothing");
+    assert_eq!(broadcaster.calls(), 0);
+}

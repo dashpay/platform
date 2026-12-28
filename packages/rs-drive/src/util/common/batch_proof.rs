@@ -209,14 +209,31 @@ pub(crate) fn merged_query(
     lookup: &ContractLookupFn,
     platform_version: &PlatformVersion,
 ) -> Result<BatchQuery, Error> {
+    let items: Vec<_> = batch
+        .transitions
+        .iter()
+        .map(BatchedTransition::borrow_as_ref)
+        .collect();
+    items_query(batch.owner_id, &items, lookup, platform_version)
+}
+
+/// The query of the keys `items` name and of their owner's credit balance, with each item's
+/// own terminals. A batch of one item is proved by this query too, from the generation of
+/// `prove_state_transition` on that proves an owner's balance beside a batch: its one item's
+/// query merged with the balance.
+pub(crate) fn items_query(
+    owner_id: Identifier,
+    batch_items: &[BatchedTransitionRef],
+    lookup: &ContractLookupFn,
+    platform_version: &PlatformVersion,
+) -> Result<BatchQuery, Error> {
     let grove = &platform_version.drive.grove_version;
     let bound = usize::from(platform_version.system_limits.max_batch_proof_keys);
-    let mut queries = Vec::with_capacity(batch.transitions.len() + 1);
-    let mut items = Vec::with_capacity(batch.transitions.len());
+    let mut queries = Vec::with_capacity(batch_items.len() + 1);
+    let mut items = Vec::with_capacity(batch_items.len());
     let mut keys = BTreeSet::new();
     let mut contracts = BTreeMap::<Identifier, Arc<DataContract>>::new();
-    for item in &batch.transitions {
-        let item = item.borrow_as_ref();
+    for &item in batch_items {
         let id = item.data_contract_id();
         let contract = match contracts.entry(id) {
             Entry::Occupied(entry) => entry.get().clone(),
@@ -228,7 +245,7 @@ pub(crate) fn merged_query(
                 )
                 .clone(),
         };
-        let mut query = batch_item_query(item, &contract, batch.owner_id, platform_version)?;
+        let mut query = batch_item_query(item, &contract, owner_id, platform_version)?;
         query.query.limit = None;
         let terminals = query.terminal_keys(bound + 1, grove)?;
         keys.extend(terminals.iter().cloned());
@@ -238,7 +255,7 @@ pub(crate) fn merged_query(
         items.push((contract, terminals));
         queries.push(query);
     }
-    let mut balance = Drive::identity_balance_query(&batch.owner_id.to_buffer());
+    let mut balance = Drive::identity_balance_query(&owner_id.to_buffer());
     balance.query.limit = None;
     keys.extend(balance.terminal_keys(bound + 1, grove)?);
     queries.push(balance);

@@ -4,6 +4,7 @@ package org.dashfoundation.dashsdk.ffi
  * Raw JNI surface for the contract moderation and fee pot reads (protocol version 14):
  * mirrors `rs-unified-sdk-jni/src/contract_moderation.rs`, one export per C function of
  * `rs-sdk-ffi` (`dash_sdk_contract_moderation_get_*` and `dash_sdk_contract_get_fee_pots`).
+ * The wallet's fee claims and moderation writes follow the reads, below.
  *
  * Internal: the public API is [org.dashfoundation.dashsdk.moderation.ContractModeration],
  * one native call per method; no export stitches two C calls together. `sdk` is
@@ -85,4 +86,112 @@ internal object ContractModerationNative {
 
     /** A contract's fee pots (`dash_sdk_contract_get_fee_pots`). */
     external fun getFeePots(sdk: Long, contractId: String): String?
+
+    // ── The wallet's claims and moderation writes ──────────────────────
+    //
+    // Mirrors `rs-unified-sdk-jni/src/contract_moderation_wallet.rs`, one export per C
+    // function of `platform-wallet-ffi` (`platform_wallet_contract_fee_claim*`,
+    // `platform_wallet_contract_moderation_offer`, `platform_wallet_contract_user_moderate`,
+    // `platform_wallet_contract_document_*`, `platform_wallet_contract_team_action_approve`),
+    // whose tests check these parameter lists: change both sides together. The public API is
+    // the `ManagedPlatformWallet` extension functions of
+    // `org.dashfoundation.dashsdk.wallet` (`contractFeeClaimEligibility`, `claimContractFees`,
+    // `contractModerationOffer`, `moderateContractUser`, ...). `walletHandle` is
+    // `ManagedPlatformWallet.handle`; ids are 32 bytes; `signerHandle` is a native
+    // `SignerHandle`. Each returns the JSON the C function wrote; a write's JSON is paid
+    // output, and one that cannot reach Kotlin throws Rust's handback failure.
+
+    /** `platform_wallet_contract_fee_claim_eligibility`. */
+    external fun feeClaimEligibility(walletHandle: Long, contractId: ByteArray): String
+
+    /** `platform_wallet_contract_fee_claim`; [pot] is the FFI byte (0 owner, 1 moderators). */
+    external fun feeClaim(
+        walletHandle: Long,
+        claimantIdentityId: ByteArray,
+        contractId: ByteArray,
+        pot: Int,
+        signerHandle: Long,
+    ): String
+
+    /** `platform_wallet_contract_moderation_offer`. */
+    external fun moderationOffer(walletHandle: Long, contractId: ByteArray): String
+
+    /**
+     * `platform_wallet_contract_user_moderate`; [action] is the FFI byte (0 ban to 5 clear
+     * warnings). [suspendUntilMs] (the two's-complement `Long` of a `u64`) is passed only when
+     * [hasSuspendUntil]; [reasonDocumentId] is null for none.
+     */
+    @Suppress("LongParameterList")
+    external fun userModerate(
+        walletHandle: Long,
+        moderatorIdentityId: ByteArray,
+        contractId: ByteArray,
+        targetIdentityId: ByteArray,
+        action: Int,
+        hasSuspendUntil: Boolean,
+        suspendUntilMs: Long,
+        reasonText: String,
+        reasonDocumentId: ByteArray?,
+        signerHandle: Long,
+    ): String
+
+    /** `platform_wallet_contract_document_delete`. */
+    @Suppress("LongParameterList")
+    external fun documentDelete(
+        walletHandle: Long,
+        moderatorIdentityId: ByteArray,
+        contractId: ByteArray,
+        documentTypeName: String,
+        documentId: ByteArray,
+        reasonText: String,
+        reasonDocumentId: ByteArray?,
+        signerHandle: Long,
+    ): String
+
+    /** `platform_wallet_contract_document_restore`. */
+    @Suppress("LongParameterList")
+    external fun documentRestore(
+        walletHandle: Long,
+        moderatorIdentityId: ByteArray,
+        contractId: ByteArray,
+        documentTypeName: String,
+        documentBytes: ByteArray,
+        signerHandle: Long,
+    ): String
+
+    /** `platform_wallet_contract_document_change_fields`. */
+    @Suppress("LongParameterList")
+    external fun documentChangeFields(
+        walletHandle: Long,
+        moderatorIdentityId: ByteArray,
+        contractId: ByteArray,
+        documentTypeName: String,
+        documentId: ByteArray,
+        fieldsJson: String,
+        reasonText: String,
+        reasonDocumentId: ByteArray?,
+        signerHandle: Long,
+    ): String
+
+    /** `platform_wallet_contract_document_propose_settled_deletion`. */
+    @Suppress("LongParameterList")
+    external fun documentProposeSettledDeletion(
+        walletHandle: Long,
+        moderatorIdentityId: ByteArray,
+        contractId: ByteArray,
+        documentTypeName: String,
+        documentId: ByteArray,
+        reasonText: String,
+        reasonDocumentId: ByteArray?,
+        signerHandle: Long,
+    ): String
+
+    /** `platform_wallet_contract_team_action_approve`. */
+    external fun teamActionApprove(
+        walletHandle: Long,
+        moderatorIdentityId: ByteArray,
+        contractId: ByteArray,
+        actionId: ByteArray,
+        signerHandle: Long,
+    ): String
 }

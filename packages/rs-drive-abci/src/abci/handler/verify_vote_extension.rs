@@ -34,7 +34,10 @@ where
 
     // A vote is compared with what we built for the block it is for, never with the last
     // proposal processed (see `UnsignedWithdrawalTxsByRound`).
-    let withdrawals_by_round = app.unsigned_withdrawal_txs_by_round().read().unwrap();
+    let withdrawals_by_round = app
+        .unsigned_withdrawal_txs_by_round()
+        .read()
+        .expect("poisoned only after a panic, which stops the node");
 
     let Some(expected_extensions) = withdrawals_by_round.get(height, round, &hash) else {
         // We have not accepted the block this vote is for: its proposal has not reached us yet,
@@ -107,7 +110,9 @@ mod tests {
     }
 
     fn extensions(transactions: &UnsignedWithdrawalTxs) -> Vec<ExtendVoteExtension> {
-        transactions.into()
+        transactions
+            .try_into()
+            .expect("expected asset unlock transactions")
     }
 
     fn round_0_extensions() -> Vec<ExtendVoteExtension> {

@@ -1,5 +1,7 @@
 use super::shielded_bundle::take_out_shielded_bundle_witnesses;
 use super::tests::WitnessOmitted;
+use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
+use super::split_authorization_tests::check_tx::{check, unpaid};
 use super::{
     ExecutionInput, ShieldedBundleAuthorization, SplitAuthorizationOutcome,
     SplitShieldedBundleAuthorization, StateTransitionAuthorization, TransitionForm,
@@ -8,9 +10,10 @@ use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::validation::state_transition::processor::v1::{
     execute_state_transition, tests::{platform, state_at},
 };
+use crate::execution::validation::state_transition::shielded_common::SignedBundles;
 use crate::execution::validation::state_transition::shielded_common::ShieldedBundleVerificationFailure::{ProofInvalid, SignatureInvalid};
 use crate::execution::validation::state_transition::test_helpers::{
-    create_output_address_for, get_proving_key, insert_anchor_into_state,
+    create_output_address_for, get_proving_key, insert_anchor_into_state, insert_nullifier_into_state,
     insert_dummy_encrypted_notes, set_pool_total_balance, test_orchard_recipient, TestOrchardProver,
 };
 use crate::execution::validation::state_transition::tests::{setup_identity, setup_add_key_to_identity};
@@ -51,13 +54,13 @@ use dpp::state_transition::public_key_in_creation::accessors::{
 };
 use dpp::state_transition::shielded_transfer_transition::{v0::ShieldedTransferTransitionV0, ShieldedTransferTransition};
 use dpp::state_transition::split_form::{
-    split_signed_part, DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
+    slot_message, split_signed_part, DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
 };
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::TokenShieldedTransferWithShieldedFeeTransition;
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use dpp::state_transition::{StateTransition, StateTransitionStructureValidation};
-use dpp::util::{hash::hash_single, ml_dsa_65};
+use dpp::util::{hash::hash_single, ml_dsa_65_ecdsa_p384};
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
@@ -443,12 +446,12 @@ static CREATIONS: LazyLock<Creations> = LazyLock::new(|| {
         )
     };
     let fields = sign([0; 32]);
-    let (master, seed) = IdentityPublicKey::random_key_with_known_attributes(
+    let (master, master_private_key) = IdentityPublicKey::random_key_with_private_key_bytes(
         0,
         &mut StdRng::seed_from_u64(KEY_SEED),
         Purpose::AUTHENTICATION,
         SecurityLevel::MASTER,
-        KeyType::ML_DSA_65,
+        KeyType::ML_DSA_65_ECDSA_P384,
         None,
         VERSION,
     )
@@ -501,7 +504,13 @@ static CREATIONS: LazyLock<Creations> = LazyLock::new(|| {
     let legacy: StateTransition =
         IdentityCreateFromShieldedPoolTransition::V0(create.clone()).into();
     let message = legacy.signable_bytes().unwrap();
-    create.public_keys[0].set_signature(ml_dsa_65::sign(&message, &seed).unwrap().into());
+    let master_private_key =
+        ml_dsa_65_ecdsa_p384::private_key_from_slice(&master_private_key).unwrap();
+    create.public_keys[0].set_signature(
+        ml_dsa_65_ecdsa_p384::sign(&message, master_private_key)
+            .unwrap()
+            .into(),
+    );
     create.public_keys[1].set_signature(signer::sign(&message, &secret).unwrap().to_vec().into());
     let legacy = IdentityCreateFromShieldedPoolTransition::V0(create.clone()).into();
     let split = [false, true].map(|bad_proof| {
@@ -513,9 +522,17 @@ static CREATIONS: LazyLock<Creations> = LazyLock::new(|| {
         let signed = sign(split_bundle_sighash(&message, 0));
         create.actions = signed.actions;
         create.binding_signature = signed.binding_signature;
-        create.public_keys[0].set_signature(ml_dsa_65::sign(&message, &seed).unwrap().into());
-        create.public_keys[1]
-            .set_signature(signer::sign(&message, &secret).unwrap().to_vec().into());
+        create.public_keys[0].set_signature(
+            ml_dsa_65_ecdsa_p384::sign(&slot_message(&message, 0).unwrap(), master_private_key)
+                .unwrap()
+                .into(),
+        );
+        create.public_keys[1].set_signature(
+            signer::sign(&slot_message(&message, 1).unwrap(), &secret)
+                .unwrap()
+                .to_vec()
+                .into(),
+        );
         pair(&IdentityCreateFromShieldedPoolTransition::V0(create.clone()).into())
     });
     Creations { split, legacy }
@@ -556,7 +573,8 @@ fn should_verify_every_possession_before_bundle_signatures_and_signed_proofs() {
             SplitAuthorizationOutcome::InvalidProofOfPossession(1)
         );
         let both = corrupt_creation(raw, |create| {
-            create.public_keys[0].set_signature(vec![0; ml_dsa_65::SIGNATURE_SIZE].into());
+            create.public_keys[0]
+                .set_signature(vec![0; ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE].into());
             create.binding_signature = [0; 64];
         });
         assert_matches!(
@@ -591,11 +609,12 @@ fn funded_platform(duplicate: bool) -> TempPlatform<MockCoreRPCLike> {
             &mut platform,
             &mut other,
             &mut signer,
-            KEY_SEED,
+            // The data of the creation's key 1, held already by another identity.
+            KEY_SEED + 1,
             2,
             Purpose::AUTHENTICATION,
             SecurityLevel::CRITICAL,
-            KeyType::ML_DSA_65,
+            KeyType::ECDSA_SECP256K1,
             None,
         );
     }
@@ -749,6 +768,70 @@ fn apply(
         charged,
         result: summary,
         root,
+    }
+}
+
+#[test]
+fn should_check_tx_recheck_evicted_pool_spend_without_proof_capacity() {
+    let platform = funded_platform(false);
+    assert_eq!(check(&platform, &TRANSFER, FirstTimeCheck, VERSION).code, 0);
+    let verifier = &platform.check_tx_proof_verifier;
+    verifier.evict_split_admission(TRANSFER.id(), VERSION.protocol_version);
+    let _capacity = verifier.try_acquire(usize::MAX).unwrap();
+    let before = SignedBundles::verification_counts();
+    assert!(before.0 > 0 && before.1 > 0);
+    assert_eq!(check(&platform, &TRANSFER, Recheck, VERSION).code, 0);
+    assert!(verifier
+        .admitted_keys(TRANSFER.id(), VERSION.protocol_version)
+        .is_none());
+    assert_eq!(SignedBundles::verification_counts(), before);
+}
+
+#[test]
+fn should_check_tx_standalone_bundles_once_and_still_refuse_consumed_nullifiers() {
+    let empty = platform();
+    let capacity = empty
+        .check_tx_proof_verifier
+        .try_acquire(usize::MAX)
+        .unwrap();
+    // Missing pool state must refuse the spend before it needs a proof permit.
+    unpaid(check(&empty, &TRANSFER, FirstTimeCheck, VERSION));
+    drop(capacity);
+    for raw in [&*TRANSFER, &CREATIONS.split[0]] {
+        let platform = funded_platform(false);
+        if raw == &CREATIONS.split[0] {
+            let bad_pop = corrupt_creation(raw, change_recovery_header);
+            for level in [FirstTimeCheck, Recheck] {
+                unpaid(check(&platform, &pair(&bad_pop.transition), level, VERSION));
+            }
+            let failed_proof = check(&platform, &CREATIONS.split[1], FirstTimeCheck, VERSION);
+            assert_eq!(failed_proof.code, 40902);
+            unpaid(failed_proof);
+        }
+        let mut changed = raw.clone();
+        let witness = changed.witness.as_mut().unwrap();
+        *witness.last_mut().unwrap() ^= 1;
+        changed.transaction[2..34].copy_from_slice(&hash_single(witness));
+        let refusal = check(&platform, &changed, FirstTimeCheck, VERSION);
+        assert_eq!(refusal.code, 40902);
+        unpaid(refusal);
+        assert_eq!(check(&platform, raw, FirstTimeCheck, VERSION).code, 0);
+        let _capacity = platform
+            .check_tx_proof_verifier
+            .try_acquire(usize::MAX)
+            .unwrap();
+        assert_eq!(check(&platform, raw, Recheck, VERSION).code, 0);
+        let nullifier = match decode(raw).transition {
+            StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(t)) => {
+                t.actions[0].nullifier
+            }
+            StateTransition::IdentityCreateFromShieldedPool(
+                IdentityCreateFromShieldedPoolTransition::V0(t),
+            ) => t.actions[0].nullifier,
+            _ => panic!("expected a credit pool spend"),
+        };
+        insert_nullifier_into_state(&platform, &nullifier);
+        unpaid(check(&platform, raw, Recheck, VERSION));
     }
 }
 
@@ -978,7 +1061,7 @@ fn should_refuse_a_legacy_signature_under_the_split_sighash() {
 fn should_refuse_split_spends_at_inactive_versions() {
     let split = decode(&TRANSFER);
     assert_matches!(
-        ExecutionInput::from_split_form(&split, PlatformVersion::latest()),
+        ExecutionInput::from_split_form(&split, PlatformVersion::get(15).unwrap()),
         Err(ProtocolError::ConsensusError(error)) if matches!(*error, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_)))
     );
 }

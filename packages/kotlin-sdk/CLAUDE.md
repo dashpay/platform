@@ -36,8 +36,9 @@ are data encrypted under Keystore-wrapped AES keys).
   an rs-sdk-ffi `DashSDKError` reports a consensus rejection
   (`DashSdkError.consensusError`; branch on that, never on the message), and a
   platform-wallet result's payment-delivery class and retry
-  (`DashSdkError.delivery`, `heldAssetLock`, `isRetryable`: all Rust's, read
-  and never decided from lists of error types); panics
+  (`DashSdkError.delivery`, `heldAssetLock`, `isRetryable`), and whether hosts
+  show it as Platform's refusal (`isPlatformRefusal`): all Rust's, read and
+  never decided from lists of error types; panics
   are caught at every export (`support::guard`) — the JNI library must never
   abort the app process (workspace profiles `*-android` keep
   `panic = "unwind"`).
@@ -71,20 +72,12 @@ are data encrypted under Keystore-wrapped AES keys).
 - NDK r28+ required (16 KB page alignment). minSdk 29, target/compile 35.
 - The `shielded` cargo feature is ON by default for iOS parity.
 
-### Repo-on-exFAT gotcha
-
-This repo often lives on an exFAT volume where macOS materializes xattrs as
-`._*` AppleDouble files, which breaks proto-glob build scripts
-(tenderdash-proto). `build_android.sh` auto-creates and mounts an APFS sparse
-image (`dash-build.sparseimage` → `/Volumes/DashBuild`) and points
-`CARGO_TARGET_DIR` at it. Do the same for manual `cargo` commands, and
-relocate Gradle build dirs too (AAPT resource merging breaks on `._*` files
-the same way):
-
-```bash
-export CARGO_TARGET_DIR=/Volumes/DashBuild/cargo-target
-export DASH_GRADLE_BUILD_ROOT=/Volumes/DashBuild/gradle-build
-```
+- Gradle does not notice a rebuilt `.so`. After `build_android.sh`, run
+  `./gradlew :app:mergeDebugNativeLibs :app:assembleDebug`.
+- On macOS, a checkout on a non-APFS volume needs its build directories on an
+  APFS one. `build_android.sh` arranges that for its own Cargo run. Export
+  `CARGO_TARGET_DIR` for manual `cargo` commands and `DASH_GRADLE_BUILD_ROOT`
+  for Gradle.
 
 ## Testing
 
@@ -112,8 +105,8 @@ Parity status lives in `docs/sdk/sdk-parity-manifest.json`. After a
 capability changes, edit the manifest and run
 `python3 scripts/check_sdk_parity_manifest.py`; CI runs the same check and
 rejects an invalid manifest. The rendered summary is not committed, so parallel
-PRs touch only the manifest: read it in the job summary of the "Build and test
-Kotlin SDK" CI run, or render it locally with `--print-summary` (stdout) or
+PRs touch only the manifest: read it in the job summary of the "Determine
+changed packages" job of the Tests CI run, or render it locally with `--print-summary` (stdout) or
 `--write-summary` (writes the git-ignored
 `packages/kotlin-sdk/PARITY_SUMMARY.md`). Never hand-edit counts in
 `PARITY.md`. The rules the manifest encodes:

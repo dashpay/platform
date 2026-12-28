@@ -396,9 +396,16 @@ Rules that fall out of the table:
   misses what validation covers for free (`check_tx`, a sponsored write). Put
   the check in state validation, with a registration rule where that is what
   makes the condition readable before the write, as the bounds on summed
-  properties do for `DocumentSumOverflowError`. The block transaction is
-  rewound to a savepoint in two places only: a genesis re-proposal, and a
-  proposer dropping a transition from the block it builds.
+  properties do for `DocumentSumOverflowError`. The block transaction has
+  three rewind sites. Genesis re-proposals and proposer drops of ordinary
+  transitions use native savepoints. A multi-item batch uses nested GroveDB
+  undo scopes because each item must see earlier writes, and a later
+  validation refusal must undo that prefix atomically. Its fee rules belong
+  in a generation of `execute_event` so the executor does not duplicate them.
+  A paid refusal writes only the first item's nonce bump plus the fee
+  settlement. Check tx cannot cover cross-item refusals because it never
+  applies the preceding items. A failed Drive write remains an internal
+  error even after the journal restores the prefix.
   `packages/rs-drive-abci/tests/savepoint_uses.rs` pins that list.
 - Validation lives once. `wasm-dpp2`, the SDKs, and the FFI layer never
   duplicate a length, range, or count check that `rs-dpp` enforces, even when
@@ -610,6 +617,16 @@ DIP-15 derivation primitives stay internal. The motivating case was a Swift
 view that iterated the gap limit, built the DIP-9 path, and pulled the mnemonic
 across the FFI twice to do what one `preview_identity_registration_keys` call
 now does.
+
+### Native bindings are our own, never UniFFI's
+
+Do not use [UniFFI](https://mozilla.github.io/uniffi-rs/) in any crate or
+package, a small or separate library included. Swift calls a C interface whose
+header cbindgen writes (`rs-platform-wallet-ffi`, `rs-sdk-ffi`), and Kotlin calls
+JNI functions (`rs-unified-sdk-jni`). The reasons: one way to write bindings
+across the repository, no code generator and no JNA library to carry on Android,
+and our own say in what crosses the boundary and how a failure does.
+`rs-shielded-wallet-ffi` shows the two side by side for a small library.
 
 ## Commits, pull requests, and what to run before pushing
 

@@ -1,3 +1,4 @@
+use super::BlockTransactions;
 use crate::abci::AbciError;
 use crate::error::Error;
 use dpp::dashcore::bls_sig_utils::BLSSignature;
@@ -35,7 +36,7 @@ pub struct BlockProposal<'a> {
     /// The validator set quorum hash
     pub validator_set_quorum_hash: [u8; 32],
     /// The raw state transitions inside a block proposal
-    pub raw_state_transitions: &'a Vec<Vec<u8>>,
+    pub raw_state_transitions: BlockTransactions<'a>,
 }
 
 impl fmt::Debug for BlockProposal<'_> {
@@ -70,6 +71,7 @@ impl fmt::Debug for BlockProposal<'_> {
             f,
             "  raw_state_transitions: [{:?}],",
             self.raw_state_transitions
+                .txs
                 .iter()
                 .map(hex::encode)
                 .collect::<Vec<_>>()
@@ -83,8 +85,8 @@ impl<'a> TryFrom<&'a RequestPrepareProposal> for BlockProposal<'a> {
 
     fn try_from(value: &'a RequestPrepareProposal) -> Result<Self, Self::Error> {
         let RequestPrepareProposal {
-            witnesses: _,
-            max_witness_bytes: _,
+            witnesses,
+            max_witness_bytes,
             max_tx_bytes: _,
             txs,
             local_last_commit: _,
@@ -147,7 +149,12 @@ impl<'a> TryFrom<&'a RequestPrepareProposal> for BlockProposal<'a> {
             validator_set_quorum_hash,
 
             block_time_ms,
-            raw_state_transitions: txs,
+            raw_state_transitions: BlockTransactions {
+                txs,
+                witnesses: Some(witnesses),
+                header: None,
+                budget: usize::try_from(*max_witness_bytes).unwrap_or_default(),
+            },
         })
     }
 }
@@ -157,9 +164,9 @@ impl<'a> TryFrom<&'a RequestProcessProposal> for BlockProposal<'a> {
 
     fn try_from(value: &'a RequestProcessProposal) -> Result<Self, Self::Error> {
         let RequestProcessProposal {
-            witnesses: _,
-            witnesses_omitted: _,
-            witness_part_set_header: _,
+            witnesses,
+            witnesses_omitted,
+            witness_part_set_header,
             txs,
             proposed_last_commit: _,
             misbehavior: _,
@@ -253,7 +260,12 @@ impl<'a> TryFrom<&'a RequestProcessProposal> for BlockProposal<'a> {
             proposer_pro_tx_hash,
             validator_set_quorum_hash,
             block_time_ms,
-            raw_state_transitions: txs,
+            raw_state_transitions: BlockTransactions {
+                txs,
+                witnesses: (!witnesses_omitted).then_some(witnesses.as_slice()),
+                header: witness_part_set_header.as_ref(),
+                budget: 0,
+            },
         })
     }
 }
@@ -327,7 +339,7 @@ mod tests {
         assert_eq!(proposal.validator_set_quorum_hash, [0xBBu8; 32]);
         assert!(proposal.block_hash.is_none()); // prepare proposal has no block hash
         assert!(proposal.core_chain_lock_update.is_none()); // always None for prepare
-        assert_eq!(proposal.raw_state_transitions.len(), 1);
+        assert_eq!(proposal.raw_state_transitions.txs.len(), 1);
         assert_eq!(proposal.consensus_versions.block, 1);
         assert_eq!(proposal.consensus_versions.app, 2);
     }
@@ -369,7 +381,7 @@ mod tests {
         let mut req = valid_prepare_proposal();
         req.txs = vec![];
         let proposal = BlockProposal::try_from(&req).expect("should succeed");
-        assert!(proposal.raw_state_transitions.is_empty());
+        assert!(proposal.raw_state_transitions.txs.is_empty());
     }
 
     // ---- BlockProposal from RequestProcessProposal ----
@@ -387,7 +399,7 @@ mod tests {
         assert_eq!(proposal.validator_set_quorum_hash, [0xEEu8; 32]);
         assert_eq!(proposal.block_hash, Some([0xCCu8; 32]));
         assert!(proposal.core_chain_lock_update.is_none());
-        assert_eq!(proposal.raw_state_transitions.len(), 1);
+        assert_eq!(proposal.raw_state_transitions.txs.len(), 1);
     }
 
     #[test]

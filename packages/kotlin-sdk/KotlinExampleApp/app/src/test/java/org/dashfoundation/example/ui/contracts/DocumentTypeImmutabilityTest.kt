@@ -16,6 +16,8 @@ import org.junit.Test
  * invalid transition (code 40128), so the form must lock exactly the
  * properties DPP freezes: every `immutable` entry, except an
  * `immutableAllowSetting` entry on a document that has no value for it yet.
+ * A `{ property, when }` entry is shown with its condition and never locked,
+ * since only Rust evaluates a condition.
  */
 class DocumentTypeImmutabilityTest {
 
@@ -31,6 +33,22 @@ class DocumentTypeImmutabilityTest {
         put("immutableAllowSetting", buildJsonArray { add("mood") })
     }
 
+    private fun conditionalEntry(property: String) = buildJsonObject {
+        put("property", property)
+        put("when", buildJsonObject { put("present", "\$old.$property") })
+    }
+
+    private val conditionalSchema = buildJsonObject {
+        put("documentsMutable", true)
+        put(
+            "immutable",
+            buildJsonArray {
+                add("author")
+                add(conditionalEntry("code"))
+            },
+        )
+    }
+
     @Test
     fun parsesBothLists() {
         val immutability = documentTypeImmutability(schema)
@@ -41,9 +59,8 @@ class DocumentTypeImmutabilityTest {
     @Test
     fun absentKeywordsFreezeNothing() {
         val immutability = documentTypeImmutability(buildJsonObject { put("type", "object") })
-        assertTrue(immutability.isEmpty)
-        assertTrue(immutability.allowSetting.isEmpty())
-        assertTrue(documentTypeImmutability(null).isEmpty)
+        assertEquals(DocumentTypeImmutability.NONE, immutability)
+        assertEquals(DocumentTypeImmutability.NONE, documentTypeImmutability(null))
     }
 
     @Test
@@ -61,7 +78,48 @@ class DocumentTypeImmutabilityTest {
     }
 
     @Test
-    fun nonStringEntriesAreIgnored() {
+    fun conditionalEntryIsKeptWithItsCondition() {
+        val immutability = documentTypeImmutability(conditionalSchema)
+        assertEquals(setOf("author"), immutability.immutable)
+        assertEquals(
+            mapOf("code" to """{"present":"${'$'}old.code"}"""),
+            immutability.conditional,
+        )
+    }
+
+    @Test
+    fun conditionalPropertyIsMarkedWhateverTheStoredDocumentHolds() {
+        val immutability = documentTypeImmutability(conditionalSchema)
+        for (hasStoredValue in listOf(false, true)) {
+            assertEquals(
+                ImmutablePropertyLock.CONDITIONAL,
+                immutablePropertyLock("code", immutability, hasStoredValue),
+            )
+        }
+    }
+
+    @Test
+    fun propertyListedByNameStaysFrozenBesideACondition() {
+        val immutability = documentTypeImmutability(
+            buildJsonObject {
+                put(
+                    "immutable",
+                    buildJsonArray {
+                        add(conditionalEntry("code"))
+                        add("code")
+                    },
+                )
+            },
+        )
+        assertTrue(immutability.conditional.isEmpty())
+        assertEquals(
+            ImmutablePropertyLock.FROZEN,
+            immutablePropertyLock("code", immutability, hasStoredValue = false),
+        )
+    }
+
+    @Test
+    fun entriesOfNeitherFormAreIgnored() {
         val immutability = documentTypeImmutability(
             buildJsonObject {
                 put(
@@ -69,11 +127,14 @@ class DocumentTypeImmutabilityTest {
                     buildJsonArray {
                         add("author")
                         add(7)
+                        add(buildJsonObject { put("property", "body") })
+                        add(buildJsonObject { put("when", buildJsonObject {}) })
                     },
                 )
             },
         )
         assertEquals(setOf("author"), immutability.immutable)
+        assertTrue(immutability.conditional.isEmpty())
     }
 
     @Test

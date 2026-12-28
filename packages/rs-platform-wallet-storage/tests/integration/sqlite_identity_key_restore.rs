@@ -2,11 +2,11 @@
 //! refuses, and keys a refresh finds.
 //!
 //! Every test drives the real `PlatformWalletManager` + `IdentityWallet`
-//! over a mock SDK and the real SQLite persister (Immediate mode, the
-//! default and what dash-evo-tool runs). A disk-full failure is the genuine
-//! rusqlite `SQLITE_FULL` error primed into the persister's own flush seam
-//! (`force_next_flush_to_fail`), so classification, buffer restore and the
-//! `FlushRetryable` surface are the production code paths; only the moment
+//! over a mock SDK and the real SQLite persister (what dash-evo-tool
+//! runs). A disk-full failure is the genuine
+//! rusqlite `SQLITE_FULL` error primed into the persister's own seam
+//! (`force_next_store_to_fail`), so classification is the production code
+//! path; only the moment
 //! the disk fills is chosen by the test. A "restart" closes the SQLite file,
 //! reopens it and rebuilds a fresh manager through `load_from_persistor`.
 //!
@@ -25,13 +25,14 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
-use key_wallet::bip32::ExtendedPrivKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPrivKey};
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
 use platform_wallet::changeset::{
-    ClientStartState, IdentityKeyEntry, IdentityScanStateEntry, PersistenceCapabilities,
-    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ClientStartState, CoreChangeSet, IdentityKeyEntry, IdentityScanStateEntry,
+    PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
 };
 use platform_wallet::wallet::identity::network::{
     derive_ecdsa_identity_auth_keypair_from_master, derive_identity_auth_key_hash_from_master,
@@ -69,7 +70,7 @@ struct Disk {
     mode: DiskFull,
     tripped: AtomicBool,
     full: AtomicBool,
-    /// Every error `store`/`flush` returned, with its kind.
+    /// Every error `store` returned, with its kind.
     failures: Mutex<Vec<Option<PersistenceErrorKind>>>,
 }
 
@@ -92,7 +93,7 @@ impl Disk {
         })
     }
 
-    /// Process death: the SQLite handle closes; anything only buffered is gone.
+    /// Process death: the SQLite handle closes.
     fn close(&self) {
         self.inner.lock().unwrap().take();
     }
@@ -104,7 +105,7 @@ impl Disk {
 
     fn before_write(&self, p: &SqlitePersister) {
         if self.full.load(Ordering::SeqCst) {
-            p.force_next_flush_to_fail(sqlite_full());
+            p.force_next_store_to_fail(sqlite_full());
         }
     }
 
@@ -142,14 +143,8 @@ fn closed() -> PersistenceError {
 }
 
 impl PlatformWalletPersistence for Disk {
-    fn store_commits_inline(&self) -> bool {
-        self.with(|p| p.store_commits_inline())
-    }
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.with(|p| p.persistence_capabilities())
-    }
-    fn store_transient_is_reissuable(&self) -> bool {
-        self.with(|p| p.store_transient_is_reissuable())
     }
     fn stores_dashpay_backfill(&self) -> bool {
         self.with(|p| p.stores_dashpay_backfill())
@@ -171,16 +166,6 @@ impl PlatformWalletPersistence for Disk {
         };
         self.before_write(p);
         let r = p.store(w, cs);
-        drop(guard);
-        self.record(r)
-    }
-    fn flush(&self, w: WalletId) -> Result<(), PersistenceError> {
-        let guard = self.inner.lock().unwrap();
-        let Some(p) = guard.as_ref() else {
-            return Err(closed());
-        };
-        self.before_write(p);
-        let r = p.flush(w);
         drop(guard);
         self.record(r)
     }
@@ -469,6 +454,107 @@ async fn should_not_leave_watch_only_key_rows_when_the_disk_fills_during_a_resto
 }
 
 // ---------------------------------------------------------------------------
+// The top-up account of an identity an older version restored
+// ---------------------------------------------------------------------------
+
+/// Whether the wallet holds a top-up account for identity index 0, and the height its Core scan
+/// has reached.
+async fn top_up_account_and_scan(manager: &Manager, w: &WalletId) -> (bool, u32) {
+    let wm = manager.wallet_manager_arc();
+    let wm = wm.read().await;
+    let core = &wm.get_wallet_info(w).expect("wallet info").core_wallet;
+    (
+        core.accounts.identity_topup.contains_key(&ChildIndex::ZERO),
+        core.metadata.synced_height,
+    )
+}
+
+/// An older version restored the wallet and scanned the chain, but registered no top-up account.
+/// Loading the identity adds it and rewinds the scan. The process dies before any block is
+/// scanned: the next launch holds the account, so nothing rewinds again, and must still scan from
+/// the wallet's birth.
+#[tokio::test]
+async fn should_still_scan_for_earlier_top_ups_when_the_app_closes_right_after_the_account_is_added(
+) {
+    const SCANNED_TO: u32 = 500;
+    let tmp = common::secure_tempdir().unwrap();
+    let path = tmp.path().join("wallet.db");
+    let identity = registered_identity();
+
+    let disk = Disk::open(&path, DiskFull::Never);
+    let (manager, w) = first_launch(
+        platform(MNEMONIC_A, Some(identity.clone()), None).await,
+        disk.clone(),
+        MNEMONIC_A,
+    )
+    .await;
+    manager
+        .get_wallet(&w)
+        .await
+        .unwrap()
+        .identity()
+        .discover_from_seed(scan_from_zero(), &seed(MNEMONIC_A))
+        .await
+        .expect("the restore finds the identity");
+    // What the older version left: a finished scan and no top-up account.
+    disk.store(
+        w,
+        PlatformWalletChangeSet {
+            core: Some(CoreChangeSet {
+                synced_height: Some(SCANNED_TO),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    disk.with(|p| {
+        let conn = p.lock_conn_for_test();
+        for table in ["account_registrations", "core_address_pool"] {
+            let deleted = conn
+                .execute(
+                    &format!("DELETE FROM {table} WHERE account_type = 'identity_topup'"),
+                    [],
+                )
+                .unwrap();
+            assert!(deleted > 0, "{table} held the account");
+        }
+    });
+    end_process(manager, &disk).await;
+
+    let disk = Disk::open(&path, DiskFull::Never);
+    let manager = relaunch(
+        platform(MNEMONIC_A, Some(identity.clone()), None).await,
+        disk.clone(),
+    )
+    .await;
+    assert_eq!(
+        top_up_account_and_scan(&manager, &w).await,
+        (false, SCANNED_TO)
+    );
+    manager
+        .get_wallet(&w)
+        .await
+        .unwrap()
+        .identity()
+        .load_identity_by_index_from_seed(0, &seed(MNEMONIC_A))
+        .await
+        .expect("load")
+        .expect("the identity is registered");
+    assert_eq!(top_up_account_and_scan(&manager, &w).await, (true, 0));
+    end_process(manager, &disk).await;
+
+    let disk = Disk::open(&path, DiskFull::Never);
+    let manager = relaunch(
+        platform(MNEMONIC_A, Some(identity.clone()), None).await,
+        disk.clone(),
+    )
+    .await;
+    assert_eq!(top_up_account_and_scan(&manager, &w).await, (true, 0));
+    end_process(manager, &disk).await;
+}
+
+// ---------------------------------------------------------------------------
 // Keys a refresh finds (added from another device)
 // ---------------------------------------------------------------------------
 
@@ -564,7 +650,10 @@ async fn should_store_a_key_a_refresh_finds_so_it_survives_a_restart() {
         .discover_from_seed(scan_from_zero(), &seed(MNEMONIC_A))
         .await
         .expect("restore");
-    iw.identity().refresh_identity(&id).await.expect("refresh");
+    iw.identity()
+        .refresh_identity(&id, None)
+        .await
+        .expect("refresh");
     assert_eq!(held_key_ids(&manager, &w, &id).await, vec![0, 1, 2, 3]);
     let rows = disk.key_rows(&w, &id);
     assert!(rows.contains_key(&3), "the refreshed key has a row");
@@ -633,7 +722,10 @@ async fn should_store_a_key_core_re_enabled_so_it_survives_a_restart() {
         .await
         .expect("restore");
     assert!(disk.key_rows(&w, &id)[&2].public_key.is_disabled());
-    iw.identity().refresh_identity(&id).await.expect("refresh");
+    iw.identity()
+        .refresh_identity(&id, None)
+        .await
+        .expect("refresh");
     let rows = disk.key_rows(&w, &id);
     assert!(
         !rows[&2].public_key.is_disabled(),

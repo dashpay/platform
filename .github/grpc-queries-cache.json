@@ -195,7 +195,7 @@
     "getShieldedNotesCount": {
       "status": "implemented"
     },
-    "subscribeToStateTransitions": {
+    "subscribeToEvents": {
       "status": "implemented"
     }
   }

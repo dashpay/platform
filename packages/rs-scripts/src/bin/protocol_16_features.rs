@@ -161,9 +161,16 @@ enum Scenario {
         #[arg(long = "security-level", default_value = "high")]
         security_level: String,
 
-        /// Give the key an expiry this many seconds from now: a temporary key
+        /// Give the key an expiry this many seconds from now: a temporary key. From protocol
+        /// version 16 a temporary classical key lasts at most 14 days and needs
+        /// `--total-budget`
         #[arg(long = "expires-in-seconds")]
         expires_in_seconds: Option<u64>,
+
+        /// Give the key a total budget of this many credits: at most 10 Dash
+        /// (1,000,000,000,000) for a temporary classical key
+        #[arg(long = "total-budget")]
+        total_budget: Option<u64>,
     },
 
     /// Send credits from the identity to new platform addresses
@@ -317,14 +324,15 @@ fn parse_witness_form(s: &str) -> Result<WitnessForm, String> {
 }
 
 /// The bytes the private key of `key_type` takes: the 64 byte seed of an ML-KEM key, the 48
-/// byte scalar of an ECDSA_P384 key, the 80 bytes of an ML_DSA_65_ECDSA_P384 key (a 32 byte
-/// seed and a 48 byte scalar), the 112 bytes of an ML_KEM_768_ECDH_P384 key (a 64 byte seed
-/// and a 48 byte scalar), and 32 bytes for every other type.
+/// byte scalar of an ECDSA_P384 key, the 80 bytes of an ML_DSA_65_ECDSA_P384 or an
+/// ML_DSA_65_ECDSA_P384_HASH256 key (a 32 byte seed and a 48 byte scalar), the 112 bytes of an
+/// ML_KEM_768_ECDH_P384 key (a 64 byte seed and a 48 byte scalar), and 32 bytes for every other
+/// type.
 fn private_key_size(key_type: KeyType) -> usize {
     match key_type {
         KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => 64,
         KeyType::ECDSA_P384 => 48,
-        KeyType::ML_DSA_65_ECDSA_P384 => 80,
+        KeyType::ML_DSA_65_ECDSA_P384 | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => 80,
         KeyType::ML_KEM_768_ECDH_P384 => 112,
         _ => 32,
     }
@@ -680,7 +688,8 @@ fn shows(result: &StateTransitionProofResult, shown: &Shown) -> Result<(), Strin
     let infos = match result {
         StateTransitionProofResult::VerifiedAddressInfos(infos)
         | StateTransitionProofResult::VerifiedIdentityWithAddressInfos(_, infos)
-        | StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(_, infos) => infos,
+        | StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(_, infos)
+        | StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(_, infos) => infos,
         other => return Err(format!("the result holds no addresses: {other}")),
     };
     for (address, credits) in &shown.credited {
@@ -788,6 +797,7 @@ async fn send(
         );
     }
     let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: bytes,
     };
     // One attempt at one node: another node's answer to the same bytes would not say what
@@ -952,8 +962,9 @@ fn reserve_addresses(path: &str, entries: &[AddressEntry]) -> Result<Vec<u32>, S
 }
 
 /// Every private key the credentials file holds for the identity key `id`, in the forms it
-/// is written in: hex for a key `add-key` made, the seed of an ML_DSA_65 key and the WIF
-/// of any other key `register-identity` made.
+/// is written in: hex for a key `add-key` made and for the ML_DSA_65_ECDSA_P384 master key
+/// `register-identity` made, the seed of an ML_DSA_65 key and the WIF of any other key
+/// `register-identity` made.
 fn identity_private_keys(
     creds: &BTreeMap<String, String>,
     id: KeyID,
@@ -1088,6 +1099,7 @@ async fn run(args: Args) -> Result<u8, String> {
             purpose,
             security_level,
             expires_in_seconds,
+            total_budget,
         } => {
             let key_type = parse_key_type(key_type)?;
             let purpose = parse_purpose(&purpose)?;
@@ -1114,13 +1126,19 @@ async fn run(args: Args) -> Result<u8, String> {
                 disabled_at: None,
             }
             .into();
-            if let Some(seconds) = expires_in_seconds {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|e| e.to_string())?
-                    .as_millis();
-                let now = u64::try_from(now).map_err(|e| e.to_string())?;
-                key = key.with_limits(None, Some(expiry_at(now, seconds)?));
+            let expires_at = match expires_in_seconds {
+                Some(seconds) => {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_err(|e| e.to_string())?
+                        .as_millis();
+                    let now = u64::try_from(now).map_err(|e| e.to_string())?;
+                    Some(expiry_at(now, seconds)?)
+                }
+                None => None,
+            };
+            if total_budget.is_some() || expires_at.is_some() {
+                key = key.with_limits(total_budget, expires_at);
             }
             append_creds(
                 &args.creds,
@@ -1152,10 +1170,11 @@ async fn run(args: Args) -> Result<u8, String> {
                 "SENDING an identity update adding key {id}: {key_type:?}, {purpose:?}, \
                  {security_level:?}, {} bytes of key data{}; signed with master key {} ({:?})",
                 key.data().len(),
-                if expires_in_seconds.is_some() {
-                    ", with an expiry"
-                } else {
-                    ""
+                match (total_budget, expires_in_seconds) {
+                    (Some(_), Some(_)) => ", with a budget and an expiry",
+                    (None, Some(_)) => ", with an expiry",
+                    (Some(_), None) => ", with a budget",
+                    (None, None) => "",
                 },
                 master_key.id(),
                 master_key.key_type(),
@@ -1490,6 +1509,7 @@ mod tests {
                 purpose: "authentication".to_string(),
                 security_level: "critical".to_string(),
                 expires_in_seconds: None,
+                total_budget: None,
             }
         );
         assert_eq!(
@@ -1519,6 +1539,10 @@ mod tests {
         assert!(parse_witness_form("keep").is_err());
         assert_eq!(parse_key_type(12), Ok(KeyType::ML_DSA_44));
         assert_eq!(parse_key_type(13), Ok(KeyType::ML_KEM_768_ECDH_P384));
+        assert_eq!(
+            parse_key_type(14),
+            Ok(KeyType::ML_DSA_65_ECDSA_P384_HASH256)
+        );
         assert!(parse_key_type(200).is_err());
         assert!(matches!(parse_network("local"), Ok(Network::Regtest)));
         assert!(parse_dapi_addresses(" , ").is_err());

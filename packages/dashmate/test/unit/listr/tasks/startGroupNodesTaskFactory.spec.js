@@ -64,6 +64,14 @@ describe('startGroupNodesTaskFactory', () => {
     return { dependencies, startGroupNodesTask };
   }
 
+  it('should start a sole miner without waiting for peers or height', async function test() {
+    const { dependencies, startGroupNodesTask } = createFactory(this.sinon);
+    await startGroupNodesTask([createConfig(this.sinon, 'local_1', 20002, 'local', true)]).run({});
+    expect(dependencies.waitForCorePeersConnected).not.to.have.been.called();
+    expect(dependencies.waitForNodesToHaveTheSameHeight).not.to.have.been.called();
+    expect(dependencies.dockerCompose.execCommand).to.have.been.calledOnce();
+  });
+
   it('should wait for every Core node to converge before starting the miner', async function shouldWaitForConvergence() {
     const configs = [
       createConfig(this.sinon, 'local_seed', 19998, 'local', true),

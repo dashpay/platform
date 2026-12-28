@@ -25,6 +25,11 @@ import org.dashfoundation.dashsdk.wallet.op
  * and every method throws (a protocol error when the network is proven below 14 or the SDK
  * is pinned below it; a network error when the network's version could not be read, which
  * can pass on a retry).
+ *
+ * The wallet's side (who of its identities may claim or moderate, claiming a fee pot and the
+ * moderation writes) is the `ManagedPlatformWallet` extension functions of
+ * `org.dashfoundation.dashsdk.wallet` (`contractFeeClaimEligibility`, `claimContractFees`,
+ * `contractModerationOffer`, `moderateContractUser`, ...), as in the Swift SDK.
  */
 class ContractModeration internal constructor(private val sdk: Sdk) {
 

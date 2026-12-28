@@ -7,6 +7,10 @@ fn reserve() -> Credits {
         .expect("latest shield fee reserve must be computable")
 }
 
+fn reserve_for(count: usize) -> Credits {
+    shield_fee_reserve_for_inputs((1..=count).map(indexed_addr), LATEST_PLATFORM_VERSION).unwrap()
+}
+
 fn addr(b: u8) -> PlatformAddress {
     PlatformAddress::P2pkh([b; 20])
 }
@@ -38,12 +42,7 @@ fn max_address_inputs() -> usize {
 fn plan(
     candidates: Vec<(PlatformAddress, Credits)>,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
-    plan_shield_inputs(
-        candidates,
-        reserve(),
-        min_input_amount(),
-        max_address_inputs(),
-    )
+    plan_shield_inputs(candidates, LATEST_PLATFORM_VERSION)
 }
 
 #[test]
@@ -95,8 +94,9 @@ fn accumulates_across_inputs_reserving_only_on_input_0() {
     let candidates = vec![(addr(1), 2 * reserve()), (addr(2), 5 * reserve())];
     let plan = plan(candidates).unwrap();
     let chosen = plan.select_inputs(amount).unwrap();
-    assert_eq!(chosen.get(&addr(1)), Some(&reserve()));
-    assert_eq!(chosen.get(&addr(2)), Some(&(4 * reserve())));
+    let first = 2 * reserve() - reserve_for(2);
+    assert_eq!(chosen.get(&addr(1)), Some(&first));
+    assert_eq!(chosen.get(&addr(2)), Some(&(amount - first)));
     assert_eq!(chosen.values().sum::<u64>(), amount);
 }
 
@@ -121,11 +121,11 @@ fn regression_reports_max_from_usable_suffix_not_total_account_balance() {
         (addr(3), 1_623_849_220),
     ];
     let plan = plan(candidates).unwrap();
-    let expected_max = usable - reserve();
+    let expected_max = usable - reserve_for(2);
 
     assert_eq!(plan.preflight.account_balance_credits, dust + usable);
     assert_eq!(plan.preflight.usable_balance_credits, usable);
-    assert_eq!(plan.preflight.fee_reserve_credits, reserve());
+    assert_eq!(plan.preflight.fee_reserve_credits, reserve_for(2));
     assert_eq!(plan.preflight.max_shieldable_credits, expected_max);
     assert!(plan.preflight.can_shield);
     assert_eq!(plan.preflight.reason, None);
@@ -175,10 +175,16 @@ fn planner_sorts_lexicographically_and_reserves_only_on_input_zero() {
         4 * reserve() + below_reserve
     );
     assert_eq!(plan.preflight.usable_balance_credits, 4 * reserve());
-    assert_eq!(plan.preflight.max_shieldable_credits, 3 * reserve());
+    assert_eq!(
+        plan.preflight.max_shieldable_credits,
+        4 * reserve() - reserve_for(2)
+    );
     let chosen = plan.select_inputs(2 * reserve()).unwrap();
-    assert_eq!(chosen.get(&addr(2)), Some(&reserve()));
-    assert_eq!(chosen.get(&addr(3)), Some(&reserve()));
+    assert_eq!(
+        chosen.get(&addr(2)),
+        Some(&(2 * reserve() - reserve_for(2)))
+    );
+    assert_eq!(chosen.get(&addr(3)), Some(&reserve_for(2)));
     assert!(!chosen.contains_key(&addr(1)));
 }
 
@@ -199,7 +205,7 @@ fn versioned_input_cap_excludes_max_plus_one_candidate_from_capacity_and_selecti
     let plan = plan(candidates).unwrap();
     let expected_account_balance = (max_inputs as u64 + 1) * 2 * reserve();
     let expected_usable_balance = max_inputs as u64 * 2 * reserve();
-    let expected_max = expected_usable_balance - reserve();
+    let expected_max = expected_usable_balance - reserve_for(max_inputs);
 
     assert_eq!(
         plan.preflight.account_balance_credits,
@@ -247,19 +253,75 @@ fn excludes_later_address_below_versioned_minimum_from_max() {
 #[test]
 fn lifts_non_first_greedy_tail_to_versioned_minimum() {
     let minimum = min_input_amount();
-    let plan = plan(vec![
-        (addr(1), 2 * reserve()),
-        (addr(2), minimum.saturating_mul(2)),
-    ])
-    .unwrap();
+    let plan = plan(vec![(addr(1), 2 * reserve()), (addr(2), reserve())]).unwrap();
 
-    let amount = reserve() + 1;
+    let first = 2 * reserve() - reserve_for(2);
+    let amount = first + 1;
     let chosen = plan.select_inputs(amount).unwrap();
-    assert_eq!(chosen.get(&addr(1)), Some(&reserve()));
+    assert_eq!(chosen.get(&addr(1)), Some(&first));
     assert_eq!(chosen.get(&addr(2)), Some(&minimum));
     assert_eq!(chosen.values().sum::<u64>(), amount + minimum - 1);
     assert!(chosen
         .iter()
         .skip(1)
         .all(|(_, requested)| *requested >= minimum));
+}
+
+#[test]
+fn should_reserve_archive_for_large_pq_shield() {
+    let candidates = (0..7)
+        .map(|i| (PlatformAddress::P2pqkh([i; 32]), 1_000_000_000))
+        .collect();
+    let plan = plan_shield_inputs(candidates, PlatformVersion::latest()).unwrap();
+    // The archive must cover at least the full ML-DSA witnesses.
+    assert!(plan.preflight.fee_reserve_credits >= 7 * 5270 * 6750);
+    let chosen = plan
+        .select_inputs(plan.preflight.max_shieldable_credits)
+        .unwrap();
+    assert_eq!(chosen.len(), 7);
+    assert_eq!(
+        chosen.values().sum::<u64>() + plan.preflight.fee_reserve_credits,
+        7_000_000_000
+    );
+}
+
+#[test]
+fn should_match_the_full_shield_template_at_the_input_limit() {
+    let pv = PlatformVersion::latest();
+    let addresses = (0..max_address_inputs()).map(|i| {
+        if i % 2 == 0 {
+            indexed_addr(i)
+        } else {
+            PlatformAddress::P2pqkh([i as u8; 32])
+        }
+    });
+    let reserve = shield_fee_reserve_for_inputs(addresses.clone(), pv).unwrap();
+    let plan = plan_shield_inputs(addresses.map(|a| (a, 2 * reserve)).collect(), pv).unwrap();
+    assert_eq!(plan.preflight.fee_reserve_credits, reserve);
+}
+
+#[test]
+fn should_preserve_the_flat_reserve_before_archive_fees() {
+    let pv = PlatformVersion::get(15).unwrap();
+    let reserve = shield_fee_reserve_credits(pv).unwrap();
+    let plan = plan_shield_inputs(
+        vec![(addr(1), 2 * reserve), (addr(2), min_input_amount())],
+        pv,
+    )
+    .unwrap();
+    assert_eq!(plan.preflight.fee_reserve_credits, reserve);
+    assert_eq!(
+        plan.preflight.max_shieldable_credits,
+        reserve + min_input_amount()
+    );
+}
+
+#[test]
+fn should_use_a_later_payer_if_the_first_cannot_fund_an_extra_witness() {
+    let plan = plan(vec![(addr(1), reserve() + 1), (addr(2), 5 * reserve())]).unwrap();
+    assert_eq!(plan.preflight.max_shieldable_credits, 4 * reserve());
+    assert_eq!(
+        plan.select_inputs(4 * reserve()).unwrap(),
+        BTreeMap::from([(addr(2), 4 * reserve())])
+    );
 }

@@ -2,12 +2,14 @@
 
 use std::time::Duration;
 
+use crate::WalletResult;
 use dash_sdk::dapi_client::CanRetry;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::Fetch;
-use dash_sdk::query_types::IdentityBalance;
+use dash_sdk::query_types::{IdentityBalance, IdentityBalanceAndRevision};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use tokio::time::{sleep, timeout};
 
@@ -17,6 +19,44 @@ use crate::wallet::identity::state::managed_identity::ManagedIdentity;
 use crate::BlockTime;
 
 use super::IdentityWallet;
+
+impl IdentityWallet {
+    pub(super) async fn identity_snapshot(
+        &self,
+        identity_id: &Identifier,
+    ) -> WalletResult<Identity> {
+        let info = self.core.ledger().read().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound(
+                "Wallet info not found in wallet manager".to_string(),
+            )
+        })?;
+        info.identity_manager
+            .identity(identity_id)
+            .map(|managed| managed.identity.clone())
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
+    }
+
+    pub(super) async fn record_credit_balance(
+        &self,
+        identity_id: &Identifier,
+        balance: Credits,
+        metadata: ResponseMetadata,
+    ) -> WalletResult<Credits> {
+        let mut info = self.core.ledger().write().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound(
+                "Wallet info not found in wallet manager".to_string(),
+            )
+        })?;
+        Ok(match info.identity_manager.identity_mut(identity_id) {
+            Some(managed) => managed.persist_confirmed_balance(
+                balance,
+                BlockTime::from(metadata),
+                &self.persister,
+            ),
+            None => balance,
+        })
+    }
+}
 
 /// How many times a balance is read after an operation while the answers are older than it or the
 /// read fails in a way another one may not.
@@ -37,14 +77,42 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Uses the dedicated balance query rather than the local identity snapshot.
     /// No keys, signatures, or state transitions are required. Network failure
     /// leaves the previous balance untouched; persistence failures are returned.
-    pub async fn refresh_identity_balance(
-        &self,
-        identity_id: &Identifier,
-    ) -> Result<u64, PlatformWalletError> {
+    pub async fn refresh_identity_balance(&self, identity_id: &Identifier) -> WalletResult<u64> {
         self.ensure_wallet_identity(identity_id).await?;
         let (balance, metadata) = self.fetch_identity_balance(identity_id).await?;
         self.store_fetched_balance(identity_id, balance, metadata)
             .await
+    }
+
+    /// Read the credit balance and the revision of `identity_id` with one proof and store the
+    /// balance as [`Self::refresh_identity_balance`] does. Returns whether Platform holds a
+    /// later revision than the wallet, which means its keys changed and
+    /// [`Self::refresh_identity`] has to read them, and the height the answer was proved at.
+    ///
+    /// The background read of an identity: the identity coordinator runs it on its timer and
+    /// when a state transition match says the identity's balance may have changed.
+    pub(crate) async fn refresh_balance_and_revision(
+        &self,
+        identity_id: &Identifier,
+    ) -> WalletResult<(bool, u64)> {
+        self.ensure_wallet_identity(identity_id).await?;
+        let (state, metadata) =
+            IdentityBalanceAndRevision::fetch_with_metadata(&self.core.sdk, *identity_id, None)
+                .await?;
+        let (balance, revision) = state.ok_or(PlatformWalletError::IdentityBalanceUnavailable(
+            *identity_id,
+        ))?;
+        let proved_at = metadata.height;
+        self.store_fetched_balance(identity_id, balance, metadata)
+            .await?;
+        let info = self.core.ledger().read().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
+        })?;
+        let revision_ahead = info
+            .identity_manager
+            .wallet_identity(&self.core.wallet_id, identity_id)
+            .is_some_and(|managed| revision > managed.identity.revision());
+        Ok((revision_ahead, proved_at))
     }
 
     /// Bring the credit balance of `identity_id` up to date after an operation it paid for, when
@@ -86,12 +154,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     async fn refresh_balance_to_latest_seen_block(
         &self,
         identity_id: &Identifier,
-    ) -> Result<u64, PlatformWalletError> {
+    ) -> WalletResult<u64> {
         self.ensure_wallet_identity(identity_id).await?;
         let mut attempt = 1;
         loop {
             let failure = match self.fetch_identity_balance(identity_id).await {
                 Ok((balance, metadata)) => match self
+                    .core
                     .sdk
                     .verify_response_metadata(NO_HEIGHT_TOLERANCE_METHOD, &metadata)
                 {
@@ -115,16 +184,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
     }
 
-    async fn ensure_wallet_identity(
-        &self,
-        identity_id: &Identifier,
-    ) -> Result<(), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+    async fn ensure_wallet_identity(&self, identity_id: &Identifier) -> WalletResult<()> {
+        let info = self.core.ledger().read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
         })?;
         info.identity_manager
-            .wallet_identity(&self.wallet_id, identity_id)
+            .wallet_identity(&self.core.wallet_id, identity_id)
             .map(|_| ())
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
     }
@@ -132,9 +197,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     async fn fetch_identity_balance(
         &self,
         identity_id: &Identifier,
-    ) -> Result<(Credits, ResponseMetadata), PlatformWalletError> {
+    ) -> WalletResult<(Credits, ResponseMetadata)> {
         let (balance, metadata) =
-            IdentityBalance::fetch_with_metadata(&self.sdk, *identity_id, None).await?;
+            IdentityBalance::fetch_with_metadata(&self.core.sdk, *identity_id, None).await?;
         let balance = balance.ok_or(PlatformWalletError::IdentityBalanceUnavailable(
             *identity_id,
         ))?;
@@ -147,14 +212,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         identity_id: &Identifier,
         balance: Credits,
         metadata: ResponseMetadata,
-    ) -> Result<Credits, PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
+    ) -> WalletResult<Credits> {
+        let mut info = self.core.ledger().write().await.map_err(|_| {
             PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
         })?;
         let managed = info
             .identity_manager
-            .wallet_identity_mut(&self.wallet_id, identity_id)
+            .wallet_identity_mut(&self.core.wallet_id, identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         self.persist_refreshed_balance(managed, balance, BlockTime::from(metadata))?;
         Ok(managed.identity.balance())
@@ -165,7 +229,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         managed: &mut ManagedIdentity,
         balance: u64,
         block_time: BlockTime,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         managed.persist_refreshed_balance(balance, block_time, &self.persister)
     }
 
@@ -178,10 +242,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let Some(balance) = owner_balance else {
             return;
         };
-        let mut wm = self.wallet_manager.write().await;
-        let Some(managed) = wm.get_wallet_info_mut(&self.wallet_id).and_then(|info| {
+        let mut state = self.core.ledger().write().await;
+        let Some(managed) = state.as_mut().ok().and_then(|info| {
             info.identity_manager
-                .wallet_identity_mut(&self.wallet_id, owner_id)
+                .wallet_identity_mut(&self.core.wallet_id, owner_id)
         }) else {
             tracing::debug!(identity = %owner_id,
                 "Proven owner balance ignored: identity is not owned by this wallet");

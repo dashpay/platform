@@ -19,6 +19,10 @@ pub struct EmergencySwitchPauseTier {
 
 #[derive(Clone, Debug, Default)]
 pub struct SystemLimits {
+    /// Most TRANSFER keys a withdrawal without an output script may choose from.
+    /// Generation 1 of `fetch_withdrawal_destination_key` reads one more to detect overflow.
+    /// Earlier versions use a fixed window and leave this unset.
+    pub max_transfer_keys_read_for_withdrawal: Option<u16>,
     /// Maximum retained revisions removed by one erase, read by
     /// `erase_document_for_contract_operations` 0; absent before lifecycle activation.
     pub max_document_revisions_erased_per_transition: Option<u16>,
@@ -146,6 +150,13 @@ pub struct SystemLimits {
     /// in the earlier tables, which refuse the transition before validating it. Read by the
     /// transition's basic structure 0.
     pub max_private_document_entries_per_transition: Option<u16>,
+    /// Most targets one `PrivateDocumentCreateFromShieldedPool` of version 1 may name (protocol
+    /// version 16): 4 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where the
+    /// transition appends to one store and names none. A target is a bucket of a private
+    /// document type of a contract, and each costs a node a contract read and a store read
+    /// before the transition is paid for, so the number is kept small: a key exchange and the
+    /// first document under it take two. Read by the transition's basic structure 0.
+    pub max_private_document_targets_per_transition: Option<u16>,
     /// Most buckets a private document type may declare (`private.buckets`, protocol version
     /// 16): 256 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where a private type has
     /// one store. A bucket is a store of its own under the type, at the one-byte key of its
@@ -262,11 +273,13 @@ pub struct SystemLimits {
     pub max_role_delegation_depth: u16,
     /// The most steps the contract-wide checks of a contract's roles may take: one per leaf of
     /// a role on every pass over it (reading it, checking it against its source, judging it
-    /// with each type naming it, collecting its scope keys, reading its scope-owner form), and
-    /// one per role and scope key classified (open, closed, or closed relative to a scope) and
-    /// per leaf and subject judged, a remembered answer included. A contract over it is
-    /// refused. The classifier memoises every answer, so no contract the other limits admit
-    /// comes near it; it bounds the work of every validator against a check that would not.
+    /// with each type naming it, classifying it), and, classifying it open, closed, or closed
+    /// relative to a scope, one per role and subject judged, a remembered answer included, one
+    /// per property a leaf reads of its source and per generated property looked at to find
+    /// them, and one per rule of the source each time its rules are read. A contract over it is
+    /// refused. The classifier judges a leaf once, and once more for each scope key every leaf
+    /// open globally reads, so a contract takes a small multiple of its leaves; this bounds the
+    /// work of every validator for one whose leaves, rules and subjects multiply.
     /// Read by `validate_permissions` 0 (protocol version 16); no earlier version reads it.
     pub max_role_classification_steps: u32,
     /// General wire limit in bytes, checked before decoding. Every transition is held to
@@ -281,7 +294,9 @@ pub struct SystemLimits {
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
     ///
-    /// This cap is load-bearing for state correctness, not merely a size or throughput limit.
+    /// Through protocol version 15 the cap is one. From protocol version 16 V1 admits
+    /// up to ten items, and `process_batch` applies each item separately in wire order
+    /// within a single atomic trial. V0 still admits one. The distinction matters because
     /// `BatchTransitionAction::into_high_level_drive_operations` flattens every transition of a
     /// batch into one `Vec<DriveOperation>`, and `apply_drive_operations` turns that vector into
     /// a single GroveDB batch. Within one such batch the ordinary document Add/Update/Delete
@@ -289,69 +304,27 @@ pub struct SystemLimits {
     /// has become empty and should be removed sees committed state plus only the operations of
     /// its own conversion.
     ///
-    /// While the cap is 1, no two document operations can share a GroveDB batch *by way of a
-    /// batch state transition*, so on that route the blindness has nothing to act on. Raise it
-    /// and two operations that jointly empty a group each observe the other's document still
-    /// committed, each conclude the group is not yet empty, and the group tree survives with no
-    /// documents behind it. On a ranked index that leftover tree is mirrored into the aggregate
-    /// secondary, so the group keeps ranking with a zero aggregate — sorting ahead of every
-    /// group with a positive one — and, because primary and secondary agree that the empty
-    /// group exists, the state is internally consistent: integrity verification passes and
-    /// proofs attest the wrong ranking against the live root hash.
+    /// Two deletes flattened together can each see the other's document and leave an
+    /// empty group that still ranks at zero. The ignored cases in Drive's
+    /// `batched_group_drain` exercise that shared write path directly. In an atomic batch
+    /// the second delete sees the first through the transaction instead. The same ordering
+    /// protects counter moves, pool balances and aggregate reads across items.
     ///
-    /// The cap is not the only thing standing between that machinery and a live path, and a
-    /// reader raising it needs to know what the others are:
+    /// Other write paths have their own rules:
     ///
-    /// * `Drive::update_contract_keywords_operations` puts N blind document deletes and M adds
-    ///   in one batch over a single shared index group. Every batch it actually emits refills
-    ///   the group it empties, but only because its caller skips it outright when the new
-    ///   keyword set is empty — and that skip is a shield, not a fix. Called directly with an
-    ///   empty set it does strand the group, and the skip leaves the old keyword documents in
-    ///   place, so a contract that clears its keywords keeps being found under them. Both
-    ///   halves are pinned by tests; see the call site in `update_contract_v1`.
+    /// * `Drive::update_contract_keywords_operations` puts N document deletes and M adds in one
+    ///   batch over a single shared index group. Up to protocol version 15 the deletes are
+    ///   blind. Every batch it actually emits there refills the group it empties, but only
+    ///   because its caller skips it outright when the new keyword set is empty, and that skip
+    ///   is a shield, not a fix. Called directly with an empty set it does strand the group,
+    ///   and the skip leaves the old keyword documents in place, so a contract that clears its
+    ///   keywords keeps being found under them. Both halves are pinned by tests; see the call
+    ///   site in `update_contract_v1`. From protocol version 16 the deletes know the rest of
+    ///   the batch, and an empty set deletes the documents and their group.
     /// * `DocumentOperationType::MultipleDocumentOperationsForSameContractDocumentType` threads
     ///   the accumulated operations through, so document operations in *that* variant do see
     ///   their siblings — which is why the withdrawal paths batch many documents safely. It is
     ///   not a drop-in for batch transitions: it carries no delete variant.
-    /// * A `summableOffCountIndex` counter is read and rewritten by each document conversion
-    ///   (`Drive::add_summable_off_count_counter_operations`). Two documents of one batch in one
-    ///   counter group, which a source keyed by more than its owner admits (a terminal such as
-    ///   `["$ownerId", "emoji"]`), would each read the stored count and write the same next
-    ///   value, losing one move; the group's last delete would then find the counter at zero
-    ///   and fail. Protocol version 14's batch methods refuse such a batch instead
-    ///   (`Drive::refuse_repeated_counter_moves`), but per document type, not per group, and
-    ///   as an internal error: with the cap raised, two likes of different posts, or two posts
-    ///   each preallocating their own counters, would pass validation (the within-batch entry
-    ///   tracker does not claim counter groups) and then fail as an internal error, dropping a
-    ///   valid transition unpaid. Raising the cap therefore needs the counter moves folded
-    ///   across the documents of a batch (one read and one write per counter) in place of
-    ///   that refusal.
-    ///
-    /// * Token shielded pool validation runs against the pre-batch transaction. Its accepted-action
-    ///   tracker refuses cross-candidate `(token_id, nullifier)` overlap for spends, outputs-only
-    ///   dummy nullifiers and shielded document payments, before document triggers. Only finally
-    ///   accepted pool writers reserve nullifiers; a non-closing group action is checked but
-    ///   reserves nothing. This closes the nullifier dependency on the cap, including pure
-    ///   shielded transfers whose pool total never changes. Pool balance writes remain absolute:
-    ///   repeated pool-total writes are refused by `refuse_repeated_token_balance_writes` as an
-    ///   internal error. Raising the cap still requires delta-based pool balance writes and a
-    ///   review of the other balance, nonce, counter and group dependencies above.
-    ///
-    /// * The batch minimum balance pre-check reserves the compute fee of every shielded pool
-    ///   bundle a batch carries, on top of `document_batch_sub_transition` per sub-transition.
-    ///   It refuses nobody who could have paid only because a bundle-carrying sub-transition's
-    ///   metered fee is itself far above that flat minimum: the band the floor newly refuses is
-    ///   `metered_fee < flat_minimum` wide, and one pool action's ~550 metered storage bytes
-    ///   price it two orders of magnitude above the 100,000 flat minimum, so the band is empty.
-    ///   A cap above one does not by itself change that — the floor and the charge are both
-    ///   per sub-transition — but a later change that lets a batch carry a bundle alongside
-    ///   sub-transitions cheaper than the flat minimum would reopen it, and the floor would
-    ///   then start refusing batches that fee validation would have executed. Recheck the
-    ///   inequality rather than assuming it.
-    ///
-    /// Five cases in `rs-drive`'s `batched_group_drain` suite are `#[ignore]`d for exactly this
-    /// reason; the rest of that suite runs. Anyone raising this cap should un-ignore those five
-    /// first and make them pass.
     pub max_transitions_in_documents_batch: u16,
     /// Maximum paid multi-item batch rewinds per block, read by
     /// `process_batch` when set to `Some(0)`.
@@ -479,6 +452,28 @@ pub struct SystemLimits {
     pub max_contract_group_name_length: u16,
     /// Maximum length, in characters, of a contract group description.
     pub max_contract_group_description_length: u16,
+    /// Most keywords a data contract may have. Read by `DataContract::validate_keywords`, which
+    /// contract create (`validate_basic_structure` 0) and contract update (`validate_update` 0
+    /// and later) run, like the two limits on a keyword's length below.
+    pub max_contract_keywords: u16,
+    /// Least bytes of UTF-8 a data contract keyword takes.
+    pub min_contract_keyword_length: u16,
+    /// Most bytes of UTF-8 a data contract keyword takes.
+    pub max_contract_keyword_length: u16,
+    /// Least length of a data contract description, counted in characters at contract update
+    /// (`validate_update` 0 and later) and, from protocol version 16, at contract create, which
+    /// counts bytes of UTF-8 before (`DataContract::validate_new_contract_description`). Read by
+    /// `DataContract::validate_description`, which both run and which is given the measure.
+    pub min_contract_description_length: u16,
+    /// Most length of a data contract description, counted as `min_contract_description_length`
+    /// is.
+    pub max_contract_description_length: u16,
+    /// Least credits an identity credit transfer to another identity moves. Read by the
+    /// transition's `validate_basic_structure` 0.
+    pub min_identity_credit_transfer_amount: u64,
+    /// Most keys one identity update may disable. Read by the transition's
+    /// `validate_basic_structure` 0.
+    pub max_keys_disabled_per_identity_update: u16,
     /// Maximum number of moderator identities a moderated data contract may name
     /// (`DataContractConfigV2::moderation`); the owner counts when it is named, and moderates
     /// without being named. Contract moderation exists from protocol
@@ -651,8 +646,22 @@ pub struct SystemLimits {
     /// can create in the grid's merged index structure, times its overlap
     /// factor. This gives cleanup capacity above the tree creation rate,
     /// including shared grids and deep suffixes. Each drop is O(1).
-    /// `None` disables cleanup on versions predating the `ttl` key.
+    /// `None` disables cleanup inside writes: on versions predating the `ttl` key, and
+    /// from protocol version 16, where the block end removes expired windows instead
+    /// (`max_time_range_ttl_drops_per_block`).
     pub min_time_range_ttl_drop_operations_per_write: Option<u16>,
+    /// The most work the block end spends on the expired windows of `timeRange` indexes
+    /// with a `ttl`, after the block's state transitions (`drain_expired_time_range_windows`
+    /// v0, protocol version 16): each tree it drops counts 1, and so does each entry of
+    /// the queue of windows it removes. What is left waits for the next block, oldest
+    /// first. Every tree and entry created from protocol version 16 prepaid its removal
+    /// (`FeeTimeRangeTtlVersion`). A drain also takes the expired trees of its grid made
+    /// before that version, which prepaid nothing, so the limit bounds that unpaid work
+    /// too, and with it a block's time.
+    ///
+    /// `None` on protocol versions where the event does not run: those predating the `ttl`
+    /// key, and 14 and 15, which remove expired windows inside writes.
+    pub max_time_range_ttl_drops_per_block: Option<u16>,
     /// Minimum time to live, in seconds, a document type may declare with its `ttl`
     /// keyword, enforced when a contract is registered or updated (full validation only,
     /// like `max_document_ttl_seconds`). A document the cleanup deletes before its writer
@@ -814,6 +823,41 @@ pub struct SystemLimits {
     /// `AddressKeySet::new` from protocol version 16; `None` in the earlier tables,
     /// where no such address or witness decodes.
     pub max_p2pqsh_keys: Option<u8>,
+    /// Longest a temporary classical key may last, in milliseconds: the furthest its expiry
+    /// may be from the time of the block that adds the key, or of the block that moves the
+    /// expiry later. A temporary classical key is an ECDSA_SECP256K1 or ECDSA_P384 key that
+    /// may be added only because it has an expiry (`IdentityPublicKeyInCreation::
+    /// is_temporary_classical_key`). The bound is what makes such a key temporary: a quantum
+    /// computer has at most this long to break it from the block that last set its expiry.
+    /// Read by `validate_identity_public_keys_limits` 1 and by the key limits update
+    /// transformation 1, from protocol version 16; `None` in the earlier tables, where any
+    /// expiry after the block time is accepted.
+    pub max_temporary_classical_key_lifetime_ms: Option<u64>,
+    /// Most credits a temporary classical key may be given as its total budget, when it is
+    /// added and when a key limits update raises the budget. Such a key must carry a budget,
+    /// so this bounds what whoever breaks the key can take from its identity. Read by key
+    /// structure validation 2 and by the key limits update transformation 1, from protocol
+    /// version 16; `None` in the earlier tables, where a budget is optional and has no
+    /// maximum.
+    pub max_temporary_classical_key_budget: Option<u64>,
+    /// Most bytes of text the platform writes into one document on arrival: the values of
+    /// the `generatedFrom` string properties a create, a replace or an indexOnly delete leaves
+    /// out, added up as UTF-8 bytes before any of them is written. A value counts as the
+    /// longer of itself and the text it is generated from, since generating it reads all of
+    /// that text, so this holds the work of generating as well. What a document sends is held
+    /// to the transition's size, and this holds what the platform adds to it. A value the
+    /// document sends itself is not counted. Read by `fill_generated_properties` 1, from
+    /// protocol version 16; `None` in the earlier tables, where generation 0 writes every
+    /// left-out value.
+    pub max_document_generated_bytes: Option<u32>,
+    /// Most different contracts the references of one document write read. A referenced
+    /// contract is read from state and built, once for a write however many of its references
+    /// name it. A write whose references reach one contract more is refused. Registration
+    /// holds a document type to the same number of other contracts named by its references and
+    /// by the roles its permission rules name. Read by the batch
+    /// `document_reference_validation` 2 and by `validate_other_contracts_named` 0, from
+    /// protocol version 16; `None` in the earlier tables, which select neither.
+    pub max_referenced_contracts_per_document: Option<u16>,
 }
 
 #[cfg(test)]
@@ -821,12 +865,10 @@ mod tests {
     use crate::version::protocol_version::PLATFORM_VERSIONS;
     use crate::version::{PlatformVersion, LATEST_VERSION};
 
-    /// The cap is what keeps two document operations out of a shared GroveDB batch, and with
-    /// them the phantom index groups described on `max_transitions_in_documents_batch`. It has
-    /// been 1 since the first mainnet release; a version that relaxes it must be a deliberate,
-    /// reviewed decision rather than a copy-paste into a new `SYSTEM_LIMITS_V*`.
+    /// Historical blocks must replay with the single-item path. Protocol version 16
+    /// is the first to admit multi-item batches and to execute each item separately.
     #[test]
-    fn documents_batch_is_capped_at_one_transition_at_every_protocol_version() {
+    fn should_preserve_the_documents_batch_activation_boundary() {
         // The loop below only inspects what the registry holds, so the registry
         // has to be known complete first. `LATEST_VERSION` is declared
         // independently of `PLATFORM_VERSIONS`, which is what makes it a usable
@@ -841,41 +883,85 @@ mod tests {
             "the protocol version registry does not hold every declared version, so the cap \
              would go unchecked on the ones it is missing"
         );
-        for platform_version in PLATFORM_VERSIONS {
-            assert_eq!(
-                platform_version
-                    .system_limits
-                    .max_transitions_in_documents_batch,
-                1,
-                "protocol version {} allows more than one transition per documents batch; \
-                 token shielded pools rely on this cap for two separate properties, so read \
-                 the documentation on SystemLimits::max_transitions_in_documents_batch \
-                 for what that exposes",
-                platform_version.protocol_version
-            );
+        for (index, version) in PLATFORM_VERSIONS.iter().enumerate() {
+            let protocol = version.protocol_version;
+            assert_eq!(protocol as usize, index + 1);
+            let limits = &version.system_limits;
+            let processing = &version.drive_abci.methods.state_transition_processing;
+            if protocol <= 15 {
+                assert_eq!(limits.max_transitions_in_documents_batch, 1, "PV{protocol}");
+                assert_eq!(processing.process_batch, None, "PV{protocol}");
+                assert_eq!(limits.max_paid_rewinds_per_block, None, "PV{protocol}");
+            } else if protocol == 16 {
+                assert_eq!(limits.max_transitions_in_documents_batch, 10);
+                assert_eq!(processing.process_batch, Some(0));
+                assert_eq!(limits.max_paid_rewinds_per_block, Some(4));
+                assert_eq!(
+                    version.drive.methods.prove.prove_batch_state_transition,
+                    Some(0)
+                );
+            }
         }
     }
 
-    /// The mock versions are never live, but they do execute state transitions
-    /// in drive-abci's protocol-upgrade suite, and one of them hand-writes its
-    /// `SystemLimits` rather than reusing a `SYSTEM_LIMITS_V*` — so it is the
-    /// one place the loop above cannot reach. A mock at a raised cap would
-    /// surface the phantom-group defect there as an unexplained failure.
-    ///
-    /// `PLATFORM_TEST_VERSIONS` is a process-global `OnceLock`, so if another
-    /// test in this binary initialised it first this asserts over whatever is
-    /// actually in use rather than over the defaults named here. That is the
-    /// more useful of the two, and deliberate.
+    /// Admission and execution must agree. The executor requires ordered nonces,
+    /// a funded refusal, a rewind budget, fee settlement and a merged state proof.
+    #[test]
+    fn should_select_multi_item_batch_rules_together() {
+        for version in PLATFORM_VERSIONS {
+            let protocol = version.protocol_version;
+            let limits = &version.system_limits;
+            let processing = &version.drive_abci.methods.state_transition_processing;
+            let multi_item = limits.max_transitions_in_documents_batch > 1;
+            assert_eq!(
+                processing.process_batch.is_some(),
+                multi_item,
+                "PV{protocol}"
+            );
+            if !multi_item {
+                continue;
+            }
+            let validation = &version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .batch_state_transition;
+            let structure = version
+                .dpp
+                .state_transitions
+                .documents
+                .documents_batch_transition
+                .validation
+                .validate_base_structure;
+            let proof = version.drive.methods.prove.prove_batch_state_transition;
+            assert!(limits.max_paid_rewinds_per_block.is_some(), "PV{protocol}");
+            assert!(proof.is_some(), "PV{protocol}");
+            assert!(structure >= 1, "PV{protocol}");
+            assert_eq!(
+                validation.identity_minimum_balance_pre_check, 2,
+                "PV{protocol}"
+            );
+            assert!(validation.revision >= 1, "PV{protocol}");
+            assert!(
+                processing.process_raw_state_transitions >= 1,
+                "PV{protocol}"
+            );
+            assert!(
+                version.drive_abci.methods.engine.check_tx >= 1,
+                "PV{protocol}"
+            );
+            assert!(processing.validate_fees_of_event >= 2, "PV{protocol}");
+            assert!(processing.execute_event >= 3, "PV{protocol}");
+        }
+    }
+
+    /// Exercise every default upgrade fixture without initializing the shared mock registry.
     #[cfg(feature = "mock-versions")]
     #[test]
-    fn mock_platform_versions_carry_the_same_documents_batch_cap() {
-        use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
-        use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
-        use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
-        use crate::version::protocol_version::PLATFORM_TEST_VERSIONS;
+    fn should_keep_mock_platform_versions_at_one_item_without_a_batch_executor() {
+        use crate::version::protocol_version::DEFAULT_PLATFORM_TEST_VERSIONS;
 
-        let versions = PLATFORM_TEST_VERSIONS
-            .get_or_init(|| vec![TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4]);
+        let versions = DEFAULT_PLATFORM_TEST_VERSIONS;
         assert!(
             !versions.is_empty(),
             "the mock version registry is empty; this test would assert nothing"
@@ -886,10 +972,16 @@ mod tests {
                     .system_limits
                     .max_transitions_in_documents_batch,
                 1,
-                "mock platform version {} allows more than one transition per documents \
-                 batch; token shielded pools rely on this cap for two separate properties, so \
-                 read SystemLimits::max_transitions_in_documents_batch",
+                "mock protocol version {}",
                 platform_version.protocol_version
+            );
+            assert_eq!(
+                platform_version
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+                    .process_batch,
+                None
             );
         }
     }
@@ -911,6 +1003,101 @@ mod tests {
                 .max_document_value_depth,
             Some(256)
         );
+    }
+
+    /// The checks that bound a temporary classical key read both limits, and a table that
+    /// selects one of them without the limits would fail every transition it reaches with an
+    /// internal error. They come together: the key structure check that bounds the budget, the
+    /// limits check that bounds the expiry, and the key limits update that keeps both.
+    #[test]
+    fn should_set_the_temporary_classical_key_limits_wherever_their_checks_are_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limits = &platform_version.system_limits;
+            let state_transitions = &platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions;
+            let key_limits_update = &state_transitions.identity_key_limits_update_state_transition;
+            let selected = [
+                platform_version
+                    .dpp
+                    .state_transition_method_versions
+                    .public_key_in_creation_methods
+                    .validate_identity_public_keys_structure
+                    >= 2,
+                state_transitions
+                    .common_validation_methods
+                    .validate_identity_public_keys_limits
+                    >= Some(1),
+                key_limits_update.state >= 1,
+                key_limits_update.transform_into_action >= 1,
+            ];
+            let has_limits = [
+                limits.max_temporary_classical_key_lifetime_ms.is_some(),
+                limits.max_temporary_classical_key_budget.is_some(),
+            ];
+            let bounded = selected[0];
+            assert!(
+                selected.iter().all(|check| *check == bounded)
+                    && has_limits.iter().all(|has_limit| *has_limit == bounded),
+                "protocol version {}: checks selected {selected:?}, limits set {has_limits:?}",
+                platform_version.protocol_version
+            );
+        }
+    }
+
+    /// The generations holding a document write and a document type to a number of referenced
+    /// contracts read it from the limits, and hold them to nothing without it. They come
+    /// together.
+    #[test]
+    fn should_set_the_referenced_contracts_limit_wherever_its_checks_are_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limited = platform_version
+                .system_limits
+                .max_referenced_contracts_per_document
+                .is_some();
+            let write_check = platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .batch_state_transition
+                .document_reference_validation
+                >= 2;
+            let registration_check = platform_version
+                .dpp
+                .contract_versions
+                .methods
+                .validate_other_contracts_named
+                .is_some();
+            let version = platform_version.protocol_version;
+            assert_eq!(write_check, limited, "protocol version {version}");
+            assert_eq!(registration_check, limited, "protocol version {version}");
+        }
+    }
+
+    /// The arrival fill of generation 1 reads the limit on what it writes, and a table that
+    /// selects it without the limit would fail every document write on a type with a generated
+    /// property with an internal error. They come together.
+    #[test]
+    fn should_set_the_generated_bytes_limit_wherever_the_limited_fill_is_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limited_fill = platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .methods
+                .fill_generated_properties
+                >= Some(1);
+            assert_eq!(
+                platform_version
+                    .system_limits
+                    .max_document_generated_bytes
+                    .is_some(),
+                limited_fill,
+                "protocol version {}",
+                platform_version.protocol_version
+            );
+        }
     }
 
     /// An emergency switch's pause tiers fire in the order of the table, each spending the ones

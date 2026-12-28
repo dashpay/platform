@@ -2,6 +2,7 @@
 //! frees the name for anybody to register again, or a tombstone, which removes it and keeps
 //! anybody from registering it again.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::documents::transitions::DocumentDeleteResult;
@@ -17,10 +18,12 @@ use dpp::prelude::DataContract;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
 
-use crate::changeset::{DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry};
+use crate::changeset::{
+    DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry, DpnsNameStateKey,
+};
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
 
-use super::super::contact_requests::GatedSigner;
+use super::super::gated_signer::GatedSigner;
 use super::super::signing_key::SigningAttempts;
 use super::super::{usable_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::{now_ms, DpnsDomainState, IdentityWallet, DPNS_DOCUMENT_TYPE};
@@ -234,6 +237,29 @@ fn earlier_give_up_unconfirmed(name: &str) -> PlatformWalletError {
     )))
 }
 
+/// The security levels the one key signing a give-up acting on `document_type_names` of
+/// `contract` may have: those of the strongest requirement among the types, as Platform takes
+/// for the batch.
+pub(super) fn give_up_signing_levels(
+    contract: &DataContract,
+    document_type_names: &[&str],
+) -> Result<Vec<SecurityLevel>, PlatformWalletError> {
+    let requirements = document_type_names
+        .iter()
+        .map(|document_type_name| {
+            contract
+                .document_type_for_name(document_type_name)
+                .map(|document_type| document_type.security_level_requirement())
+                .map_err(|error| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "DPNS contract has no {document_type_name:?} document type: {error}"
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SecurityLevel::strongest(requirements).document_signing_levels())
+}
+
 impl IdentityWallet {
     /// Which ways the network accepts for `owner_identity_id` to give up `name` ("alice" or
     /// "alice.dash"): a delete, a tombstone, or either. Nothing is signed or broadcast.
@@ -249,7 +275,7 @@ impl IdentityWallet {
         &self,
         owner_identity_id: &Identifier,
         name: &str,
-    ) -> Result<DpnsNameGiveUpChoices, PlatformWalletError> {
+    ) -> WalletResult<DpnsNameGiveUpChoices> {
         self.dpns_give_up_target(owner_identity_id, name)
             .await
             .map(|target| target.choices)
@@ -259,16 +285,25 @@ impl IdentityWallet {
         &self,
         owner_identity_id: &Identifier,
         name: &str,
-    ) -> Result<DpnsGiveUpTarget, PlatformWalletError> {
+    ) -> WalletResult<DpnsGiveUpTarget> {
         let key = (*owner_identity_id, normalize_dpns_label(name));
-        let seen = self.dpns_operation_gate.holder(&key);
+        let seen = self.operations.dpns_operation_gate.holder(&key);
         let options = self
+            .core
             .sdk
             .dpns_name_give_up_options(name)
             .await
-            .map_err(|error| give_up_error(error, name))?;
+            .map_err(|error| {
+                let error = give_up_error(error, name);
+                // An earlier give-up of the name that is still held may execute.
+                if self.operations.dpns_operation_gate.holder(&key).is_some() {
+                    error
+                } else {
+                    error.before_dispatch()
+                }
+            })?;
         let Some(options) = options else {
-            self.dpns_operation_gate.release(&key, seen);
+            self.operations.dpns_operation_gate.release(&key, seen);
             return Err(PlatformWalletError::DpnsNameNotFound {
                 name: name.to_string(),
             });
@@ -276,12 +311,12 @@ impl IdentityWallet {
         let state = DpnsDomainState::from_document(&options.domain)?;
         let owner_id = options.domain.owner_id();
         if owner_id != *owner_identity_id {
-            self.dpns_operation_gate.release(&key, seen);
+            self.operations.dpns_operation_gate.release(&key, seen);
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "DPNS name {name:?} is owned by {owner_id}, not by {owner_identity_id}"
             )));
         }
-        if self.dpns_operation_gate.holder(&key).is_some() {
+        if self.operations.dpns_operation_gate.holder(&key).is_some() {
             return Err(earlier_give_up_unconfirmed(name));
         }
         Ok(DpnsGiveUpTarget {
@@ -313,11 +348,11 @@ impl IdentityWallet {
         expected_document_id: &Identifier,
         method: DpnsNameGiveUpMethod,
         signer: &S,
-    ) -> Result<DpnsNameGivenUp, PlatformWalletError>
+    ) -> WalletResult<DpnsNameGivenUp>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         let target = self.dpns_give_up_target(owner_identity_id, name).await?;
         if target.choices.document_id != *expected_document_id {
             return Err(PlatformWalletError::InvalidParameter(format!(
@@ -333,10 +368,11 @@ impl IdentityWallet {
             )));
         }
         let current_contract = self
+            .core
             .sdk
             .fetch_current_dpns_contract()
             .await
-            .map_err(|error| give_up_error(error, name))?;
+            .map_err(|error| give_up_error(error, name).before_dispatch())?;
         let (document_types, scope): (Vec<&str>, SigningScope<'_>) = match method {
             DpnsNameGiveUpMethod::Delete => (
                 vec![DPNS_DOCUMENT_TYPE],
@@ -353,6 +389,7 @@ impl IdentityWallet {
                             "DPNS contract has no {DPNS_TOMBSTONE_DOCUMENT_TYPE:?} document \
                              type: {error}"
                         ))
+                        .before_dispatch()
                     })?;
                 (
                     std::iter::once(DPNS_TOMBSTONE_DOCUMENT_TYPE)
@@ -374,7 +411,9 @@ impl IdentityWallet {
                 &attempts,
             )
         };
-        let first_signing_key = select_signing_key().await?;
+        let first_signing_key = select_signing_key()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let unresolved_key = (*owner_identity_id, target.state.normalized_label.clone());
         let gated = GatedSigner::new(&attempts, self);
@@ -383,7 +422,9 @@ impl IdentityWallet {
             || Some(attempt.load(std::sync::atomic::Ordering::Relaxed)).filter(|n| *n != 0);
         let hold = || {
             attempt.store(
-                self.dpns_operation_gate.hold(unresolved_key.clone()),
+                self.operations
+                    .dpns_operation_gate
+                    .hold(unresolved_key.clone()),
                 std::sync::atomic::Ordering::Relaxed,
             );
         };
@@ -393,13 +434,16 @@ impl IdentityWallet {
         };
         let sent_error = |error: dash_sdk::Error| {
             if !error.is_state_transition_result_unconfirmed() || gated.removed() {
-                self.dpns_operation_gate
+                self.operations
+                    .dpns_operation_gate
                     .release(&unresolved_key, own_attempt());
             }
             if gated.removed() {
-                return PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id));
+                return PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                    self.core.wallet_id,
+                ));
             }
-            give_up_error(error, name)
+            attempts.before_dispatch_unless_signed(give_up_error(error, name))
         };
         let (held, sent_error, checked) = (&held, &sent_error, &target);
         let fallback = &std::sync::atomic::AtomicBool::new(false);
@@ -423,6 +467,7 @@ impl IdentityWallet {
                     Ok(match method {
                         DpnsNameGiveUpMethod::Delete => {
                             let DocumentDeleteResult::Deleted(_) = self
+                                .core
                                 .sdk
                                 .delete_dpns_domain(checked.domain.clone(), &signing_key, held)
                                 .await
@@ -431,6 +476,7 @@ impl IdentityWallet {
                         }
                         DpnsNameGiveUpMethod::Tombstone => {
                             let tombstone = self
+                                .core
                                 .sdk
                                 .tombstone_dpns_name(name, *owner_identity_id, signing_key, held)
                                 .await
@@ -443,7 +489,8 @@ impl IdentityWallet {
                 },
             )
             .await?;
-        self.dpns_operation_gate
+        self.operations
+            .dpns_operation_gate
             .release(&unresolved_key, own_attempt());
         self.forget_given_up_dpns_name(owner_identity_id, &target)
             .await;
@@ -472,22 +519,22 @@ impl IdentityWallet {
                 && entry.normalized_parent_domain_name == *parent
                 && matches!(entry.status, DpnsNameSaleStatus::Owned)
         };
-        let mut wm = self.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
-        let mut removed: BTreeSet<Identifier> = info
+        let mut removed: BTreeSet<DpnsNameStateKey> = info
             .dpns_name_states
             .values()
             .filter(|entry| same_name(entry))
-            .map(|entry| entry.document_id)
+            .map(DpnsNameStateEntry::key)
             .collect();
-        removed.insert(target.choices.document_id);
+        let target_key = (*owner_identity_id, target.choices.document_id);
+        removed.insert(target_key);
         let rows = DpnsNameStateChangeSet {
             removed: removed.clone(),
             ..Default::default()
         };
-        if let Err(error) = self.persister.withdraw_durably(rows.into()) {
+        if let Err(error) = self.persister.store(rows.into()) {
             tracing::error!(
                 identity = %owner_identity_id,
                 document = %target.choices.document_id,
@@ -495,28 +542,26 @@ impl IdentityWallet {
                  the label and a row of the name so the next marketplace sync removes both: \
                  {error:?}"
             );
-            info.dpns_name_states
-                .entry(target.choices.document_id)
-                .or_insert_with(|| {
-                    target
-                        .state
-                        .to_entry(*owner_identity_id, DpnsNameSaleStatus::Owned, now_ms())
-                });
+            info.dpns_name_states.entry(target_key).or_insert_with(|| {
+                target
+                    .state
+                    .to_entry(*owner_identity_id, DpnsNameSaleStatus::Owned, now_ms())
+            });
             return;
         }
-        for document_id in &removed {
-            info.dpns_name_states.remove(document_id);
+        for key in &removed {
+            info.dpns_name_states.remove(key);
         }
 
         let mut keep_label = true;
         for _ in 0..STORED_ROW_LOOKUPS {
             match self.persister.get_dpns_name_state(owner_identity_id, label) {
-                Ok(Some(entry)) if same_name(&entry) && !removed.contains(&entry.document_id) => {
+                Ok(Some(entry)) if same_name(&entry) && !removed.contains(&entry.key()) => {
                     let row = DpnsNameStateChangeSet {
-                        removed: BTreeSet::from([entry.document_id]),
+                        removed: BTreeSet::from([entry.key()]),
                         ..Default::default()
                     };
-                    if let Err(error) = self.persister.withdraw_durably(row.into()) {
+                    if let Err(error) = self.persister.store(row.into()) {
                         tracing::error!(
                             identity = %owner_identity_id,
                             document = %entry.document_id,
@@ -525,7 +570,7 @@ impl IdentityWallet {
                         );
                         break;
                     }
-                    removed.insert(entry.document_id);
+                    removed.insert(entry.key());
                 }
                 Ok(Some(entry))
                     if matches!(entry.status, DpnsNameSaleStatus::Owned)
@@ -561,7 +606,7 @@ impl IdentityWallet {
 
         let Some(managed) = info
             .identity_manager
-            .wallet_identity_mut(&self.wallet_id, owner_identity_id)
+            .wallet_identity_mut(&self.core.wallet_id, owner_identity_id)
         else {
             return;
         };
@@ -569,10 +614,7 @@ impl IdentityWallet {
         managed.dpns_names.retain(|known| {
             convert_to_homograph_safe_chars(&known.label) != target.state.normalized_label
         });
-        if let Err(error) = self
-            .persister
-            .store_durably(managed.snapshot_changeset().into())
-        {
+        if let Err(error) = self.persister.store(managed.snapshot_changeset().into()) {
             tracing::error!(
                 identity = %owner_identity_id,
                 document = %target.choices.document_id,
@@ -590,32 +632,15 @@ impl IdentityWallet {
         document_type_names: &[&str],
         scope: SigningScope<'_>,
         signer: &impl Signer<IdentityPublicKey>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError> {
-        let mut security_levels: Option<Vec<SecurityLevel>> = None;
-        for document_type_name in document_type_names {
-            let required = contract
-                .document_type_for_name(document_type_name)
-                .map_err(|error| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "DPNS contract has no {document_type_name:?} document type: {error}"
-                    ))
-                })?
-                .security_level_requirement();
-            let allowed = required.document_signing_levels();
-            security_levels = Some(match security_levels {
-                None => allowed,
-                Some(levels) => levels
-                    .into_iter()
-                    .filter(|level| allowed.contains(level))
-                    .collect(),
-            });
-        }
-        let security_levels = security_levels.unwrap_or_default();
+    ) -> WalletResult<IdentityPublicKey> {
+        let security_levels = give_up_signing_levels(contract, document_type_names)?;
         let identity = {
-            let wm = self.wallet_manager.read().await;
-            self.current_wallet_info(&wm)?
+            self.core
+                .ledger()
+                .read()
+                .await?
                 .identity_manager
-                .wallet_identity(&self.wallet_id, identity_id)
+                .wallet_identity(&self.core.wallet_id, identity_id)
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
@@ -626,7 +651,7 @@ impl IdentityWallet {
             &security_levels,
             &WALLET_SIGNING_KEY_TYPES,
             scope,
-            &self.sdk.stopped_key_types(),
+            &self.core.sdk.stopped_key_types(),
         )?
         .cloned()
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {

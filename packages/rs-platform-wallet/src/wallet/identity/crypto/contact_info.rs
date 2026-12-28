@@ -1,5 +1,6 @@
 //! DashPay `contactInfo` self-encryption (DIP-15).
 
+use crate::WalletResult;
 use key_wallet::bip32::{ChildIndex, ChildNumber};
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
@@ -49,7 +50,7 @@ pub fn derive_contact_info_keys(
     identity_index: u32,
     root_encryption_key_id: u32,
     derivation_index: u32,
-) -> Result<ContactInfoKeys, PlatformWalletError> {
+) -> WalletResult<ContactInfoKeys> {
     let root_path = identity_auth_derivation_path_for_type(
         network,
         KeyDerivationType::ECDSA,
@@ -57,28 +58,22 @@ pub fn derive_contact_info_keys(
         root_encryption_key_id,
     )?;
 
-    let derive_child = |feature: u32| -> Result<Zeroizing<[u8; 32]>, PlatformWalletError> {
+    let derive_child = |feature: u32| -> WalletResult<Zeroizing<[u8; 32]>> {
         let path = root_path.extend([
             ChildIndex::new(feature)
                 .map(ChildNumber::Hardened)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Invalid contactInfo feature index: {e}"
-                    ))
-                })?,
+                .map_err(PlatformWalletError::identity_failure(
+                    "Invalid contactInfo feature index",
+                ))?,
             ChildIndex::new(derivation_index)
                 .map(ChildNumber::Hardened)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Invalid contactInfo derivation index: {e}"
-                    ))
-                })?,
+                .map_err(PlatformWalletError::identity_failure(
+                    "Invalid contactInfo derivation index",
+                ))?,
         ]);
-        let ext = wallet.derive_extended_private_key(&path).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to derive contactInfo key: {e}"
-            ))
-        })?;
+        let ext = wallet.derive_extended_private_key(&path).map_err(
+            PlatformWalletError::identity_failure("Failed to derive contactInfo key"),
+        )?;
         Ok(ext.private_key.to_bytes())
     };
 
@@ -98,7 +93,7 @@ pub struct ContactInfoPrivateData {
     /// Whether the contact is hidden (DIP-15 `displayHidden`).
     pub display_hidden: bool,
     /// Accepted rotated account-references of an established contact (DIP-15
-    /// `acceptedAccounts`). Empty until multi-account is populated.
+    /// `acceptedAccounts`). This wallet adds none; an update keeps the stored ones.
     pub accepted_accounts: Vec<u32>,
 }
 
@@ -135,7 +130,7 @@ impl<'a> Reader<'a> {
         Self { buf, pos: 0 }
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], PlatformWalletError> {
+    fn take(&mut self, n: usize) -> WalletResult<&'a [u8]> {
         let end = self.pos.checked_add(n).filter(|&e| e <= self.buf.len());
         let Some(end) = end else {
             return Err(PlatformWalletError::InvalidIdentityData(
@@ -147,16 +142,16 @@ impl<'a> Reader<'a> {
         Ok(slice)
     }
 
-    fn u8(&mut self) -> Result<u8, PlatformWalletError> {
+    fn u8(&mut self) -> WalletResult<u8> {
         Ok(self.take(1)?[0])
     }
 
-    fn u32_le(&mut self) -> Result<u32, PlatformWalletError> {
+    fn u32_le(&mut self) -> WalletResult<u32> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn varint(&mut self) -> Result<u64, PlatformWalletError> {
+    fn varint(&mut self) -> WalletResult<u64> {
         match self.u8()? {
             0xFF => {
                 let b = self.take(8)?;
@@ -171,7 +166,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn varstr(&mut self) -> Result<String, PlatformWalletError> {
+    fn varstr(&mut self) -> WalletResult<String> {
         let len = self.varint()? as usize;
         let bytes = self.take(len)?;
         String::from_utf8(bytes.to_vec()).map_err(|_| {
@@ -209,17 +204,13 @@ pub fn encode_private_data(data: &ContactInfoPrivateData) -> Vec<u8> {
 
 /// [`encode_private_data`] with the schema's size cap enforced.
 ///
-/// The publish path MUST use this (before persisting any local state):
-/// an over-cap plaintext produces a `privateData` blob the contract's
-/// 2048-byte `maxItems` rejects at broadcast — a PERMANENT failure, not a
-/// transient one, so it has to surface as an error to the caller instead
-/// of leaving locally-persisted metadata durably divergent from chain.
-/// Unlike the account-label codec (which truncates to its 80-byte field),
-/// alias/note are user-visible verbatim, so we reject rather than
-/// silently truncate.
-pub fn encode_private_data_bounded(
-    data: &ContactInfoPrivateData,
-) -> Result<Vec<u8>, PlatformWalletError> {
+/// The publish path MUST use this (before persisting any local state): an over-cap plaintext
+/// produces a `privateData` blob the contract's 2048-byte `maxItems` rejects at broadcast — a
+/// PERMANENT failure, not a transient one, so it has to surface as an error to the caller instead
+/// of leaving locally-persisted metadata durably divergent from chain. Unlike the account-label
+/// codec (which truncates to its 80-byte field), alias/note are user-visible verbatim, so we reject
+/// rather than silently truncate.
+pub fn encode_private_data_bounded(data: &ContactInfoPrivateData) -> WalletResult<Vec<u8>> {
     let out = encode_private_data(data);
     if out.len() > MAX_PLAINTEXT_LEN {
         return Err(PlatformWalletError::InvalidIdentityData(format!(
@@ -233,11 +224,56 @@ pub fn encode_private_data_bounded(
 }
 
 /// Decode a `privateData` plaintext (inverse of [`encode_private_data`]).
-///
-/// Tolerant per DIP-15 versioning: an unknown **major** version discards the
-/// whole document (`Err`); trailing bytes past the known v0 fields (padding,
-/// or a higher **minor** version's extra fields) are ignored.
-pub fn decode_private_data(bytes: &[u8]) -> Result<ContactInfoPrivateData, PlatformWalletError> {
+pub fn decode_private_data(bytes: &[u8]) -> WalletResult<ContactInfoPrivateData> {
+    decode_v0_fields(bytes).map(|(data, _)| data)
+}
+
+/// Why [`decode_private_data_exact`] cannot read a `privateData` plaintext in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UnreadableContactInfo {
+    /// A format version other than the v0 this codec reads, newer major or minor.
+    #[error("it uses format version {major}.{minor}, newer than this wallet reads")]
+    UnsupportedVersion { major: u16, minor: u16 },
+    /// The v0 fields do not parse, for example a 253 to 255-byte nickname or note written with
+    /// the one-byte length older Dash Evo Tool versions used.
+    #[error("its fields do not parse")]
+    Malformed,
+    /// `len` bytes follow the v0 fields that are not padding a known writer adds.
+    #[error("it holds {len} bytes this wallet does not understand")]
+    UnknownTrailingData { len: usize },
+}
+
+/// [`decode_private_data`] for a payload about to be replaced: it refuses, with the reason, any
+/// payload holding something this codec cannot read, so rewriting it drops nothing.
+pub fn decode_private_data_exact(
+    bytes: &[u8],
+) -> Result<ContactInfoPrivateData, UnreadableContactInfo> {
+    let version = bytes
+        .first_chunk::<4>()
+        .map(|b| u32::from_le_bytes(*b))
+        .ok_or(UnreadableContactInfo::Malformed)?;
+    if version != PRIVATE_DATA_VERSION_V0 {
+        return Err(UnreadableContactInfo::UnsupportedVersion {
+            major: (version >> 16) as u16,
+            minor: version as u16,
+        });
+    }
+    let (data, end) = decode_v0_fields(bytes).map_err(|_| UnreadableContactInfo::Malformed)?;
+    let trailing = &bytes[end..];
+    // Padding: zeros of any length (DIP-15 v0 defines nothing after its fields), or older Dash
+    // Evo Tool versions' zero byte then any bytes, to exactly 16 bytes in all.
+    let padding =
+        trailing.iter().all(|b| *b == 0) || (trailing.first() == Some(&0) && bytes.len() == 16);
+    if !padding {
+        return Err(UnreadableContactInfo::UnknownTrailingData {
+            len: trailing.len(),
+        });
+    }
+    Ok(data)
+}
+
+/// The v0 fields of a `privateData` plaintext and the offset where they end.
+fn decode_v0_fields(bytes: &[u8]) -> Result<(ContactInfoPrivateData, usize), PlatformWalletError> {
     let mut r = Reader::new(bytes);
 
     let version = r.u32_le()?;
@@ -258,12 +294,15 @@ pub fn decode_private_data(bytes: &[u8]) -> Result<ContactInfoPrivateData, Platf
         accepted_accounts.push(r.u32_le()?);
     }
 
-    Ok(ContactInfoPrivateData {
-        alias_name,
-        note,
-        display_hidden,
-        accepted_accounts,
-    })
+    Ok((
+        ContactInfoPrivateData {
+            alias_name,
+            note,
+            display_hidden,
+            accepted_accounts,
+        },
+        r.pos,
+    ))
 }
 
 #[cfg(test)]

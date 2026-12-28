@@ -1206,8 +1206,8 @@ extension KeychainManager {
     /// caller can distinguish "nothing to do" from "tried + failed".
     ///
     /// Shared by both `deleteIdentityPrivateKey` (per-key delete)
-    /// and `WalletKeyHealthSheet.cleanupLegacyKeychainEntry`
-    /// (post-rederive cleanup) so both call sites apply the same
+    /// and `PlatformWalletManager.repairIdentityKey`
+    /// (post-repair cleanup) so both call sites apply the same
     /// safety guard.
     public nonisolated func deleteLegacyKeychainEntryIfOwnedByWallet(
         walletIdHex: String,
@@ -1528,6 +1528,31 @@ extension KeychainManager {
         return storedKeyItems(matching: [:]).map { items in
             items.filter { $0.account.hasPrefix("identity_privkey.") || $0.account == importAccount }
         }
+    }
+
+    /// Which of `publicKeys` (public key data by key id) of identity
+    /// `identityId` have a private key stored, in either account scheme: the
+    /// key's import account, or an `identity_privkey.*` item whose metadata
+    /// names the public key. One attributes-only listing for all of them, so
+    /// no secret is read. A Keychain that cannot be read answers with none.
+    public nonisolated func storedIdentityKeyIds(
+        identityId: Data,
+        publicKeys: [UInt32: Data]
+    ) -> Set<UInt32> {
+        guard !publicKeys.isEmpty, case .success(let items) = storedKeyItems(matching: [:]) else {
+            return []
+        }
+        let accounts = Set(items.map(\.account))
+        let decoder = JSONDecoder()
+        let named = Set(items.compactMap { item -> String? in
+            guard item.account.hasPrefix("identity_privkey."), let metadata = item.metadata else { return nil }
+            return try? decoder.decode(IdentityPrivateKeyMetadata.self, from: metadata).publicKey.lowercased()
+        })
+        return Set(publicKeys.filter { id, data in
+            named.contains(data.toHexString().lowercased())
+                || accounts.contains(
+                    Self.privateKeyAccount(identityId: identityId, keyIndex: Int32(bitPattern: id)))
+        }.keys)
     }
 
     private nonisolated func storedKeyItems(

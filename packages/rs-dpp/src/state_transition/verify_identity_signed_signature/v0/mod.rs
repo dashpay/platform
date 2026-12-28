@@ -113,6 +113,12 @@ impl StateTransition {
                 .verify_ml_dsa_65_ecdsa_p384_signature_by_public_key(public_key_bytes)
                 .map(|()| true),
 
+            // In place, and as above: no identity holds a key of this type before protocol
+            // version 16. The key's data is the hash of the public key the signature carries.
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => self
+                .verify_ml_dsa_65_ecdsa_p384_signature_by_public_key_hash(public_key_bytes)
+                .map(|()| true),
+
             // No identity holds a key of this type before protocol version 16, so the versions
             // before it never reach this arm.
             KeyType::ML_DSA_44 => self

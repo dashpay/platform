@@ -60,7 +60,7 @@ class TypedDestinationBindingTest {
     }
 
     private fun fundingCalls(blob: ByteArray): List<() -> Unit> = listOf(
-        { WalletManagerNative.walletFundFromAssetLockTyped(0L, 100_000L, 0, 0, blob, 0L, 0L) },
+        { WalletManagerNative.walletFundFromAssetLockTyped(0L, 100_000L, false, 0L, 0, 0, blob, 0L, 0L) },
         {
             WalletManagerNative.walletResumeFundFromAssetLockTyped(
                 0L, ByteArray(32), 0, 0, blob, 0L, 0L,
@@ -68,7 +68,7 @@ class TypedDestinationBindingTest {
         },
         {
             WalletManagerNative.walletFundFromAssetLockExternalTyped(
-                0L, 100_000L, 0, 0, blob, 0L, 0L, AssetLockBuiltBridge { },
+                0L, 100_000L, false, 0L, 0, 0, blob, 0L, 0L, AssetLockBuiltBridge { },
             )
         },
         {

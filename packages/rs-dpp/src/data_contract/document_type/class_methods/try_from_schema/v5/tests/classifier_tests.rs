@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::consensus::codes::ErrorWithCode;
+use crate::tests::fixtures::document_permissions::role_classification_at_step_bound;
+use std::time::{Duration, Instant};
 
 /// The layered contract within the transition size cap: a root role of 64 leaves whose source
 /// five roles of 13 leaves create, each of those created by five more, down to roles only the
@@ -204,29 +206,20 @@ fn registers_within(contract: &Value, steps: u32) -> Result<(), ProtocolError> {
     register_on(contract, &bounded).map(|_| ())
 }
 
-/// Every pass over a role's leaves is a step of the same budget, so a contract whose few
-/// judgements fit the bound is still refused when its passes over a large role do not: here 12
-/// types each name a 64-leaf role. The count is pinned, since it decides which contracts
-/// register: 64 to read the role, 64 to check it against its source, 64 for each of the 12
-/// types naming it and 64 to collect its scope keys (960), 64 for each of the two passes
-/// classifying it, globally and relative to its one scope key (128), 8 judgements the first time
-/// a rule names it, and for each of the 11 rules after, 3 remembered answers and the one scope
-/// key a remembered answer hands out (44).
-#[test]
-fn should_count_every_pass_over_a_roles_leaves_against_the_step_bound() {
-    let contract = panel_named_by(12);
-    let pinned = 1140;
-    if let Err(error) = registers_within(&contract, pinned) {
-        panic!("expected the contract to register within {pinned} steps: {error}");
+/// `contract` registers within `steps` steps of the role checks and not within one fewer: the
+/// count is pinned, since it decides which contracts register.
+fn takes_steps(contract: &Value, steps: u32) {
+    if let Err(error) = registers_within(contract, steps) {
+        panic!("expected the contract to register within {steps} steps: {error}");
     }
-    match registers_within(&contract, pinned - 1) {
-        Ok(()) => panic!("expected the contract to need {pinned} steps, not fewer"),
+    match registers_within(contract, steps - 1) {
+        Ok(()) => panic!("expected the contract to need {steps} steps, not fewer"),
         Err(ProtocolError::ConsensusError(error)) => {
             assert_eq!(error.code(), 10231);
             assert!(
                 error.to_string().contains(&format!(
                     "classifying the contract's roles takes more than {} steps",
-                    pinned - 1
+                    steps - 1
                 )),
                 "{error}"
             );
@@ -235,9 +228,21 @@ fn should_count_every_pass_over_a_roles_leaves_against_the_step_bound() {
     }
 }
 
+/// Every pass over a role's leaves is a step of the same budget, so a contract whose few
+/// judgements fit the bound is still refused when its passes over a large role do not: here 12
+/// types each name a 64-leaf role. 64 steps to read the role, 64 to check it against its source,
+/// 64 for each of the 12 types naming it and 64 to classify it (960); for each leaf, the one rule
+/// of its source read for who owns its documents and again for who creates them, the 2
+/// properties it reads and the one subject judged (320); an answer for each of the 12 rules,
+/// globally and relative to the one scope key (24); and, relative to that key, the global answer
+/// and the first leaf, which already opens the role (8).
+#[test]
+fn should_count_every_pass_over_a_roles_leaves_against_the_step_bound() {
+    takes_steps(&panel_named_by(12), 1312);
+}
+
 /// A role of 64 by-id leaves, each through its own property `p<i>` of the acted-on `note`, so
-/// that the role has 64 scope keys, named in a create rule: its first leaf is open globally and
-/// relative to every key, but each pass judging it lists its leaves first.
+/// that its leaves read 64 scope keys and share none, named in a create rule.
 fn sixty_four_scope_keys() -> Value {
     let leaf = |index: usize| {
         json!({
@@ -300,26 +305,124 @@ fn sixty_four_scope_keys() -> Value {
     )
 }
 
-/// Each pass of the classifier that lists a role's leaves is charged a step per leaf, including
-/// the passes judging the role relative to each of its scope keys, which stop at the first open
-/// leaf but list every leaf first: 65 passes over 64 leaves need more than 64 × 65 steps.
+/// A role is judged relative to the scope keys every leaf open globally reads and to no other:
+/// this one, whose 64 leaves each read their own, is judged relative to none. 4 passes over its
+/// leaves (reading it, checking it against its source, judging it with the type naming it,
+/// classifying it) and one answer, not a pass over the leaves for each key.
 #[test]
-fn should_charge_the_leaves_of_a_role_on_every_pass_that_lists_them() {
-    let contract = sixty_four_scope_keys();
-    if let Err(error) = registers_within(&contract, 20_000) {
-        panic!("expected the contract to register within 20000 steps: {error}");
-    }
-    match registers_within(&contract, 64 * 65) {
-        Ok(()) => panic!("expected the passes listing 64 leaves 65 times to need more steps"),
-        Err(ProtocolError::ConsensusError(error)) => {
-            assert_eq!(error.code(), 10231);
-            assert!(
-                error
-                    .to_string()
-                    .contains("classifying the contract's roles takes more than 4160 steps"),
-                "{error}"
-            );
-        }
-        Err(error) => panic!("expected a consensus refusal, got {error}"),
-    }
+fn should_judge_a_role_relative_to_the_scope_keys_all_its_leaves_read_only() {
+    takes_steps(&sixty_four_scope_keys(), 257);
+}
+
+/// The forge, its staff role 64 leaves finding maintainers by the issue's repository, each
+/// `where` reading another of 64 labels a function generates.
+fn forge_with_a_large_staff_role() -> Value {
+    let mut contract = forge();
+    let maintainer = &mut contract["documentSchemas"]["maintainer"];
+    maintainer["documentsMutable"] = json!(true);
+    maintainer["immutable"] = json!(["repositoryId", "identityId"]);
+    maintainer["permissions"]["repoOwnerEdits"] =
+        json!({ "roles": "@repoOwner", "actions": ["replace"], "fields": ["*"] });
+    maintainer["properties"]["title"] = json!({ "type": "string", "maxLength": 63, "position": 2 });
+    let leaves: Vec<Value> = (0..64)
+        .map(|index| {
+            let label = format!("label{index:02}");
+            maintainer["properties"][&label] = json!({
+                "type": "string",
+                "maxLength": 63,
+                "position": index + 3,
+                "generatedFrom": {
+                    "function": "sys.stringTransformations.lowercase",
+                    "params": ["title"]
+                }
+            });
+            json!({
+                "documentType": "maintainer",
+                "findBy": { "repositoryId": "repositoryId", "identityId": "$actorId" },
+                "where": { label: { "notEqual": { "const": "retired" } } }
+            })
+        })
+        .collect();
+    let grouped = |operands: Vec<Value>, combinator: &str| -> Vec<Value> {
+        operands
+            .chunks(4)
+            .map(|operands| json!({ combinator: operands }))
+            .collect()
+    };
+    let expression = grouped(grouped(leaves, "anyOf"), "allOf");
+    contract["config"]["roles"]["maintainer"] = versioned_role(json!({ "anyOf": expression }));
+    contract
+}
+
+/// A large staff role stays a scope role, and its steps a small multiple of its leaves: the
+/// generated properties of its source are read once, and what each leaf reads of them once per
+/// leaf.
+#[test]
+fn should_classify_a_large_role_expression_within_a_fixed_step_count() {
+    let contract = forge_with_a_large_staff_role();
+    accepted(&contract);
+    takes_steps(&contract, 2774);
+}
+
+/// The steps [`role_classification_at_step_bound`] takes.
+const STEP_BOUND: u32 = 2_000_000;
+
+#[test]
+fn should_classify_a_contract_taking_every_step_the_bound_allows() {
+    let contract = role_classification_at_step_bound();
+    accepted(&contract);
+    takes_steps(&contract, STEP_BOUND);
+}
+
+/// Prints how long [`role_classification_at_step_bound`] takes to build from the definitions a
+/// transition carries, as a node registers it, and how long the same contract takes when no rule
+/// names its large roles: those are then read and checked against their source all the same, but
+/// never classified, so the difference is the classification. Run it alone, in release mode:
+///
+/// `cargo test --release -p dpp --lib --features fixtures-and-mocks
+/// should_time_the_classification -- --ignored --nocapture`
+#[test]
+#[ignore = "measures wall-clock time, run by hand in release mode"]
+fn should_time_the_classification_at_the_step_bound() {
+    const RUNS: usize = 41;
+    let contract = role_classification_at_step_bound();
+    takes_steps(&contract, STEP_BOUND);
+
+    let mut unnamed = contract.clone();
+    let removed = unnamed["documentSchemas"]
+        .as_object_mut()
+        .expect("the document schemas")
+        .values_mut()
+        .filter_map(|schema| {
+            schema["permissions"]
+                .as_object_mut()?
+                .remove("holdersRemove")
+        })
+        .count();
+    assert_eq!(removed, 5, "one rule names each of the five large roles");
+
+    let median_build = |contract: &Value| {
+        let registered = accepted(contract);
+        let mut times: Vec<Duration> = (0..RUNS)
+            .map(|_| {
+                let started = Instant::now();
+                built_from_definitions(&registered, true).expect("the contract builds");
+                started.elapsed()
+            })
+            .collect();
+        times.sort();
+        println!("  min {:?}, max {:?}", times[0], times[RUNS - 1]);
+        times[RUNS / 2]
+    };
+
+    println!("steps: {STEP_BOUND}, runs: {RUNS}");
+    let classified = median_build(&contract);
+    println!("registration: median {classified:?}");
+    let unclassified = median_build(&unnamed);
+    println!("registration without classifying the large roles: median {unclassified:?}");
+    // Signed, so a baseline no faster than the contract shows as such
+    println!(
+        "classification: {:+.3} ms",
+        (classified.as_secs_f64() - unclassified.as_secs_f64()) * 1e3
+    );
 }

@@ -1,11 +1,12 @@
 //! Giving up a DPNS name: what a holder is offered, what is refused before anything is
 //! signed, and that the wallet forgets a name only once the network confirmed it gone.
 
-use super::super::{
-    super::signing_key::tests::KeyFilter,
-    give_up::{DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned},
+use super::super::give_up::{
+    give_up_signing_levels, DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned,
 };
 use super::*;
+use crate::test_support::signing::{CancelledPrompt, KeyFilter, MismatchedStoredKeys};
+use crate::PaymentDelivery;
 use dash_sdk::{query_types::Documents, Sdk, SdkBuilder};
 use dpp::{data_contracts::SystemDataContract, system_data_contracts::load_system_data_contract};
 
@@ -109,10 +110,10 @@ async fn wallet_holding_over(
     );
     owner.set_id(Identifier::from(OWNER));
     {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.info_mut(&wallet.wallet_id);
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
-            .add_identity(owner, 0, wallet.wallet_id, &wallet.persister)
+            .add_identity(owner, 0, wallet.core.wallet_id, &wallet.persister)
             .unwrap();
         info.identity_manager
             .managed_identity_mut(&Identifier::from(OWNER))
@@ -392,7 +393,7 @@ async fn should_forget_a_given_up_name_rows_first_and_keep_the_others() {
     assert_eq!(mirror.store_order()[order_before..], ["rows", "identity"]);
     assert_eq!(
         stored.last().unwrap().removed,
-        [document_id, again].into_iter().collect()
+        [(owner, document_id), (owner, again)].into_iter().collect()
     );
     assert_eq!(
         mirror.stored_label_lists(&owner).last(),
@@ -402,6 +403,45 @@ async fn should_forget_a_given_up_name_rows_first_and_keep_the_others() {
     assert_eq!(
         rows.iter().map(|row| row.document_id).collect::<Vec<_>>(),
         vec![kept]
+    );
+}
+
+#[tokio::test]
+async fn should_keep_the_row_of_the_identity_that_sold_a_given_up_name() {
+    let owner = Identifier::from(OWNER);
+    let seller = identifier(0xC7);
+    let document_id = Identifier::from(DOCUMENT);
+    let (wallet, _mirror) = wallet_with_name(PLAIN_LABEL, owner).await;
+    wallet
+        .core
+        .wallet_manager
+        .write()
+        .await
+        .info_mut(&wallet.core.wallet_id)
+        .identity_manager
+        .add_identity(
+            fixtures::identity(seller, BTreeMap::new()),
+            7,
+            wallet.core.wallet_id,
+            &wallet.persister,
+        )
+        .unwrap();
+    let mut sold = owned_row(document_id, seller, PLAIN_LABEL);
+    sold.status = DpnsNameSaleStatus::Sold { to: owner };
+    wallet
+        .record_dpns_name_states(
+            vec![owned_row(document_id, owner, PLAIN_LABEL), sold.clone()],
+            vec![],
+        )
+        .await;
+
+    wallet
+        .forget_given_up_dpns_name(&owner, &plain_target(owner))
+        .await;
+
+    assert_eq!(
+        wallet.local_dpns_name_states(None).await.unwrap(),
+        vec![sold]
     );
 }
 
@@ -468,13 +508,17 @@ async fn should_change_nothing_and_hold_nothing_when_a_give_up_stops_before_sign
                 .contains("GetIdentityContractNonceRequest"),
             "{method:?}: expected the give-up to stop at its nonce fetch, got {error}"
         );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert_eq!(
             dpns_labels(&wallet, &owner).await,
             vec![PLAIN_LABEL.to_string(), KEPT_LABEL.to_string()],
             "{method:?}"
         );
         assert!(mirror.stored_dpns_removals().is_empty(), "{method:?}");
-        assert!(wallet.dpns_operation_gate.holds_nothing(), "{method:?}");
+        assert!(
+            wallet.operations.dpns_operation_gate.holds_nothing(),
+            "{method:?}"
+        );
         assert_eq!(
             wallet
                 .local_dpns_name_states(Some(&owner))
@@ -543,6 +587,7 @@ async fn should_refuse_another_give_up_while_an_earlier_one_is_unconfirmed() {
     let owner = Identifier::from(OWNER);
     let (wallet, mirror) = wallet_with_name(PLAIN_LABEL, owner).await;
     wallet
+        .operations
         .dpns_operation_gate
         .hold((owner, convert_to_homograph_safe_chars(PLAIN_LABEL)));
     let unconfirmed = |error: &PlatformWalletError| matches!(error, PlatformWalletError::Sdk(sdk) if sdk.is_state_transition_result_unconfirmed());
@@ -576,6 +621,7 @@ async fn should_settle_an_unconfirmed_give_up_once_the_name_is_gone() {
     let owner = Identifier::from(OWNER);
     let (wallet, _mirror) = wallet_holding(sdk_holding(PLAIN_LABEL, None).await, &[]).await;
     wallet
+        .operations
         .dpns_operation_gate
         .hold((owner, convert_to_homograph_safe_chars(PLAIN_LABEL)));
 
@@ -584,7 +630,7 @@ async fn should_settle_an_unconfirmed_give_up_once_the_name_is_gone() {
         .await
         .unwrap_err();
     assert_matches!(error, PlatformWalletError::DpnsNameNotFound { .. });
-    assert!(wallet.dpns_operation_gate.holds_nothing());
+    assert!(wallet.operations.dpns_operation_gate.holds_nothing());
 }
 
 #[tokio::test]
@@ -592,6 +638,7 @@ async fn should_settle_an_unconfirmed_give_up_asked_for_with_a_mixed_case_suffix
     let owner = Identifier::from(OWNER);
     let (wallet, _mirror) = wallet_holding(sdk_holding(PLAIN_LABEL, None).await, &[]).await;
     wallet
+        .operations
         .dpns_operation_gate
         .hold((owner, convert_to_homograph_safe_chars(PLAIN_LABEL)));
 
@@ -600,7 +647,7 @@ async fn should_settle_an_unconfirmed_give_up_asked_for_with_a_mixed_case_suffix
         .await
         .unwrap_err();
     assert_matches!(error, PlatformWalletError::DpnsNameNotFound { .. });
-    assert!(wallet.dpns_operation_gate.holds_nothing());
+    assert!(wallet.operations.dpns_operation_gate.holds_nothing());
 }
 
 /// A signer answering every signature with `signs`, for [`HoldWhenSigned`].
@@ -709,10 +756,10 @@ async fn should_send_the_delete_of_the_checked_document_only_for_a_delete() {
         let contract =
             load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap();
         let owner_identity = {
-            let wm = wallet.wallet_manager.read().await;
-            wm.info(&wallet.wallet_id)
+            let wm = wallet.core.wallet_manager.read().await;
+            wm.info(&wallet.core.wallet_id)
                 .identity_manager
-                .wallet_identity(&wallet.wallet_id, &owner)
+                .wallet_identity(&wallet.core.wallet_id, &owner)
                 .unwrap()
                 .identity
                 .clone()
@@ -785,7 +832,7 @@ async fn should_keep_the_label_and_row_when_the_row_removal_is_not_committed() {
             vec![],
         )
         .await;
-    mirror.fail_flushes();
+    mirror.fail_stores();
 
     wallet
         .forget_given_up_dpns_name(&owner, &plain_target(owner))
@@ -823,7 +870,7 @@ async fn should_keep_the_label_when_the_snapshot_without_it_is_not_stored() {
 
     assert_eq!(
         mirror.stored_dpns_removals(),
-        vec![Identifier::from(DOCUMENT)]
+        vec![(owner, Identifier::from(DOCUMENT))]
     );
     assert!(wallet
         .local_dpns_name_states(Some(&owner))
@@ -899,10 +946,12 @@ async fn should_remove_the_stored_row_of_an_older_registration_of_the_name() {
         .forget_given_up_dpns_name(&owner, &plain_target(owner))
         .await;
 
-    let removed: BTreeSet<Identifier> = mirror.stored_dpns_removals().into_iter().collect();
+    let removed: BTreeSet<DpnsNameStateKey> = mirror.stored_dpns_removals().into_iter().collect();
     assert_eq!(
         removed,
-        [Identifier::from(DOCUMENT), older].into_iter().collect()
+        [(owner, Identifier::from(DOCUMENT)), (owner, older)]
+            .into_iter()
+            .collect()
     );
     assert_eq!(
         dpns_labels(&wallet, &owner).await,
@@ -935,7 +984,7 @@ async fn should_keep_the_label_when_the_stored_rows_can_not_be_read() {
 
     assert_eq!(
         mirror.stored_dpns_removals(),
-        vec![Identifier::from(DOCUMENT)]
+        vec![(owner, Identifier::from(DOCUMENT))]
     );
     assert_eq!(
         dpns_labels(&wallet, &owner).await,
@@ -967,7 +1016,7 @@ async fn should_leave_a_registration_of_the_label_under_another_parent_alone() {
 
     assert_eq!(
         mirror.stored_dpns_removals(),
-        vec![Identifier::from(DOCUMENT)]
+        vec![(owner, Identifier::from(DOCUMENT))]
     );
     let rows = wallet.local_dpns_name_states(Some(&owner)).await.unwrap();
     assert_eq!(rows, vec![sibling_row]);
@@ -998,12 +1047,13 @@ async fn should_give_up_with_an_ecdsa_hash160_key() {
     );
     hash160_owner.set_id(owner);
     wallet
+        .core
         .wallet_manager
         .write()
         .await
-        .info_mut(&wallet.wallet_id)
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
-        .add_identity(hash160_owner, 0, wallet.wallet_id, &wallet.persister)
+        .add_identity(hash160_owner, 0, wallet.core.wallet_id, &wallet.persister)
         .unwrap();
 
     for method in [
@@ -1031,9 +1081,7 @@ async fn should_give_up_with_an_ecdsa_hash160_key() {
 
 #[tokio::test]
 async fn should_give_up_a_name_with_the_next_key_the_signer_holds() {
-    use super::super::super::signing_key::tests::{
-        assert_sent_once_with_the_next_key, MismatchedStoredKeys,
-    };
+    use crate::test_support::signing::{assert_sent_once_with_the_next_key, MismatchedStoredKeys};
 
     let owner = Identifier::from(OWNER);
     for method in [
@@ -1070,8 +1118,12 @@ async fn should_give_up_a_name_with_the_next_key_the_signer_holds() {
             .await
             .unwrap_err();
 
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
         assert_sent_once_with_the_next_key(&signer, &[1], 2, &(method, error));
-        assert!(wallet.dpns_operation_gate.holds_nothing(), "{method:?}");
+        assert!(
+            wallet.operations.dpns_operation_gate.holds_nothing(),
+            "{method:?}"
+        );
         assert!(mirror.stored_dpns_removals().is_empty(), "{method:?}");
     }
 }
@@ -1080,7 +1132,7 @@ async fn should_give_up_a_name_with_the_next_key_the_signer_holds() {
 /// deletes the name and registers it again: once it refused, the mock answers the name's
 /// domain with `replacement`.
 struct ReRegisteredWhileRefusing {
-    keys: super::super::super::signing_key::tests::MismatchedStoredKeys,
+    keys: MismatchedStoredKeys,
     sdk: std::sync::Mutex<Option<Sdk>>,
     replacement: Document,
 }
@@ -1139,7 +1191,7 @@ impl Signer<IdentityPublicKey> for ReRegisteredWhileRefusing {
 
 #[tokio::test]
 async fn should_not_tombstone_a_name_registered_again_while_the_first_key_was_refused() {
-    use super::super::super::signing_key::tests::MismatchedStoredKeys;
+    use crate::test_support::signing::MismatchedStoredKeys;
 
     let owner = Identifier::from(OWNER);
     let mut sdk = sdk_holding(
@@ -1178,24 +1230,25 @@ async fn should_not_tombstone_a_name_registered_again_while_the_first_key_was_re
 
     assert_matches!(&error, PlatformWalletError::InvalidParameter(message) if message.contains("registered again"));
     assert_eq!(signer.keys.asked(), vec![1]);
-    assert!(wallet.dpns_operation_gate.holds_nothing());
+    assert!(wallet.operations.dpns_operation_gate.holds_nothing());
     assert!(mirror.stored_dpns_removals().is_empty());
 }
 
 #[tokio::test]
 async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() {
-    use super::super::super::signing_key::tests::MismatchedStoredKeys;
+    use crate::test_support::signing::MismatchedStoredKeys;
     use dash_sdk::dapi_client::mock::MockResult;
     use dash_sdk::dapi_client::transport::TransportRequest;
     use dash_sdk::dapi_client::{DumpData, ExecutionResponse};
     use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-        wait_for_state_transition_result_response_v0::Result as WaitResult, Version as WaitVersion,
-        WaitForStateTransitionResultResponseV0,
+        wait_for_state_transition_result_response_v1::Result as WaitResult, Version as WaitVersion,
+        WaitForStateTransitionResultResponseV1,
     };
     use dash_sdk::dapi_grpc::platform::v0::{
         BroadcastStateTransitionResponse, Proof, ResponseMetadata,
         WaitForStateTransitionResultResponse,
     };
+    use dash_sdk::platform::transition::broadcast::default_wait_request;
 
     fn save<R: TransportRequest>(
         directory: &tempfile::TempDir,
@@ -1242,10 +1295,10 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
     let contract =
         load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap();
     let second_key = {
-        let wm = wallet.wallet_manager.read().await;
-        wm.info(&wallet.wallet_id)
+        let wm = wallet.core.wallet_manager.read().await;
+        wm.info(&wallet.core.wallet_id)
             .identity_manager
-            .wallet_identity(&wallet.wallet_id, &owner)
+            .wallet_identity(&wallet.core.wallet_id, &owner)
             .unwrap()
             .identity
             .public_keys()
@@ -1275,15 +1328,16 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
         );
         save(
             &directory,
-            &delete.wait_for_state_transition_result_request().unwrap(),
+            // From protocol version 16 the wait is version 1
+            &default_wait_request(delete.transaction_id().unwrap(), PlatformVersion::latest()),
             &Ok(response(WaitForStateTransitionResultResponse {
-                version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
+                version: Some(WaitVersion::V1(WaitForStateTransitionResultResponseV1 {
                     result: Some(WaitResult::Proof(Proof::default())),
                     metadata: Some(ResponseMetadata {
                         protocol_version: PlatformVersion::latest().protocol_version,
                         ..Default::default()
                     }),
-                    state_before_block: None,
+                    ..Default::default()
                 })),
             })),
         );
@@ -1303,8 +1357,9 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
         .await
         .unwrap_err();
     assert!(unconfirmed(&first), "{first:?}");
+    assert_eq!(first.payment_delivery(), PaymentDelivery::MaybeSent);
     assert_eq!(signer.asked(), vec![1, 2]);
-    assert!(!wallet.dpns_operation_gate.holds_nothing());
+    assert!(!wallet.operations.dpns_operation_gate.holds_nothing());
 
     let later = MismatchedStoredKeys::new(&[]);
     let second = wallet
@@ -1318,5 +1373,137 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
         .await
         .unwrap_err();
     assert!(unconfirmed(&second), "{second:?}");
+    assert_eq!(second.payment_delivery(), PaymentDelivery::MaybeSent);
     assert!(later.asked().is_empty());
+}
+
+#[tokio::test]
+async fn should_report_a_give_up_whose_signature_was_cancelled_as_not_sent() {
+    let owner = Identifier::from(OWNER);
+    for method in [
+        DpnsNameGiveUpMethod::Delete,
+        DpnsNameGiveUpMethod::Tombstone,
+    ] {
+        let mut sdk = sdk_holding(
+            PLAIN_LABEL,
+            Some(domain_document(
+                PLAIN_LABEL,
+                Identifier::from(DOCUMENT),
+                owner,
+            )),
+        )
+        .await;
+        sdk.mock()
+            .expect_fetch(
+                (owner, dpns_contract_id()),
+                Some(IdentityContractNonceFetcher(STORED_NONCE)),
+            )
+            .await
+            .unwrap();
+        let (wallet, mirror) = wallet_holding(sdk, &[PLAIN_LABEL, KEPT_LABEL]).await;
+        let signer = CancelledPrompt::default();
+
+        let error = wallet
+            .give_up_dpns_name(
+                &owner,
+                PLAIN_LABEL,
+                &Identifier::from(DOCUMENT),
+                method,
+                &signer,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(signer.times_asked(), 1, "{method:?}: {error:?}");
+        assert!(
+            error.to_string().contains("User not authenticated"),
+            "{method:?}: {error}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{method:?}"
+        );
+        assert!(
+            wallet.operations.dpns_operation_gate.holds_nothing(),
+            "{method:?}"
+        );
+        assert!(mirror.stored_dpns_removals().is_empty(), "{method:?}");
+        wallet
+            .dpns_name_give_up_choices(&owner, PLAIN_LABEL)
+            .await
+            .expect("the name is still offered");
+    }
+}
+
+/// A read that fails before a give-up is signed sent nothing, unless an earlier give-up of the
+/// name is still unconfirmed: that one may execute.
+#[tokio::test]
+async fn should_report_a_failed_read_as_not_sent_only_without_an_earlier_give_up() {
+    let owner = Identifier::from(OWNER);
+    for (held, delivery) in [
+        (false, PaymentDelivery::NotSent),
+        (true, PaymentDelivery::MaybeSent),
+    ] {
+        // The mock answers for another name only.
+        let (wallet, _mirror) =
+            wallet_holding(sdk_holding(KEPT_LABEL, None).await, &[PLAIN_LABEL]).await;
+        if held {
+            wallet
+                .operations
+                .dpns_operation_gate
+                .hold((owner, convert_to_homograph_safe_chars(PLAIN_LABEL)));
+        }
+        let error = wallet
+            .give_up_dpns_name(
+                &owner,
+                PLAIN_LABEL,
+                &Identifier::from(DOCUMENT),
+                DpnsNameGiveUpMethod::Delete,
+                &lock_checking_signer(&wallet),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.payment_delivery(), delivery, "held: {held}: {error}");
+    }
+}
+
+/// The bundled DPNS contract with `tombstone` requiring `level`, built without validating
+/// it, as the document meta-schemas accept no `MASTER` requirement.
+fn dpns_with_unvalidated_tombstone_level(level: SecurityLevel) -> DataContract {
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+    use dpp::version::TryFromPlatformVersioned;
+
+    let platform_version = PlatformVersion::latest();
+    let mut format = DataContractInSerializationFormat::try_from_platform_versioned(
+        load_system_data_contract(SystemDataContract::DPNS, platform_version)
+            .expect("bundled DPNS contract"),
+        platform_version,
+    )
+    .expect("serialization format")
+    .into_schema_form();
+    format
+        .document_schemas_mut()
+        .expect("schema form")
+        .get_mut("tombstone")
+        .expect("tombstone schema")
+        .set_value("signatureSecurityLevelRequirement", Value::U8(level as u8))
+        .expect("schema is a map");
+    DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version)
+        .expect("a contract")
+}
+
+/// One key signs a tombstone and consumes the domain, so it may have the levels of the
+/// strongest of their requirements, as Platform takes for the batch: `MASTER` alone when one
+/// type requires `MASTER`, not the empty overlap with the other type's levels.
+#[test]
+fn should_sign_a_give_up_at_the_levels_of_the_strongest_requirement() {
+    let contract = dpns_with_unvalidated_tombstone_level(SecurityLevel::MASTER);
+    for names in [["tombstone", "domain"], ["domain", "tombstone"]] {
+        assert_eq!(
+            give_up_signing_levels(&contract, &names).expect("the levels"),
+            vec![SecurityLevel::MASTER],
+            "{names:?}"
+        );
+    }
 }

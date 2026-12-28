@@ -1,7 +1,9 @@
 use super::*;
-
+use crate::error::payment_delivery_tests::table;
 use crate::test_support::prelude::*;
 use dashcore::Txid;
+use std::collections::HashSet;
+use std::mem::discriminant;
 
 #[test]
 fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
@@ -19,6 +21,33 @@ fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
         }
     ));
     assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
+}
+
+/// Pins the resume refusal of every variant: the nine listed refuse, every other one does not.
+/// The answer is that of the error a payment-class wrapper carries.
+#[test]
+fn should_refuse_a_resume_for_exactly_the_listed_variants() {
+    use PlatformWalletError as E;
+    let mut refusing = HashSet::new();
+    for (error, _) in table() {
+        let expected = matches!(
+            error.dispatched_source(),
+            E::AssetLockNotTracked(_)
+                | E::AssetLockAlreadyConsumed(_)
+                | E::AssetLockFundingMismatch { .. }
+                | E::AssetLockRegistrationSlotMismatch { .. }
+                | E::AssetLockInputConflict { .. }
+                | E::AssetLockTooManyInputs { .. }
+                | E::AssetLockRecipientUnknown(_)
+                | E::AssetLockConsumptionUnknown(_)
+                | E::AssetLockAbandonedBeforeSend { .. }
+        );
+        assert_eq!(refuses_resume(&error), expected, "{error:?}");
+        if expected {
+            refusing.insert(discriminant(&error));
+        }
+    }
+    assert_eq!(refusing.len(), 9);
 }
 
 /// A new identity's keys refused by the check made again before submitting (the classical
@@ -45,6 +74,28 @@ fn should_hold_the_lock_of_a_funded_create_whose_keys_the_wallet_refuses() {
     ));
 }
 
+/// A new identity's keys Platform's rules refuse, found by the check made again before
+/// submitting (a wait for the lock's proof that crossed a protocol upgrade) after the lock was
+/// funded: the lock still funds a registration with other keys, so the refusal names it as
+/// held and keeps its own error.
+#[test]
+fn should_hold_the_lock_of_a_funded_create_whose_keys_the_network_refuses() {
+    let out_point = OutPoint::new(Txid::from_byte_array([6; 32]), 0);
+    let refused =
+        PlatformWalletError::NewIdentityKeysRefused("key 0 is refused".into()).before_dispatch();
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+
+    let held = hold_resumable_lock(refused, Some(out_point));
+    assert_eq!(
+        held.payment_delivery(),
+        PaymentDelivery::LockHeld(out_point)
+    );
+    assert!(matches!(
+        held.dispatched_source(),
+        PlatformWalletError::NewIdentityKeysRefused(_)
+    ));
+}
+
 fn every_address_type() -> [PlatformAddress; 4] {
     [
         PlatformAddress::P2pkh([1; 20]),
@@ -63,6 +114,39 @@ fn should_depend_on_the_network_version_for_every_address_type_this_build_has() 
         );
     }
     assert!(!validity_depends_on_network_version(&[]));
+}
+
+/// Whether a version stopped crediting an address type is a yes or a no only for a rule this
+/// build knows. An unknown generation of the rule is an error, not a payment nobody can make.
+#[test]
+fn should_not_take_an_unknown_address_rule_for_a_deprecated_address() {
+    let [p2pkh, p2sh, p2pqkh, p2pqsh] = every_address_type();
+    let latest = PlatformVersion::latest();
+    for deprecated in [&p2pkh, &p2sh] {
+        assert!(credits_a_deprecated_address(&[&p2pqkh, deprecated], latest).unwrap());
+        let before = PlatformVersion::get(15).unwrap();
+        assert!(!credits_a_deprecated_address(&[deprecated], before).unwrap());
+    }
+    assert!(!credits_a_deprecated_address(&[&p2pqkh, &p2pqsh], latest).unwrap());
+
+    let mut unknown = latest.clone();
+    unknown
+        .dpp
+        .state_transitions
+        .deprecated_output_address_types = Some(u16::MAX);
+    let error = credits_a_deprecated_address(&[&p2pkh], &unknown).unwrap_err();
+    let PlatformWalletError::Sdk(source) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        matches!(
+            source.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::UnsupportedVersionError(_)
+            ))
+        ),
+        "{error:?}"
+    );
 }
 
 async fn decide_at(
@@ -289,6 +373,7 @@ fn should_resume_a_top_up_fallback_only_to_the_recorded_identity() {
         identity_index: 0,
         status,
         identity_recipient,
+        platform_address_recipients: None,
         minimum_recipient_credits: None,
         shielded_recipient: None,
         built_here_for_no_wallet_drain: false,
@@ -345,10 +430,9 @@ fn existing_lock_role_validation_binds_identity_funding() {
             out_point,
             expected,
             expected_index,
-            None,
+            RecipientCheck::default(),
             actual,
             actual_index,
-            None,
         )
     };
 
@@ -359,13 +443,21 @@ fn existing_lock_role_validation_binds_identity_funding() {
         7,
     )
     .is_ok());
-    for error in [
+    // A registration lock resumed for another slot is refused as such.
+    assert_matches!(
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,
             AssetLockFundingType::IdentityRegistration,
             8,
         ),
+        Err(PlatformWalletError::AssetLockRegistrationSlotMismatch {
+            recorded_identity_index: 8,
+            requested_identity_index: 7,
+            ..
+        })
+    );
+    for error in [
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,
@@ -454,6 +546,7 @@ fn should_admit_a_shielded_remainder_only_on_a_row_built_here_for_no_wallet_drai
             shielded_recipient,
             identity_recipient: None,
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
             out_point: OutPoint::null(),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -510,10 +603,13 @@ fn should_resume_an_unbound_top_up_lock_only_to_the_identity_it_recorded() {
             out_point,
             expected,
             11,
-            requested,
+            RecipientCheck {
+                requested_identity: requested,
+                recorded_identity: recorded,
+                ..Default::default()
+            },
             AssetLockFundingType::IdentityTopUpNotBound,
             999,
-            recorded,
         )
     };
 
@@ -560,6 +656,86 @@ fn should_resume_an_unbound_top_up_lock_only_to_the_identity_it_recorded() {
     ));
 }
 
+/// A Platform-address lock that recorded the addresses it pays serves only
+/// a funding to exactly those addresses. One that records none serves any
+/// funding naming its own payees, but not a resume to recipients read from
+/// the row. No other operation takes an address-funding lock.
+#[test]
+fn should_resume_an_external_address_funding_lock_only_to_the_recipients_it_recorded() {
+    let out_point = OutPoint::null();
+    let recipients = |payee: u8| {
+        PlatformAddressRecipients::new(
+            [
+                (PlatformAddress::P2pkh([payee; 20]), Some(1_000)),
+                (PlatformAddress::P2pkh([0x01; 20]), None),
+            ]
+            .into(),
+        )
+        .unwrap()
+    };
+    let (recorded, other) = (recipients(0x41), recipients(0x42));
+    let validate = |requested, recorded, must_be_recorded| {
+        validate_existing_asset_lock_role(
+            out_point,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+            RecipientCheck {
+                requested_platform_addresses: requested,
+                recorded_platform_addresses: recorded,
+                platform_addresses_must_be_recorded: must_be_recorded,
+                ..Default::default()
+            },
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+        )
+    };
+
+    // The recorded recipients resume it, read from the row or named.
+    for must_be_recorded in [false, true] {
+        assert!(validate(Some(&recorded), Some(&recorded), must_be_recorded).is_ok());
+    }
+    // Other recipients, or an owned funding naming none, are refused.
+    for requested in [Some(&other), None] {
+        for must_be_recorded in [false, true] {
+            let refused = validate(requested, Some(&recorded), must_be_recorded);
+            assert_matches!(
+                &refused,
+                Err(PlatformWalletError::AssetLockPlatformAddressRecipientMismatch {
+                    out_point: o,
+                    recorded: r,
+                }) if *o == out_point && **r == recorded
+            );
+            assert_eq!(
+                refused.unwrap_err().payment_delivery(),
+                PaymentDelivery::LockHeld(out_point)
+            );
+        }
+    }
+    // A lock that records none (owned, or tracked before recipients were
+    // recorded) is not refused: any funding naming its own payees resumes it.
+    for requested in [Some(&other), None] {
+        assert!(validate(requested, None, false).is_ok());
+    }
+    // A resume to the recipients read from the row needs the row to record
+    // them still.
+    assert_matches!(
+        validate(Some(&recorded), None, true),
+        Err(PlatformWalletError::InvalidParameter(_))
+    );
+    // Another operation cannot take an address-funding lock at all.
+    assert_matches!(
+        validate_existing_asset_lock_role(
+            out_point,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            RecipientCheck::default(),
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+        ),
+        Err(PlatformWalletError::AssetLockFundingMismatch { .. })
+    );
+}
+
 #[test]
 fn explicit_invitation_reclaim_allows_registration_and_topup_only() {
     for expected in [
@@ -592,7 +768,7 @@ fn explicit_invitation_reclaim_allows_registration_and_topup_only() {
 use crate::{
     test_support::{
         cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, AlwaysRejectedBroadcaster,
-        DurabilityTestPersister, FlushAnswer, NoopTestPersister,
+        NoopTestPersister, RecordingPersister,
     },
     wallet::asset_lock::{
         manager::AssetLockManager,
@@ -647,10 +823,11 @@ impl TrackedLockContext {
             .insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     shielded_recipient: None,
-                    identity_recipient: None,
                     minimum_recipient_credits: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -855,7 +1032,7 @@ async fn instant_reconciliation_context() -> InstantReconciliationContext {
 struct FailingLookupPersister;
 
 impl PlatformWalletPersistence for FailingLookupPersister {
-    noop_persistence!(store, flush, load);
+    noop_persistence!(store, load);
 
     fn get_core_tx_record(
         &self,
@@ -905,9 +1082,10 @@ async fn instant_reconciliation_context_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction: transaction.clone(),
@@ -994,7 +1172,7 @@ async fn should_refuse_to_resume_an_unbound_top_up_lock_to_another_identity() {
 }
 
 async fn recoverable_lock_on(
-    persister: &Arc<DurabilityTestPersister>,
+    persister: &Arc<RecordingPersister>,
 ) -> (InstantReconciliationContext, AssetLockProof) {
     let ctx = instant_reconciliation_context_with(
         Arc::clone(persister) as Arc<dyn PlatformWalletPersistence>
@@ -1019,102 +1197,24 @@ async fn tracked_lock(ctx: &InstantReconciliationContext) -> TrackedAssetLock {
 }
 
 #[tokio::test]
-async fn should_roll_back_a_recovered_lock_another_flush_dropped() {
-    let persister = Arc::new(DurabilityTestPersister::buffered(
-        PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
-    ));
-    let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
-    persister.answer_flushes_with(FlushAnswer::FindsTheBufferDropped);
+async fn should_roll_back_a_recovered_lock_whose_store_failed() {
+    for kind in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
+        let persister = Arc::new(
+            RecordingPersister::new().attesting(PersistenceCapabilities::ASSET_LOCK_RECONCILIATION),
+        );
+        let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
+        persister.fail_next_store(kind);
 
-    let dropped = ctx
-        .manager
-        .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
-        .await;
+        let failed = ctx
+            .manager
+            .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
+            .await;
 
-    assert_matches!(dropped, Err(PlatformWalletError::Persistence(_)));
-    let lock = tracked_lock(&ctx).await;
-    assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
-    assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
-}
-
-#[tokio::test]
-async fn should_roll_back_a_recovered_lock_whose_flush_failed_for_good() {
-    let persister = Arc::new(DurabilityTestPersister::buffered(
-        PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
-    ));
-    let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
-    persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Fatal));
-
-    let failed = ctx
-        .manager
-        .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
-        .await;
-
-    assert_matches!(failed, Err(PlatformWalletError::Persistence(_)));
-    assert_eq!(
-        tracked_lock(&ctx).await.status,
-        AssetLockStatus::InstantSendLocked
-    );
-}
-
-#[tokio::test]
-async fn should_keep_a_recovered_lock_after_a_transient_flush_failure() {
-    let persister = Arc::new(DurabilityTestPersister::buffered(
-        PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
-    ));
-    let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
-    persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Transient));
-
-    let failed = ctx
-        .manager
-        .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof.clone())
-        .await;
-
-    assert_matches!(failed, Err(PlatformWalletError::Persistence(_)));
-    let lock = tracked_lock(&ctx).await;
-    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
-    assert_eq!(lock.proof, Some(chain_proof));
-}
-
-#[tokio::test]
-async fn should_roll_back_a_recovered_lock_refused_before_staging() {
-    let persister = Arc::new(DurabilityTestPersister::one_step(
-        PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
-    ));
-    let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
-    persister.refuse_before_staging_with(PersistenceErrorKind::Transient);
-
-    let refused = ctx
-        .manager
-        .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
-        .await;
-
-    assert_matches!(refused, Err(PlatformWalletError::Persistence(_)));
-    let lock = tracked_lock(&ctx).await;
-    assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
-    assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
-}
-
-#[tokio::test]
-async fn should_notify_the_host_and_keep_the_lock_when_the_store_commits_inline() {
-    let persister = Arc::new(DurabilityTestPersister::inline(
-        PersistenceCapabilities::ASSET_LOCK_RECONCILIATION,
-    ));
-    let (ctx, chain_proof) = recoverable_lock_on(&persister).await;
-    let flushes_before = persister.flush_count();
-    persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Fatal));
-
-    let notified = ctx
-        .manager
-        .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
-        .await;
-
-    assert_matches!(notified, Err(PlatformWalletError::Persistence(_)));
-    assert_eq!(persister.flush_count(), flushes_before + 1);
-    assert_eq!(
-        tracked_lock(&ctx).await.status,
-        AssetLockStatus::RecoveredFromChain
-    );
+        assert_matches!(failed, Err(PlatformWalletError::Persistence(_)));
+        let lock = tracked_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
+        assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
+    }
 }
 
 fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {

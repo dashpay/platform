@@ -111,7 +111,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // Derive features for versioned messages
     //
     // "GetConsensusParamsRequest" is excluded as this message does not support proofs
-    const VERSIONED_REQUESTS: [&str; 79] = [
+    const VERSIONED_REQUESTS: [&str; 80] = [
         "GetContractModerationStatusRequest",
         "GetContractModerationEntriesRequest",
         "GetContractDocumentRemovalsRequest",
@@ -124,6 +124,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetContractGroupsForContractRequest",
         "GetDataContractHistoryRequest",
         "GetDataContractsLatestVersionsRequest",
+        "GetAssetLockOutpointInfoRequest",
         "GetDataContractRequest",
         "GetDataContractsRequest",
         "GetDataContractsByRangeRequest",
@@ -190,7 +191,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetPrivateDocumentEntriesRequest",
         "GetOwnerTransactionsInBlockRequest",
         "GetBlocksRequest",
-        "SubscribeToStateTransitionsRequest",
+        "SubscribeToEventsRequest",
     ];
 
     const PROOF_ONLY_VERSIONED_REQUESTS: [&str; 1] = ["GetAddressesTrunkStateRequest"];
@@ -208,7 +209,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // - "GetIdentityByNonUniquePublicKeyHashResponse" (V0 carries two proofs)
     //
     //  "GetEvonodesProposedEpochBlocksResponse" is used for 2 Requests
-    const VERSIONED_RESPONSES: [&str; 72] = [
+    const VERSIONED_RESPONSES: [&str; 73] = [
         "GetContractModerationStatusResponse",
         "GetContractModerationEntriesResponse",
         "GetContractDocumentRemovalsResponse",
@@ -221,6 +222,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetContractGroupsForContractResponse",
         "GetDataContractHistoryResponse",
         "GetDataContractsLatestVersionsResponse",
+        "GetAssetLockOutpointInfoResponse",
         "GetDataContractResponse",
         "GetDataContractsResponse",
         "GetDocumentHistoryResponse",
@@ -430,6 +432,11 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         .field_attribute("id", SERDE_WITH_BYTES)
         .field_attribute("identity_id", SERDE_WITH_BYTES)
         .field_attribute("ids", SERDE_WITH_BASE64)
+        // Keep recorded legacy broadcasts readable and their mock keys unchanged.
+        .field_attribute(
+            "BroadcastStateTransitionRequest.witness",
+            r#"#[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]"#,
+        )
         // Wire-format compat for mock vectors captured before the chained
         // surface existed: the field deserializes to its default when
         // absent (same pattern DocumentQuery's own serde defaults follow
@@ -474,7 +481,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         .field_attribute("Proof.signature", SERDE_WITH_BYTES)
         .field_attribute("Proof.block_id_hash", SERDE_WITH_BYTES)
         // A shared buffer, so DAPI sends one block's transaction to every subscriber uncopied.
-        .bytes(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.state_transition");
+        .bytes(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.state_transition");
 
     #[allow(clippy::let_and_return)]
     platform

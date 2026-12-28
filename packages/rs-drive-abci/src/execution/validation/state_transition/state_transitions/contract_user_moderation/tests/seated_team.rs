@@ -363,6 +363,7 @@ impl Team {
             false,
             Some(CHALLENGE_COOL_DOWN),
             vec![LISTED_REASON],
+            false,
         )
         .await
     }
@@ -375,6 +376,7 @@ impl Team {
             false,
             Some(CHALLENGE_COOL_DOWN),
             reasons,
+            false,
         )
         .await
     }
@@ -385,6 +387,7 @@ impl Team {
         owner_protected: bool,
         challenge_cool_down: Option<u32>,
         reasons: Vec<Identifier>,
+        refund_memo_owner: bool,
     ) -> Self {
         let platform_version = PlatformVersion::latest();
         let mut setup = Setup::new_at_with(
@@ -432,6 +435,7 @@ impl Team {
                                 "delete": true,
                                 "deleteWithin": SETTLING_WINDOW_SECONDS,
                                 "deleteSettled": rule,
+                                "deleteRefundsOwner": name == MEMO && refund_memo_owner,
                             },
                             "documentsMutable": true,
                             "required": ["text", "$createdAt", "$updatedAt"],
@@ -1049,6 +1053,7 @@ async fn should_keep_the_seat_of_a_seated_team_whether_or_not_it_is_contestable(
             false,
             challenge_cool_down,
             vec![LISTED_REASON],
+            false,
         )
         .await;
         team.award();
@@ -1601,6 +1606,7 @@ async fn should_protect_the_owner_from_a_seated_team_when_the_declaration_says_s
         true,
         Some(CHALLENGE_COOL_DOWN),
         vec![LISTED_REASON],
+        false,
     )
     .await;
     let setup = &team.setup;
@@ -1698,9 +1704,9 @@ fn document_transition_of(transition: &StateTransition) -> DocumentTransition {
 }
 
 /// Two additions in one batch are counted together: with one slot left, the first is accepted
-/// and the second refused, though neither is in state when the other is judged. Driven through
-/// the transformer and the batch state validation directly: `max_transitions_in_documents_batch`
-/// is 1 at every protocol version, so no such batch reaches them from the network today.
+/// and the second refused, though neither is in state when the other is judged. This test
+/// drives the transformer and state validation directly because V0 only admits one item.
+/// PV16 executes multi-item V1 batches one item at a time.
 #[tokio::test]
 async fn should_count_the_additions_an_earlier_create_of_the_same_batch_was_accepted_for() {
     let team = Team::new(InterimModerators::ContractOwner).await;

@@ -1,9 +1,10 @@
 use super::*;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::Seed;
 
 fn test_wallet(network: Network) -> Wallet {
     let seed = [0x42u8; 64];
-    Wallet::from_seed_bytes(seed, network, WalletAccountCreationOptions::None).unwrap()
+    Wallet::from_seed(Seed::new(seed), network, WalletAccountCreationOptions::None).unwrap()
 }
 
 fn test_identifiers() -> (Identifier, Identifier) {

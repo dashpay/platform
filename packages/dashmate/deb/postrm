@@ -1,0 +1,28 @@
+#!/bin/sh
+if [ -n "${DPKG_ROOT:-}" ]; then
+  exit 0
+fi
+
+if [ "${1:-}" = purge ]; then
+  timer=dashmate-auto-update.timer
+  if command -v deb-systemd-helper >/dev/null 2>&1; then
+    deb-systemd-helper purge "$timer" || true
+  fi
+  for directory in /etc/systemd/system /run/systemd/system; do
+    for enabled in "$directory/timers.target.wants/$timer" \
+                   "$directory"/timers.target.wants/dashmate-auto-update@*.timer; do
+      [ -L "$enabled" ] || continue
+      rm -f -- "$enabled" || true
+    done
+  done
+  state=/var/lib/dashmate-auto-update
+  if [ -d "$state" ] && [ ! -L "$state" ] \
+      && [ "$(stat -c '%u:%a' "$state" 2>/dev/null)" = '0:700' ] \
+      && [ ! -e "$state/auto-update.lock" ]; then
+    rm -rf --one-file-system -- "$state" || true
+  fi
+fi
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi

@@ -143,7 +143,7 @@ pub async fn build_token_mint_to_pool_transition<S: Signer<IdentityPublicKey>, P
 /// bundle is proved and holds nothing of the proposer's batch but the action id. The bundle is
 /// signed once: every other signer sends it unchanged with
 /// [`build_split_token_mint_to_pool_group_confirmation`]. Asking this builder for a fresh
-/// bundle on behalf of another signer is refused. The identity key signs the signed part last.
+/// bundle on behalf of another signer is refused. The identity key signs its slot message last.
 /// The split form must be available at `platform_version`; that is checked before proving.
 ///
 /// [`split_group_bundle_sighash`]: crate::shielded::split_group_bundle_sighash
@@ -255,7 +255,7 @@ pub async fn build_split_token_mint_to_pool_transition<
 ///
 /// The bundle signatures sign the group sighash, which holds nothing of this batch but the
 /// action id, so the proposer's signatures verify here as they are; only the identity key signs,
-/// over this batch's signed part. Nothing is proved or signed for the bundle. The caller is
+/// over this batch's slot zero message. Nothing is proved or signed for the bundle. The caller is
 /// expected to have checked that the action was proposed in the split form
 /// ([`TokenMintToPoolTransition::group_bundle_digests`]) and to have verified the bundle it
 /// was given. The split form must be available at `platform_version`.

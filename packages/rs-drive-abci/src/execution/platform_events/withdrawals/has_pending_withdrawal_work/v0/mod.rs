@@ -2,42 +2,22 @@ use crate::error::Error;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::version::PlatformVersion;
-use drive::drive::identity::withdrawals::paths::get_withdrawal_transactions_queue_path_vec;
-use drive::grovedb::{PathQuery, Query, QueryItem, SizedQuery, TransactionArg};
-use drive::query::QueryResultType;
-use std::ops::RangeFull;
+use drive::grovedb::TransactionArg;
 
 impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
-    /// Looks at one element of the untied withdrawal transactions queue; one existing means
-    /// the next block has a withdrawal transaction to sign.
+    /// An untied withdrawal transaction in the queue means the next block has a withdrawal
+    /// transaction to sign.
     pub(super) fn has_pending_withdrawal_work_v0(
         &self,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
-        let mut query = Query::new();
-        query.insert_item(QueryItem::RangeFull(RangeFull));
-        let path_query = PathQuery {
-            path: get_withdrawal_transactions_queue_path_vec(),
-            query: SizedQuery {
-                query,
-                limit: Some(1),
-                offset: None,
-            },
-        };
-
-        let (queued_transactions, _) = self.drive.grove_get_raw_path_query(
-            &path_query,
-            transaction,
-            QueryResultType::QueryKeyElementPairResultType,
-            &mut vec![],
-            &platform_version.drive,
-        )?;
-
-        Ok(!queued_transactions.is_empty())
+        self.drive
+            .has_queued_untied_withdrawal_transactions(transaction, platform_version)
+            .map_err(Error::Drive)
     }
 }
 

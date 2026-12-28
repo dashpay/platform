@@ -130,6 +130,47 @@ fn established(outgoing: ContactRequest, incoming: ContactRequest) -> Establishe
     }
 }
 
+/// A request through a key exchange carries no extended public key, which is how the wallet tells
+/// it: stored and loaded, it is still one, pending and in a contact.
+#[test]
+fn should_load_a_request_through_a_key_exchange_as_one() {
+    let through_key_exchange = ContactRequest::new(
+        contact(),
+        owner(),
+        0,
+        0,
+        7,
+        Vec::new(),
+        0,
+        1_800_000_000_000,
+    );
+    assert!(through_key_exchange.came_through_key_exchange());
+
+    let mut conn = migrated_database();
+    let mut pending = ContactChangeSet::default();
+    pending.incoming_requests.insert(
+        received_key(),
+        ContactRequestEntry {
+            request: through_key_exchange.clone(),
+        },
+    );
+    apply(&mut conn, &pending);
+    let loaded = load(&conn).incoming_requests.into_values().next().unwrap();
+    assert_eq!(loaded.request, through_key_exchange);
+    assert!(loaded.request.came_through_key_exchange());
+
+    let mut in_contact = ContactChangeSet::default();
+    in_contact.established.insert(
+        sent_key(),
+        established(request(owner(), contact()), through_key_exchange.clone()),
+    );
+    apply(&mut conn, &in_contact);
+    let loaded = load(&conn);
+    let incoming = &loaded.established[&sent_key()].incoming_request;
+    assert_eq!(*incoming, through_key_exchange);
+    assert!(incoming.came_through_key_exchange());
+}
+
 #[test]
 fn should_move_contact_requests_stored_before_v024_into_columns() {
     let mut conn = pre_v024_database(

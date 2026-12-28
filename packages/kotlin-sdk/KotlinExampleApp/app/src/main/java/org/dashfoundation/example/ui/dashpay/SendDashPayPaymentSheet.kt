@@ -25,12 +25,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.ui.theme.appStatusColors
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
 import org.dashfoundation.example.util.parseDashToDuffs
@@ -81,8 +83,19 @@ fun SendDashPayPaymentSheet(
         } catch (e: Exception) {
             null
         }
-        // Kotlin Balance has no `spendable`; confirmed is the spendable slice.
-        senderBalanceDuffs = runCatching { w.balance().confirmed }.getOrNull()
+        // What a contact payment can spend now: the pooled balance of the
+        // accounts the payment funds from, counting only confirmed or
+        // InstantSend-locked coins. The confirmed balance also counts change
+        // still waiting in the mempool, which a payment does not spend.
+        senderBalanceDuffs = try {
+            withContext(Dispatchers.IO) {
+                w.coreWallet().use { core -> core.pooledSpendableBalance() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 
     val amountDuffs = remember(amountText) { parseDashToDuffs(amountText) }
@@ -270,7 +283,7 @@ internal suspend fun performDashPaySend(
         if (paymentMayHaveGoneThrough(e)) {
             onMayHaveGoneThrough(e)
         } else {
-            onError(e.message ?: "Send failed")
+            onError(errorMessageWithCode(e) ?: "Send failed")
         }
     } finally {
         onSendingDone()

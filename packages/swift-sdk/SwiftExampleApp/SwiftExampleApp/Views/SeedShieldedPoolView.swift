@@ -9,16 +9,16 @@
 // ingest, the pool starts empty and every outgoing shielded transition is
 // rejected with "pool has N notes but minimum 250 required". This sheet
 // drives `PlatformWalletManager.seedShieldedPoolNotes(...)`, which submits
-// a series of `ShieldFromAssetLock` (Type 18) batches — each adding up to
-// 6 notes (1 real note to the wallet's own default shielded address + up
-// to 5 zero-value anonymity-set fillers) — until the on-chain pool note
-// count reaches the target. 6 is the most actions that fit the 20 KiB
-// transaction-size limit (the Halo 2 proof grows ~2.7 KB per action); see
-// MAX_ACTIONS_PER_BATCH in rs-platform-wallet's seed_pool.rs.
+// a series of `ShieldFromAssetLock` (Type 18) batches (each 1 real note to
+// the wallet's own default shielded address, the others zero-value
+// anonymity-set fillers) until the on-chain pool note count reaches the
+// target. How many notes a batch takes depends on the network's protocol
+// version and is Rust's to say (`max_actions_per_batch` in
+// rs-platform-wallet's seed_pool.rs): the UI names no number of its own, and
+// shows the batch estimate the progress callback brings.
 //
-// Batches run serially and each waits for proven execution, so a 250-note
-// seed is ~42 batches and can take an hour or more; the live progress
-// counter (driven by the FFI progress callback) keeps the UI honest.
+// Batches run serially and each waits for proven execution, so a seed can
+// take a long time; the live progress counter keeps the UI honest.
 //
 // The Rust side hard-errors on mainnet (`Network.mainnet`); this sheet is
 // only surfaced for non-mainnet wallets, but the guard is defence in depth.
@@ -138,7 +138,7 @@ struct SeedShieldedPoolView: View {
         } footer: {
             Text(
                 "Each batch builds one asset lock from this account's UTXOs. Make "
-                    + "sure it holds enough DASH to cover roughly one lock per 6 notes."
+                    + "sure it holds enough DASH to cover one lock per batch."
             )
         }
     }
@@ -156,15 +156,10 @@ struct SeedShieldedPoolView: View {
             Text("Target Pool Size")
         } footer: {
             if let target = parsedTarget {
-                // Mirrors MAX_ACTIONS_PER_BATCH (6) in seed_pool.rs — the
-                // most actions that fit the 20 KiB transition-size limit.
-                // Ceiling division without `target + 5`, which would trap
-                // on a pasted UInt64.max target.
-                let batches = target / 6 + (target % 6 == 0 ? 0 : 1)
                 Text(
-                    "Drive the pool up to \(target) notes — about \(batches) "
-                        + "ShieldFromAssetLock batches. Already-present notes count toward "
-                        + "the target."
+                    "Drive the pool up to \(target) notes in ShieldFromAssetLock batches. "
+                        + "Already-present notes count toward the target. The number of "
+                        + "batches is shown once seeding starts."
                 )
             } else {
                 Text("Consensus minimum for outgoing shielded transitions is 250.")

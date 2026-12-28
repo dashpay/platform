@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use dash_sdk::SdkBuilder;
 use dpp::{
+    consensus::{state::token::TokenDirectPurchaseUserPriceTooLow, ConsensusError},
     data_contract::{
         associated_token::{
             token_configuration::{v0::TokenConfigurationV0, v1::TokenConfigurationV1},
@@ -21,6 +22,9 @@ use dpp::{
     shielded::SerializedAction,
     state_transition::batch_transition::{
         batched_transition::{
+            token_burn_from_pool_transition::{
+                TokenBurnFromPoolTransition, TokenBurnFromPoolTransitionV0,
+            },
             token_direct_purchase_to_pool_transition::{
                 TokenDirectPurchaseToPoolTransition, TokenDirectPurchaseToPoolTransitionV0,
             },
@@ -28,6 +32,7 @@ use dpp::{
                 TokenMintToPoolTransition, TokenMintToPoolTransitionV0,
             },
             token_shield_transition::{TokenShieldTransition, TokenShieldTransitionV0},
+            token_unshield_transition::{TokenUnshieldTransition, TokenUnshieldTransitionV0},
             BatchedTransition, TokenTransition,
         },
         token_base_transition::{v0::TokenBaseTransitionV0, TokenBaseTransition},
@@ -40,8 +45,8 @@ use simple_signer::signer::SimpleSigner;
 
 use super::*;
 use crate::{
-    broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
-    wallet::shielded::token_pool::{create_tables, purge_all, purge_wallet},
+    broadcast_outcome::test_sdks::{sdk_refusing, sdk_refusing_connections, sdk_without_addresses},
+    wallet::shielded::token_pool::{create_tables, purge_wallet, restart_scans},
     PaymentDelivery,
 };
 
@@ -49,6 +54,7 @@ pub(in crate::wallet::shielded) const WALLET: WalletId = [0x11; 32];
 pub(in crate::wallet::shielded) const IDENTITY: [u8; 32] = [0x71; 32];
 pub(in crate::wallet::shielded) const CONTRACT: [u8; 32] = [0x44; 32];
 pub(in crate::wallet::shielded) const PROOF_HEIGHT: u64 = 500;
+pub(in crate::wallet::shielded) const KEY_TYPE: KeyType = KeyType::ECDSA_SECP256K1;
 
 /// An in-memory connection with the token pool tables.
 pub(in crate::wallet::shielded) struct TestTables(Mutex<Connection>);
@@ -312,7 +318,7 @@ pub(in crate::wallet::shielded) fn authentication_key() -> IdentityPublicKey {
         purpose: Purpose::AUTHENTICATION,
         security_level: SecurityLevel::CRITICAL,
         contract_bounds: None,
-        key_type: KeyType::ECDSA_SECP256K1,
+        key_type: KEY_TYPE,
         read_only: false,
         data: BinaryData::new(vec![2; 33]),
         disabled_at: None,
@@ -335,6 +341,7 @@ async fn refused_deposit_paying(
         sdk,
         store,
         &depositor(),
+        KEY_TYPE,
         principal,
         TOKEN_SHIELD_OPERATION,
         any_pool_token,
@@ -401,7 +408,7 @@ async fn should_refuse_a_token_without_a_pool_without_watching_it() {
 #[tokio::test]
 async fn should_refuse_an_identity_short_of_the_floor_or_without_a_balance() {
     let version = PlatformVersion::latest();
-    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap();
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap();
     let store = TestTables::new();
 
     let short = sdk_with(
@@ -425,11 +432,11 @@ async fn should_refuse_an_identity_short_of_the_floor_or_without_a_balance() {
 #[tokio::test]
 async fn should_build_on_the_next_nonce_when_the_identity_holds_the_floor() {
     let version = PlatformVersion::latest();
-    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap();
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap();
     let sdk = sdk_with(version, Some(token_contract(true)), Some(floor), Some(3)).await;
     let store = TestTables::new();
 
-    let nonce = prepare_deposit(&sdk, &store, &depositor(), 0, any_pool_token)
+    let nonce = prepare_deposit(&sdk, &store, &depositor(), KEY_TYPE, 0, any_pool_token)
         .await
         .unwrap();
 
@@ -450,8 +457,8 @@ async fn should_build_on_the_next_nonce_when_the_identity_holds_the_floor() {
 async fn should_hold_a_purchase_to_its_agreed_price_on_top_of_the_floor() {
     const AGREED_PRICE: Credits = 30_000_000;
     let version = PlatformVersion::latest();
-    let required =
-        token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap() + AGREED_PRICE;
+    let required = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap()
+        + AGREED_PRICE;
     let store = TestTables::new();
 
     let short = sdk_with(
@@ -469,9 +476,16 @@ async fn should_hold_a_purchase_to_its_agreed_price_on_top_of_the_floor() {
     assert!(recorded_nonces(&store, depositor()).await.is_empty());
 
     let enough = sdk_with(version, Some(token_contract(true)), Some(required), Some(3)).await;
-    let nonce = prepare_deposit(&enough, &store, &depositor(), AGREED_PRICE, any_pool_token)
-        .await
-        .unwrap();
+    let nonce = prepare_deposit(
+        &enough,
+        &store,
+        &depositor(),
+        KEY_TYPE,
+        AGREED_PRICE,
+        any_pool_token,
+    )
+    .await
+    .unwrap();
     assert_eq!(nonce, 4);
 }
 
@@ -480,8 +494,8 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
     const TOKEN_COUNT: TokenAmount = 7;
     const AGREED_PRICE: Credits = 30_000_000;
     let version = PlatformVersion::latest();
-    let required =
-        token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap() + AGREED_PRICE;
+    let required = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap()
+        + AGREED_PRICE;
     let sdk = sdk_with(
         version,
         Some(token_contract(true)),
@@ -520,19 +534,64 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
 
 #[test]
 fn should_ask_for_the_credits_the_batch_rule_asks_for() {
+    let v15 = PlatformVersion::get(15).unwrap();
+    assert!(v15.dpp.methods.archive_fee.is_none());
+    let actions = || deposit_actions([7; 32]);
+    let batches = [
+        shield_batch([7; 32], 1),
+        purchase_batch([7; 32], 1),
+        mint_batch([7; 32], 1),
+        batch_of(TokenTransition::ShieldedTransfer(
+            TokenShieldedTransferTransition::V0(TokenShieldedTransferTransitionV0 {
+                actions: actions(),
+                ..Default::default()
+            }),
+        )),
+        batch_of(TokenTransition::Unshield(TokenUnshieldTransition::V0(
+            TokenUnshieldTransitionV0 {
+                actions: actions(),
+                ..Default::default()
+            },
+        ))),
+        batch_of(TokenTransition::BurnFromPool(
+            TokenBurnFromPoolTransition::V0(TokenBurnFromPoolTransitionV0 {
+                actions: actions(),
+                ..Default::default()
+            }),
+        )),
+    ];
+    for version in [v15, PlatformVersion::latest()] {
+        for key_type in [KEY_TYPE, KeyType::BLS12_381, KeyType::ML_DSA_65] {
+            let floor =
+                token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, key_type, version).unwrap();
+            for batch in &batches {
+                let bytes = batch.legacy_archive_bytes(key_type).unwrap();
+                let archive = archive_fee(bytes, version).unwrap();
+                let rule = |balance| {
+                    batch
+                        .validate_estimated_fee_with_shielded_compute(balance, version)
+                        .unwrap()
+                        .is_valid()
+                };
+
+                // The floor covers the rule alone, and never passes the rule and the archive fee.
+                assert!(rule(floor));
+                assert!(!rule(floor - 1 - archive), "{key_type:?}: {batch:?}");
+            }
+        }
+    }
+}
+
+/// The balance of an identity that passed the check before the archive fee was part of it, on a
+/// network of protocol version 16, and was then refused by the node.
+#[test]
+fn should_ask_for_the_archive_fee_where_one_is_charged() {
+    const REFUSED_BY_THE_NODE: Credits = 104_743_782;
     let version = PlatformVersion::latest();
-    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap();
-    let batch = shield_batch([7; 32], 1);
 
-    let short = batch
-        .validate_estimated_fee_with_shielded_compute(floor - 1, version)
-        .unwrap();
-    let enough = batch
-        .validate_estimated_fee_with_shielded_compute(floor, version)
-        .unwrap();
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap();
 
-    assert!(!short.is_valid());
-    assert!(enough.is_valid(), "{:?}", enough.errors);
+    assert!(floor > REFUSED_BY_THE_NODE, "{floor}");
 }
 
 #[test]
@@ -540,7 +599,8 @@ fn should_reuse_the_nonce_of_a_deposit_that_may_still_execute() {
     let open = BTreeMap::from([(7, None)]);
 
     for proven in [Some(6), None] {
-        let verdict = judge_open_deposits(&open, Some(1_000), proven, PROOF_HEIGHT);
+        let verdict =
+            judge_open_deposits(&open, &BTreeSet::new(), Some(1_000), proven, PROOF_HEIGHT);
         assert_eq!(verdict.nonce, Some(DepositNonce::Reuse(7)));
         assert!(verdict.settled.is_empty() && verdict.newly_consumed.is_empty());
     }
@@ -548,30 +608,60 @@ fn should_reuse_the_nonce_of_a_deposit_that_may_still_execute() {
 
 #[test]
 fn should_wait_for_the_scan_to_cover_the_height_a_nonce_was_used_at() {
-    let first_seen = judge_open_deposits(&BTreeMap::from([(7, None)]), Some(499), Some(7), 500);
+    let first_seen = judge_open_deposits(
+        &BTreeMap::from([(7, None)]),
+        &BTreeSet::new(),
+        Some(499),
+        Some(7),
+        500,
+    );
     assert_eq!(first_seen.nonce, None);
     assert_eq!(first_seen.newly_consumed, vec![7]);
     assert!(first_seen.settled.is_empty());
 
-    let unscanned = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), None, Some(9), 900);
+    let unscanned = judge_open_deposits(
+        &BTreeMap::from([(7, Some(500))]),
+        &BTreeSet::new(),
+        None,
+        Some(9),
+        900,
+    );
     assert_eq!(unscanned.nonce, None);
     assert!(unscanned.newly_consumed.is_empty() && unscanned.settled.is_empty());
 }
 
 #[test]
 fn should_not_reuse_a_nonce_already_kept_as_used_when_an_older_proof_shows_it_free() {
-    let behind = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(499), Some(6), 499);
+    let behind = judge_open_deposits(
+        &BTreeMap::from([(7, Some(500))]),
+        &BTreeSet::new(),
+        Some(499),
+        Some(6),
+        499,
+    );
     assert_eq!(behind.nonce, None);
     assert!(behind.settled.is_empty() && behind.newly_consumed.is_empty());
 
-    let covered = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(500), Some(6), 499);
+    let covered = judge_open_deposits(
+        &BTreeMap::from([(7, Some(500))]),
+        &BTreeSet::new(),
+        Some(500),
+        Some(6),
+        499,
+    );
     assert_eq!(covered.settled, vec![7]);
     assert_eq!(covered.nonce, Some(DepositNonce::Fresh));
 }
 
 #[test]
 fn should_settle_a_used_nonce_once_the_scan_covers_its_height() {
-    let verdict = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(500), Some(9), 900);
+    let verdict = judge_open_deposits(
+        &BTreeMap::from([(7, Some(500))]),
+        &BTreeSet::new(),
+        Some(500),
+        Some(9),
+        900,
+    );
 
     assert_eq!(verdict.settled, vec![7]);
     assert_eq!(verdict.nonce, Some(DepositNonce::Fresh));
@@ -581,7 +671,7 @@ fn should_settle_a_used_nonce_once_the_scan_covers_its_height() {
 fn should_refuse_while_more_than_one_nonce_is_open() {
     let open = BTreeMap::from([(7, None), (8, None)]);
 
-    let verdict = judge_open_deposits(&open, Some(1_000), Some(6), PROOF_HEIGHT);
+    let verdict = judge_open_deposits(&open, &BTreeSet::new(), Some(1_000), Some(6), PROOF_HEIGHT);
 
     assert_eq!(verdict.nonce, None);
 }
@@ -609,7 +699,7 @@ async fn should_drop_a_landed_deposit_without_asking_the_network() {
 #[tokio::test]
 async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
     let version = PlatformVersion::latest();
-    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap();
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap();
     let depositor = depositor();
     let store = TestTables::new();
     on(&store, |conn| {
@@ -618,7 +708,7 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
     .await;
 
     let unused = sdk_with(version, Some(token_contract(true)), Some(floor), Some(6)).await;
-    let nonce = prepare_deposit(&unused, &store, &depositor, 0, any_pool_token)
+    let nonce = prepare_deposit(&unused, &store, &depositor, KEY_TYPE, 0, any_pool_token)
         .await
         .unwrap();
     assert_eq!(nonce, 7);
@@ -636,11 +726,84 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
     );
 
     scanned(&store, &[[0xB0; 32]], 1, PROOF_HEIGHT).await;
-    let nonce = prepare_deposit(&used, &store, &depositor, 0, any_pool_token)
+    let nonce = prepare_deposit(&used, &store, &depositor, KEY_TYPE, 0, any_pool_token)
         .await
         .unwrap();
     assert_eq!(nonce, 8);
     assert!(recorded_nonces(&store, depositor).await.is_empty());
+}
+
+/// A batch of `identity` that reserved `first..=last` of the token's contract, signed and
+/// kept, in the given state.
+fn batch_holding(
+    first: IdentityNonce,
+    last: IdentityNonce,
+    state: crate::wallet::identity::network::PendingBatchState,
+) -> crate::wallet::identity::network::PendingBatch {
+    use crate::wallet::identity::network::{PendingBatch, PendingBatchAttempt, ReservedNonces};
+    PendingBatch {
+        protocol_version: None,
+        intent_id: [0xB7; 32],
+        wallet_id: WALLET,
+        identity_id: Identifier::from(IDENTITY),
+        attempts: vec![PendingBatchAttempt {
+            id: [0xB7; 32],
+            transaction: vec![1],
+            witness: None,
+        }],
+        first_contract: Identifier::from(CONTRACT),
+        nonces: vec![ReservedNonces {
+            contract_id: Identifier::from(CONTRACT),
+            first,
+            last,
+        }],
+        notes_spent_elsewhere: vec![],
+        state,
+    }
+}
+
+#[tokio::test]
+async fn should_not_reuse_the_nonce_of_a_deposit_inside_an_unresolved_batch() {
+    use crate::wallet::identity::network::PendingBatchState;
+    let version = PlatformVersion::latest();
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap();
+    let depositor = depositor();
+    let store = TestTables::new();
+    // A batch reserved nonces 6 and 7 and carries a shield at 7. It was sent, and nothing
+    // proves what became of it.
+    let mut batch = batch_holding(6, 7, PendingBatchState::Unresolved);
+    on(&store, |conn| {
+        record_batch_deposits(
+            conn,
+            WALLET,
+            Identifier::from(IDENTITY),
+            &StateTransition::Batch(shield_batch([0xA1; 32], 7)),
+        )?;
+        super::super::pending_batches::store(conn, &batch)
+    })
+    .await;
+
+    // The proved window shows 7 unused, so a standalone deposit could reuse it, and the
+    // batch could then never execute. While the batch is unresolved its nonce is not given
+    // away: the deposit waits.
+    let unused = sdk_with(version, Some(token_contract(true)), Some(floor), Some(5)).await;
+    let error = refused_deposit(&unused, &store).await;
+    assert_matches!(
+        error,
+        PlatformWalletError::ShieldedIdentityDebitPending { identity_id } if identity_id == IDENTITY
+    );
+    assert_eq!(recorded_nonces(&store, depositor).await, vec![7]);
+
+    // Once a proof resolves the batch, its recorded deposit is judged as any other.
+    batch.record_first_nonce_consumed();
+    on(&store, |conn| {
+        super::super::pending_batches::store(conn, &batch)
+    })
+    .await;
+    let nonce = prepare_deposit(&unused, &store, &depositor, KEY_TYPE, 0, any_pool_token)
+        .await
+        .unwrap();
+    assert_eq!(nonce, 7);
 }
 
 #[tokio::test]
@@ -655,7 +818,7 @@ async fn should_count_the_scan_as_covering_only_with_every_leaf() {
 }
 
 #[tokio::test]
-async fn should_keep_deposits_through_a_clear_and_drop_them_with_the_wallet() {
+async fn should_keep_deposits_through_a_restarted_scan_and_drop_them_with_the_wallet() {
     let store = TestTables::new();
     let depositor = depositor();
     let other_identity = TokenPoolDepositor {
@@ -675,7 +838,7 @@ async fn should_keep_deposits_through_a_clear_and_drop_them_with_the_wallet() {
     assert!(recorded_nonces(&store, other_token).await.is_empty());
 
     on(&store, |conn| {
-        purge_all(conn).map_err(storage("test clear"))
+        restart_scans(conn).map_err(storage("test restart"))
     })
     .await;
     assert_eq!(recorded_nonces(&store, depositor).await, vec![7]);
@@ -734,6 +897,41 @@ async fn should_keep_the_record_of_a_deposit_whose_outcome_is_unknown() {
         }
     );
     assert_eq!(recorded_nonces(&store, depositor).await, vec![7]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_node_s_reason_and_the_record_of_a_refused_purchase() {
+    let store = TestTables::new();
+    let depositor = depositor();
+    let transition = StateTransition::Batch(purchase_batch([0xC1; 32], 9));
+    let refusal = ConsensusError::from(TokenDirectPurchaseUserPriceTooLow::new(
+        depositor.token_id(),
+        5_000_000,
+        10_000_000,
+    ));
+
+    let error = dispatch_recorded_deposit(
+        &Arc::new(sdk_refusing(&transition, &refusal)),
+        &store,
+        &depositor,
+        9,
+        &transition,
+        TOKEN_PURCHASE_TO_POOL_OPERATION,
+    )
+    .await
+    .unwrap_err();
+
+    assert_matches!(
+        error,
+        PlatformWalletError::ShieldedSpendUnconfirmed {
+            operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
+            ..
+        }
+    );
+    assert_eq!(error.consensus_error(), Some(&refusal));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    // The next purchase takes the same nonce, so at most one of the two executes.
+    assert_eq!(recorded_nonces(&store, depositor).await, vec![9]);
 }
 
 #[tokio::test]
@@ -912,7 +1110,7 @@ fn should_refuse_a_mint_into_the_pool_of_a_token_with_a_fixed_mint_destination()
 #[tokio::test]
 async fn should_refuse_a_mint_the_identity_may_not_make_before_watching_or_proving() {
     let version = PlatformVersion::latest();
-    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap();
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap();
     let sdk = sdk_with(version, Some(token_contract(true)), Some(floor), Some(3)).await;
     let store = TestTables::new();
     let keys = fixtures::orchard_keys(&[0x21; 64], 0).viewing_keys();
@@ -952,7 +1150,7 @@ async fn should_refuse_a_mint_the_identity_may_not_make_before_watching_or_provi
 #[tokio::test]
 async fn should_hold_an_authorized_mint_to_the_fee_floor_alone() {
     let version = PlatformVersion::latest();
-    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap();
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap();
     let depositor = depositor();
     let mintable = || {
         mint_contract(
@@ -991,7 +1189,7 @@ async fn should_hold_an_authorized_mint_to_the_fee_floor_alone() {
     assert!(recorded_nonces(&store, depositor).await.is_empty());
 
     let enough = sdk_with(version, Some(mintable()), Some(floor), Some(3)).await;
-    let nonce = prepare_deposit(&enough, &store, &depositor, 0, |contract| {
+    let nonce = prepare_deposit(&enough, &store, &depositor, KEY_TYPE, 0, |contract| {
         ensure_identity_may_mint_to_pool(contract, &depositor)
     })
     .await

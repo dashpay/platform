@@ -3400,4 +3400,138 @@ mod tests {
             }
         }
     }
+
+    /// Protocol version 16: a `Shield` funded from post-quantum addresses, alone and beside a
+    /// classical one, built by the builder a wallet uses.
+    mod post_quantum_inputs {
+        use super::*;
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+            check_tx_errors, process_transition_and_commit, test_orchard_recipient,
+            TestOrchardProver,
+        };
+        use crate::rpc::core::MockCoreRPCLike;
+        use crate::test::helpers::setup::TempPlatform;
+        use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
+        use dpp::fee::fee_result::FeeResult;
+        use dpp::shielded::builder::build_shield_transition;
+        use dpp::shielded::compute_shielded_verification_fee;
+
+        /// One Dash, in credits.
+        const BALANCE: Credits = 100_000_000_000;
+
+        fn balance_of(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            address: &PlatformAddress,
+        ) -> Credits {
+            platform
+                .drive
+                .fetch_balance_and_nonce(address, None, PlatformVersion::latest())
+                .expect("expected to read the address")
+                .map_or(0, |(_, balance)| balance)
+        }
+
+        /// Shields `amount` from `inputs`, the fee taken from the first of them, and returns the
+        /// transition's size and the fee the block charged.
+        async fn shield(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            signer: &TestAddressSigner,
+            inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+            amount: Credits,
+        ) -> (usize, FeeResult) {
+            let platform_version = PlatformVersion::latest();
+            let transition = build_shield_transition(
+                &test_orchard_recipient(),
+                amount,
+                inputs,
+                AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
+                    0,
+                )]),
+                signer,
+                0,
+                &TestOrchardProver,
+                [0u8; 36],
+                None,
+                platform_version,
+            )
+            .await
+            .expect("client-built shield");
+            let size = transition
+                .serialize_to_bytes()
+                .expect("should serialize")
+                .len();
+            assert_eq!(check_tx_errors(platform, &transition), vec![]);
+            let fee = match process_transition_and_commit(platform, transition, platform_version)
+                .into_execution_results()
+                .remove(0)
+            {
+                StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => {
+                    fee_result
+                }
+                other => panic!("expected the shield to be applied, got {other:?}"),
+            };
+            (size, fee)
+        }
+
+        /// What the block charged in all, and the archive fee of `size` bytes inside it.
+        fn total_and_archive(size: usize, fee: &FeeResult) -> (Credits, Credits) {
+            let archive = archive_fee(ArchiveBytes::legacy(size as u64), PlatformVersion::latest())
+                .expect("archive fee");
+            assert!(archive > 0, "protocol version 16 charges the archive fee");
+            assert_eq!(fee.archive_fee, archive);
+            (
+                fee.storage_fee + fee.processing_fee + fee.archive_fee,
+                archive,
+            )
+        }
+
+        #[tokio::test]
+        async fn should_shield_from_a_post_quantum_address_that_pays_the_fee_itself() {
+            let mut platform = setup_platform();
+            let mut signer = TestAddressSigner::new();
+            let address = signer.add_p2pqkh([61; 32]);
+            setup_address_with_balance(&mut platform, address, 0, BALANCE);
+
+            let amount = dash_to_credits!(0.5);
+            let compute = compute_shielded_verification_fee(2, PlatformVersion::latest()).unwrap();
+            let inputs = BTreeMap::from([(address, (1, amount + compute))]);
+            let (size, fee) = shield(&platform, &signer, inputs, amount).await;
+
+            let (total, _) = total_and_archive(size, &fee);
+            assert_eq!(balance_of(&platform, &address), BALANCE - amount - total);
+        }
+
+        #[tokio::test]
+        async fn should_take_the_fee_from_the_classical_address_that_sorts_first() {
+            let mut platform = setup_platform();
+            let mut signer = TestAddressSigner::new();
+            let classical = signer.add_p2pkh([62; 32]);
+            let post_quantum = [signer.add_p2pqkh([63; 32]), signer.add_p2pqkh([64; 32])];
+            for address in [classical, post_quantum[0], post_quantum[1]] {
+                setup_address_with_balance(&mut platform, address, 0, BALANCE);
+            }
+
+            // Both post-quantum addresses are emptied; the classical one gives the rest and
+            // pays the whole fee out of what it keeps.
+            let from_classical = dash_to_credits!(0.2);
+            let amount = 2 * BALANCE + from_classical;
+            let compute = compute_shielded_verification_fee(2, PlatformVersion::latest()).unwrap();
+            let inputs = BTreeMap::from([
+                (classical, (1, from_classical + compute)),
+                (post_quantum[0], (1, BALANCE)),
+                (post_quantum[1], (1, BALANCE)),
+            ]);
+            assert_eq!(inputs.keys().next(), Some(&classical));
+            let (size, fee) = shield(&platform, &signer, inputs, amount).await;
+
+            // Two ML-DSA-65 witnesses of some 5.2 kB each make most of the bytes charged for.
+            let (total, archive) = total_and_archive(size, &fee);
+            assert!(archive > total / 2, "{archive} of {total}");
+            assert_eq!(balance_of(&platform, &post_quantum[0]), 0);
+            assert_eq!(balance_of(&platform, &post_quantum[1]), 0);
+            assert_eq!(
+                balance_of(&platform, &classical),
+                BALANCE - from_classical - total
+            );
+        }
+    }
 }

@@ -1,5 +1,7 @@
 package org.dashfoundation.example.services.tokens
 
+import org.dashfoundation.dashsdk.persistence.tokens.ChangeControlRules
+import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

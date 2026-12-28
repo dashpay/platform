@@ -437,7 +437,7 @@ final class PlatformWalletProgressPollTests: XCTestCase {
         let manager = PlatformWalletManager.makeForTesting(handle: 95, calls: Self.makeTeardownCalls())
         let oldGeneration = manager.platformAddressSyncGeneration.current()
         manager.handlePlatformAddressSyncCompleted(
-            PlatformAddressSyncEvent(syncUnixSeconds: 100, walletResults: []), generation: oldGeneration)
+            PlatformAddressSyncEvent(syncUnixSeconds: 100, passId: 1, walletResults: []), generation: oldGeneration)
         // These are the production Clear epilogue's two steps after native
         // reset succeeds; a host subscribes again only after they return.
         manager.platformAddressSyncGeneration.bump()
@@ -453,9 +453,9 @@ final class PlatformWalletProgressPollTests: XCTestCase {
                 delivered.fulfill()
             }
         manager.handlePlatformAddressSyncCompleted(
-            PlatformAddressSyncEvent(syncUnixSeconds: 100, walletResults: []), generation: oldGeneration)
+            PlatformAddressSyncEvent(syncUnixSeconds: 100, passId: 1, walletResults: []), generation: oldGeneration)
         manager.handlePlatformAddressSyncCompleted(
-            PlatformAddressSyncEvent(syncUnixSeconds: 200, walletResults: []),
+            PlatformAddressSyncEvent(syncUnixSeconds: 200, passId: 2, walletResults: []),
             generation: manager.platformAddressSyncGeneration.current())
         await fulfillment(of: [delivered], timeout: 1)
         XCTAssertEqual(timestamps, [nil, 200])

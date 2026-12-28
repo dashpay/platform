@@ -200,6 +200,7 @@ impl Drive {
                     &request.order_clauses,
                     request.limit,
                     Some(request.drive_config.max_query_limit),
+                    platform_version,
                 )?;
                 Ok(DocumentSumResponse::Proof(
                     self.execute_document_sum_proof(

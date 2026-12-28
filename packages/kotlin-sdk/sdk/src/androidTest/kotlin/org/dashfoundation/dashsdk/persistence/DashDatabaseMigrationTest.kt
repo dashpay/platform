@@ -1106,13 +1106,196 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v23 -> v24 (post-quantum Platform addresses, dashpay/platform#7236):
+     * the `platform_p2pqkh_addresses` table, created empty. One row per slot
+     * of a wallet, and an address hash at one slot of a wallet only.
+     */
+    @Test
+    fun shouldAddThePostQuantumAddressTableMigrating23To24() {
+        helper.createDatabase(dbName, 23).close()
+
+        val db = helper.runMigrationsAndValidate(dbName, 24, true, DashDatabase.MIGRATION_23_24)
+
+        db.query("SELECT COUNT(*) FROM platform_p2pqkh_addresses").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0L, c.getLong(0))
+        }
+        val insert = "INSERT INTO platform_p2pqkh_addresses (walletId, accountIndex, keyClass, " +
+            "keyType, addressIndex, addressHash, isUsed, createdAtMillis, lastUpdatedMillis) VALUES "
+        db.execSQL(insert + "(x'01', 0, 0, 5, 0, x'0A', 0, 0, 0)")
+        // The same hash at another slot of the wallet is refused.
+        assertThrows(SQLException::class.java) {
+            db.execSQL(insert + "(x'01', 0, 0, 5, 1, x'0A', 0, 0, 0)")
+        }
+        // Another wallet may hold it.
+        db.execSQL(insert + "(x'02', 0, 0, 5, 1, x'0A', 0, 0, 0)")
+        db.close()
+    }
+
+    /**
+     * v24 -> v25 (per-wallet Core accounting, dashpay/platform#7352): the
+     * `transaction_accounting` table, created empty, and the
+     * `wallets.transactionAccountingBackfilled` marker at 0. The shared row's
+     * values are whichever wallet's were stored last, so they are copied to
+     * no wallet. Rows go with their wallet and with their transaction.
+     */
+    @Test
+    fun shouldAddPerWalletAccountingMigrating24To25() {
+        helper.createDatabase(dbName, 24).apply {
+            for (wallet in listOf("x'01'", "x'02'")) {
+                execSQL(
+                    "INSERT INTO wallets (walletId, walletGroupId, birthHeight, syncedHeight, " +
+                        "lastSynced, isImported, createdAt, lastUpdated) " +
+                        "VALUES ($wallet, x'', 0, 0, 0, 0, 0, 0)",
+                )
+            }
+            for (txid in listOf("x'0A'", "x'0B'")) {
+                execSQL(
+                    "INSERT INTO transactions (txid, transactionData, context, blockHeight, " +
+                        "blockTimestamp, blockPosition, hasBlockPosition, direction, transactionType, " +
+                        "transactionTypeKind, netAmount, fee, label, firstSeen, createdAt, lastUpdated) " +
+                        "VALUES ($txid, x'0102', 2, 7, 0, 0, 0, 1, 'Standard', 0, -110, 10, '', 5, 0, 0)",
+                )
+            }
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 25, true, DashDatabase.MIGRATION_24_25)
+
+        fun count(sql: String): Long = db.query(sql).use { c ->
+            assertTrue(c.moveToFirst())
+            c.getLong(0)
+        }
+        assertEquals(0L, count("SELECT COUNT(*) FROM transaction_accounting"))
+        assertEquals(2L, count("SELECT COUNT(*) FROM wallets WHERE transactionAccountingBackfilled = 0"))
+        assertEquals(2L, count("SELECT COUNT(*) FROM transactions WHERE netAmount = -110 AND fee = 10"))
+
+        db.execSQL("PRAGMA foreign_keys = ON")
+        val insert = "INSERT INTO transaction_accounting (walletId, txid, netAmount, direction, " +
+            "fee, lastUpdated) VALUES "
+        // One transaction, one row per wallet.
+        db.execSQL(insert + "(x'01', x'0A', -110, 1, 10, 0), (x'02', x'0A', 100, 0, NULL, 0)")
+        db.execSQL(insert + "(x'02', x'0B', 3, 0, NULL, 0)")
+        assertThrows(SQLException::class.java) {
+            db.execSQL(insert + "(x'01', x'0A', 5, 0, NULL, 0)")
+        }
+        db.execSQL("DELETE FROM wallets WHERE walletId = x'01'")
+        assertEquals(2L, count("SELECT COUNT(*) FROM transaction_accounting WHERE walletId = x'02'"))
+        assertEquals(2L, count("SELECT COUNT(*) FROM transaction_accounting"))
+        db.execSQL("DELETE FROM transactions WHERE txid = x'0A'")
+        assertEquals(1L, count("SELECT COUNT(*) FROM transaction_accounting"))
+        db.close()
+    }
+
+    /**
+     * v27 -> v28 (recipients of an external Platform-address funding,
+     * dashpay/platform#5824): the nullable
+     * `asset_locks.platformAddressRecipients` column. A lock stored before
+     * the migration keeps everything it had and records none. Only a blob of
+     * 1 to 8192 bytes is stored there, and once stored it does not change.
+     */
+    @Test
+    fun shouldAddThePlatformAddressRecipientsColumnMigrating27To28() {
+        val identity = "0C".repeat(32)
+        helper.createDatabase(dbName, 27).apply {
+            execSQL(
+                "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, fundingTypeRaw, " +
+                    "identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, operationId, " +
+                    "shieldedRecipientRaw43, identityRecipientId, createdAt, updatedAt) " +
+                    "VALUES ('aa:0', x'01', x'0102', 4, 0, 3, 100000, 1, x'0A', x'0B', x'$identity', 5, 6)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 28, true, DashDatabase.MIGRATION_27_28)
+
+        db.query(
+            "SELECT walletId, transactionBytes, fundingTypeRaw, accountIndexRaw, amountDuffs, " +
+                "statusRaw, operationId, shieldedRecipientRaw43, identityRecipientId, createdAt, " +
+                "updatedAt, platformAddressRecipients FROM asset_locks",
+        ).use { c ->
+            assertEquals(1, c.count)
+            assertTrue(c.moveToFirst())
+            assertArrayEquals(byteArrayOf(0x01), c.getBlob(0))
+            assertArrayEquals(byteArrayOf(0x01, 0x02), c.getBlob(1))
+            assertEquals(listOf(4L, 3L, 100_000L, 1L), (2..5).map(c::getLong))
+            assertArrayEquals(byteArrayOf(0x0A), c.getBlob(6))
+            assertArrayEquals(byteArrayOf(0x0B), c.getBlob(7))
+            assertArrayEquals(ByteArray(32) { 0x0C }, c.getBlob(8))
+            assertEquals(listOf(5L, 6L), (9..10).map(c::getLong))
+            assertTrue("no recipients are recorded before the migration", c.isNull(11))
+        }
+        fun update(value: String) = db.execSQL(
+            "UPDATE asset_locks SET platformAddressRecipients = $value WHERE outPointHex = 'aa:0'",
+        )
+        for (malformed in listOf("x''", "zeroblob(8193)", "'text'", "12")) {
+            assertThrows(malformed, SQLException::class.java) { update(malformed) }
+            assertThrows(malformed, SQLException::class.java) {
+                db.execSQL(
+                    "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, " +
+                        "fundingTypeRaw, identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, " +
+                        "createdAt, updatedAt, platformAddressRecipients) " +
+                        "VALUES ('bb:0', x'01', x'0102', 4, 0, 0, 100000, 1, 0, 0, $malformed)",
+                )
+            }
+        }
+        update("x'010002'")
+        // The same record again is allowed; changing or clearing it is not.
+        update("x'010002'")
+        assertThrows(SQLException::class.java) { update("x'010003'") }
+        assertThrows(SQLException::class.java) { update("NULL") }
+        db.query("SELECT platformAddressRecipients FROM asset_locks").use { c ->
+            assertTrue(c.moveToFirst())
+            assertArrayEquals(byteArrayOf(1, 0, 2), c.getBlob(0))
+        }
+        db.close()
+    }
+
+    /**
+     * v28 -> v29 adds the `tracked_masternodes` table, empty: a store that
+     * held wallets keeps them, and the new table takes one row per network
+     * and proTxHash.
+     */
+    @Test
+    fun shouldAddTheTrackedMasternodesTableMigrating28To29() {
+        helper.createDatabase(dbName, 28).apply {
+            execSQL(
+                "INSERT INTO wallet_manager_metadata (networkRaw, combinedSyncHeight, walletCount, " +
+                    "createdAt, lastUpdated) VALUES (1, 7, 2, 5, 6)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 29, true, DashDatabase.MIGRATION_28_29)
+
+        db.query("SELECT combinedSyncHeight, walletCount FROM wallet_manager_metadata").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(listOf(7L, 2L), (0..1).map(c::getLong))
+        }
+        db.query("SELECT COUNT(*) FROM tracked_masternodes").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("no masternode is tracked before the migration", 0L, c.getLong(0))
+        }
+        val hash = "0A".repeat(32)
+        fun insert(network: Int) = db.execSQL(
+            "INSERT INTO tracked_masternodes (networkRaw, proTxHash, label, addedAt, snapshotJson) " +
+                "VALUES ($network, x'$hash', NULL, 100, '{}')",
+        )
+        insert(1)
+        // The same masternode hash on another network is another row; twice on one network is not.
+        insert(0)
+        assertThrows(SQLException::class.java) { insert(1) }
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            23,
+            29,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1133,16 +1316,22 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_20_21,
             DashDatabase.MIGRATION_21_22,
             DashDatabase.MIGRATION_22_23,
+            DashDatabase.MIGRATION_23_24,
+            DashDatabase.MIGRATION_24_25,
+            DashDatabase.MIGRATION_25_26,
+            DashDatabase.MIGRATION_26_27,
+            DashDatabase.MIGRATION_27_28,
+            DashDatabase.MIGRATION_28_29,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v23 schema. */
+    /** The full chain from v1 must also land on a valid v29 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            23,
+            29,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1166,6 +1355,12 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_20_21,
             DashDatabase.MIGRATION_21_22,
             DashDatabase.MIGRATION_22_23,
+            DashDatabase.MIGRATION_23_24,
+            DashDatabase.MIGRATION_24_25,
+            DashDatabase.MIGRATION_25_26,
+            DashDatabase.MIGRATION_26_27,
+            DashDatabase.MIGRATION_27_28,
+            DashDatabase.MIGRATION_28_29,
         ).close()
     }
 }

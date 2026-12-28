@@ -3,6 +3,8 @@ mod v1;
 mod v2;
 mod v3;
 
+pub(super) use v3::batch::BatchSettlement;
+
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::execution_event::ExecutionEvent;
@@ -15,7 +17,7 @@ use dpp::address_funds::PlatformAddress;
 use dpp::balances::credits::CreditOperation;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::ConsensusError;
-use dpp::fee::Credits;
+use dpp::fee::{fee_result::FeeResult, Credits};
 use dpp::version::PlatformVersion;
 use drive::grovedb::Transaction;
 
@@ -23,6 +25,35 @@ impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
+    /// Execute a batch whose running conditions have already admitted settlement.
+    pub(super) fn execute_batch_settlement(
+        &self,
+        settlement: BatchSettlement,
+        block_info: &BlockInfo,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<FeeResult, Error> {
+        match platform_version
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .execute_event
+        {
+            3 => self.execute_batch_settlement_v3(
+                settlement,
+                block_info,
+                transaction,
+                platform_version,
+            ),
+            version => Err(ExecutionError::UnknownVersionMismatch {
+                method: "execute_batch_settlement".into(),
+                known_versions: vec![3],
+                received: version,
+            }
+            .into()),
+        }
+    }
+
     /// Executes the given `event` based on the `block_info` and `transaction`.
     ///
     /// # Arguments

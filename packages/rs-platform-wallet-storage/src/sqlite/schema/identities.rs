@@ -18,6 +18,7 @@ use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::blob;
 use crate::sqlite::schema::blob::impl_persistable_blob;
+use crate::sqlite::schema::dpns_name_states;
 use crate::sqlite::schema::key_exchanges;
 
 // PUBLIC material only: identity snapshot reaching the `entry_blob` column.
@@ -38,10 +39,6 @@ pub fn apply_upserts(
     wallet_id: &WalletId,
     cs: &IdentityChangeSet,
 ) -> Result<(), WalletStorageError> {
-    // `store` checks the merged buffer before a changeset joins it; this
-    // checks what actually reaches disk. Disk state can still move under
-    // a buffered changeset — a sibling persister on the same file — and
-    // `delete_wallet`'s pre-flush never passes through `store` at all.
     check_index_conflicts(tx, wallet_id, cs)?;
     if !cs.identities.is_empty() {
         // COALESCE keeps an already-parented row's wallet_id on re-upsert
@@ -139,7 +136,8 @@ pub fn apply_upserts(
 /// key reaches (an out-of-wallet identity's `identity_keys`, whose
 /// compound FK is dormant under MATCH SIMPLE, plus `contacts`,
 /// `ignored_senders`, and `pending_contact_crypto`, which have no FK to
-/// `identities` at all).
+/// `identities` at all). `dpns_name_states` has none either and is deleted
+/// here, for this wallet only.
 pub fn apply_removals(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
@@ -156,6 +154,7 @@ pub fn apply_removals(
         tx.prepare_cached("DELETE FROM identities WHERE identity_id = ?1 AND wallet_id IS ?2")?;
     for id in &cs.removed {
         stmt.execute(params![id.as_slice(), wallet_id_param])?;
+        dpns_name_states::delete_for_identity(tx, wallet_id, id)?;
     }
     Ok(())
 }
@@ -558,7 +557,9 @@ fn managed_identity_from_entry(
     }
     *managed.dashpay_profile_mut() = entry.dashpay_profile.clone();
     *managed.dashpay_payments_mut() = entry.dashpay_payments.clone();
-    *managed.dashpay_contact_profiles_mut() = entry.contact_profiles.clone();
+    for (contact_id, persisted) in &entry.contact_profiles {
+        managed.restore_dashpay_contact_profile(*contact_id, persisted.clone());
+    }
     managed
 }
 

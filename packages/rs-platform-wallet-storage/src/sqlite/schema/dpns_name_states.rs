@@ -17,6 +17,8 @@ use crate::sqlite::util::safe_cast::i64_to_u64;
 
 // Import used only by the test-gated whole-table reader below.
 #[cfg(any(test, feature = "__test-helpers"))]
+use platform_wallet::changeset::DpnsNameStateKey;
+#[cfg(any(test, feature = "__test-helpers"))]
 use std::collections::BTreeMap;
 
 pub fn apply(
@@ -31,8 +33,7 @@ pub fn apply(
                  normalized_parent_domain, price, status, counterparty_id, \
                  created_at_ms, updated_at_ms, transferred_at_ms, last_synced_at_ms) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
-             ON CONFLICT(wallet_id, document_id) DO UPDATE SET \
-                identity_id = excluded.identity_id, \
+             ON CONFLICT(wallet_id, identity_id, document_id) DO UPDATE SET \
                 label = excluded.label, \
                 normalized_label = excluded.normalized_label, \
                 normalized_parent_domain = excluded.normalized_parent_domain, \
@@ -44,7 +45,7 @@ pub fn apply(
                 transferred_at_ms = excluded.transferred_at_ms, \
                 last_synced_at_ms = excluded.last_synced_at_ms",
         )?;
-        for (document_id, entry) in &cs.names {
+        for ((identity_id, document_id), entry) in &cs.names {
             let (status, counterparty) = status_columns(&entry.status);
             let price = entry
                 .price
@@ -53,7 +54,7 @@ pub fn apply(
             stmt.execute(params![
                 wallet_id.as_slice(),
                 document_id.as_slice(),
-                entry.wallet_identity_id.as_slice(),
+                identity_id.as_slice(),
                 entry.label,
                 entry.normalized_label,
                 entry.normalized_parent_domain_name,
@@ -90,18 +91,34 @@ pub fn apply(
     }
     if !cs.removed.is_empty() {
         let mut stmt = tx.prepare_cached(
-            "DELETE FROM dpns_name_states WHERE wallet_id = ?1 AND document_id = ?2",
+            "DELETE FROM dpns_name_states \
+             WHERE wallet_id = ?1 AND identity_id = ?2 AND document_id = ?3",
         )?;
-        for document_id in &cs.removed {
-            stmt.execute(params![wallet_id.as_slice(), document_id.as_slice()])?;
+        for (identity_id, document_id) in &cs.removed {
+            stmt.execute(params![
+                wallet_id.as_slice(),
+                identity_id.as_slice(),
+                document_id.as_slice()
+            ])?;
         }
     }
     Ok(())
 }
 
+/// Delete every row a wallet keeps for one of its identities.
+pub fn delete_for_identity(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    identity_id: &Identifier,
+) -> Result<(), WalletStorageError> {
+    tx.prepare_cached("DELETE FROM dpns_name_states WHERE wallet_id = ?1 AND identity_id = ?2")?
+        .execute(params![wallet_id.as_slice(), identity_id.as_slice()])?;
+    Ok(())
+}
+
 /// Single source of truth for the `dpns_name_states.status` TEXT-column
 /// domain + counterparty flattening. The `CHECK (status IN …)` in
-/// `migrations/V005__dpns_name_states.rs` must list exactly these values.
+/// `migrations/V034__dpns_name_state_per_identity.rs` must list exactly these values.
 pub(crate) fn status_columns(s: &DpnsNameSaleStatus) -> (&'static str, Option<[u8; 32]>) {
     match s {
         DpnsNameSaleStatus::Owned => ("owned", None),
@@ -249,7 +266,7 @@ fn entry_from_columns(columns: RowColumns) -> Result<DpnsNameStateEntry, WalletS
 /// different identity and remove the wrong document.
 ///
 /// **Which of several matches wins.** The triple is NOT unique. The
-/// schema's primary key is `(wallet_id, document_id)`; a DPNS name can be
+/// schema's primary key is `(wallet_id, identity_id, document_id)`; a DPNS name can be
 /// deleted and re-registered under a fresh document id, and this table
 /// deliberately retains the earlier `sold` / `transferred` row. One
 /// identity can therefore hold a historical row AND the current row for
@@ -265,8 +282,8 @@ fn entry_from_columns(columns: RowColumns) -> Result<DpnsNameStateEntry, WalletS
 /// CURRENT row orphaned with nothing left to ever trigger its removal.
 ///
 /// **Query cost.** No dedicated index exists for this predicate; SQLite
-/// serves it from the `(wallet_id, document_id)` primary-key index,
-/// scanning only the rows of this one wallet — bounded by the wallet's
+/// serves it from the `(wallet_id, identity_id, document_id)` primary-key
+/// index, scanning only the rows of this one identity, bounded by its
 /// DPNS name count, and hit at most once per departed name per sync pass.
 /// The `ORDER BY` sorts only the rows that already satisfied the
 /// three-way filter (normally one), so it adds no scan.
@@ -297,7 +314,7 @@ pub fn get_by_identity_and_label(
     columns.map(entry_from_columns).transpose()
 }
 
-/// Read every DPNS name-state row for a wallet, keyed by document id.
+/// Read every DPNS name-state row for a wallet, keyed by identity and document.
 /// Test/round-trip helper (the production load path does not re-hydrate
 /// name states into the Rust manager; the Swift SwiftData mirror is the UI
 /// source).
@@ -305,14 +322,14 @@ pub fn get_by_identity_and_label(
 pub fn read_all(
     conn: &Connection,
     wallet_id: &WalletId,
-) -> Result<BTreeMap<Identifier, DpnsNameStateEntry>, WalletStorageError> {
+) -> Result<BTreeMap<DpnsNameStateKey, DpnsNameStateEntry>, WalletStorageError> {
     let sql = format!("SELECT {ROW_PROJECTION} FROM dpns_name_states WHERE wallet_id = ?1");
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(params![wallet_id.as_slice()], row_columns)?;
     let mut out = BTreeMap::new();
     for row in rows {
         let entry = entry_from_columns(row?)?;
-        out.insert(entry.document_id, entry);
+        out.insert(entry.key(), entry);
     }
     Ok(out)
 }
@@ -352,8 +369,8 @@ mod tests {
         let e0 = entry(0, DpnsNameSaleStatus::Owned, Some(5_000_000_000));
         let e1 = entry(1, DpnsNameSaleStatus::Owned, None);
         let mut cs = DpnsNameStateChangeSet::default();
-        cs.names.insert(e0.document_id, e0.clone());
-        cs.names.insert(e1.document_id, e1.clone());
+        cs.names.insert(e0.key(), e0.clone());
+        cs.names.insert(e1.key(), e1.clone());
         {
             let tx = conn.transaction().unwrap();
             apply(&tx, &wallet_id, &cs).unwrap();
@@ -361,8 +378,8 @@ mod tests {
         }
         let got = read_all(&conn, &wallet_id).unwrap();
         assert_eq!(got.len(), 2);
-        assert_eq!(got[&e0.document_id], e0);
-        assert_eq!(got[&e1.document_id], e1);
+        assert_eq!(got[&e0.key()], e0);
+        assert_eq!(got[&e1.key()], e1);
 
         // Upsert e0 → sold (price cleared by consensus), remove e1.
         let buyer = Identifier::from([0xBB; 32]);
@@ -371,8 +388,8 @@ mod tests {
         e0b.status = DpnsNameSaleStatus::Sold { to: buyer };
         e0b.transferred_at_ms = Some(1_800_000_100_000);
         let mut cs2 = DpnsNameStateChangeSet::default();
-        cs2.names.insert(e0b.document_id, e0b.clone());
-        cs2.removed.insert(e1.document_id);
+        cs2.names.insert(e0b.key(), e0b.clone());
+        cs2.removed.insert(e1.key());
         {
             let tx = conn.transaction().unwrap();
             apply(&tx, &wallet_id, &cs2).unwrap();
@@ -380,7 +397,68 @@ mod tests {
         }
         let got = read_all(&conn, &wallet_id).unwrap();
         assert_eq!(got.len(), 1);
-        assert_eq!(got[&e0.document_id], e0b);
+        assert_eq!(got[&e0.key()], e0b);
+    }
+
+    /// One document held by two identities of a wallet keeps both rows, and
+    /// removing one identity's row leaves the other's.
+    #[test]
+    fn should_store_and_remove_the_two_sides_of_a_sale_independently() {
+        let wallet_id: WalletId = [0x23; 32];
+        let mut conn = crate::sqlite::migrations::wallet_db(&wallet_id);
+        let buyer = Identifier::from([0xBB; 32]);
+        let sold = entry(1, DpnsNameSaleStatus::Sold { to: buyer }, None);
+        let mut owned = entry(1, DpnsNameSaleStatus::Owned, None);
+        owned.wallet_identity_id = buyer;
+
+        let mut apply_one = |cs: DpnsNameStateChangeSet| {
+            let tx = conn.transaction().unwrap();
+            apply(&tx, &wallet_id, &cs).unwrap();
+            tx.commit().unwrap();
+            read_all(&conn, &wallet_id)
+                .unwrap()
+                .into_values()
+                .collect::<Vec<_>>()
+        };
+        let mut cs = DpnsNameStateChangeSet::default();
+        cs.names.insert(sold.key(), sold.clone());
+        cs.names.insert(owned.key(), owned.clone());
+        assert_eq!(apply_one(cs), [sold.clone(), owned.clone()]);
+
+        let mut cs = DpnsNameStateChangeSet::default();
+        cs.removed.insert(owned.key());
+        assert_eq!(apply_one(cs), [sold]);
+    }
+
+    /// The table has no foreign key to `identities`, so the removal deletes
+    /// the rows itself, in this wallet only.
+    #[test]
+    fn should_delete_an_identitys_rows_with_the_identity() {
+        let (wallet_id, other_wallet): (WalletId, WalletId) = ([0x24; 32], [0x25; 32]);
+        let mut conn = crate::sqlite::migrations::wallet_db(&wallet_id);
+        crate::sqlite::migrations::insert_test_wallet(&conn, &other_wallet, 0);
+        let buyer = Identifier::from([0xBB; 32]);
+        let sold = entry(1, DpnsNameSaleStatus::Sold { to: buyer }, None);
+        let mut owned = entry(1, DpnsNameSaleStatus::Owned, None);
+        owned.wallet_identity_id = buyer;
+        let cs = DpnsNameStateChangeSet {
+            names: [&sold, &owned].map(|row| (row.key(), row.clone())).into(),
+            removed: Default::default(),
+        };
+        let removal = platform_wallet::changeset::IdentityChangeSet {
+            removed: [buyer].into(),
+            ..Default::default()
+        };
+
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &cs).unwrap();
+        apply(&tx, &other_wallet, &cs).unwrap();
+        crate::sqlite::schema::identities::apply_removals(&tx, &wallet_id, &removal).unwrap();
+        tx.commit().unwrap();
+
+        let rows = |wallet| read_all(&conn, wallet).unwrap().into_values();
+        assert_eq!(rows(&wallet_id).collect::<Vec<_>>(), [sold]);
+        assert_eq!(rows(&other_wallet).count(), 2);
     }
 
     /// `price` is `Credits` (u64) in Rust and the writer routes it through
@@ -453,13 +531,13 @@ mod tests {
         other_wallet.normalized_label = ours.normalized_label.clone();
 
         let mut cs = DpnsNameStateChangeSet::default();
-        cs.names.insert(ours.document_id, ours.clone());
+        cs.names.insert(ours.key(), ours.clone());
         cs.names
-            .insert(other_identity.document_id, other_identity.clone());
+            .insert(other_identity.key(), other_identity.clone());
         let mut cs_other = DpnsNameStateChangeSet::default();
         cs_other
             .names
-            .insert(other_wallet.document_id, other_wallet.clone());
+            .insert(other_wallet.key(), other_wallet.clone());
         {
             let tx = conn.transaction().unwrap();
             apply(&tx, &wallet_id, &cs).unwrap();
@@ -582,8 +660,8 @@ mod tests {
         );
 
         let mut cs = DpnsNameStateChangeSet::default();
-        cs.names.insert(historical.document_id, historical.clone());
-        cs.names.insert(current.document_id, current.clone());
+        cs.names.insert(historical.key(), historical.clone());
+        cs.names.insert(current.key(), current.clone());
         {
             let tx = conn.transaction().unwrap();
             apply(&tx, &wallet_id, &cs).unwrap();
@@ -654,8 +732,8 @@ mod tests {
         );
 
         let mut cs = DpnsNameStateChangeSet::default();
-        cs.names.insert(fresher.document_id, fresher.clone());
-        cs.names.insert(staler.document_id, staler.clone());
+        cs.names.insert(fresher.key(), fresher.clone());
+        cs.names.insert(staler.key(), staler.clone());
         {
             let tx = conn.transaction().unwrap();
             apply(&tx, &wallet_id, &cs).unwrap();
@@ -767,7 +845,7 @@ mod tests {
         };
         sold.transferred_at_ms = Some(1_800_000_100_000);
         let mut cs = DpnsNameStateChangeSet::default();
-        cs.names.insert(sold.document_id, sold.clone());
+        cs.names.insert(sold.key(), sold.clone());
         {
             let tx = conn.transaction().unwrap();
             apply(&tx, &wallet_id, &cs).unwrap();

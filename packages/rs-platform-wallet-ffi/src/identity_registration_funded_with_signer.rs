@@ -14,51 +14,31 @@
 //!   Keychain-resolver vtable so the credit-output private key never
 //!   crosses the FFI boundary as raw bytes — see
 //!   [`rs_sdk_ffi::MnemonicResolverCoreSigner`]. The registrations also
-//!   hand it to the wallet as the seed to check the accepted identity's
-//!   keys against: once Platform accepted, a key of a type not stamped with
-//!   a derivation breadcrumb by type alone (`ML_DSA_65` among them) takes
-//!   one when the wallet derives it from that seed at its slot. The seed is
-//!   read then, only when such a key was registered, and wiped after.
+//!   hand it to the wallet as the seed to check the identity's keys
+//!   against: once Platform accepted, a key of a type not stamped with a
+//!   derivation breadcrumb by type alone (`ML_DSA_65` among them) takes one
+//!   when the wallet derives it from that seed at its slot. A registration
+//!   from wallet balance reads the seed then, only when such a key was
+//!   registered; a resume from a tracked lock reads it once before
+//!   submitting, to refuse keys not derived at the lock's slot. It is wiped
+//!   after.
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
-use platform_wallet::{AssetLockFunding, PlatformWalletError};
+use platform_wallet::{AssetLockFunding, RegisteredAtSlot};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
-use zeroize::Zeroizing;
 
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::*;
 use crate::handle::*;
-use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
+use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::identity_top_up::catch_top_up_panic;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::MnemonicResolverCoreSigner;
 use rs_sdk_ffi::MnemonicResolverHandle;
-
-/// The wallet's BIP39 seed, read through the resolver at `resolver_addr` (a
-/// `*mut MnemonicResolverHandle` carried as an address) keyed by `wallet_id`,
-/// for a registration to check the keys of the identity Platform accepted
-/// (`IdentityKeySeedResolver`). A failure is reported by its result code only.
-///
-/// # Safety
-/// `resolver_addr` must be the address of a valid `MnemonicResolverHandle` for
-/// as long as the registration may call this.
-unsafe fn resolve_registration_seed(
-    resolver_addr: usize,
-    wallet_id: &[u8; 32],
-) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
-    resolve_seed_from_resolver(resolver_addr as *mut MnemonicResolverHandle, wallet_id).map_err(
-        |failure| {
-            PlatformWalletError::KeyDerivation(format!(
-                "mnemonic resolver failed ({:?})",
-                failure.code
-            ))
-        },
-    )
-}
 
 fn existing_asset_lock_funding(
     out_point: dashcore::OutPoint,
@@ -145,6 +125,11 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     check_ptr!(identity_pubkeys);
     check_ptr!(out_identity_id);
     check_ptr!(out_identity_handle);
+    // `block_on_worker` cannot block a runtime thread (a host calling from a
+    // wallet callback): refused before anything is built.
+    if let Err(result) = ensure_not_on_runtime("funded identity registration") {
+        return result;
+    }
     if identity_pubkeys_count == 0 {
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
@@ -184,7 +169,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
             };
             // SAFETY: the same resolver, pinned alive for this call.
             let key_seed =
-                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
+                move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
             identity_wallet
                 .register_identity_with_funding(
                     AssetLockFunding::FromWalletBalance {
@@ -236,6 +221,39 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// surface — the resolver then refuses invitation locks, so a shared voucher
 /// can never be silently consumed into an unrelated local identity. Only the
 /// invitation reclaim flow passes `true`.
+///
+/// A lock pays the registration of the identity slot it was built for, with
+/// the keys the wallet derives at that slot. Before anything is relayed or
+/// signed, Rust refuses:
+/// - an `identity_index` other than the tracked registration lock's recorded
+///   registration index, with `ErrorAssetLockRegistrationSlotMismatch` (114):
+///   not sent, not retryable, the lock stays tracked; resume it with its
+///   recorded slot. An invitation lock reclaimed with
+///   `consume_invitation_voucher` registers at any slot. Such a resume
+///   returned `ErrorAssetLockFundingMismatch` (25) before.
+/// - keys that are not all the keys the wallet derives from its seed at
+///   `identity_index` for their key ids and types, with
+///   `ErrorIdentityKeysNotDerivedAtSlot` (115): not retryable, the lock
+///   named as held (`LockHeld`, in `held_asset_lock`) while a resume can
+///   still take it on; derive the keys at the lock's slot again and resume
+///   with them.
+///
+/// For that check the seed is read through `core_signer_handle`'s resolver
+/// before submitting, once; a resolver that cannot give it, or gives another
+/// wallet's seed, refuses the resume the same way, before anything is
+/// relayed or signed. (It was read only after Platform accepted before, and
+/// only for a key that needed it; a registration from wallet balance still
+/// reads it then.)
+///
+/// When Platform proves that an earlier attempt already registered the lock's
+/// identity, this call returns that identity and relays and signs nothing. The
+/// identity then has the keys of that attempt: the keys given here are not
+/// checked or used. Its handle reports the slot the wallet holds it at, which is
+/// not `identity_index` when the lock was rebuilt from the chain (slot 0 is
+/// recorded then) and the wallet had already found the identity elsewhere. When
+/// the lock is proved used but the identity could not be read, this call fails
+/// with `ErrorIdentityLookupFailed` (80), the lock named as held (`LockHeld`):
+/// resume it again to take the identity in.
 ///
 /// Before this call relays a lock that has no finality proof (`Built`, or
 /// `Broadcast` after an attempt whose outcome was unknown), Rust checks the
@@ -315,6 +333,11 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
     check_ptr!(identity_pubkeys);
     check_ptr!(out_identity_id);
     check_ptr!(out_identity_handle);
+    // `block_on_worker` cannot block a runtime thread (a host calling from a
+    // wallet callback): refused before anything is resumed.
+    if let Err(result) = ensure_not_on_runtime("resumed identity registration") {
+        return result;
+    }
     if identity_pubkeys_count == 0 {
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
@@ -359,9 +382,9 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
             };
             // SAFETY: the same resolver, pinned alive for this call.
             let key_seed =
-                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
+                move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
             identity_wallet
-                .register_identity_with_funding(
+                .register_identity_with_funding_and_slot(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
                     identity_index,
                     keys_map,
@@ -374,7 +397,10 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let identity = unwrap_result_or_return!(result);
+    let RegisteredAtSlot {
+        identity,
+        identity_index,
+    } = unwrap_result_or_return!(result);
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     *out_identity_id = id_bytes;
     let managed = platform_wallet::ManagedIdentity::new(identity, identity_index);
@@ -469,6 +495,11 @@ unsafe fn platform_wallet_topup_identity_with_existing_asset_lock_signer_inner(
     check_ptr!(out_new_balance);
     // FFI-safe sentinel before any fallible work.
     *out_new_balance = 0;
+    // `block_on_worker` cannot block a runtime thread (a host calling from a
+    // wallet callback): refused before anything is resumed.
+    if let Err(result) = ensure_not_on_runtime("resumed identity top-up") {
+        return result;
+    }
 
     let out_point_ffi = *out_point;
     let reclaim_outpoint = dashcore::OutPoint {
@@ -910,6 +941,70 @@ mod topup_existing_lock_guard_tests {
         assert_eq!(resumed_outputs, ([0; 32], 0));
         assert_eq!(topped_up_outputs, (0, [0; 32], 0));
         for mut result in [assigned, resumed, topped_up] {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+                .to_string_lossy()
+                .into_owned();
+            assert!(message.contains("outside any Tokio runtime"), "{message}");
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
+    }
+
+    /// The two registrations and the resumed top-up refuse there too, before they read the keys
+    /// or look the wallet up, and leave the registrations' outputs unwritten.
+    #[test]
+    fn should_refuse_a_registration_call_made_from_inside_the_runtime() {
+        let op = zero_out_point();
+        let id = [7u8; 32];
+        let keys = std::ptr::NonNull::<IdentityPubkeyFFI>::dangling().as_ptr();
+        let signer = std::ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        let mut identity_id = [9u8; 32];
+        let mut identity_handle: Handle = 9;
+        let mut new_balance = 9u64;
+        let refused = crate::runtime::runtime().block_on(async {
+            unsafe {
+                [
+                    platform_wallet_register_identity_with_funding_signer(
+                        0,
+                        100_000,
+                        0,
+                        0,
+                        keys,
+                        1,
+                        signer,
+                        dangling_core_signer(),
+                        &mut identity_id,
+                        &mut identity_handle,
+                    ),
+                    platform_wallet_resume_identity_with_existing_asset_lock_signer(
+                        0,
+                        &op,
+                        0,
+                        keys,
+                        1,
+                        signer,
+                        dangling_core_signer(),
+                        false,
+                        &mut identity_id,
+                        &mut identity_handle,
+                    ),
+                    platform_wallet_topup_identity_with_existing_asset_lock_signer(
+                        0,
+                        &op,
+                        &id,
+                        dangling_core_signer(),
+                        false,
+                        &mut new_balance,
+                    ),
+                ]
+            }
+        });
+        assert_eq!((identity_id, identity_handle), ([9; 32], 9));
+        assert_eq!(new_balance, 0);
+        for mut result in refused {
             assert_eq!(
                 result.code,
                 PlatformWalletFFIResultCode::ErrorWalletOperation

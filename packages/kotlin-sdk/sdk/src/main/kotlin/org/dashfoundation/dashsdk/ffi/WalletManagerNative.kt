@@ -126,6 +126,27 @@ internal object WalletManagerNative {
         outWalletId: ByteArray,
     )
 
+    /**
+     * [createWalletFromMnemonicWithBirthHeight] with the wallet's BIP-39
+     * [passphrase] (the "25th word"), taken as typed
+     * (`platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase`).
+     * `null` or empty creates the wallet of the phrase alone; any other value
+     * creates a different wallet with a different id. Rust does not keep the
+     * passphrase and refuses one of 1024 UTF-8 bytes or more; one with a NUL
+     * is refused before the create (`InvalidParameter`).
+     */
+    external fun createWalletFromMnemonicWithPassphrase(
+        managerHandle: Long,
+        mnemonic: String,
+        passphrase: String?,
+        network: Int,
+        createDefaultAccounts: Boolean,
+        hasBirthHeightOverride: Boolean,
+        birthHeightOverride: Int,
+        outWalletHandle: LongArray,
+        outWalletId: ByteArray,
+    )
+
     /** Rehydrate the manager from its persister (fires `onLoadWalletList`). */
     external fun loadFromPersistor(managerHandle: Long)
 
@@ -652,6 +673,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLock(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -691,6 +714,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockExternal(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -730,6 +755,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockTyped(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -760,6 +787,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockExternalTyped(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -779,6 +808,63 @@ internal object WalletManagerNative {
         outPointVout: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * The Platform addresses a tracked asset lock recorded when an external
+     * funding built it, as the recipient blob of
+     * [walletFundFromAssetLockTyped] in the wallet's order, or null when it
+     * records none or is not tracked; binds
+     * `platform_wallet_get_asset_lock_platform_address_recipients`.
+     */
+    external fun walletAssetLockPlatformAddressRecipients(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): ByteArray?
+
+    /**
+     * Resume an external Platform-address funding to the recipients its
+     * tracked lock recorded, without naming them; binds
+     * `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`.
+     * Same changeset blob return as [walletResumeFundFromAssetLock].
+     */
+    external fun walletResumeFundFromAssetLockToRecordedRecipients(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * Whether the external Platform-address funding tracked at the outpoint
+     * can no longer be paid; binds
+     * `platform_address_wallet_external_funding_is_unpayable`. Asks the
+     * network and blocks.
+     */
+    external fun walletExternalFundingIsUnpayable(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): Boolean
+
+    /**
+     * Take back an external Platform-address funding that can no longer be
+     * paid; binds
+     * `platform_address_wallet_refund_unpayable_external_funding_signer`.
+     * [confirmedRecipientsBlob] is the recipient blob of
+     * [walletFundFromAssetLockTyped]. Same changeset blob return as
+     * [walletResumeFundFromAssetLock], which lists P2PKH addresses only and
+     * so is empty here.
+     */
+    external fun walletRefundUnpayableExternalFunding(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        confirmedRecipientsBlob: ByteArray,
         signerHandle: Long,
         coreSignerHandle: Long,
     ): ByteArray
@@ -896,8 +982,7 @@ internal object WalletManagerNative {
     external fun platformAddressSyncIsRunning(managerHandle: Long): Boolean
 
     /**
-     * Reset the platform-address (BLAST) sync state — the native half of the
-     * Sync tab's "Clear" action (#3959). Quiesces the loop (leaves it
+     * Reset the platform-address (BLAST) sync state (#3959). Quiesces the loop (leaves it
      * restartable, does NOT auto-restart), then clears each wallet's credit
      * balances + the provider watermark/seed so the next start is a full
      * rescan; the durable address bijection is preserved.
@@ -907,10 +992,11 @@ internal object WalletManagerNative {
     /**
      * Run one platform-address sync pass across all registered wallets now,
      * independent of the background loop (never starts or stops it). Blocks
-     * for the pass; call on `Dispatchers.IO`. A no-op when a pass is already
+     * for the pass; call on `Dispatchers.IO`. Returns the pass's id (the one
+     * its sync events carry), or 0 when no pass ran because one was already
      * in flight. Per-wallet failures arrive as sync events, not exceptions.
      */
-    external fun platformAddressSyncNow(managerHandle: Long)
+    external fun platformAddressSyncNow(managerHandle: Long): Long
 
     /**
      * Whether a platform-address sync **pass is in flight right now** (loop
@@ -922,6 +1008,20 @@ internal object WalletManagerNative {
 
     /** Unix seconds of the last completed platform-address sync pass, or 0 if none ran. */
     external fun platformAddressSyncLastSyncUnixSeconds(managerHandle: Long): Long
+
+    // ── State transition watch (`state_transition_watch.rs`) ──────────
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_running`. */
+    external fun stateTransitionWatchIsRunning(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_streaming`. */
+    external fun stateTransitionWatchIsStreaming(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`. */
+    external fun stateTransitionWatchSetStreamPlatformAddresses(managerHandle: Long, enabled: Boolean)
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_streams_platform_addresses`. */
+    external fun stateTransitionWatchStreamsPlatformAddresses(managerHandle: Long): Boolean
 
     external fun identitySyncStart(managerHandle: Long)
     external fun identitySyncStop(managerHandle: Long)
@@ -959,9 +1059,8 @@ internal object WalletManagerNative {
      * Whether a shielded sync **pass is in flight right now** — distinct from
      * [shieldedSyncIsRunning], which reports whether the background *loop* is
      * alive (and stays `true` for the loop's whole lifetime, even while it
-     * sleeps between passes). Drives the UI "isSyncing" mirror; gating the
-     * shielded "Clear" button on the loop-alive flag would pin it disabled
-     * forever. Only present when the native library is built with shielded.
+     * sleeps between passes). Drives the UI "isSyncing" mirror.
+     * Only present when the native library is built with shielded.
      */
     external fun shieldedSyncIsSyncing(managerHandle: Long): Boolean
 
@@ -1004,25 +1103,10 @@ internal object WalletManagerNative {
     external fun shieldedSyncNow(managerHandle: Long)
 
     /**
-     * Reset the Rust-side shielded state — stop the background sync loop,
-     * drop every wallet registration from the network-scoped coordinator,
-     * empty the shared commitment tree, and reset the caught-up cooldown.
-     * The per-network SQLite file stays on disk (contents reset). Throws on
-     * a store-reset failure. Only present when the native library is built
-     * with shielded.
+     * Restart sync for one wallet ([walletId], 32 bytes) without deleting
+     * anything. Marshals `platform_wallet_manager_resync_wallet`.
      */
-    external fun shieldedClear(managerHandle: Long)
-
-    /**
-     * The ordinary (non-identity) shielded account indices bound on
-     * [walletId] (32 bytes), ascending: the list to pass back to
-     * [shieldedBind] after [shieldedClear], which drops the registration
-     * but not the keys the wallet holds. Identity accounts are left out
-     * because a bind adds them itself. Empty for a wallet never bound;
-     * throws for an unknown wallet. Only present when the native library
-     * is built with shielded.
-     */
-    external fun shieldedOrdinaryAccounts(managerHandle: Long, walletId: ByteArray): IntArray
+    external fun resyncWallet(managerHandle: Long, walletId: ByteArray)
 
     /**
      * Start the Core SPV client — flattened form of
@@ -1080,15 +1164,15 @@ internal object WalletManagerNative {
     external fun spvStop(managerHandle: Long)
 
     /**
-     * The proTxHashes of every masternode in the current-tip deterministic
+     * The proTxHashes of every masternode in the accepted local deterministic
      * masternode list whose voting-key hash matches the 20-byte [votingKeyId]
      * (hash160 of a voting public key), as a flat `byte[]` of concatenated
      * 32-byte proTxHashes (internal byte order) — the caller splits into
      * 32-byte rows. Replaces dashj's
      * `MasternodeListManager.getMasternodesByVotingKey(votingKeyId)` used by
-     * contested-username voting. Returns an EMPTY (non-null) `byte[]` when the
-     * masternode list hasn't synced (SPV client not running / DML unavailable)
-     * or no masternode uses the key; throws only on a structural FFI error.
+     * contested-username voting. An empty array means no matching entry.
+     * Throws if the list is unavailable or fails SPV's freshness checks,
+     * or if the FFI call fails.
      * JNI symbol:
      * `Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_masternodesByVotingKey`;
      * bridges `platform_wallet_manager_masternodes_by_voting_key`.

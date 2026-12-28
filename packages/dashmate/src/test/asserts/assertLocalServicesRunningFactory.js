@@ -15,16 +15,15 @@ export default function assertLocalServicesRunningFactory(assertServiceRunning) 
    */
   async function assertLocalServicesRunning(configGroup, expected = true) {
     for (const config of configGroup) {
-      if (config.name === 'local_seed') {
+      if (!config.get('platform.enable')) {
         await assertServiceRunning(config, 'core', expected);
-
-        if (config.get('platform.quorumList.enabled')) {
-          await assertServiceRunning(config, 'quorum_list', expected);
-        }
       } else {
         for (const serviceName of Object.keys(SERVICES)) {
           await assertServiceRunning(config, serviceName, expected);
         }
+      }
+      if (config.get('platform.quorumList.enabled')) {
+        await assertServiceRunning(config, 'quorum_list', expected);
       }
     }
   }

@@ -23,7 +23,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,12 +52,12 @@ import org.dashfoundation.example.services.tokens.TokenActionKind
 import org.dashfoundation.example.services.tokens.TokenActionResolver
 import org.dashfoundation.example.services.tokens.TokenAmounts
 import org.dashfoundation.example.services.tokens.TokenDirectPurchasePricing
-import org.dashfoundation.example.services.tokens.TokenDistributionChangeRules
-import org.dashfoundation.example.ui.contracts.ContractDownloader
+import org.dashfoundation.dashsdk.persistence.storeDataContract
+import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.RecipientPicker
-import org.dashfoundation.example.ui.components.RecipientSelection
+import org.dashfoundation.example.ui.components.RecipientSelectionSaver
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
@@ -109,11 +108,6 @@ fun TokenActionScreen(route: TokenAction, navController: NavHostController) {
 }
 
 // ── Shared bits ────────────────────────────────────────────────────────
-
-private val RecipientSaver = listSaver<RecipientSelection?, String>(
-    save = { it?.let { s -> listOf(s.identityIdHex, s.label) } ?: emptyList() },
-    restore = { if (it.size == 2) RecipientSelection(it[0], it[1]) else null },
-)
 
 /** The identity's held balance of this token (matched on the token relationship key). */
 @Composable
@@ -167,7 +161,7 @@ private fun TransferForm(
     viewModel: TokenActionViewModel,
     navController: NavHostController,
 ) {
-    var recipient by rememberSaveable(stateSaver = RecipientSaver) { mutableStateOf(null) }
+    var recipient by rememberSaveable(stateSaver = RecipientSelectionSaver) { mutableStateOf(null) }
     var amountText by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     val container = LocalAppContainer.current
@@ -249,7 +243,7 @@ private fun MintForm(
 ) {
     val token = context.token
     var mintToSelf by rememberSaveable { mutableStateOf(true) }
-    var recipient by rememberSaveable(stateSaver = RecipientSaver) { mutableStateOf(null) }
+    var recipient by rememberSaveable(stateSaver = RecipientSelectionSaver) { mutableStateOf(null) }
     var amountText by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     val container = LocalAppContainer.current
@@ -457,7 +451,7 @@ private fun FreezeFamilyForm(
     variant: FreezeVariant,
 ) {
     val token = context.token
-    var target by rememberSaveable(stateSaver = RecipientSaver) { mutableStateOf(null) }
+    var target by rememberSaveable(stateSaver = RecipientSelectionSaver) { mutableStateOf(null) }
     var note by rememberSaveable { mutableStateOf("") }
 
     val rulesJson = when (variant) {
@@ -1171,8 +1165,8 @@ private fun UpdateMaxSupplyForm(
                 val notice = when (outcome) {
                     TokenConfigUpdateOutcome.Pending -> null
                     is TokenConfigUpdateOutcome.Applied -> try {
-                        ContractDownloader.storeFetchedContract(
-                            outcome.contract, token.contractId, container.database,
+                        container.database.storeDataContract(
+                            token.contractId, outcome.contract,
                             Network.fromFfiValue(context.identity.networkRaw),
                         )
                         null

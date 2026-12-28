@@ -33,7 +33,12 @@ class RegistrationCoordinator(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     /** Composite slot key. `walletId` is compared as 32 raw bytes (via hex). ← Swift `SlotKey`. */
-    data class SlotKey(val walletIdHex: String, val identityIndex: Int)
+    data class SlotKey(val walletIdHex: String, val identityIndex: Int) {
+        companion object {
+            fun of(walletId: ByteArray, identityIndex: Int): SlotKey =
+                SlotKey(walletId.joinToString("") { "%02x".format(it) }, identityIndex)
+        }
+    }
 
     private val _controllers = MutableStateFlow<Map<SlotKey, IdentityRegistrationController>>(emptyMap())
 
@@ -51,7 +56,22 @@ class RegistrationCoordinator(
 
     /** The controller for a slot, or null if none is active. ← Swift `controller(walletId:identityIndex:)`. */
     fun controller(walletId: ByteArray, identityIndex: Int): IdentityRegistrationController? =
-        _controllers.value[SlotKey(walletId.toHex(), identityIndex)]
+        _controllers.value[SlotKey.of(walletId, identityIndex)]
+
+    /**
+     * What keeps a registration resuming [resuming] (null for a fresh one)
+     * from starting on the slot: an earlier failure whose class refuses it,
+     * null when it may start. A form that knows its slot asks before it
+     * submits and shows [RegistrationHold.message]; [startRegistration] would
+     * only hand back the earlier attempt. ← Swift `holdAgainst`.
+     */
+    fun holdAgainst(
+        walletId: ByteArray,
+        identityIndex: Int,
+        resuming: AssetLockBuiltOutPoint?,
+    ): RegistrationHold? =
+        controller(walletId, identityIndex)?.phase?.value?.holdAgainst(resuming)
+            ?.let { RegistrationHold(identityIndex, it) }
 
     /**
      * Every active controller, most-recently-submitted first — the order the
@@ -65,7 +85,9 @@ class RegistrationCoordinator(
      * one is already in flight. Single-flighting is enforced HERE (not just
      * inside the controller) because [IdentityRegistrationController.enterPreparingKeys]
      * unconditionally overwrites the phase — a second tap during the FFI
-     * window would otherwise race two calls for the same slot.
+     * window would otherwise race two calls for the same slot. A slot whose
+     * failure refuses this operation ([holdAgainst]) hands back that failed
+     * controller and never runs [body].
      * ← Swift `startRegistration`.
      */
     fun startRegistration(
@@ -77,7 +99,7 @@ class RegistrationCoordinator(
         isBroadcastNotSent: (Throwable) -> Boolean = { false },
         resuming: AssetLockBuiltOutPoint? = null,
     ): IdentityRegistrationController {
-        val key = SlotKey(walletId.toHex(), identityIndex)
+        val key = SlotKey.of(walletId, identityIndex)
         val existing = _controllers.value[key]
         if (existing != null) {
             when (existing.phase.value) {
@@ -123,7 +145,7 @@ class RegistrationCoordinator(
      * or the app restarts. Returns whether the controller was dropped.
      */
     fun dismiss(walletId: ByteArray, identityIndex: Int): Boolean {
-        val key = SlotKey(walletId.toHex(), identityIndex)
+        val key = SlotKey.of(walletId, identityIndex)
         val phase = _controllers.value[key]?.phase?.value
         if (phase is IdentityRegistrationController.Phase.Failed && phase.failure.holdsSlot) return false
         _controllers.update { it - key }
@@ -139,7 +161,7 @@ class RegistrationCoordinator(
      * ← Swift `release`.
      */
     fun release(walletId: ByteArray, identityIndex: Int): Boolean {
-        val key = SlotKey(walletId.toHex(), identityIndex)
+        val key = SlotKey.of(walletId, identityIndex)
         val phase = _controllers.value[key]?.phase?.value
         if (phase !is IdentityRegistrationController.Phase.Failed ||
             !phase.failure.releasableAfterReconciliation
@@ -179,6 +201,4 @@ class RegistrationCoordinator(
             }
         }
     }
-
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 }

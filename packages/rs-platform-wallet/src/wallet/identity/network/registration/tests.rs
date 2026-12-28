@@ -1,7 +1,5 @@
-use super::super::signing_key::tests::wallet_with_signing_keys_on;
-
 use super::*;
-
+use crate::test_support::signing::wallet_with_signing_keys_on;
 use crate::test_support::RecordingPersister;
 
 use crate::PaymentDelivery;
@@ -22,9 +20,7 @@ use key_wallet::managed_account::transaction_record::{TransactionDirection, Tran
 use key_wallet::transaction_checking::TransactionType;
 
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-
 use std::sync::Mutex;
-
 use zeroize::Zeroizing;
 
 /// Refuses every changeset that carries an identity and records the rest.
@@ -43,9 +39,6 @@ impl PlatformWalletPersistence for IdentityRefusingStore {
         self.0.lock().unwrap().push(changeset);
         Ok(())
     }
-    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(ClientStartState::default())
     }
@@ -59,11 +52,13 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
     let transaction = fixtures::transaction(3, vec![], vec![]);
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.info_mut(&wallet.wallet_id);
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 out_point,
                 transaction,
@@ -74,7 +69,6 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
                 status: AssetLockStatus::ChainLocked,
                 proof: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
             },
         );
@@ -83,11 +77,11 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
     store.0.lock().unwrap().clear();
 
     wallet
-        .finish_accepted_registration(&identity, 1, Some(out_point), None)
+        .finish_accepted_registration(&identity, 1, Some(out_point), None, None)
         .await;
 
-    let wm = wallet.wallet_manager.read().await;
-    let info = wm.info(&wallet.wallet_id);
+    let wm = wallet.core.wallet_manager.read().await;
+    let info = wm.info(&wallet.core.wallet_id);
     assert!(info.identity_manager.identity(&identity.id()).is_some());
     assert_eq!(
         info.tracked_asset_locks[&out_point].status,
@@ -152,13 +146,14 @@ async fn track_lock(
         special_transaction_payload: None,
     };
     let out_point = OutPoint::new(Txid::from([0x61u8; 32]), vout);
-    let mut wm = wallet.identity().wallet_manager.write().await;
+    let mut wm = wallet.identity().core.wallet_manager.write().await;
     wm.get_wallet_info_mut(&wallet.wallet_id())
         .unwrap()
         .tracked_asset_locks
         .insert(
             out_point,
             TrackedAssetLock {
+                platform_address_recipients: None,
                 operation_id: None,
                 out_point,
                 transaction,
@@ -480,7 +475,7 @@ async fn should_record_a_top_up_balance_on_an_identity_the_wallet_holds() {
     let wallet = platform_wallet_in(wallet_manager, wallet_id).await;
     let own = Identifier::from([0x67u8; 32]);
     {
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
             .unwrap()
             .identity_manager
@@ -502,7 +497,7 @@ async fn should_record_a_top_up_balance_on_an_identity_the_wallet_holds() {
         .record_core_top_up_balance(&own, 7_000_000, ResponseMetadata::default())
         .await;
     assert_eq!(reported, 7_000_000);
-    let wm = wallet.identity().wallet_manager.read().await;
+    let wm = wallet.identity().core.wallet_manager.read().await;
     let identities = &wm
         .get_wallet_info(&wallet.wallet_id())
         .unwrap()
@@ -593,6 +588,7 @@ async fn should_resume_a_top_up_lock_only_to_the_identity_it_pays() {
     // not loaded, but no longer held for a resume.
     wallet
         .identity()
+        .core
         .wallet_manager
         .write()
         .await
@@ -618,6 +614,7 @@ async fn should_resume_a_top_up_lock_only_to_the_identity_it_pays() {
     let bound_consumed = track_lock(&wallet, 6, AssetLockFundingType::IdentityTopUp, None).await;
     wallet
         .identity()
+        .core
         .wallet_manager
         .write()
         .await
@@ -636,7 +633,7 @@ async fn should_resume_a_top_up_lock_only_to_the_identity_it_pays() {
     let own = Identifier::from([0x64u8; 32]);
     let bound_to_own = track_lock(&wallet, 5, AssetLockFundingType::IdentityTopUp, None).await;
     {
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
         info.identity_manager
             .add_identity_unstored(
@@ -674,6 +671,7 @@ async fn should_resume_a_top_up_lock_only_to_the_identity_it_pays() {
     // recipient, as listing and assignment already say.
     wallet
         .identity()
+        .core
         .wallet_manager
         .write()
         .await
@@ -713,6 +711,7 @@ async fn should_resume_a_top_up_lock_only_to_the_identity_it_pays() {
     // `MaybeSent` and names no lock, never a retryable `NotSent`.
     wallet
         .identity()
+        .core
         .wallet_manager
         .write()
         .await
@@ -782,6 +781,7 @@ async fn should_name_a_mismatched_lock_as_held_only_while_it_is_resumable() {
 
     wallet
         .identity()
+        .core
         .wallet_manager
         .write()
         .await
@@ -834,7 +834,7 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
         let wallet = wallet.identity();
         let keys = new_identity_keys(
             &WALLET_SEED,
-            wallet.sdk.network,
+            wallet.core.sdk.network,
             IDENTITY_INDEX,
             PlatformVersion::latest().protocol_version,
         )
@@ -858,6 +858,7 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
                 IDENTITY_INDEX,
                 None,
                 with_seed.then_some(&resolve as IdentityKeySeedResolver<'_>),
+                None,
             )
             .await;
 
@@ -884,7 +885,7 @@ async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() 
     let wallet = wallet.identity();
     let keys = new_identity_keys(
         &[0x33; 64],
-        wallet.sdk.network,
+        wallet.core.sdk.network,
         IDENTITY_INDEX,
         PlatformVersion::latest().protocol_version,
     )
@@ -899,7 +900,7 @@ async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() 
     let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(WALLET_SEED)) };
 
     wallet
-        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve))
+        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve), None)
         .await;
 
     for key in &keys {
@@ -916,7 +917,7 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
     let wallet = wallet.identity();
     let keys = new_identity_keys(
         &OTHER_WALLET_SEED,
-        wallet.sdk.network,
+        wallet.core.sdk.network,
         IDENTITY_INDEX,
         PlatformVersion::latest().protocol_version,
     )
@@ -931,12 +932,12 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
     let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(OTHER_WALLET_SEED)) };
 
     wallet
-        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve))
+        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve), None)
         .await;
 
     {
-        let wm = wallet.wallet_manager.read().await;
-        let info = wm.info(&wallet.wallet_id);
+        let wm = wallet.core.wallet_manager.read().await;
+        let info = wm.info(&wallet.core.wallet_id);
         assert!(info.identity_manager.identity(&identity.id()).is_some());
     }
     for key in &keys {
@@ -1017,6 +1018,7 @@ async fn should_upgrade_a_large_instant_registration_proof_before_submission() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                platform_address_recipients: None,
                 operation_id: None,
                 out_point,
                 transaction,

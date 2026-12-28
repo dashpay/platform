@@ -54,7 +54,11 @@ fn limit_ptr(limit: &Option<u32>) -> *const u32 {
 
 /// Read a `String[]` into owned `CString`s; throws and returns `None` for a null array, a
 /// null or unreadable element, or one holding a NUL byte.
-fn read_cstring_array(env: &mut JNIEnv, arr: &JObjectArray, field: &str) -> Option<Vec<CString>> {
+pub(crate) fn read_cstring_array(
+    env: &mut JNIEnv,
+    arr: &JObjectArray,
+    field: &str,
+) -> Option<Vec<CString>> {
     if arr.is_null() {
         throw_sdk_exception(env, 1, &format!("{field} was null"));
         return None;

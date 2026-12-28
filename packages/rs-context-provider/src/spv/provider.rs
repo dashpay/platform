@@ -5,7 +5,7 @@ use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
 use dpp::version::PlatformVersion;
 
-use super::SpvSourceSlot;
+use super::{SpvSourceSlot, STRICT_SERVES_STALE_TIP};
 use crate::{
     platform_activation_height, ContextProvider, ContextProviderError, ContractSource,
     QuorumKeySource,
@@ -13,7 +13,8 @@ use crate::{
 
 /// Strict SPV: quorum keys come only from the SPV client published into
 /// [`ContextProvider::spv_source_slot`]; contracts and tokens come from a
-/// [`ContractSource`]. It has no mode: every
+/// [`ContractSource`]. A stale header tip makes the source unavailable.
+/// It has no mode: every
 /// [`ContextProvider::set_quorum_mode`] is refused.
 pub struct SpvContextProvider {
     spv: Arc<SpvSourceSlot>,
@@ -46,7 +47,7 @@ impl ContextProvider for SpvContextProvider {
         core_chain_locked_height: u32,
     ) -> Result<[u8; 48], ContextProviderError> {
         self.spv
-            .ready_source(self.network)?
+            .ready_source(self.network, STRICT_SERVES_STALE_TIP)?
             .provider
             .get_quorum_public_key(quorum_type, quorum_hash, core_chain_locked_height)
     }
@@ -99,6 +100,7 @@ mod tests {
     use crate::test_support::{
         is_unavailable, publish, quorum_key, quorums, slot_of, TestContracts,
     };
+    use crate::SpvReadiness;
     use crate::{ContextProvider, ContextProviderError, ContextProviderMode, QuorumKeySource};
 
     #[test]
@@ -112,7 +114,7 @@ mod tests {
             is_unavailable(quorum_key(&fixed)),
             "a claimed slot serves nothing until it is published"
         );
-        lease.publish(quorums("spv", 0x22), Arc::new(|| Ok(true)));
+        lease.publish(quorums("spv", 0x22), Arc::new(|| Ok(SpvReadiness::Ready)));
         assert_eq!(quorum_key(&fixed).unwrap(), [0x22; 48]);
         assert!(fixed.fetch_quorum_public_key(1, [2; 32], 3).is_none());
 

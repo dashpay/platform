@@ -1,7 +1,8 @@
-//! The cap-two fixtures are deliberately synthetic: the funded pool is real, but the
+//! The two-bundle fixtures are deliberately synthetic: the funded pool is real, but the
 //! spend note's client-tree anchor is inserted explicitly. Every spend carries a real
-//! Validator-verified proof. Production batches remain capped at one.
+//! Validator-verified proof. The wire rules allow only one bundle per batch.
 
+use dpp::serialization::Signable;
 use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use super::token_shielded_pool_tests::{
     assert_tokens_conserved, assert_tokens_conserved_at_protocol_version, build_shield_bundle,
@@ -651,13 +652,6 @@ impl FundedPool {
     }
 }
 
-fn cap_two() -> PlatformVersion {
-    let mut version = PlatformVersion::latest().clone();
-    assert_eq!(version.system_limits.max_transitions_in_documents_batch, 1);
-    version.system_limits.max_transitions_in_documents_batch = 2;
-    version
-}
-
 /// How the Debug output of a contract fetch info names the protocol version its contract was
 /// parsed under, for a contract read at `platform_version`. It records which reader parsed the
 /// copy, which the characterizations below do not cover.
@@ -719,13 +713,16 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
         &[StateTransitionExecutionResult::SuccessfulExecution {
             estimated_fees: Some(FeeResult {
                 storage_fee: 40_230_000,
-                processing_fee: 102_814_620,
+                // From protocol version 16 the identity signature also pays for hashing the
+                // transition's signable bytes, 129 blocks with the bundle it signs (+645_100,
+                // here and in the fee charged).
+                processing_fee: 103_459_720,
                 archive_fee: 56_403_000,
                 ..Default::default()
             }),
             fee_result: FeeResult {
                 storage_fee: 28_674_000,
-                processing_fee: 89_569_580,
+                processing_fee: 90_214_680,
                 archive_fee: 56_403_000,
                 ..Default::default()
             },
@@ -758,7 +755,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "5fe4822f90c8feb4ff6e167f496c9ec22c19ebc33d5d9a4773f2719a2df3eb48"
+        "68a54d6b490324c57264d6be58dcdd100f9068c4a8bda8c6a865bc3bef04d4f8"
     );
     assert_eq!(
         pool.platform
@@ -778,7 +775,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
 }
 
 #[tokio::test]
-async fn should_reject_two_valid_spends_in_one_batch_when_test_cap_is_two() {
+async fn should_reject_two_valid_spends_in_one_batch() {
     let pool = FundedPool::new().await;
     let (first_bundle, second_bundle, nullifier) = pool.transfers(false);
     let first = pool.transfer(first_bundle.clone(), 3).await;
@@ -795,16 +792,16 @@ async fn should_reject_two_valid_spends_in_one_batch_when_test_cap_is_two() {
     let StateTransition::Batch(raw_batch) = &batch else {
         panic!("batch")
     };
-    // With the count raised, the wire rule still rejects the second bundle. Exercise
+    // The wire rule rejects the second bundle. Exercise
     // the independent state-level nullifier guard directly below.
     assert_matches!(
-        raw_batch.validate_base_structure(&cap_two()).unwrap().errors.as_slice(),
+        raw_batch.validate_base_structure(PlatformVersion::latest()).unwrap().errors.as_slice(),
         [ConsensusError::BasicError(BasicError::MultipleBatchShieldedBundlesError(error))]
         if error.item_index() == 1
     );
     assert_matches!(
         raw_batch
-            .validate_base_structure(PlatformVersion::latest())
+            .validate_base_structure(PlatformVersion::get(15).unwrap())
             .unwrap()
             .errors
             .as_slice(),
@@ -813,7 +810,7 @@ async fn should_reject_two_valid_spends_in_one_batch_when_test_cap_is_two() {
         )]
     );
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     let errors = validated.errors.clone();
     let actions = validated.data.clone().expect("action");
     let result = pool.execute(&batch, validated, context);
@@ -878,7 +875,7 @@ async fn should_accept_distinct_real_spends_in_one_pool() {
     let second = pool.transfer(second_bundle.clone(), 4).await;
     let batch = pool.pair(&first, &second).await;
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     assert!(
         validated.is_valid(),
         "distinct notes must not conflict: {:?}",
@@ -907,7 +904,7 @@ async fn should_not_reserve_nullifiers_of_a_candidate_with_an_invalid_proof() {
     let second = pool.transfer(valid_bundle.clone(), 4).await;
     let batch = pool.pair(&first, &second).await;
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     assert_matches!(
         validated.errors.as_slice(),
         [ConsensusError::StateError(
@@ -1007,14 +1004,14 @@ async fn should_reject_a_signed_two_token_batch_before_any_state_or_fee_effect()
     assert_matches!(
         check.errors.as_slice(),
         [ConsensusError::BasicError(
-            BasicError::MaxDocumentsTransitionsExceededError(_)
-        )]
+            BasicError::MultipleBatchShieldedBundlesError(error)
+        )] if error.item_index() == 1
     );
     assert_matches!(
         process_together(&pool, &[&batch]).as_slice(),
         [StateTransitionExecutionResult::UnpaidConsensusError(
-            ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(_))
-        )]
+            ConsensusError::BasicError(BasicError::MultipleBatchShieldedBundlesError(error))
+        )] if error.item_index() == 1
     );
     assert_eq!(
         pool.platform
@@ -1024,7 +1021,7 @@ async fn should_reject_a_signed_two_token_batch_before_any_state_or_fee_effect()
             .value
             .unwrap(),
         root,
-        "cap rejection must charge nothing, bump no nonce and write no output/nullifier"
+        "bundle rejection must charge nothing, bump no nonce and write no output/nullifier"
     );
 }
 
@@ -1089,7 +1086,7 @@ async fn should_reject_an_outputs_only_bundle_repeated_in_one_batch() {
     }
     let batch = pool.pair(&candidates[0], &candidates[1]).await;
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     assert_matches!(validated.errors.as_slice(), [ConsensusError::StateError(StateError::NullifierAlreadySpentError(e))]
         if e.nullifier() == bundle.actions[0].nullifier);
     assert_matches!(
@@ -1185,7 +1182,8 @@ async fn should_detect_a_transfer_and_document_payment_overlap_in_both_action_or
             }
             let batch = pool.pair(&document_transition, &transfer).await;
             let before = pool_notes_count(&pool.platform, pool.token_id);
-            let (validated, context) = pool.validate_order(&batch, &cap_two(), transfer_first);
+            let (validated, context) =
+                pool.validate_order(&batch, PlatformVersion::latest(), transfer_first);
             assert_matches!(validated.errors.as_slice(), [ConsensusError::StateError(StateError::NullifierAlreadySpentError(e))]
                 if e.nullifier() == nullifier);
             let Some(StateTransitionAction::BatchAction(action)) = &validated.data else {
@@ -1362,7 +1360,7 @@ async fn should_not_reserve_a_payment_rejected_by_the_later_consumption_check() 
     }
     let batch = pool.pair(&create, &transfer).await;
     let before = pool_notes_count(&pool.platform, pool.token_id);
-    let (validated, context) = pool.validate(&batch, &cap_two());
+    let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
     assert_matches!(
         validated.errors.as_slice(),
         [ConsensusError::StateError(
@@ -1559,7 +1557,7 @@ async fn should_check_real_non_closing_mint_and_burn_groups_without_reserving_th
                 pool.pair(&group, &writer).await
             };
             let before = pool_notes_count(&pool.platform, pool.token_id);
-            let (validated, context) = pool.validate(&batch, &cap_two());
+            let (validated, context) = pool.validate(&batch, PlatformVersion::latest());
             if writer_first {
                 assert_matches!(
                     validated.errors.as_slice(),
@@ -1732,7 +1730,7 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
         [ConsensusError::StateError(StateError::DataTriggerError(_))]
     );
     let batch = pool.pair(&contact, &transfer).await;
-    let (natural, natural_context) = pool.validate_order(&batch, &cap_two(), false);
+    let (natural, natural_context) = pool.validate_order(&batch, PlatformVersion::latest(), false);
     assert_matches!(
         natural.errors.as_slice(),
         [ConsensusError::StateError(StateError::DataTriggerError(_))]
@@ -1747,7 +1745,8 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
             BatchedTransitionAction::TokenAction(TokenTransitionAction::ShieldedTransferAction(_))
         ]
     );
-    let (duplicate, duplicate_context) = pool.validate_order(&batch, &cap_two(), true);
+    let (duplicate, duplicate_context) =
+        pool.validate_order(&batch, PlatformVersion::latest(), true);
     assert_matches!(
         duplicate.errors.as_slice(),
         [ConsensusError::StateError(
@@ -1755,8 +1754,10 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
         )]
     );
     pool.platform.config.execution.use_document_triggers = false;
-    let (_, disabled_natural_context) = pool.validate_order(&batch, &cap_two(), false);
-    let (_, disabled_duplicate_context) = pool.validate_order(&batch, &cap_two(), true);
+    let (_, disabled_natural_context) =
+        pool.validate_order(&batch, PlatformVersion::latest(), false);
+    let (_, disabled_duplicate_context) =
+        pool.validate_order(&batch, PlatformVersion::latest(), true);
     pool.platform.config.execution.use_document_triggers = true;
     assert_eq!(
         natural_context.operations_slice().len(),
@@ -1806,8 +1807,11 @@ async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_an
     // changed.
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
-        3_870_440,
-        92_739_560,
+        // With the hash of the signable bytes (+15_100, and +650_100 with the bundle)
+        // The queue of time range windows, which protocol version 16 genesis creates in
+        // `Misc` below the token supplies tree (+1_480)
+        3_887_020,
+        93_391_140,
     )
     .await;
 }
@@ -1896,6 +1900,13 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
             )
             .unwrap()
             .unwrap();
+        // From protocol version 16 the identity signature also pays for hashing the
+        // transition's signable bytes, in the estimate and in the fee charged.
+        let signed_bytes_hash_fee = if protocol_version >= 16 {
+            100 + 5_000 * (transition.signable_bytes().unwrap().len() as u64 / 64)
+        } else {
+            0
+        };
         assert_eq!(transition.relies_on_gas_sponsor_to_pay(&signing_identity, 0, version).unwrap(), !shielded,
         "the current admission floor permits sponsored state-check routing only for the transparent payment");
         let state = pool.platform.state.load();
@@ -1968,7 +1979,7 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
             &[StateTransitionExecutionResult::SuccessfulExecution {
                 estimated_fees: Some(FeeResult {
                     storage_fee: estimated_storage,
-                    processing_fee: estimated_processing,
+                    processing_fee: estimated_processing + signed_bytes_hash_fee,
                     archive_fee: raw.len() as u64
                         * version.fee_version.archive.transaction_credit_per_byte,
                     ..Default::default()
@@ -2242,6 +2253,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", bar: None", "")
         // The editor a revision records, which no write on a type without permissions records
         .replace(", editor_id: None", "")
+        // The token of another contract a cost is paid in, which no case here pays
+        .replace(", external_token_payment: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
@@ -2327,42 +2340,59 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // pool, so every validation hash stays unchanged.
         // Charging the archive fee changes the settled balances and hashes.
         // The validation hashes are independent of that charge.
+        // The three paid refusals also include `item_index: None` in the
+        // formatted result. A single entry has no failed batch item.
+        // From protocol version 16 the identity signature of a batch pays for hashing its
+        // signable bytes. The charge is added where the signature is checked, which the
+        // validation hashes do not cover: it changes the fees and the balances, and so
+        // every settled hash, and no validation hash.
+        // DashPay v4 no longer closing `contactRequest` and `privateContactRequest` to new
+        // ones (no `creationRestrictionMode` in either definition), in the contract genesis
+        // stores, moved every root again, and so every settled hash, and no validation hash.
+        // The key exchange contract's entries of 1,371 bytes (a P-384 signature and no
+        // padding, for 5,120), in the contract genesis stores, moved every root again, and
+        // so every settled hash, and no validation hash.
+        // The keyword search contract v2, the contract a chain born at protocol version 16
+        // stores at genesis, moved every root again, and so every settled hash, and no
+        // validation hash.
+        // The queue of time range windows, which protocol version 16 genesis creates in
+        // `Misc`, moved every root again, and so every settled hash, and no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "80f9892cac8e8017a2626bf606f7779819bd97fa416a960888beddde691071c0",
+                "098113cf5e0cb3bd9fcf5f6e687eebda24bafd001129cf81077c2098bde9d2b0",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "d35c7bae909e604dd0180e453ae10212860d68e74ee37fe24ac2de0b23fd3f07",
+                "8ef223d70aff7f8a9dfc59577484dbb6bf83801b849ed1dea89380d9e1f0f7fc",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "db7480ce97b4e2c7309e09517845c35fa029af681595182185b87a04275f77a9",
+                "44c585bf0a2b589f9bdeda59dd3b9b9ad3c91341d1a2ee9e20e8baf8fad466f7",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "2a4eb0cfbdda671b06d67ce44dc9f163da7736e754f59d392a619b83ec9141af",
+                "fcd6cef7da26a5fac25b955d579d4d023c657eea55330f27e86ba8b7e3d608d0",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "e15f142261b709c5024432cbbca001c5d3f9d06ea44adb3b74b758367667207f",
+                "b81e71f8ca29fc984d22eedd0400080faf904e08bec1b8bc252499f04e0bd86a",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "84129f26807b886485df0d759dbbfd3d4be9d6f291106575b657f61ab784a313",
+                "7d7b74e855a0b6c7dd2b096d364a850ef13490c621bf6f827a21cd4990e81617",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "79525dd0c2813dc1d4a102c9e02ccf6e8f88a1c3118d84d9463655a72cfa616c",
+                "1a9c9c01b49819de5d207817b553177a7abbc0559409bcfc47754ab5797522ab",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "3e4325d8f8d63400434e698f1c4baee830c3cad2849b440a96fc6eb49d8a3fb7",
+                "e6e3b5585de308608dc4d6683a61bff0f2b505fa1329aabdfb2b4ed9b750664b",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "765a28e52a963cd6843cc0ce64b2ac4364979fe7559e82e3f3a5238e6838fde7",
+                "c09793e47c7977aba83ad5060eb1439897410dd7f7d6ec39f144c31c8917acab",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

@@ -159,6 +159,9 @@ pub(crate) mod fixture_contracts;
 /// `book/src/drive/time-range-ttl.md`.
 #[cfg(feature = "server")]
 pub(crate) mod time_range_ttl;
+/// Removal of the expired windows of `timeRange` indexes with a `ttl` after a block's state
+/// transitions (protocol version 16)
+pub mod time_range_ttl_windows;
 
 /// indexOnly entry probes: entry path/key derivation shared by the write
 /// path and the ABCI state-validation probes

@@ -1,5 +1,6 @@
 //! Balance change history of the wallet's own platform payment addresses.
 
+use crate::WalletResult;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -113,7 +114,7 @@ impl PlatformAddressWallet {
         &self,
         include_compacted: bool,
         min_proved_height: BlockHeight,
-    ) -> Result<AddressBalanceHistory, PlatformWalletError> {
+    ) -> WalletResult<AddressBalanceHistory> {
         let mut wallet_addresses = self.all_accounts_address_set().await?;
         wallet_addresses.extend(
             self.p2pqkh_addresses()
@@ -125,12 +126,13 @@ impl PlatformAddressWallet {
     }
 
     /// [`Self::balance_history`] of the wallet's `P2pkh` addresses alone: the history a caller
-    /// takes that can only hold an address as a 20 byte hash, as the C ABI's history entries do.
+    /// takes that can only hold an address as a 20 byte hash, as the C ABI's untyped history
+    /// entries do.
     pub async fn p2pkh_balance_history(
         &self,
         include_compacted: bool,
         min_proved_height: BlockHeight,
-    ) -> Result<AddressBalanceHistory, PlatformWalletError> {
+    ) -> WalletResult<AddressBalanceHistory> {
         let wallet_addresses = self.all_accounts_address_set().await?;
         self.balance_history_of(wallet_addresses, include_compacted, min_proved_height)
             .await
@@ -141,7 +143,7 @@ impl PlatformAddressWallet {
         wallet_addresses: BTreeSet<PlatformAddress>,
         include_compacted: bool,
         min_proved_height: BlockHeight,
-    ) -> Result<AddressBalanceHistory, PlatformWalletError> {
+    ) -> WalletResult<AddressBalanceHistory> {
         let network = self.network();
         if wallet_addresses.is_empty() {
             return Ok(AddressBalanceHistory {
@@ -195,22 +197,11 @@ impl PlatformAddressWallet {
         })
     }
 
-    /// Every `P2pkh` address of every platform payment account on the wallet: each
-    /// account's transient derived pool united with its hydrated
-    /// `address_balances` keys, the same per-account set
-    /// [`Self::candidate_address_set`] returns for one account. No address is
-    /// derived here.
-    ///
-    /// The wallet-manager read lock is released before returning, so the
-    /// network round-trips that follow never block a sync.
-    async fn all_accounts_address_set(
-        &self,
-    ) -> Result<BTreeSet<PlatformAddress>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+    async fn all_accounts_address_set(&self) -> WalletResult<BTreeSet<PlatformAddress>> {
+        let info = self.ledger.read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(format!(
                 "Wallet {:?} not found in wallet manager",
-                hex::encode(self.wallet_id)
+                hex::encode(self.wallet_id())
             ))
         })?;
 
@@ -267,14 +258,12 @@ async fn wallet_balance_history<RF, RFut, CF, CFut>(
     page_limits: ZonePageLimits,
     fetch_recent_page: RF,
     fetch_compacted_page: CF,
-) -> Result<ZonesRead, PlatformWalletError>
+) -> WalletResult<ZonesRead>
 where
     RF: FnMut(BlockHeight) -> RFut,
-    RFut: Future<Output = Result<ProvedPage<BlockAddressBalanceChanges>, PlatformWalletError>>,
+    RFut: Future<Output = WalletResult<ProvedPage<BlockAddressBalanceChanges>>>,
     CF: FnMut(BlockHeight) -> CFut,
-    CFut: Future<
-        Output = Result<ProvedPage<CompactedBlockAddressBalanceChanges>, PlatformWalletError>,
-    >,
+    CFut: Future<Output = WalletResult<ProvedPage<CompactedBlockAddressBalanceChanges>>>,
 {
     let mut floor = min_proved_height;
     let recent_zone = fetch_pages_from_genesis(
@@ -329,10 +318,10 @@ async fn fetch_pages_from_genesis<T, R, F, Fut>(
     mut fetch_page: F,
     height_span_of: impl Fn(&T) -> (BlockHeight, BlockHeight),
     mut keep: impl FnMut(T) -> Vec<R>,
-) -> Result<PagedZone<R>, PlatformWalletError>
+) -> WalletResult<PagedZone<R>>
 where
     F: FnMut(BlockHeight) -> Fut,
-    Fut: Future<Output = Result<ProvedPage<T>, PlatformWalletError>>,
+    Fut: Future<Output = WalletResult<ProvedPage<T>>>,
 {
     let mut cursor: BlockHeight = 0;
     let mut zone = PagedZone {
@@ -369,10 +358,10 @@ async fn fetch_page_at_floor<T, F, Fut>(
     fetch_page: &mut F,
     cursor: BlockHeight,
     floor: &mut BlockHeight,
-) -> Result<Vec<T>, PlatformWalletError>
+) -> WalletResult<Vec<T>>
 where
     F: FnMut(BlockHeight) -> Fut,
-    Fut: Future<Output = Result<ProvedPage<T>, PlatformWalletError>>,
+    Fut: Future<Output = WalletResult<ProvedPage<T>>>,
 {
     let mut proved_height = 0;
     for _ in 0..BALANCE_HISTORY_PAGE_ATTEMPTS {

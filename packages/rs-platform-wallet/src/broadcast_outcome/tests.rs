@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::prelude::*;
 use dash_sdk::{
     dapi_client::{transport::TransportError, DapiClientError, RequestSettings},
-    dapi_grpc::tonic::{Code, Status},
+    dapi_grpc::tonic::{metadata::MetadataValue, Code, Status},
 };
 use dpp::{
     consensus::state::{address_funds::AddressInvalidNonceError, state_error::StateError},
@@ -316,7 +316,7 @@ async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition()
         })
         .await
         .unwrap();
-    assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
+    assert_matches!(delivery.delivery, BroadcastDelivery::NeverDelivered(_));
     assert!(endpoint.is_none());
 
     let (refusing, _port) = test_sdks::sdk_refusing_connections();
@@ -325,7 +325,7 @@ async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition()
         broadcast_tracking_endpoint(&refusing, &transition, || Ok::<_, ()>(()))
             .await
             .unwrap();
-    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery.delivery, BroadcastDelivery::MaybeDelivered(_));
     assert!(endpoint.is_none());
     assert_eq!(refusing.address_list().get_live_addresses(), node);
 }
@@ -353,7 +353,7 @@ async fn tracked_endpoint(
     )
     .await
     .unwrap();
-    (delivery, endpoint, sent.into_inner().unwrap())
+    (delivery.delivery, endpoint, sent.into_inner().unwrap())
 }
 
 #[tokio::test]
@@ -409,7 +409,7 @@ async fn should_send_a_later_dispatch_to_a_node_not_tried_wherever_the_rotation_
     )
     .await
     .unwrap();
-    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery.delivery, BroadcastDelivery::MaybeDelivered(_));
     assert!(endpoint.is_none());
     let sent = sent.into_inner().unwrap();
     assert!(sent[0].is_some() && sent[1].is_some());
@@ -542,7 +542,7 @@ async fn should_count_an_admitted_or_known_dispatch_as_admitted() {
 async fn tracked_with_moving_check(
     lost: dash_sdk::Error,
     moves_at_dispatch: usize,
-) -> (Result<BroadcastDelivery, DispatchStopped<String>>, usize) {
+) -> (Result<TrackedBroadcast, DispatchStopped<String>>, usize) {
     let dispatched = Mutex::new(0usize);
     let lost = &lost;
     let delivery = track_delivery_checked(
@@ -634,4 +634,155 @@ async fn should_stop_endpoint_retries_when_the_fee_schedule_moves() {
         })
     );
     assert_eq!(sent.into_inner().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn should_not_treat_witnesses_forbidden_after_a_timeout_as_definite() {
+    let (delivery, count) = tracked(|index| {
+        if index == 0 {
+            return Err(grpc(Code::DeadlineExceeded));
+        }
+        let code = TenderdashErrorCode::WitnessesForbidden;
+        let mut status = Status::new(code.grpc_code(), "node refusal");
+        status
+            .metadata_mut()
+            .insert("code", (code as i32).to_string().parse().unwrap());
+        Err(dash_sdk::Error::DapiClientError(
+            DapiClientError::Transport(TransportError::Grpc(status)),
+        ))
+    })
+    .await;
+    assert_eq!(count, 2);
+    let BroadcastDelivery::MaybeDelivered(error) = delivery else {
+        panic!("the first dispatch may have reached a node");
+    };
+    assert!(!error.is_witnesses_forbidden());
+    assert_eq!(error.tenderdash_code(), None);
+    assert_matches!(error, dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        if matches!(&*inner, dash_sdk::Error::DapiClientError(
+            DapiClientError::Transport(TransportError::Grpc(status))
+        ) if status.code() == Code::DeadlineExceeded));
+}
+
+#[tokio::test]
+async fn should_stop_on_typed_witness_refusals_and_check_committed_by_proof() {
+    for code in [
+        TenderdashErrorCode::TxMalformed,
+        TenderdashErrorCode::WitnessesForbidden,
+        TenderdashErrorCode::TxAlreadyCommitted,
+    ] {
+        let (delivery, count) = tracked(|_| {
+            let mut status = Status::new(code.grpc_code(), "node hint");
+            status
+                .metadata_mut()
+                .insert("code", (code as i32).to_string().parse().unwrap());
+            let error = dash_sdk::Error::DapiClientError(DapiClientError::Transport(
+                TransportError::Grpc(status),
+            ));
+            Err(if code == TenderdashErrorCode::TxAlreadyCommitted {
+                dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error))
+            } else {
+                error
+            })
+        })
+        .await;
+        assert_eq!(count, 1);
+        if code == TenderdashErrorCode::TxAlreadyCommitted {
+            assert!(matches!(delivery, BroadcastDelivery::Admitted));
+        } else {
+            assert!(
+                matches!(delivery, BroadcastDelivery::MaybeDelivered(error) if error.tenderdash_code() == Some(code))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_stop_stored_replay_on_indexed_consensus_refusal() {
+    for uncertain in [false, true] {
+        let (outcome, count) = tracked(|_| {
+            let mut status = Status::invalid_argument("indexed rejection");
+            status
+                .metadata_mut()
+                .insert("dash-batch-item-index", "1".parse().unwrap());
+            status.metadata_mut().insert_bin(
+                "dash-serialized-consensus-error-bin",
+                MetadataValue::from_bytes(&[1]),
+            );
+            let error = dash_sdk::Error::DapiClientError(DapiClientError::Transport(
+                TransportError::Grpc(status),
+            ));
+            Err(if uncertain {
+                dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error))
+            } else {
+                error
+            })
+        })
+        .await;
+        assert!(matches!(outcome, BroadcastDelivery::MaybeDelivered(_)));
+        assert_eq!(count, if uncertain { BUDGET } else { 1 });
+    }
+}
+
+#[tokio::test]
+async fn should_take_a_refusal_as_the_reason_only_when_nothing_was_sent_before_it() {
+    async fn refusal(
+        outcome: impl Fn(usize) -> dash_sdk::Error,
+    ) -> Option<dpp::consensus::ConsensusError> {
+        let mut dispatched = 0;
+        let broadcast = track_delivery_checked(
+            &withdrawal(),
+            BUDGET,
+            || Ok::<_, ()>(()),
+            || {
+                dispatched += 1;
+                std::future::ready(Err(outcome(dispatched)))
+            },
+        )
+        .await
+        .unwrap();
+        assert_matches!(broadcast.delivery, BroadcastDelivery::MaybeDelivered(_));
+        broadcast.refusal.map(|refusal| *refusal)
+    }
+
+    assert_eq!(
+        refusal(|_| rejection()).await.as_ref(),
+        rejection().consensus_error()
+    );
+    assert_eq!(
+        refusal(|dispatch| match dispatch {
+            1 => grpc(Code::DeadlineExceeded),
+            _ => rejection(),
+        })
+        .await,
+        None
+    );
+    assert_eq!(refusal(|_| grpc(Code::Unavailable)).await, None);
+    assert_eq!(
+        refusal(|_| dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(rejection()))).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn should_keep_the_refusal_of_a_node_behind_on_the_nonce_when_no_other_is_asked() {
+    let behind = || nonce_verdict(SIGNED_NONCE - 1);
+    for (budget, reason) in [(1, true), (BUDGET, false)] {
+        let mut dispatched = 0;
+        let broadcast = track_delivery_checked(
+            &address_spend(),
+            budget,
+            || Ok::<_, ()>(()),
+            || {
+                dispatched += 1;
+                std::future::ready(Err(behind()))
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_matches!(broadcast.delivery, BroadcastDelivery::MaybeDelivered(_));
+        assert_eq!(broadcast.refusal.is_some(), reason, "budget {budget}");
+        assert_eq!(dispatched, budget);
+    }
 }

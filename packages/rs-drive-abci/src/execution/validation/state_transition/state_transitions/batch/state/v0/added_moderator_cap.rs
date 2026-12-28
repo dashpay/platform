@@ -13,11 +13,9 @@
 //! cap is admitted to the mempool and refused, paid, in the block, as a unique index conflict
 //! is: counting the additions takes reads the batch transformer does not make.
 //!
-//! The additions are counted in committed state, plus those an earlier create of the same batch
-//! was accepted for: the batch applies as one grove batch, so none of its creates is in state
-//! yet. That second half is dormant while `max_transitions_in_documents_batch` is 1, as it is at
-//! every protocol version; two additions in two batches of one block are counted from state,
-//! since the second batch is validated after the first applied.
+//! Count the additions visible in the transaction plus any already accepted in this
+//! validation pass. Through PV15 a batch admits one item. PV16 applies each atomic item
+//! before validating the next, so earlier additions already appear in the transaction.
 //!
 //! Only a create of the charter contract's `addedModerator` takes this path. The charter
 //! contract exists in state from protocol version 14 (genesis or the upgrade to 14), and a

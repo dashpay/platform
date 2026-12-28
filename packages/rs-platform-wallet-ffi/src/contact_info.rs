@@ -1,8 +1,8 @@
 //! FFI bindings for DashPay `contactInfo` (alias / note / hidden).
 //!
 //! One write entry point: set the metadata locally AND publish the
-//! self-encrypted `contactInfo` document. The local state ALWAYS
-//! lands in SwiftData via the persister; the document publish may be
+//! self-encrypted `contactInfo` document. On success the local state
+//! ALWAYS lands in SwiftData via the persister; the document publish may be
 //! deferred (DIP-15 ≥2-contacts privacy rule) or skipped (watch-only).
 //! The `out_outcome` param reports which happened so the UI can tell
 //! the user the truth instead of unconditionally claiming a sync.
@@ -37,9 +37,12 @@ pub const CONTACT_INFO_SKIPPED_WATCH_ONLY: u8 = 2;
 /// `alias` / `note` may be NULL (= clear the field). The signer is
 /// the same vtable signer the profile write entry point takes.
 /// `out_outcome` (if non-null) receives the publish outcome
-/// discriminant (`CONTACT_INFO_*` above): local state is always
-/// updated, but the cross-device document publish may have been
-/// deferred or skipped.
+/// discriminant (`CONTACT_INFO_*` above): on success local state is
+/// always updated, but the cross-device document publish may have been
+/// deferred or skipped. A save refused before the document to write is
+/// known (over the `privateData` cap, or
+/// `ErrorContactInfoNotFullyReadable` for saved details this wallet cannot
+/// read in full) changes nothing locally.
 ///
 /// `core_signer_handle` is the wallet-HD resolver signer (as for send/accept):
 /// the contactInfo AES keys are derived through it, so no resident seed is

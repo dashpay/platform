@@ -1,7 +1,7 @@
 //! Outpoints a wallet keeps out of coin selection, and their persistence.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{OutPoint, Transaction, Txid};
@@ -10,7 +10,7 @@ use key_wallet::transaction_checking::account_checker::TransactionCheckResult;
 use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
-use crate::changeset::{CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence};
+use crate::changeset::{CommitQueue, CoreChangeSet, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
 
@@ -51,11 +51,11 @@ pub(crate) fn named_collateral(pro_tx_hash: &[u8; 32], (txid, vout): ([u8; 32], 
     OutPoint::new(Txid::from_byte_array(txid), vout)
 }
 
-pub(crate) async fn track_masternode_collaterals(
-    wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+/// Have every wallet of `wm` watch `tracked`. Returns the coins each locked.
+pub(crate) fn track_masternode_collaterals(
+    wm: &mut WalletManager<PlatformWalletInfo>,
     tracked: &BTreeSet<OutPoint>,
 ) -> BTreeMap<WalletId, Vec<OutPoint>> {
-    let mut wm = wallet_manager.write().await;
     let wallet_ids: Vec<_> = wm.list_wallets().into_iter().copied().collect();
     let mut added = BTreeMap::new();
     for wallet_id in wallet_ids {
@@ -82,25 +82,37 @@ pub(crate) fn untrack_masternode_collateral_blocking(
     }
 }
 
+/// Store the `locks` made earlier, as far as `wallets` still hold them. An unlock is stored under the
+/// wallets' lock too, so while the caller holds it none comes in between and is undone here. A wallet
+/// created again under an id has only its own locks stored.
 pub(crate) fn persist_outpoint_locks(
-    persister: &dyn PlatformWalletPersistence,
+    queue: &CommitQueue,
+    wallets: &WalletManager<PlatformWalletInfo>,
     locks: BTreeMap<WalletId, Vec<OutPoint>>,
 ) {
     for (wallet_id, locked) in locks {
-        if locked.is_empty() {
+        let (Some(commits), Some(info)) = (
+            queue.registered(&wallet_id),
+            wallets.get_wallet_info(&wallet_id),
+        ) else {
+            continue;
+        };
+        let outpoint_locks: BTreeMap<_, _> = locked
+            .into_iter()
+            .filter(|outpoint| info.core_wallet.is_outpoint_locked(outpoint))
+            .map(|outpoint| (outpoint, true))
+            .collect();
+        if outpoint_locks.is_empty() {
             continue;
         }
         let changeset = PlatformWalletChangeSet {
             core: Some(CoreChangeSet {
-                outpoint_locks: locked
-                    .into_iter()
-                    .map(|outpoint| (outpoint, true))
-                    .collect(),
+                outpoint_locks,
                 ..CoreChangeSet::default()
             }),
             ..PlatformWalletChangeSet::default()
         };
-        if let Err(error) = persister.store(wallet_id, changeset) {
+        if let Err(error) = commits.commit_or_owe(changeset) {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 %error,
@@ -194,20 +206,11 @@ impl PlatformWalletInfo {
 }
 
 impl PlatformWallet {
-    /// The outpoints this wallet keeps out of coin selection, in outpoint
-    /// order: the collateral of the masternode registrations the wallet has
-    /// processed (see the module docs for when), and every outpoint locked
-    /// with [`Self::lock_outpoint`].
-    ///
-    /// An entry does not need a coin behind it: a collateral whose ProRegTx
-    /// arrived first, or an outpoint locked before its coin, is listed and
-    /// the coin arrives locked.
-    pub async fn locked_outpoints(&self) -> Result<Vec<OutPoint>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm
-            .get_wallet_info(&self.wallet_id())
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+    /// The outpoints this wallet keeps out of coin selection, in outpoint order: the collateral of
+    /// the masternode registrations the wallet has processed (see the module docs for when), and
+    /// every outpoint locked with [`Self::lock_outpoint`].
+    pub async fn locked_outpoints(&self) -> WalletResult<Vec<OutPoint>> {
+        let info = self.ledger().read().await?;
         Ok(info
             .core_wallet
             .locked_outpoints()
@@ -219,34 +222,31 @@ impl PlatformWallet {
     /// Lock `outpoint`, so no send, asset lock or special-transaction fee
     /// spends it until [`Self::unlock_outpoint`].
     ///
-    /// The wallet does not need to hold the coin yet. When it does, the
-    /// coin's value moves from the spendable balance to the locked one.
-    /// Returns `true` when the outpoint was not locked before.
+    /// The wallet does not need to hold the coin yet. When it does, the coin's value moves from the
+    /// spendable balance to the locked one. Returns `true` when the outpoint was not locked before.
     ///
     /// The lock is persisted before this returns. The state is stored even
     /// when nothing changed, so calling again repeats a store that failed.
     ///
     /// # Errors
     ///
-    /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer
-    /// registered (a wallet created again under the same id is another
-    /// wallet), or the store's error when persisting fails. After that
-    /// error the wallet still holds the lock in memory, and whether it
-    /// survives a restart is not known: a write still buffered may reach
-    /// the disk later. Calling again stores the lock again.
-    pub async fn lock_outpoint(&self, outpoint: OutPoint) -> Result<bool, PlatformWalletError> {
+    /// [`PlatformWalletError::WalletNotFound`](crate::PlatformWalletError::WalletNotFound) when
+    /// the wallet is no longer registered (a wallet created again under the same id is another
+    /// wallet), or the store's error when persisting
+    /// fails. After that error the wallet still holds the lock in memory. One the store refused
+    /// for now ([`is_retryable`](crate::PlatformWalletError::is_retryable)) is stored later;
+    /// any other is forgotten by a restart, unless calling again stores it.
+    pub async fn lock_outpoint(&self, outpoint: OutPoint) -> WalletResult<bool> {
         self.set_outpoint_lock(outpoint, true).await
     }
 
     /// Unlock `outpoint`, so coin selection may spend it again.
     ///
-    /// Unlocking a masternode collateral lets a send spend it, and spending
-    /// it ends the masternode registration. The wallet never unlocks one on
-    /// its own. The unlock of a collateral lasts for the session: the next
-    /// load locks the collateral of every masternode the wallet knows again,
-    /// as Dash Core does at start, and so does processing the registration
-    /// again (a rescan). Any other outpoint stays unlocked.
-    /// Returns `true` when the outpoint was locked.
+    /// Unlocking a masternode collateral lets a send spend it, and spending it ends the masternode
+    /// registration. The wallet never unlocks one on its own. The unlock of a collateral lasts for
+    /// the session: the next load locks the collateral of every masternode the wallet knows again,
+    /// as Dash Core does at start, and so does processing the registration again (a rescan). Any
+    /// other outpoint stays unlocked. Returns `true` when the outpoint was locked.
     ///
     /// Persisted before this returns, like [`Self::lock_outpoint`].
     ///
@@ -254,23 +254,12 @@ impl PlatformWallet {
     ///
     /// As [`Self::lock_outpoint`]. After the store's error the outpoint is
     /// unlocked in memory, and it may come back locked after a restart.
-    pub async fn unlock_outpoint(&self, outpoint: OutPoint) -> Result<bool, PlatformWalletError> {
+    pub async fn unlock_outpoint(&self, outpoint: OutPoint) -> WalletResult<bool> {
         self.set_outpoint_lock(outpoint, false).await
     }
 
-    async fn set_outpoint_lock(
-        &self,
-        outpoint: OutPoint,
-        locked: bool,
-    ) -> Result<bool, PlatformWalletError> {
-        // The write lock is held through the store, so no transaction check
-        // changes this outpoint's lock between the change and its
-        // persistence.
-        let mut wm = self.wallet_manager.write().await;
-        let info = wm
-            .get_wallet_info_mut(&self.wallet_id())
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+    async fn set_outpoint_lock(&self, outpoint: OutPoint, locked: bool) -> WalletResult<bool> {
+        let mut info = self.ledger().write().await?;
         let changed = if locked {
             info.core_wallet.lock_outpoint(outpoint)
         } else {
@@ -289,8 +278,8 @@ impl PlatformWallet {
             ..PlatformWalletChangeSet::default()
         };
         persister
-            .store_durably(changeset)
-            .map_err(|not_durable| persister.classify_not_durable(not_durable))?;
+            .store_or_owe(changeset)
+            .map_err(PlatformWalletError::from_store_failure)?;
         Ok(changed)
     }
 }

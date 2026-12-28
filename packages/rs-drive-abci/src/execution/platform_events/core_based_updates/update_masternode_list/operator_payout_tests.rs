@@ -1118,52 +1118,56 @@ fn should_fail_when_core_cannot_report_the_payout_of_an_operator_key_change() {
 /// Core for the masternode's state: the list update applies nothing for it.
 #[test]
 fn should_not_ask_core_about_a_masternode_platform_does_not_list() {
-    let platform_version = PlatformVersion::latest();
-    let listed = masternode_with_operator_payout(0x76);
-    let unlisted = masternode_with_operator_payout(0x77);
-    let mut platform = TestPlatformBuilder::new().build_with_mock_rpc();
-    // Without the default answers, so asking Core anything else fails the test.
-    platform.core_rpc.checkpoint();
-    let entry = (
-        unlisted.pro_tx_hash,
-        DMNStateDiff {
-            pub_key_operator: Some(vec![0x87; 48]),
-            ..empty_state_diff()
-        },
-    );
-    let reported = entry.clone();
-    platform
-        .core_rpc
-        .expect_get_protx_diff_with_masternodes()
-        .returning(move |base_block, block| {
-            Ok(MasternodeListDiff {
-                base_height: base_block.unwrap_or_default(),
-                block_height: block,
-                added_mns: vec![],
-                removed_mns: vec![],
-                updated_mns: vec![reported.clone()],
-            })
-        });
-    let mut state = PlatformState::default_with_protocol_versions(
-        platform_version.protocol_version,
-        platform_version.protocol_version,
-        &PlatformConfig::default(),
-    )
-    .expect("expected a platform state");
-    state.insert_masternode(listed);
-    let listed_before = state.full_masternode_list().clone();
-    let transaction = platform.drive.grove.start_transaction();
-
-    let outcome = platform
-        .update_state_masternode_list_v2(
-            &mut state,
-            LIST_HEIGHT + 1,
-            false,
-            &transaction,
-            platform_version,
+    for platform_version in [
+        PlatformVersion::get(15).expect("expected protocol version 15"),
+        PlatformVersion::latest(),
+    ] {
+        let listed = masternode_with_operator_payout(0x76);
+        let unlisted = masternode_with_operator_payout(0x77);
+        let mut platform = TestPlatformBuilder::new().build_with_mock_rpc();
+        // Without the default answers, so asking Core anything else fails the test.
+        platform.core_rpc.checkpoint();
+        let entry = (
+            unlisted.pro_tx_hash,
+            DMNStateDiff {
+                pub_key_operator: Some(vec![0x87; 48]),
+                ..empty_state_diff()
+            },
+        );
+        let reported = entry.clone();
+        platform
+            .core_rpc
+            .expect_get_protx_diff_with_masternodes()
+            .returning(move |base_block, block| {
+                Ok(MasternodeListDiff {
+                    base_height: base_block.unwrap_or_default(),
+                    block_height: block,
+                    added_mns: vec![],
+                    removed_mns: vec![],
+                    updated_mns: vec![reported.clone()],
+                })
+            });
+        let mut state = PlatformState::default_with_protocol_versions(
+            platform_version.protocol_version,
+            platform_version.protocol_version,
+            &PlatformConfig::default(),
         )
-        .expect("expected to update the masternode list");
+        .expect("expected a platform state");
+        state.insert_masternode(listed);
+        let listed_before = state.full_masternode_list().clone();
+        let transaction = platform.drive.grove.start_transaction();
 
-    assert_eq!(outcome.masternode_list_diff.updated_mns, vec![entry]);
-    assert_eq!(state.full_masternode_list(), &listed_before);
+        let outcome = platform
+            .update_state_masternode_list(
+                &mut state,
+                LIST_HEIGHT + 1,
+                false,
+                &transaction,
+                platform_version,
+            )
+            .expect("expected to update the masternode list");
+
+        assert_eq!(outcome.masternode_list_diff.updated_mns, vec![entry]);
+        assert_eq!(state.full_masternode_list(), &listed_before);
+    }
 }
