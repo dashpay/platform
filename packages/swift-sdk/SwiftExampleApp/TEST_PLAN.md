@@ -599,7 +599,7 @@ Each row's **primary home** is its §4 section, but a few rows are cross-cutting
 **By category (§4 section):**
 
 - **Core / Wallet** — `CORE-01..10`, `CORE-14..20`, `CORE-22..33`, `CORE-35..44`
-- **Identity** — `ID-01..26`, `ID-31..49`, `SH-11`, `SH-22`
+- **Identity** — `ID-01..26`, `ID-31..51`, `SH-11`, `SH-22`
 - **Address** (DIP-17 platform addresses): `ADDR-01..22`, `ID-06`, `ID-08`, `ID-11`, `ID-48`
 - **DPNS** — `DPNS-01..16`
 - **Voting** — `VOTE-01..18`, `VOTE-21`, `VOTE-24..27`, `DPNS-05`

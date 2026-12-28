@@ -50,8 +50,10 @@ pub struct PlatformAddressCreditOutputFFI {
 ///
 /// Wraps
 /// [`PlatformWallet::transfer_identity_credits`](platform_wallet::PlatformWallet::transfer_identity_credits).
-/// On success the sender's proved balance is stored and reaches the host
-/// through `on_persist_identities_fn`.
+/// Success means the transfer executed. The sender's proved balance reaches
+/// the host through `on_persist_identities_fn`, usually before this returns.
+/// When reading or storing it fails, the operation stays open and does it
+/// later.
 ///
 /// The transfer is a pending operation of the wallet
 /// (`platform_wallet_manager_pending_operations`): its signed bytes are
