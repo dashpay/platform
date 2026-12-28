@@ -356,6 +356,39 @@ async fn should_not_call_a_transfer_executed_or_not_when_nothing_tells_what_used
     );
 }
 
+/// Asking for a transfer again can be what ends the wait for an earlier one that nothing tells
+/// the outcome of. That one may have executed, so the caller is told once and nothing is signed:
+/// asking once more is a new transfer.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_stop_a_repeated_transfer_once_when_the_earlier_one_closes_unattributed() {
+    let mut fixture = Fixture::new().await;
+    fixture.transfer().await.unwrap_err();
+    let earlier = fixture.wallet.recorded_ago(
+        fixture.wallet.pending_operation(),
+        ATTRIBUTION_WINDOW.as_secs() + 1,
+    );
+
+    let error = fixture
+        .transfer_with(&ScriptedReads::answering(consumed_by(9)), Err(timed_out()))
+        .await
+        .unwrap_err();
+
+    assert_matches!(
+        &error,
+        PlatformWalletError::EarlierOperationUnattributed { operation } if *operation == earlier.to_string()
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(fixture.signer.asked().len(), 1);
+    assert!(fixture.wallet.open_operations().is_empty());
+
+    fixture.expect_balance_on_platform().await;
+    fixture
+        .transfer_with(&ScriptedReads::in_block(0, 0), Err(timed_out()))
+        .await
+        .expect("a new transfer");
+    assert_eq!(fixture.signer.asked().len(), 2);
+}
+
 /// A node refuses a transfer, the identity's withdrawal signs over its nonce, and a proved read
 /// shows the withdrawal in a block, executed or failed and paid. The nonce is used once, so the
 /// transfer did not execute and never will: its record closes, and the sender is free at once.

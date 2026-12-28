@@ -26,6 +26,9 @@ impl PlatformWallet {
     /// - [`PlatformWalletError::EarlierOperationExecuted`]: an earlier transfer of this sender,
     ///   whose outcome the caller had not heard, turns out to have executed. Nothing was
     ///   signed; asking again transfers again.
+    /// - [`PlatformWalletError::EarlierOperationUnattributed`]: an earlier transfer of this
+    ///   sender was closed by this call with nothing to show whether it executed. Nothing was
+    ///   signed; the refusal is made once, and asking again transfers.
     /// - [`PlatformWalletError::PendingOperationStore`]: the record could not be written, so
     ///   nothing was sent.
     /// - An unconfirmed result ([`dash_sdk::Error::StateTransitionResultUnconfirmed`]): the

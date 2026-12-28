@@ -67,6 +67,11 @@ pub struct PlatformAddressCreditOutputFFI {
 ///   again transfers again.
 /// - `ErrorPendingOperationStore` (103): the operation could not be
 ///   recorded, so nothing was sent.
+/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
+///   message that says to check the balance: an earlier credit transfer of
+///   this sender was closed by this call with nothing to show whether it
+///   executed. Nothing was signed. The refusal is made once; calling again
+///   transfers.
 ///
 /// An error whose delivery class is "maybe sent" usually leaves the
 /// operation open: the host must not transfer again on its own, and a
