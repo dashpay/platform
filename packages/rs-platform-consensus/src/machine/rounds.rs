@@ -167,7 +167,7 @@ impl Machine {
     }
 
     /// Whether the round has a proposal worth running, before the application sees it.
-    fn check_proposal(&self) -> Result<(), ConsensusError> {
+    pub(super) fn check_proposal(&self) -> Result<(), ConsensusError> {
         let refused = |reason| ConsensusError::Refused("prevote", reason);
         let state = &self.state;
         let block = state
@@ -224,8 +224,10 @@ impl Machine {
             .as_ref()
             .is_some_and(|valid| *valid.id() == block.id);
         // By the older rule nobody can take a block again that only a few are locked on.
-        let has_prevotes = self.chain.params.fixes_validators()
-            && proposal.pol_round >= 0
+        let has_older_rule =
+            self.config.times_repeated_blocks && !self.chain.params.fixes_validators();
+        let has_prevotes = !has_older_rule
+            && (0..self.state.round).contains(&proposal.pol_round)
             && self.votes.prevote_majority(proposal.pol_round) == Some(&block.id);
         is_valid_block || has_prevotes
     }

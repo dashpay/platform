@@ -103,6 +103,7 @@ fn open_with(
             create_empty_blocks: true,
             create_empty_blocks_interval: 0,
             proposed_app_version: 1,
+            times_repeated_blocks: false,
         },
         genesis,
         app: Box::new(app.clone()),
@@ -251,6 +252,22 @@ fn should_refuse_blocks_that_are_larger_than_the_parameters_allow() {
     };
     assert!(refusal(1001).contains("it is too large"));
     assert!(!refusal(1000).contains("it is too large"));
+}
+
+#[test]
+fn should_check_the_commit_before_the_block() {
+    let history = History::read();
+    let record = &history.chain.records[2];
+    let refusal = |block: &[u8], commit: &Commit| {
+        let commit = commit.to_proto().encode_to_vec();
+        let refused = history.states[2].verify(&Bls, block, &commit);
+        refused.expect_err("no block").to_string()
+    };
+    let good = Commit::decode(&record.commit).expect("a commit");
+    let mut forged = good.clone();
+    forged.block_id.part_set_header = PartSet::from_bytes(b"no block").header().clone();
+    assert!(refusal(b"no block", &forged).contains("signature"));
+    assert!(refusal(b"no block", &good).contains("commit block ID"));
 }
 
 #[test]
@@ -470,6 +487,14 @@ fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
         assert_eq!(verdict, Verdict::Pending);
     }
 
+    // No more of it goes into a block than fits.
+    let size = pool.pending(10_000).expect("no damage").1;
+    assert_eq!(
+        pool.pending(size).expect("no damage"),
+        (vec![good.clone()], size)
+    );
+    assert_eq!(pool.pending(size - 1).expect("no damage"), (Vec::new(), 0));
+
     // Written in another way, it is still the same, also after a start.
     let mut other = good.clone();
     if let Some(vote) = &mut other.vote_a {
@@ -594,5 +619,36 @@ fn should_neither_offer_nor_take_evidence_that_only_some_can_check() {
         both.look_at(beside);
         assert!(!both.check(forged).expect("no damage"));
         assert!(both.check(std::slice::from_ref(&good)).expect("no damage"));
+    }
+}
+
+/// What is passed over does not keep what comes after it out of the block.
+#[test]
+fn should_offer_evidence_behind_a_piece_that_it_passes_over() {
+    use platform_consensus_node::{Database, Write};
+    let history = History::read();
+    for (version, expected) in [(3, 2), (4, 2), (5, 1)] {
+        let database = Arc::new(MemoryDatabase::default());
+        let (source, mut chain, good) = double_vote(&history);
+        for (key, value) in source.database().scan(&[], &[255], usize::MAX).unwrap() {
+            database.write(vec![Write::Put(key, value)], false).unwrap();
+        }
+        chain.params.consensus_version = version;
+        let store = Store::new(database.clone());
+        store.save_state(&chain).expect("it is stored");
+        let mut pool = EvidencePool::new(store, Arc::new(Bls), Arc::new(chain));
+        assert_eq!(pool.take(&good).expect("no damage"), Verdict::New);
+        let mut old = good.clone();
+        for vote in [&mut old.vote_a, &mut old.vote_b].into_iter().flatten() {
+            vote.height = 1;
+        }
+        let key = [&b"ep"[..], &1_i64.to_be_bytes(), &[0; 32]].concat();
+        database
+            .write(vec![Write::Put(key, old.encode_to_vec())], false)
+            .unwrap();
+        assert_eq!(pool.list(10).unwrap(), [old, good.clone()]);
+        let offered = pool.pending(1 << 20).unwrap().0;
+        assert_eq!(offered.len(), expected, "version {version}");
+        assert_eq!(offered.last(), Some(&good));
     }
 }

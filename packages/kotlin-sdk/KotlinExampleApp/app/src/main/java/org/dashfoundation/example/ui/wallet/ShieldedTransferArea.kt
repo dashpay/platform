@@ -15,8 +15,32 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.util.formatCredits
 
-/** Whether the Send form may start a shielded transfer after [state], the wallet's last one. */
-internal fun shieldedTransferPermitted(state: State?): Boolean = state == null
+/** Whether the Send form of [walletIdHex] may start a shielded transfer. Not while [states] is not read. */
+internal fun shieldedTransferPermitted(states: Map<String, State>?, walletIdHex: String): Boolean =
+    states != null && walletIdHex !in states
+
+/**
+ * Why no shielded transfer can be sent while the app cannot read whether an
+ * earlier one may have been ([failure]), with another read. Nothing without one.
+ */
+@Composable
+internal fun ShieldedTransfersNotRead(failure: String?, onRead: () -> Unit) {
+    if (failure == null) return
+    FormSection(title = "Shielded transfers are off") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "The app could not read whether an earlier shielded transfer may have been sent, so it sends " +
+                    "none now. $failure",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("send.shieldedTransfer.notRead"),
+            )
+            TextButton(onClick = onRead, modifier = Modifier.testTag("send.shieldedTransfer.read")) {
+                Text("Read again")
+            }
+        }
+    }
+}
 
 /** For a tap that came while another form's transfer had just started. */
 internal const val SHIELDED_TRANSFER_NOT_STARTED =
@@ -25,7 +49,7 @@ internal const val SHIELDED_TRANSFER_NOT_STARTED =
 /**
  * A shielded transfer of the wallet that may have been sent: which one, and its
  * confirmed release. It stands on every Send form of the wallet, whoever opened
- * it, until the user releases it.
+ * it and also after the app was started again, until the user releases it.
  */
 @Composable
 internal fun ShieldedTransferHold(state: State?, onRelease: () -> Unit) {

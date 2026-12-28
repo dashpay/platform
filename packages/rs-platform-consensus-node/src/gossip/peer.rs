@@ -297,8 +297,8 @@ impl PeerState {
     }
 
     /// The peer has a proposal. Nobody checked its signature yet, so no room is made for more
-    /// witnesses than a block can have.
-    pub(super) fn has_proposal(&mut self, proposal: &Proposal, params: &ConsensusParams) {
+    /// witnesses than a block can have by the parameters of its height, when they are known.
+    pub(super) fn has_proposal(&mut self, proposal: &Proposal, params: Option<&ConsensusParams>) {
         let at = &mut self.at;
         if (at.height, at.round) != (proposal.height, proposal.round) || at.has_proposal {
             return;
@@ -314,7 +314,7 @@ impl PeerState {
             at.witnesses = proposal
                 .witnesses
                 .as_ref()
-                .filter(|header| params.allows_commitment(header))
+                .filter(|header| params.is_some_and(|params| params.allows_commitment(header)))
                 .map(|header| (header.clone(), BitArray::new(header.total as usize)));
         }
     }
@@ -620,7 +620,7 @@ mod tests {
         }
     }
 
-    fn told_of(witnesses: u32, params: &ConsensusParams) -> PeerRound {
+    fn told_of(witnesses: u32, params: Option<&ConsensusParams>) -> PeerRound {
         let mut peer = PeerState::new(vec![1; 32], 0);
         peer.enter(5, 0, Step::Propose);
         let proposal = Proposal {
@@ -650,12 +650,19 @@ mod tests {
             ..ConsensusParams::default()
         };
         let expected = Some((header(2), BitArray::new(2)));
-        assert_eq!(told_of(2, &params).witnesses, expected);
+        assert_eq!(told_of(2, Some(&params)).witnesses, expected);
         let older = ConsensusParams {
             consensus_version: 2,
             ..params.clone()
         };
-        for (total, params) in [(0, &params), (3, &params), (u32::MAX, &params), (2, &older)] {
+        let refused = [
+            (0, Some(&params)),
+            (3, Some(&params)),
+            (u32::MAX, Some(&params)),
+            (2, Some(&older)),
+            (2, None),
+        ];
+        for (total, params) in refused {
             let at = told_of(total, params);
             assert_eq!(at.witnesses, None);
             assert_eq!(at.parts, Some(BitArray::new(3)));

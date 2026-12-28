@@ -105,6 +105,55 @@ fn should_fill_a_block_with_the_witnesses_that_fit() {
 
 #[cfg(feature = "rocksdb")]
 #[test]
+fn should_keep_the_first_batches_when_a_database_is_filled() {
+    use std::fs;
+
+    use platform_consensus_node::RocksDatabase;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let (whole, crashed) = (
+        directory.path().join("whole"),
+        directory.path().join("crashed"),
+    );
+    let batch = |number: u32| {
+        let keys = (0..10u32).map(|key| (number * 10 + key).to_be_bytes().to_vec());
+        keys.map(|key| Write::Put(key.clone(), key)).collect()
+    };
+    let count = |database: &RocksDatabase| {
+        let entries = database.scan(&[], &[0xff], usize::MAX).expect("it reads");
+        let expected = (0..entries.len() as u32).map(|key| key.to_be_bytes().to_vec());
+        assert!(entries
+            .iter()
+            .map(|(key, _)| key)
+            .eq(expected.collect::<Vec<_>>().iter()));
+        entries.len()
+    };
+
+    // What an engine that ran before left in its log counts too.
+    let earlier = RocksDatabase::open(&whole).expect("it opens");
+    earlier.write(batch(0), false).expect("it writes");
+    drop(earlier);
+    let filled = RocksDatabase::open_to_fill(&whole).expect("it opens");
+    for number in 1..5 {
+        filled.write(batch(number), number == 3).expect("it writes");
+    }
+    fs::create_dir(&crashed).expect("it is made");
+    for file in fs::read_dir(&whole).expect("it lists") {
+        let file = file.expect("a file");
+        fs::copy(file.path(), crashed.join(file.file_name())).expect("it copies");
+    }
+    let crashed = RocksDatabase::open_to_fill(&crashed).expect("it opens");
+    assert_eq!(count(&crashed), 40);
+    crashed.write(batch(4), false).expect("it writes");
+    assert_eq!(count(&crashed), 50);
+
+    filled.write(Vec::new(), true).expect("it writes");
+    drop(filled);
+    assert_eq!(count(&RocksDatabase::open(&whole).expect("it opens")), 50);
+}
+
+#[cfg(feature = "rocksdb")]
+#[test]
 fn should_keep_the_same_entries_on_disk_as_in_memory() {
     use platform_consensus_node::RocksDatabase;
 

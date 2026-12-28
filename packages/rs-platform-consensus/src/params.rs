@@ -489,7 +489,8 @@ impl ConsensusParams {
             ),
             (
                 self.max_witness_bytes == 0
-                    || self.max_witness_bytes <= MAX_BLOCK_AND_WITNESSES - self.block_max_bytes,
+                    || self.max_witness_bytes
+                        <= MAX_BLOCK_AND_WITNESSES.saturating_sub(self.block_max_bytes),
                 "block.max_bytes and block.max_witness_bytes together",
             ),
             (

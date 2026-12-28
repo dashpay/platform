@@ -228,25 +228,30 @@ impl EvidencePool {
         if !self.is_enabled() {
             return Ok(taken);
         }
-        // Each piece takes more than a hundred bytes.
-        let limit = (max_bytes / 100).max(1) as usize;
+        // A piece can be large, so no more of them are read than fit.
         let has_new_rules = self.chain.params.fixes_validators();
-        let limit = if has_new_rules { usize::MAX } else { limit };
-        for evidence in self.list(limit)? {
-            if has_new_rules && !self.may_offer(&evidence)? {
-                continue;
+        let mut from = PENDING.to_vec();
+        loop {
+            let found = self.store.database().scan(&from, &end(PENDING), 1)?;
+            let Some((key, _)) = found.first() else {
+                return Ok(taken);
+            };
+            from = [key.as_slice(), &[0]].concat();
+            for evidence in decode(found)? {
+                if has_new_rules && !self.may_offer(&evidence)? {
+                    continue;
+                }
+                list.evidence.push(Evidence {
+                    sum: Some(Sum::DuplicateVoteEvidence(evidence.clone())),
+                });
+                let size = list.encoded_len() as i64;
+                if size > max_bytes {
+                    return Ok(taken);
+                }
+                taken.0.push(evidence);
+                taken.1 = size;
             }
-            list.evidence.push(Evidence {
-                sum: Some(Sum::DuplicateVoteEvidence(evidence.clone())),
-            });
-            let size = list.encoded_len() as i64;
-            if size > max_bytes {
-                break;
-            }
-            taken.0.push(evidence);
-            taken.1 = size;
         }
-        Ok(taken)
     }
 
     /// Whether all who vote on the next block can judge a piece: they know the keys of their own

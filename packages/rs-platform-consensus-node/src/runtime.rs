@@ -1477,6 +1477,7 @@ impl ConsensusTask {
                     lane.seeds.peer_down(peer.number(), &id);
                 }
                 self.peers.remove(&id);
+                self.workers.forget(peer.number());
                 self.inbox.forget(peer.number());
                 self.inbox.push_own(Input::PeerDisconnected(id));
             }

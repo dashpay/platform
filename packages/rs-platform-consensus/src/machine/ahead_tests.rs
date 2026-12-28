@@ -201,6 +201,7 @@ fn machine(chain_id: &str, idle: i64) -> Machine {
         create_empty_blocks: true,
         create_empty_blocks_interval: idle,
         proposed_app_version: 1,
+        times_repeated_blocks: false,
     };
     Machine::new(
         config,
@@ -683,6 +684,43 @@ fn should_go_on_after_prevotes_for_a_block_that_it_refuses() {
     );
 }
 
+/// An order keeps its time when it is proposed again, and nobody asks how long ago that was. It still has
+/// to keep its distance from the last one.
+#[test]
+fn should_take_an_order_again_whatever_its_age_but_no_sooner_after_the_last() {
+    let judge = |pol_round: i32, after_the_last: i64, age: i64| {
+        let mut machine = machine("chain/orders", 180 * SECOND);
+        let ready = Input::Ready {
+            height: 10,
+            is_careful: false,
+        };
+        let mut env = Outside(Time(1_003 * SECOND as i128), None);
+        machine.step(ready, &mut env).unwrap();
+        let last = Time::from(machine.chain.last_block_time);
+        let (mut order, _, _) = block(false);
+        order.header.core_chain_locked_height = 1;
+        let proposer = machine.chain.proposer(1).unwrap();
+        order.header.proposer_pro_tx_hash = proposer.to_vec();
+        order.header.time = Some(last.plus(after_the_last).into());
+        prevote(&mut machine, &order.id);
+        machine.state.round = 1;
+        machine.state.proposal = Some(proposal(&order, pol_round));
+        machine.state.proposal_receive_time = order.time().plus(age);
+        machine.state.proposal_block = Some(Arc::new(order));
+        machine.check_proposal().map_err(|error| error.to_string())
+    };
+    let floor = machine("chain/orders", 0).chain.params.block_interval;
+    assert!(floor > 0);
+    assert_eq!(judge(-1, floor, 0), Ok(()));
+    for age in [0, 60 * SECOND, 3 * 3600 * SECOND] {
+        assert_eq!(judge(0, floor, age), Ok(()), "{age}");
+        let too_soon = judge(0, floor - MILLISECOND, age).expect_err("it comes too soon");
+        assert!(too_soon.contains("too soon"), "{too_soon}");
+    }
+    let too_old = judge(-1, floor, 60 * SECOND).expect_err("nobody took it before");
+    assert!(too_old.contains("not timely"), "{too_old}");
+}
+
 /// A block that may follow on the last one.
 fn next_block(chain: &ChainState, nanos: i128) -> Block {
     let (block, _, _) = block(false);
@@ -837,4 +875,110 @@ fn should_take_the_seed_of_the_last_block_exactly_when_it_is_due() {
         chain.check_seed(&No, seed(9).as_ref()),
         Err(ConsensusError::Signature("block seed"))
     );
+}
+
+/// A proposer names an earlier round whose majority was for its block. Only a true one counts.
+#[test]
+fn should_judge_only_what_a_quorum_took() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Votes {
+        ForIt,
+        TwoOfFour,
+        ForAnother,
+        ForNothing,
+        OtherState,
+        InLaterRound,
+    }
+    let judge = |version: i32, older: bool, votes: Votes, pol_round: i32, round: i32| {
+        let chain_id = if version == 5 {
+            "chain/orders"
+        } else {
+            "chain"
+        };
+        let mut machine = machine(chain_id, 0);
+        if version == 5 {
+            let ready = Input::Ready {
+                height: 10,
+                is_careful: false,
+            };
+            let mut env = Outside(Time(1_003 * SECOND as i128), None);
+            machine.step(ready, &mut env).unwrap();
+        }
+        let mut chain = (*machine.chain).clone();
+        chain.params.consensus_version = version;
+        if version < 5 {
+            chain.params.ordered_from = 0;
+        }
+        chain.params.block_interval = 0;
+        machine.chain = Arc::new(chain);
+        machine.config.times_repeated_blocks = older;
+        let (mut order, _, _) = block(false);
+        order.header.core_chain_locked_height = 1;
+        let proposer = machine.chain.proposer(round).unwrap();
+        order.header.proposer_pro_tx_hash = proposer.to_vec();
+        let id = match votes {
+            Votes::ForAnother => BlockId {
+                hash: vec![5; 32],
+                ..order.id.clone()
+            },
+            Votes::OtherState => BlockId {
+                state_id: vec![5; 32],
+                ..order.id.clone()
+            },
+            Votes::ForNothing => BlockId::default(),
+            _ => order.id.clone(),
+        };
+        let at = i32::from(votes == Votes::InLaterRound);
+        machine.votes.set_round(4, &machine.chain.validators);
+        let count = if votes == Votes::TwoOfFour { 2 } else { 3 };
+        for index in 1..=count as u8 {
+            let vote = Arc::new(Vote {
+                vote_type: VoteType::Prevote,
+                height: 10,
+                round: at,
+                block_id: id.clone(),
+                pro_tx_hash: [index; 32],
+                index: i32::from(index) - 1,
+                signature: vec![1; 96],
+                extensions: Vec::new(),
+            });
+            let chain = machine.chain.clone();
+            let electorate = Electorate {
+                bls: &Yes,
+                chain_id: &chain.chain_id,
+                validators: &chain.validators,
+            };
+            assert_eq!(machine.votes.add(electorate, &vote, true), Ok(true));
+        }
+        machine.state.round = round;
+        machine.state.proposal = Some(proposal(&order, pol_round));
+        machine.state.proposal_receive_time = order.time().plus(3600 * SECOND);
+        machine.state.proposal_block = Some(Arc::new(order));
+        let mut env = Outside(Time(1_003 * SECOND as i128), None);
+        let checked = machine.check_proposal().map_err(|error| error.to_string());
+        (checked, machine.check_order(&mut env).unwrap())
+    };
+    for version in 1..=5 {
+        for older in [false, true] {
+            for votes in [
+                Votes::ForIt,
+                Votes::TwoOfFour,
+                Votes::ForAnother,
+                Votes::ForNothing,
+                Votes::OtherState,
+                Votes::InLaterRound,
+            ] {
+                for pol_round in [-1, 0, 1, 2, i32::MAX, i32::MIN] {
+                    let (checked, ordered) = judge(version, older, votes, pol_round, 1);
+                    let good = votes == Votes::ForIt && pol_round == 0 && (version == 5 || !older);
+                    let what = format!("{version} {older} {votes:?} {pol_round}: {checked:?}");
+                    assert_eq!(checked.is_ok(), good, "{what}");
+                    if !good {
+                        assert!(checked.unwrap_err().contains("timely"), "{what}");
+                    }
+                    assert_eq!(ordered, good || version < 5, "{what}");
+                }
+            }
+        }
+    }
 }

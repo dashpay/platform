@@ -237,6 +237,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         create_empty_blocks: true,
         create_empty_blocks_interval: arguments.empty_block_interval * SECOND,
         proposed_app_version: 0,
+        times_repeated_blocks: true,
     };
     let mut tally = Tally::default();
     let mut env = Recorded {

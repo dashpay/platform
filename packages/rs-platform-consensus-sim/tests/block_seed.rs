@@ -97,6 +97,12 @@ fn should_sign_and_recover_what_every_implementation_does() {
         };
         assert_eq!(recover(&shares[..threshold]), Ok(expected.clone()));
         assert!(recover(&shares[..threshold - 1]).is_err());
+        // A share of another member gives a signature, but not the seed.
+        let mut mixed = shares[..threshold].to_vec();
+        mixed[0].1 = shares[1].1;
+        let of_mixed = Bls.recover_signature(&mixed);
+        assert!(of_mixed.is_ok_and(|signature| signature != seed), "{name}");
+        assert!(recover(&mixed).is_err());
         let another = BlockSeed {
             height: height + 1,
             ..expected.clone()

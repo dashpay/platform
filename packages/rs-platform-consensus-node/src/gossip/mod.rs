@@ -341,7 +341,10 @@ impl Gossip {
             return Ok(None);
         };
         match &message {
-            Message::Proposal(proposal) => peer.has_proposal(proposal, &view.chain.params),
+            Message::Proposal(proposal) => {
+                let is_current = proposal.height == view.state.height;
+                peer.has_proposal(proposal, is_current.then_some(&view.chain.params));
+            }
             Message::BlockPart {
                 height,
                 round,
@@ -478,6 +481,11 @@ impl Gossip {
         no_negatives(message.height, message.round)?;
         let vote_type = VoteType::try_from(message.r#type)?;
         let block_id = BlockId::from_proto(message.block_id.as_ref())?;
+        if !block_id.is_nil() && !block_id.is_complete() {
+            return Err(Fault::Invalid(
+                "a claim for an incomplete block".to_string(),
+            ));
+        }
         let (height, round) = (message.height, message.round);
         let Some(view) = self
             .view
@@ -840,7 +848,7 @@ impl Turn<'_> {
     fn repeat_round_votes(&mut self) {
         let view = self.view;
         let at = &self.peer.at;
-        let is_far_behind = at.round + 1 < view.state.round;
+        let is_far_behind = at.round.saturating_add(1) < view.state.round;
         let may_be_stuck = view.skips_rounds() || is_far_behind;
         if !may_be_stuck || at.height != view.state.height || at.round < 0 {
             return;
@@ -1083,7 +1091,8 @@ impl Turn<'_> {
         {
             return;
         }
-        self.peer.has_proposal(&proposal, &self.view.chain.params);
+        self.peer
+            .has_proposal(&proposal, Some(&self.view.chain.params));
         if let Some(votes) = self.view.votes.prevotes(proposal.pol_round) {
             let pol = Sum::ProposalPol(pb::ProposalPol {
                 height: proposal.height,
@@ -1094,15 +1103,15 @@ impl Turn<'_> {
         }
     }
 
-    /// Sends parts of the block the round collects, or of an earlier one that the peer took up.
+    /// Sends parts of the block the round collects, or of an earlier one that the peer waits for.
     fn send_parts(&mut self) {
         let state = &self.view.state;
         let wanted = &self.peer.at.part_set_header;
         let locked = state.locked.as_ref();
         let locked = locked.and_then(|locked| locked.block.as_ref());
-        let earlier = [state.valid.as_ref(), locked];
-        let earlier = earlier.into_iter().flatten().map(|held| &held.parts);
-        let mut earlier = earlier.filter(|_| self.view.chain.params.fixes_validators());
+        // The others go on to the next round without a peer that lacks the block they agreed on.
+        let earlier = [state.valid.as_ref(), locked].into_iter().flatten();
+        let mut earlier = earlier.map(|held| &held.parts);
         let earlier = earlier.find(|parts| parts.header() == wanted);
         let is_behind = state.round < self.peer.at.round;
         let own = state.proposal_parts.as_ref().filter(|parts| {

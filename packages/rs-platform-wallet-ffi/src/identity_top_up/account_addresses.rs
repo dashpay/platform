@@ -61,7 +61,10 @@ mod tests;
 /// `ErrorTransactionBroadcastUnconfirmed` (20) means the top-up may have
 /// executed or may still execute, as on
 /// [`platform_wallet_top_up_identity_from_addresses_with_signer`](super::platform_wallet_top_up_identity_from_addresses_with_signer):
-/// the host must not submit it again.
+/// the host must not submit it again. Nor after Platform's refusal from the
+/// first node the top-up reached, which comes back at once as described
+/// there: `ErrorUnknown` (99) with `consensus_code`, `platform_refusal` set
+/// and `payment_delivery` `MaybeSent`.
 ///
 /// Both input handles stay the caller's: this function destroys neither.
 ///

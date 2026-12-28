@@ -218,6 +218,24 @@ async fn should_go_on_while_nodes_crash_and_come_back() {
     assert_eq!(network.transactions(0).len(), 5);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn should_go_on_after_no_signer_gave_an_answer() {
+    let mut network = network(3, 0, 2, LateStart::Blocks).await;
+    for index in 0..3 {
+        network.start(index).await.expect("the node starts");
+    }
+    network.reach(3, PATIENCE).await.expect("blocks");
+    for _ in 0..3 {
+        network.silence_signers(true);
+        time::sleep(Duration::from_secs(4)).await;
+        let height = (0..3).map(|index| network.height(index)).max();
+        network.silence_signers(false);
+        let height = height.unwrap_or_default() + 3;
+        network.reach(height, PATIENCE).await.expect("blocks");
+    }
+    network.check().expect("one chain");
+}
+
 /// Waits until a node that started later has the headers since the first one.
 async fn first_header(network: &LiveNetwork, node: usize) {
     let store = network.node(node).expect("it runs").store().clone();

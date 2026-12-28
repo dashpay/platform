@@ -21,13 +21,16 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponsePrepareProposal, ResponseProcessProposal,
     ResponseVerifyVoteExtension,
 };
+use platform_consensus::proto::consensus as wire;
+use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, VoteExtensionType};
 use platform_consensus::{
-    Block, BlockId, ChainState, Commit, ConsensusError, ConsensusParams, Message, Part, PartSet,
-    PartSetHeader, Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme, Time, Vote,
-    VoteType, MILLISECOND, SECOND,
+    BitArray, Block, BlockId, ChainState, Commit, ConsensusError, ConsensusParams, Message, Part,
+    PartSet, PartSetHeader, Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme, Time,
+    Vote, VoteType, MILLISECOND, SECOND,
 };
+use platform_consensus_node::{Gossip, GossipSettings, MemoryDatabase, Store, View, Wire};
 use platform_consensus_sim::world::{
     genesis_params, hash, offered, with_witness, witness_parts, App, Pretend, Quorum, World,
 };
@@ -325,6 +328,7 @@ fn network(validators: usize) -> Network {
             create_empty_blocks: true,
             create_empty_blocks_interval: 0,
             proposed_app_version: 7,
+            times_repeated_blocks: true,
         },
         genesis: GENESIS,
     }
@@ -1079,11 +1083,19 @@ fn propose_with_valid_block(
     time: impl Fn(&Node) -> Time,
     delay: i64,
 ) -> (Node, BlockAndParts) {
-    let mut node = Network {
+    let network = Network {
         params,
         ..network(4)
-    }
-    .start(0);
+    };
+    propose_with_valid_block_in(network, time, delay)
+}
+
+fn propose_with_valid_block_in(
+    network: Network,
+    time: impl Fn(&Node) -> Time,
+    delay: i64,
+) -> (Node, BlockAndParts) {
+    let mut node = network.start(0);
     let first = node.lock_own_block();
     node.precommit(&OTHERS, 0, first.id());
     assert_eq!(node.place(), (2, 0, Step::Propose));
@@ -1153,6 +1165,70 @@ fn should_propose_a_new_block_over_an_untimely_valid_block() {
     let now = |node: &Node| node.outside.now;
     let (node, valid) = propose_with_valid_block(genesis_params(0), now, 3600 * SECOND);
     assert_proposed_new_block(&node, &valid);
+}
+
+/// A network in which nobody asks for the time of a block that is proposed again.
+fn network_without_times(validators: usize) -> Network {
+    let mut network = network(validators);
+    network.config.times_repeated_blocks = false;
+    network
+}
+
+#[test]
+fn should_propose_the_valid_block_again_however_late_it_came() {
+    let now = |node: &Node| node.outside.now;
+    let network = network_without_times(4);
+    let (node, valid) = propose_with_valid_block_in(network, now, 3600 * SECOND);
+    assert_eq!(node.block().id(), valid.id());
+    assert_eq!(node.proposal().pol_round, 0);
+    assert_eq!(node.own_prevote(3), valid.id());
+}
+
+/// The node misses the block of the first round, and gets it an hour late in the second.
+#[test]
+fn should_prevote_a_late_block_only_when_an_earlier_majority_was_for_it() {
+    let late = |has_majority: bool, pol_round: i32| {
+        let mut node = Network {
+            own: Some(3),
+            ..network_without_times(4)
+        }
+        .start(0);
+        let first = node.make_block(0, "first");
+        node.propose(0, -1, &first);
+        node.prevote(&[0, 1, 2], 0, first.id());
+        node.precommit(&[0, 1, 2], 0, first.id());
+        assert_eq!(node.place(), (2, 0, Step::Propose));
+
+        node.time_out(Step::Propose);
+        let block = node.make_block(node.proposer(0), "late");
+        let voted = if has_majority {
+            block.id().clone()
+        } else {
+            nil()
+        };
+        node.prevote(&[0, 1, 2], 0, &voted);
+        node.precommit(&[0, 1, 2], 0, &nil());
+        node.time_out(Step::PrecommitWait);
+        assert_eq!(node.round(), 1);
+
+        let time = block.block.time();
+        let proposal = node.make_proposal(1, pol_round, block.id(), time);
+        node.deliver_at(
+            Message::Proposal(proposal),
+            "peer",
+            time.plus(3600 * SECOND),
+        );
+        node.deliver_parts(&block);
+        if node.machine.state().step == Step::Propose {
+            node.time_out(Step::Propose);
+        }
+        (node.own_prevote(1).clone(), block.id().clone())
+    };
+    let (vote, block) = late(true, 0);
+    assert_eq!(vote, block);
+    for (has_majority, pol_round) in [(false, 0), (true, -1)] {
+        assert_eq!(late(has_majority, pol_round).0, nil());
+    }
 }
 
 /// TestStateLastBlockTimeInFuture
@@ -1497,6 +1573,76 @@ fn should_propose_the_valid_block_in_its_next_turn() {
     assert_eq!(node.valid(), (0, Some(block.id().clone())));
     assert_eq!(node.proposal().pol_round, 0);
     assert_eq!(node.proposal().block_id, *block.id());
+}
+
+/// What a node sends to its only peer.
+#[derive(Default)]
+struct Letters(Vec<Sum>);
+
+impl Wire for Letters {
+    fn send(&mut self, _: &str, _: u8, message: Sum) -> bool {
+        self.0.push(message);
+        true
+    }
+}
+
+/// The others go on without a validator that lacks the block they agreed on, and with too few of
+/// them the network needs it back.
+#[test]
+fn should_send_the_block_it_is_locked_on_to_a_peer_in_an_earlier_round() {
+    let mut node = network(4).start(0);
+    let block = node.lock_own_block();
+    node.give_up_round();
+    assert_eq!(node.round(), 1);
+
+    let own = node.outside.validator;
+    let member = node.outside.quorum.set.validators[1].pro_tx_hash;
+    let store = Store::new(Arc::new(MemoryDatabase::default()));
+    let sent_to = |header: PartSetHeader| {
+        let mut gossip = Gossip::new(GossipSettings::default(), own, store.clone(), 1);
+        let mut letters = Letters::default();
+        gossip.follow(Arc::new(View::of(&node.machine)), 0);
+        gossip.peer_up("peer".to_string(), member.to_vec(), 0);
+        let from = Peer {
+            id: "peer".to_string(),
+            connection: 1,
+        };
+        let messages = [
+            Sum::NewRoundStep(wire::NewRoundStep {
+                height: 1,
+                round: 0,
+                step: Step::Precommit as u32,
+                seconds_since_start_time: 0,
+                last_commit_round: -1,
+            }),
+            Sum::NewValidBlock(wire::NewValidBlock {
+                height: 1,
+                round: 0,
+                block_part_set_header: Some(header.to_proto()),
+                block_parts: Some(BitArray::new(header.total as usize).to_proto()),
+                is_commit: false,
+                ..Default::default()
+            }),
+        ];
+        for message in messages {
+            let input = gossip.receive(&from, message, GENESIS, 0, &mut letters);
+            input.expect("an honest peer");
+        }
+        for now in [0, 1000, 2000] {
+            gossip.tick(GENESIS, now, &mut letters).expect("a store");
+        }
+        let parts = letters.0.into_iter();
+        parts
+            .filter(|message| matches!(message, Sum::BlockPart(_)))
+            .count()
+    };
+    let header = block.parts.header().clone();
+    assert_eq!(sent_to(header.clone()), header.total as usize);
+    let other = PartSetHeader {
+        hash: vec![9; 32],
+        ..header
+    };
+    assert_eq!(sent_to(other), 0);
 }
 
 /// TestSetValidBlockOnDelayedPrevote

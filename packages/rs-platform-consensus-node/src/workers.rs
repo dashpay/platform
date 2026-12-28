@@ -73,6 +73,19 @@ impl State {
         }
     }
 
+    fn forget(&mut self, peer: u64) {
+        self.turns.retain(|turn| *turn != peer);
+        for digest in self.queues.remove(&peer).into_iter().flatten() {
+            let work = self.votes.get_mut(&digest).filter(|work| !work.is_taken);
+            let Some(work) = work else { continue };
+            work.parcels.retain(|parcel| parcel.peer != peer);
+            if work.parcels.is_empty() {
+                self.votes.remove(&digest);
+                self.waiting -= 1;
+            }
+        }
+    }
+
     /// The next vote that no thread took yet.
     fn take_vote(&mut self) -> Option<(Digest32, Arc<Vote>, Arc<ChainState>)> {
         loop {
@@ -311,6 +324,12 @@ impl Workers {
         self.0.news.notify_one();
     }
 
+    /// Forgets what a peer that is gone had to say and no thread took yet. Otherwise one that comes
+    /// back again and again would get more turns than the others, and leave ever more behind.
+    pub(crate) fn forget(&self, peer: u64) {
+        self.0.state().forget(peer);
+    }
+
     /// Verifies the commits of blocks that are to be applied soon.
     pub(crate) fn prepare(&self, commits: Vec<Vec<u8>>, chain: &Arc<ChainState>) {
         let mut state = self.0.state();
@@ -459,6 +478,32 @@ mod tests {
         assert_eq!(votes.len(), FEW);
         assert!(votes.iter().any(|(_, vote, _)| vote.signature == [1, 0]));
         assert_eq!(workers.0.state().waiting, 201 - FEW);
+    }
+
+    #[test]
+    fn should_forget_the_votes_of_a_peer_that_is_gone() {
+        let (workers, _) = workers();
+        let chain = chain();
+        workers.pass(parcel(1, [0, 0], 0), Some(&chain));
+        let Some(Task::Votes(taken)) = workers.0.next() else {
+            panic!("no votes")
+        };
+        for session in 1..50 {
+            for number in 0..20 {
+                workers.pass(parcel(session, [0, number], 0), Some(&chain));
+            }
+            workers.pass(parcel(session, [0, 1], 0), Some(&chain));
+            workers.pass(parcel(100, [0, 1], 0), Some(&chain));
+            workers.forget(session);
+        }
+        let mut state = workers.0.state();
+        assert_eq!((state.votes.len(), state.waiting), (2, 1));
+        assert!(state.votes.contains_key(&taken[0].0));
+        assert_eq!(state.turns, [100]);
+        let (.., vote, _) = state.take_vote().unwrap();
+        assert_eq!(vote.signature, [0, 1]);
+        assert!(state.take_vote().is_none());
+        assert_eq!(state.waiting, 0);
     }
 
     #[test]

@@ -295,15 +295,21 @@ mod tests {
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
     use dpp::dash_to_credits;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::document::{Document, DocumentV0};
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
+    use dpp::platform_value::Value;
     use dpp::serialization::PlatformSerializable;
+    use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+    use dpp::state_transition::batch_transition::BatchTransition;
     use dpp::state_transition::shield_from_identity_transition::methods::ShieldFromIdentityTransitionMethodsV0;
     use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
     use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
     use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
     use dpp::state_transition::StateTransition;
+    use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dpp::version::PlatformVersion;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -538,6 +544,108 @@ mod tests {
         transition
             .serialize_to_bytes()
             .expect("serialize transition")
+    }
+
+    /// An `indexOnly` type stores no document to read by id, and up to protocol version 15 the
+    /// replace of one fails on that read. Clients tell this failure from a refusal by the code,
+    /// the missing consensus error and the message in `info`, so all three are pinned.
+    #[tokio::test]
+    async fn should_answer_a_replace_of_an_index_only_document_with_code_13_at_protocol_version_15()
+    {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let mut rng = StdRng::seed_from_u64(1515);
+        let (key, private_key) =
+            IdentityPublicKey::random_ecdsa_critical_level_authentication_key_with_rng(
+                0,
+                &mut rng,
+                platform_version,
+            )
+            .expect("critical key");
+        let mut signer = SimpleSigner::default();
+        signer.add_identity_public_key(key.clone(), private_key);
+        let identity: Identity = IdentityV0 {
+            id: [92u8; 32].into(),
+            revision: 0,
+            balance: dash_to_credits!(1.0),
+            public_keys: BTreeMap::from([(key.id(), key.clone())]),
+        }
+        .into();
+        platform
+            .drive
+            .add_new_identity(
+                identity.clone(),
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("add identity");
+
+        let contract = load_system_data_contract(SystemDataContract::AppConnect, platform_version)
+            .expect("app-connect contract");
+        let response = Document::V0(DocumentV0 {
+            id: [93u8; 32].into(),
+            owner_id: identity.id(),
+            properties: BTreeMap::from([
+                (
+                    "appEphemeralPubKeyHash".to_string(),
+                    Value::Bytes(vec![0x5A; 20]),
+                ),
+                (
+                    "walletEphemeralPubKey".to_string(),
+                    Value::Bytes(vec![0x7E; 33]),
+                ),
+                ("encryptedPayload".to_string(), Value::Bytes(vec![0xC7; 92])),
+            ]),
+            revision: Some(2),
+            ..Default::default()
+        });
+        let tx = BatchTransition::new_document_replacement_transition_from_document(
+            response,
+            contract
+                .document_type_for_name("loginKeyResponse")
+                .expect("loginKeyResponse type"),
+            &key,
+            1,
+            0,
+            None,
+            &signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("replace transition")
+        .serialize_to_bytes()
+        .expect("serialize transition");
+
+        for check_tx_type in [0, 1] {
+            let response = check_tx(
+                &platform.platform,
+                &MockCoreRPCLike::new(),
+                proto::RequestCheckTx {
+                    tx: tx.clone(),
+                    r#type: check_tx_type,
+                    witness: vec![],
+                },
+            )
+            .expect("the failure is answered with a response");
+            assert_eq!(response.code, 13);
+            assert!(response.data.is_empty());
+            // CBOR of {"message": "storage: query: unsupported error: indexOnly documents cannot
+            // be fetched by id: there is no primary-key tree; query through one of the type's
+            // indexes"}
+            assert_eq!(
+                response.info,
+                "oWdtZXNzYWdleJVzdG9yYWdlOiBxdWVyeTogdW5zdXBwb3J0ZWQgZXJyb3I6IGluZGV4T25seSBkb2N1\
+                 bWVudHMgY2Fubm90IGJlIGZldGNoZWQgYnkgaWQ6IHRoZXJlIGlzIG5vIHByaW1hcnkta2V5IHRyZWU7\
+                 IHF1ZXJ5IHRocm91Z2ggb25lIG9mIHRoZSB0eXBlJ3MgaW5kZXhlcw=="
+            );
+        }
     }
 
     #[test]

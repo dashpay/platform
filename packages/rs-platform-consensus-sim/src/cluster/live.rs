@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::net;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -64,6 +66,9 @@ pub enum LateStart {
 struct Member {
     key: NodeKey,
     address: NodeAddress,
+    /// Holds the port of an engine for as long as the network lasts, also while the node is down.
+    /// Tenderdash takes its port itself.
+    listener: Option<net::TcpListener>,
     pro_tx_hash: [u8; 32],
     disk: Disk,
     is_tenderdash: bool,
@@ -84,6 +89,8 @@ pub struct LiveNetwork {
     signed: Signed,
     committed: Committed,
     settings: LiveSettings,
+    /// Whether no signer gives an answer.
+    is_dark: Arc<AtomicBool>,
 }
 
 /// What the transactions of a flood start with.
@@ -120,10 +127,11 @@ impl LiveNetwork {
             let mut secret = [settings.seed as u8; 32];
             secret[0] = index as u8;
             let key = NodeKey::from_secret(&secret);
-            // The system picks a port that is free now, and hardly anyone takes it meanwhile.
-            let listener = TcpListener::bind("127.0.0.1:0").await;
-            let port = listener.and_then(|listener| listener.local_addr());
-            let port = port.map_err(|error| error.to_string())?.port();
+            let failed = |error: io::Error| error.to_string();
+            let listener = net::TcpListener::bind("127.0.0.1:0").map_err(failed)?;
+            listener.set_nonblocking(true).map_err(failed)?;
+            let port = listener.local_addr().map_err(failed)?.port();
+            let is_tenderdash = index < settings.tenderdash;
             members.push(Member {
                 address: NodeAddress {
                     id: key.id(),
@@ -131,14 +139,16 @@ impl LiveNetwork {
                     port,
                 },
                 key,
+                listener: (!is_tenderdash).then_some(listener),
                 pro_tx_hash: world.masternode(index as u64),
-                is_tenderdash: index < settings.tenderdash,
+                is_tenderdash,
                 disk: Disk::default(),
                 running: None,
                 life: 0,
             });
         }
         Ok(Self {
+            is_dark: Arc::default(),
             genesis: Genesis {
                 chain: Chain {
                     chain_id: "live".to_string(),
@@ -256,7 +266,7 @@ impl LiveNetwork {
             record: disk.record.clone(),
             fate: fate.clone(),
             power: Arc::default(),
-            is_dark: Arc::default(),
+            is_dark: self.is_dark.clone(),
         };
         let mut guard = Guard::open(
             Box::new(disks()) as Box<_>,
@@ -323,9 +333,12 @@ impl LiveNetwork {
                 shared as Arc<_>,
             )
         };
-        let listener = TcpListener::bind(("127.0.0.1", member.address.port))
-            .await
-            .map_err(|error| error.to_string())?;
+        let listener = member
+            .listener
+            .as_ref()
+            .ok_or("this node runs Tenderdash")?;
+        let listener = listener.try_clone().and_then(TcpListener::from_std);
+        let listener = listener.map_err(|error| error.to_string())?;
         let others = addresses
             .into_iter()
             .filter(|address| address.id != member.key.id());
@@ -334,6 +347,7 @@ impl LiveNetwork {
                 create_empty_blocks: true,
                 create_empty_blocks_interval: 0,
                 proposed_app_version: 7,
+                times_repeated_blocks: false,
             },
             gossip: GossipSettings {
                 interval: 20,
@@ -480,6 +494,11 @@ impl LiveNetwork {
                 !content.starts_with(b"added ")
             })
             .collect()
+    }
+
+    /// Lets every signer be silent, or answer again.
+    pub fn silence_signers(&self, is_dark: bool) {
+        self.is_dark.store(is_dark, Relaxed);
     }
 
     /// The height a node's application is at.

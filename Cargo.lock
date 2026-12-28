@@ -5695,6 +5695,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "platform-consensus"
 version = "5.2.0-dev.2"
 dependencies = [
+ "bls12_381",
  "blst",
  "dashcore-crypto",
  "prost",

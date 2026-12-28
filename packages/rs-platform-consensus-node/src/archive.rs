@@ -2,6 +2,7 @@
 //! validators, and consensus parameters.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
@@ -32,6 +33,8 @@ pub const PARAMS_CHANNEL: u8 = 0x63;
 const MAX_SNAPSHOTS: usize = 10;
 /// How many requests to work on at a time.
 const MAX_REQUESTS: usize = 8;
+/// How many requests of a peer to hold, with those worked on. Nodes ask for a few at a time.
+const MAX_REQUESTS_OF_PEER: usize = 32;
 const MAX_CHUNK_ID: usize = 1 << 16;
 
 /// The application's snapshots, for peers.
@@ -193,7 +196,20 @@ fn is_request(message: &Sum) -> bool {
     )
 }
 
+fn channel_of(request: &Sum) -> u8 {
+    match request {
+        Sum::ChunkRequest(_) => CHUNK_CHANNEL,
+        Sum::LightBlockRequest(_) => LIGHT_BLOCK_CHANNEL,
+        Sum::ParamsRequest(_) => PARAMS_CHANNEL,
+        _ => SNAPSHOT_CHANNEL,
+    }
+}
+
 async fn respond(archive: Archive, from: Peer, letter: Letter) {
+    // The peer is gone, or does not take the answers to what it asked before.
+    if !from.has_room(channel_of(&letter.body)) {
+        return;
+    }
     let answered = spawn_blocking(move || archive.answer(letter.body)).await;
     let (channel, answers) = match answered {
         Ok(Ok(answers)) => answers,
@@ -218,7 +234,11 @@ pub(crate) async fn run_archive(
     mut own: Option<mpsc::UnboundedSender<Event>>,
 ) -> io::Result<()> {
     let room = Arc::new(Semaphore::new(MAX_REQUESTS));
+    let mut shares: HashMap<u64, Arc<Semaphore>> = HashMap::new();
     while let Some(event) = events.recv().await {
+        if let Event::Down(peer) = &event {
+            shares.remove(&peer.number());
+        }
         let (from, message, place) = match event {
             Event::Message {
                 from,
@@ -233,10 +253,15 @@ pub(crate) async fn run_archive(
                 continue;
             }
         };
+        let share = shares
+            .entry(from.number())
+            .or_insert_with(|| Arc::new(Semaphore::new(MAX_REQUESTS_OF_PEER)));
+        let Ok(share) = share.clone().try_acquire_owned() else {
+            continue;
+        };
         let (archive, room) = (archive.clone(), room.clone());
-        // The peer's share of what may wait bounds how many of these there are.
         tokio::spawn(async move {
-            let _held = (room.acquire_owned().await, place);
+            let _held = (room.acquire_owned().await, share, place);
             respond(archive, from, *message).await;
         });
     }

@@ -134,21 +134,40 @@ if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
   unset CI_KEYCHAIN_PASSWORD STORED_SMOKE_VALUE KEYCHAIN_SMOKE_VALUE
 fi
 
-# Resolve a concrete device ID: a name-only destination implicitly uses the
+# Resolve a concrete device: a name-only destination implicitly uses the
 # latest OS, which may not contain the named device. SIM_NAME matches exactly;
 # SIM_UDID pins a specific available iOS device (both must match if supplied).
 # Otherwise select an available iPhone on the newest installed iOS runtime,
-# breaking ties by name, then UDID. No simulator state is changed here.
-SIM_UDID="$(xcrun simctl list devices available --json \
+# breaking ties by name, then UDID. That device itself is left alone: the tests
+# below run on a new simulator of its type and runtime.
+SIM_SELECTION="$(xcrun simctl list devices available --json \
   | python3 "$SCRIPT_DIR/scripts/select_simulator.py" \
       --name="${SIM_NAME:-}" --udid="${SIM_UDID:-}")"
+read -r SIM_UDID SIM_DEVICE_TYPE SIM_RUNTIME <<< "$SIM_SELECTION"
+echo "Simulator tests use a new simulator like $SIM_UDID ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
 
 bash build_ios.sh --target tests --profile dev
 
 swift test
 
-xcodebuild test \
-  -project SwiftExampleApp/SwiftExampleApp.xcodeproj \
-  -scheme SwiftExampleApp \
-  -skip-testing:SwiftExampleAppUITests \
-  -destination "platform=iOS Simulator,id=$SIM_UDID"
+# Run the app's tests on one simulator of their own, and only once it has booted.
+# Left to itself, xcodebuild boots up to four clones side by side and launches the
+# app on each. On the CI runner some of those launches failed ("No such process"),
+# and the app that did start had no window scene, which some tests need. An app
+# launched while SpringBoard still starts can be left in the background like that
+# for as long as it runs.
+(
+  # Named after the runner, so a job also removes what a canceled one left there.
+  TEST_SIM_NAME="SwiftExampleAppTests ${RUNNER_NAME:-$$}"
+  xcrun simctl delete "$TEST_SIM_NAME" >/dev/null 2>&1 || true
+  TEST_SIM_UDID="$(xcrun simctl create "$TEST_SIM_NAME" "$SIM_DEVICE_TYPE" "$SIM_RUNTIME")"
+  trap 'xcrun simctl delete "$TEST_SIM_UDID" || true' EXIT
+  xcrun simctl bootstatus "$TEST_SIM_UDID" -b
+
+  xcodebuild test \
+    -project SwiftExampleApp/SwiftExampleApp.xcodeproj \
+    -scheme SwiftExampleApp \
+    -skip-testing:SwiftExampleAppUITests \
+    -parallel-testing-enabled NO \
+    -destination "platform=iOS Simulator,id=$TEST_SIM_UDID"
+)

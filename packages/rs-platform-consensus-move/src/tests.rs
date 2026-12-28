@@ -942,23 +942,116 @@ fn should_go_back_after_a_time_as_no_validator() {
     assert!(matches!(home.export(), Ok(Exported::Done { .. })));
 }
 
+/// Inside a batch the signature of a quorum's last block vouches for its earlier commits, but it
+/// must never vouch for another quorum's. A made-up quorum that takes over at the end of a batch,
+/// with no valid signature on the true quorum's last block, has to be refused.
+#[test]
+fn should_refuse_a_quorum_that_takes_over_inside_a_batch() {
+    use platform_consensus::{Block, Commit, PartSet, QuorumKey};
+
+    use crate::import::check_commits;
+
+    let home = Home::new(TWO);
+    let last = home.last();
+    let mut tenderdash = home.tenderdash();
+    let mut blocks = tenderdash.blocks(1, last).expect("they are there");
+    let mut kept = Vec::new();
+    while let Some(one) = blocks.next().expect("a good block") {
+        kept.push(one);
+    }
+    check_commits("moves", &kept).expect("the true blocks verify together");
+    let count = kept.len();
+    assert!(count >= 2);
+
+    // Members sign for a type of quorum too, which the hash of a quorum does not cover.
+    let right = kept[count - 2].validators.clone();
+    let mut other = (*right).clone();
+    other.quorum_type += 1;
+    kept[count - 2].validators = Arc::new(other);
+    assert!(check_commits("moves", &kept).is_err());
+    kept[count - 2].validators = right;
+
+    let forger = QuorumKey::from_seed(&[66; 32]).expect("a key");
+    let mut forged = (*kept[count - 1].validators).clone();
+    forged.threshold_public_key = forger.public_key().to_vec();
+    forged.quorum_hash = [66; 32];
+    let forged = Arc::new(forged);
+
+    let remake = |block: &Block, change: &dyn Fn(&mut pb::Block)| {
+        let mut block = block.to_proto();
+        change(&mut block);
+        let parts = PartSet::from_bytes(&block.encode_to_vec());
+        (Block::from_stored_parts(&parts).expect("a block"), parts)
+    };
+
+    // The true quorum's last block names the forger's quorum next, and keeps its real commit
+    // signature, which no longer matches its new block ID.
+    let forged_hash = forged.hash();
+    let (block, parts) = remake(&kept[count - 2].block, &|block| {
+        block
+            .header
+            .as_mut()
+            .expect("a header")
+            .next_validators_hash = forged_hash.to_vec();
+    });
+    kept[count - 2].commit.block_id = block.id.clone();
+    (kept[count - 2].block, kept[count - 2].parts) = (block, parts);
+    let commit = kept[count - 2].commit.clone();
+
+    // The last block is signed only by the made-up quorum, and holds the block above as its last
+    // commit, so the hash chain still links.
+    let (block, parts) = remake(&kept[count - 1].block, &|block| {
+        let header = block.header.as_mut().expect("a header");
+        header.last_block_id = Some(commit.block_id.to_proto());
+        header.last_commit_hash =
+            platform_consensus::digest::commit_hash(&commit.threshold_block_signature).to_vec();
+        header.validators_hash = forged_hash.to_vec();
+        header.next_validators_hash = forged_hash.to_vec();
+        block.last_commit = Some(commit.to_proto());
+    });
+    let mut commit = Commit {
+        block_id: block.id.clone(),
+        quorum_hash: forged.quorum_hash.to_vec(),
+        threshold_vote_extensions: Vec::new(),
+        ..kept[count - 1].commit.clone()
+    };
+    commit.threshold_block_signature = forger
+        .sign(&forged.sign_hash(&commit.sign_item("moves")))
+        .to_vec();
+    kept[count - 1].commit = commit;
+    (kept[count - 1].block, kept[count - 1].parts) = (block, parts);
+    kept[count - 1].validators = forged;
+
+    // The forger's own last block verifies, but the true quorum's last block does not, and the
+    // batch as a whole is refused because a changed quorum is never taken on trust.
+    check_commits("moves", &kept[count - 1..]).expect("the forger signed its own block");
+    let refused = check_commits("moves", &kept[count - 2..=count - 2]).expect_err("no signature");
+    assert!(refused
+        .to_string()
+        .contains(&format!("height {}", kept[count - 2].commit.height)));
+    check_commits("moves", &kept).expect_err("a batch with a quorum that takes over is refused");
+}
+
 #[test]
 fn should_refuse_a_bad_commit_however_often_it_is_asked() {
-    let home = Home::new(TWO);
-    change(&home, BLOCKS, |level| {
-        let place = key(&[keys::SEEN_COMMIT_AT, 2]);
-        let commit = level.get(&place).expect("it reads").expect("a commit");
-        let mut commit = pb::Commit::decode(commit.as_slice()).expect("it decodes");
-        let other = level.get(&key(&[keys::SEEN_COMMIT_AT, 3]));
-        let other = other.expect("it reads").expect("a commit");
-        let other = pb::Commit::decode(other.as_slice()).expect("it decodes");
-        commit.threshold_block_signature = other.threshold_block_signature;
-        level
-            .put(&place, &commit.encode_to_vec())
-            .expect("it writes");
-    });
-    for _ in 0..2 {
-        assert!(refusal(home.import()).contains("height 2"));
+    let last = Home::new(TWO).last();
+    for height in [1, 2, last] {
+        let home = Home::new(TWO);
+        change(&home, BLOCKS, |level| {
+            let place = key(&[keys::SEEN_COMMIT_AT, height]);
+            let commit = level.get(&place).expect("it reads").expect("a commit");
+            let mut commit = pb::Commit::decode(commit.as_slice()).expect("it decodes");
+            let other = level.get(&key(&[keys::SEEN_COMMIT_AT, 3]));
+            let other = other.expect("it reads").expect("a commit");
+            let other = pb::Commit::decode(other.as_slice()).expect("it decodes");
+            commit.threshold_block_signature = other.threshold_block_signature;
+            level
+                .put(&place, &commit.encode_to_vec())
+                .expect("it writes");
+        });
+        for _ in 0..2 {
+            assert!(refusal(home.import()).contains(&format!("height {height}")));
+        }
     }
 }
 

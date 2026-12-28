@@ -446,6 +446,7 @@ impl Home {
             create_empty_blocks: self.create_empty_blocks,
             create_empty_blocks_interval: i64::try_from(interval).unwrap_or(i64::MAX),
             proposed_app_version,
+            times_repeated_blocks: false,
         }
     }
 }

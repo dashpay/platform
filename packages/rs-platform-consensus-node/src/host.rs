@@ -602,7 +602,7 @@ impl Env for Host {
 
     fn sign(&mut self, request: SignRequest<'_>, timeout: i64) -> Result<Option<Signatures>, Halt> {
         let encoded = encode_request(&request);
-        let unsigned = Unsigned::of(&request).filter(|_| self.chain.params.fixes_validators());
+        let unsigned = Unsigned::of(&request);
         let mut parts = self.answer(Kind::Sign, &encoded, |host| {
             host.sign_live(request, timeout)
         })?;

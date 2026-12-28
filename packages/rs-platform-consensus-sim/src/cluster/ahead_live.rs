@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::net;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -48,6 +49,8 @@ pub struct Settings {
 struct Member {
     key: NodeKey,
     address: NodeAddress,
+    /// Holds the port for as long as the network lasts, also while the node is down.
+    listener: net::TcpListener,
     pro_tx_hash: [u8; 32],
     disk: Disk,
     /// The orders of each stretch, by its first height, and the record of all of them.
@@ -162,16 +165,17 @@ impl AheadNetwork {
             secret[0] = index as u8;
             secret[1] = random.below(256) as u8;
             let key = NodeKey::from_secret(&secret);
-            // The system picks a port that is free now, and hardly anyone takes it meanwhile.
-            let listener = TcpListener::bind("127.0.0.1:0").await;
-            let port = listener.and_then(|listener| listener.local_addr());
-            let port = port.map_err(|error| error.to_string())?.port();
+            let failed = |error: io::Error| error.to_string();
+            let listener = net::TcpListener::bind("127.0.0.1:0").map_err(failed)?;
+            listener.set_nonblocking(true).map_err(failed)?;
+            let port = listener.local_addr().map_err(failed)?.port();
             members.push(Member {
                 address: NodeAddress {
                     id: key.id(),
                     host: "127.0.0.1".to_string(),
                     port,
                 },
+                listener,
                 key,
                 pro_tx_hash: world.masternode(index as u64),
                 disk: Disk::default(),
@@ -308,9 +312,9 @@ impl AheadNetwork {
             signer: signer(&member.order_record),
             is_mute: member.is_mute.clone(),
         };
-        let listener = TcpListener::bind(("127.0.0.1", member.address.port))
-            .await
-            .map_err(|error| error.to_string())?;
+        let listener = member.listener.try_clone();
+        let listener = listener.and_then(TcpListener::from_std);
+        let listener = listener.map_err(|error| error.to_string())?;
         let others = addresses
             .into_iter()
             .filter(|address| address.id != member.key.id());
@@ -319,6 +323,7 @@ impl AheadNetwork {
                 create_empty_blocks: true,
                 create_empty_blocks_interval: self.settings.idle.as_nanos() as i64,
                 proposed_app_version: VERSION,
+                times_repeated_blocks: false,
             },
             gossip: GossipSettings {
                 interval: 20,

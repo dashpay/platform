@@ -171,9 +171,9 @@ impl Machine {
         Ok(())
     }
 
-    /// Whether the valid block's time still lets others accept it in a new proposal.
+    /// Whether to propose the valid block again.
     fn may_repeat(&self, block: &Block) -> bool {
-        if self.chain.params.fixes_validators() {
+        if !self.config.times_repeated_blocks || self.chain.params.fixes_validators() {
             return true;
         }
         if self.starts_at_genesis() {

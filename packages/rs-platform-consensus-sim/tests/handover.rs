@@ -1,5 +1,6 @@
 //! Starts a validator with what another program was told at the height in progress.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,6 +34,8 @@ struct Shared {
     left: Arc<AtomicUsize>,
     /// How long the signer takes, in nanoseconds.
     slowness: Arc<AtomicI64>,
+    /// What the signer was asked to sign, in this order.
+    asked: Arc<Mutex<Vec<[u8; 32]>>>,
 }
 
 const APP: App = App {
@@ -107,6 +110,9 @@ impl Application for Shared {
 
 impl QuorumSigner for Shared {
     fn sign(&mut self, request: &SigningRequest, timeout: i64) -> Result<Vec<u8>, SignerError> {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.push(request.sign_hash());
+        drop(asked);
         let take = |left: usize| left.checked_sub(1);
         let is_late = timeout < self.slowness.load(Relaxed);
         if is_late || self.left.fetch_update(Relaxed, Relaxed, take).is_err() {
@@ -144,6 +150,7 @@ impl Home {
                 me,
                 left: Arc::new(AtomicUsize::new(usize::MAX)),
                 slowness: Arc::default(),
+                asked: Arc::default(),
             },
             genesis: Genesis {
                 chain: Chain {
@@ -206,6 +213,7 @@ impl Home {
                 create_empty_blocks: true,
                 create_empty_blocks_interval: 0,
                 proposed_app_version: 7,
+                times_repeated_blocks: false,
             },
             genesis: self.genesis.clone(),
             app: Box::new(self.shared.clone()),
@@ -319,8 +327,18 @@ fn open_at(home: &Home, step: Step) -> Node {
 /// Every attempt is for the same vote, and a restart leads to the same wait.
 #[test]
 fn should_ask_again_for_the_same_vote_until_it_is_signed() {
-    for (signatures, step) in [(1, Step::Prevote), (2, Step::Precommit)] {
-        let home = silent_after(signatures, 5);
+    for (version, signatures, step) in [
+        (1, 1, Step::Prevote),
+        (1, 2, Step::Precommit),
+        (2, 1, Step::Prevote),
+        (3, 1, Step::Prevote),
+        (3, 2, Step::Precommit),
+        (4, 1, Step::Prevote),
+        (4, 2, Step::Precommit),
+        (5, 1, Step::Prevote),
+        (5, 2, Step::Precommit),
+    ] {
+        let home = silent_after(signatures, version);
         let mut node = open_at(&home, step);
         for pause in [(0, 2 * SECOND), (1, 4 * SECOND), (2, 4 * SECOND)] {
             assert_eq!(node.pause(), Some(pause));
@@ -335,57 +353,65 @@ fn should_ask_again_for_the_same_vote_until_it_is_signed() {
         node.sign_again().expect("it goes on");
         assert_eq!(node.pause(), None);
         assert_eq!(decide(node).1, 0, "{step:?}");
+        // It saw one request for each step, as often as it takes, and none again after the next one.
+        let mut asked = home.shared.asked.lock().expect("no panic").clone();
+        assert!(asked.len() > 6);
+        asked.dedup();
+        assert_eq!(asked.iter().collect::<BTreeSet<_>>().len(), asked.len());
+        assert_eq!(
+            asked.len(),
+            4,
+            "a proposal, two votes, and the next proposal"
+        );
     }
 }
 
 /// Such a signer never answers within the usual time.
 #[test]
 fn should_give_a_slow_signer_more_time_now_and_then() {
-    let home = silent_after(1, 5);
-    let mut node = open_at(&home, Step::Prevote);
-    home.shared.left.store(usize::MAX, Relaxed);
-    home.shared.slowness.store(20 * SECOND, Relaxed);
-    let mut attempts = 0;
-    while node.pause().is_some() {
-        attempts += 1;
-        node.sign_again().expect("it goes on");
-    }
-    assert_eq!(attempts, 8);
-    assert_eq!(decide(node).1, 0);
-}
-
-#[test]
-fn should_ask_again_from_version_5_on() {
-    for (version, asks_again) in [(4, false), (5, true)] {
-        let node = open_at(&silent_after(1, version), Step::Prevote);
-        assert_eq!(node.pause().is_some(), asks_again);
+    for version in [3, 5] {
+        let home = silent_after(1, version);
+        let mut node = open_at(&home, Step::Prevote);
+        home.shared.left.store(usize::MAX, Relaxed);
+        home.shared.slowness.store(20 * SECOND, Relaxed);
+        let mut attempts = 0;
+        while node.pause().is_some() {
+            attempts += 1;
+            node.sign_again().expect("it goes on");
+        }
+        assert_eq!(attempts, 8);
+        assert_eq!(decide(node).1, 0);
     }
 }
 
 /// The round goes on without one.
 #[test]
 fn should_not_ask_again_for_a_proposal() {
-    let home = silent_after(0, 5);
-    let node = open_at(&home, Step::Propose);
-    assert_eq!(node.pause(), None);
-    home.shared.left.store(usize::MAX, Relaxed);
-    assert!(node.machine().timeout().is_some());
-    assert_eq!(decide(node).1, 1);
+    for version in [3, 5] {
+        let home = silent_after(0, version);
+        let node = open_at(&home, Step::Propose);
+        assert_eq!(node.pause(), None);
+        home.shared.left.store(usize::MAX, Relaxed);
+        assert!(node.machine().timeout().is_some());
+        assert_eq!(decide(node).1, 1);
+    }
 }
 
 #[test]
 fn should_forget_a_vote_when_its_round_is_over() {
-    let home = silent_after(1, 5);
-    let mut node = open_at(&home, Step::Prevote);
-    assert!(node.pause().is_some());
-    let next = Input::Signed {
-        round: 0,
-        lock: None,
-    };
-    home.shared.left.store(usize::MAX, Relaxed);
-    node.handle(next).expect("it goes on");
-    assert_eq!(node.pause(), None);
-    assert_eq!(decide(node).1, 1);
+    for version in [3, 5] {
+        let home = silent_after(1, version);
+        let mut node = open_at(&home, Step::Prevote);
+        assert!(node.pause().is_some());
+        let next = Input::Signed {
+            round: 0,
+            lock: None,
+        };
+        home.shared.left.store(usize::MAX, Relaxed);
+        node.handle(next).expect("it goes on");
+        assert_eq!(node.pause(), None);
+        assert_eq!(decide(node).1, 1);
+    }
 }
 
 #[test]
@@ -528,55 +554,57 @@ fn should_stay_in_its_round_or_decision_when_it_learns_its_old_lock() {
 /// Nobody will ever sign that vote.
 #[test]
 fn should_leave_the_round_when_its_lock_forbids_the_vote_it_asks_for() {
-    let mut home = Home::with_validators(4);
-    home.genesis.params = genesis_params(5);
-    let place = |node: &Node| {
-        let state = node.machine().state();
-        (state.round, state.step)
-    };
-    // The node begins in the second round, where one of the members proposes and wants to vote.
-    let members = home
-        .shared
-        .with(|world| [0, 1, 2, 3].map(|number| world.masternode(number)));
-    let mut nodes = members.into_iter().map(|me| {
-        home.directory = tempfile::tempdir().expect("a directory");
-        home.shared.me = me;
-        home.shared.left.store(1, Relaxed);
-        home.hand_over(&[], RecordStep::Precommit);
-        home.open()
-    });
-    let node = nodes.find(|node| place(node) == (1, Step::Prevote));
-    let mut node = node.expect("one of them proposes");
-    assert!(node.pause().is_some());
+    for version in [3, 5] {
+        let mut home = Home::with_validators(4);
+        home.genesis.params = genesis_params(version);
+        let place = |node: &Node| {
+            let state = node.machine().state();
+            (state.round, state.step)
+        };
+        // The node begins in the second round, where one of the members proposes and wants to vote.
+        let members = home
+            .shared
+            .with(|world| [0, 1, 2, 3].map(|number| world.masternode(number)));
+        let mut nodes = members.into_iter().map(|me| {
+            home.directory = tempfile::tempdir().expect("a directory");
+            home.shared.me = me;
+            home.shared.left.store(1, Relaxed);
+            home.hand_over(&[], RecordStep::Precommit);
+            home.open()
+        });
+        let node = nodes.find(|node| place(node) == (1, Step::Prevote));
+        let mut node = node.expect("one of them proposes");
+        assert!(node.pause().is_some());
 
-    let id = BlockId {
-        hash: vec![4; 32],
-        part_set_header: PartSetHeader {
-            total: 1,
+        let id = BlockId {
             hash: vec![4; 32],
-        },
-        state_id: vec![4; 32],
-    };
-    let quorum = home.shared.with(|world| world.quorum(0));
-    let vote = quorum.expect("a quorum").vote(
-        &home.genesis.chain.chain_id,
-        &home.shared.me,
-        VoteType::Precommit,
-        (1, 0),
-        &id,
-        Vec::new(),
-    );
-    node.handle(Input::Message {
-        message: Message::Vote(Arc::new(vote.expect("a vote"))),
-        from: Some(Peer {
-            id: "peer".to_string(),
-            connection: 1,
-        }),
-        received: NOW,
-    })
-    .expect("it goes on");
-    assert_eq!(node.machine().state().locked_round, 0);
-    assert_eq!(place(&node), (1, Step::Prevote));
-    node.sign_again().expect("it goes on");
-    assert_eq!(node.machine().state().round, 2);
+            part_set_header: PartSetHeader {
+                total: 1,
+                hash: vec![4; 32],
+            },
+            state_id: vec![4; 32],
+        };
+        let quorum = home.shared.with(|world| world.quorum(0));
+        let vote = quorum.expect("a quorum").vote(
+            &home.genesis.chain.chain_id,
+            &home.shared.me,
+            VoteType::Precommit,
+            (1, 0),
+            &id,
+            Vec::new(),
+        );
+        node.handle(Input::Message {
+            message: Message::Vote(Arc::new(vote.expect("a vote"))),
+            from: Some(Peer {
+                id: "peer".to_string(),
+                connection: 1,
+            }),
+            received: NOW,
+        })
+        .expect("it goes on");
+        assert_eq!(node.machine().state().locked_round, 0);
+        assert_eq!(place(&node), (1, Step::Prevote));
+        node.sign_again().expect("it goes on");
+        assert_eq!(node.machine().state().round, 2);
+    }
 }

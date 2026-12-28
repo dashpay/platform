@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 194;
+const VARIANT_COUNT: usize = 196;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -220,6 +220,8 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::ShieldedDispatchRefused { .. } => 191,
         E::ShieldedKeysetMismatch { .. } => 192,
         E::PublicContactRequestAlreadyDelivered(_) => 193,
+        E::UnfinishedAssetLocks { .. } => 194,
+        E::EarlierOperationUnattributed { .. } => 195,
     }
 }
 
@@ -252,6 +254,7 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::PendingOperationStore(s()), NotSent),
         (E::PendingOperationInProgress { operation: s() }, NotSent),
         (E::EarlierOperationExecuted { operation: s() }, NotSent),
+        (E::EarlierOperationUnattributed { operation: s() }, NotSent),
         (
             E::PendingOperationNotAbandoned {
                 operation: s(),
@@ -558,6 +561,20 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
                 ),
             },
             LockHeld(out_point()),
+        ),
+        (
+            E::UnfinishedAssetLocks {
+                out_points: vec![out_point()],
+                resumable: Some(out_point()),
+            },
+            LockHeld(out_point()),
+        ),
+        (
+            E::UnfinishedAssetLocks {
+                out_points: vec![out_point()],
+                resumable: None,
+            },
+            NotSent,
         ),
         (E::AssetLockRecipientUnknown(out_point()), NotSent),
         (E::AssetLockConsumptionUnknown(out_point()), NotSent),
@@ -1190,7 +1207,7 @@ fn should_not_allow_a_retry_for_a_held_asset_lock() {
         .into_iter()
         .filter(|(_, delivery)| matches!(delivery, PaymentDelivery::LockHeld(_)))
         .collect();
-    assert_eq!(held.len(), 7);
+    assert_eq!(held.len(), 8);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), Some(out_point()));
@@ -1222,6 +1239,35 @@ fn should_class_a_request_blocked_by_another_payment_as_not_sent_and_not_retryab
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), None);
+    }
+}
+
+/// An earlier request closed with nothing to show whether it executed: nothing was sent for the
+/// new one, so a payment screen releases its slot, and it is not run again by itself, since the
+/// same request made again is not refused a second time. Raised before dispatch, it keeps its
+/// own message instead of a wrapper's.
+#[test]
+fn should_class_an_unattributed_earlier_request_as_not_sent_and_not_retryable() {
+    let error = PlatformWalletError::EarlierOperationUnattributed {
+        operation: "0a".into(),
+    }
+    .before_dispatch();
+
+    assert_matches!(
+        &error,
+        PlatformWalletError::EarlierOperationUnattributed { operation } if operation == "0a"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!error.is_retryable());
+    assert_eq!(error.held_asset_lock(), None);
+    let message = error.to_string();
+    for part in [
+        "(0a)",
+        "may have executed",
+        "Nothing new was signed or sent",
+        "Check the balance",
+    ] {
+        assert!(message.contains(part), "{message}");
     }
 }
 

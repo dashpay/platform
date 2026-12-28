@@ -2,11 +2,10 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use bls12_381::Scalar;
 use blst::min_pk::{PublicKey, Signature};
 use blst::{MultiPoint, BLST_ERROR};
-use dashcore_crypto::dash_pkc::bls::{
-    BlsPkShare, BlsPublicKey, BlsScIetf, BlsSecretKey, BlsShareId, BlsSigShare, BlsSignature,
-};
+use dashcore_crypto::dash_pkc::bls::{BlsScIetf, BlsSecretKey, BlsShareId};
 use sha2::{Digest, Sha256};
 
 use crate::ConsensusError;
@@ -215,19 +214,22 @@ impl SignatureScheme for Remembering {
 /// Verifies a BLS signature over a 32-byte sign hash, as Tenderdash's `VerifySignatureDigest`:
 /// keys and signatures that do not decode, and the point at infinity, do not verify.
 pub fn verify_signature(public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool {
-    let (Ok(public_key), Ok(signature)) = (
-        <&[u8; 48]>::try_from(public_key),
-        <&[u8; 96]>::try_from(signature),
-    ) else {
-        return false;
-    };
-    let (Ok(public_key), Ok(signature)) = (
-        BlsPublicKey::<BlsScIetf>::from_bytes(public_key),
-        BlsSignature::<BlsScIetf>::from_bytes(signature),
-    ) else {
-        return false;
-    };
-    public_key.verify_digest(sign_hash, &signature).is_ok()
+    match decode(public_key, signature) {
+        Some((key, signature)) => is_signed(&key, sign_hash, &signature),
+        None => false,
+    }
+}
+
+/// Reads a key and a signature, unless one of them is no point of its group, or infinity.
+fn decode(public_key: &[u8], signature: &[u8]) -> Option<(PublicKey, Signature)> {
+    let public_key = <&[u8; 48]>::try_from(public_key).ok()?;
+    let signature = <&[u8; 96]>::try_from(signature).ok()?;
+    let key = PublicKey::key_validate(public_key).ok()?;
+    Some((key, Signature::sig_validate(signature, true).ok()?))
+}
+
+fn is_signed(key: &PublicKey, sign_hash: &[u8; 32], signature: &Signature) -> bool {
+    signature.verify(false, sign_hash, DOMAIN, &[], key, false) == BLST_ERROR::BLST_SUCCESS
 }
 
 /// The domain of the signatures quorums make, as Tenderdash and Dash Core use it.
@@ -242,12 +244,11 @@ fn verify_together(sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> Optio
     let mut keys = Vec::with_capacity(signatures.len());
     let mut points = Vec::with_capacity(signatures.len());
     for (key, signature) in signatures {
-        let key = <&[u8; 48]>::try_from(*key).ok()?;
-        let signature = <&[u8; 96]>::try_from(*signature).ok()?;
         seed.update(key);
         seed.update(signature);
-        keys.push(PublicKey::key_validate(key).ok()?);
-        points.push(Signature::sig_validate(signature, true).ok()?);
+        let (key, point) = decode(key, signature)?;
+        keys.push(key);
+        points.push(point);
     }
     let seed = seed.finalize();
     let mut weights = Vec::with_capacity(signatures.len() * WEIGHT_BYTES);
@@ -260,31 +261,25 @@ fn verify_together(sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> Optio
     }
     let key = keys.mult(&weights, WEIGHT_BYTES * 8).to_public_key();
     let signature = points.mult(&weights, WEIGHT_BYTES * 8).to_signature();
-    Some(signature.verify(false, sign_hash, DOMAIN, &[], &key, false) == BLST_ERROR::BLST_SUCCESS)
+    Some(is_signed(&key, sign_hash, &signature))
 }
 
 /// Recovers a quorum's signature from its members' shares, each with its member's proTxHash as
-/// Dash Core prints it. A single share is the quorum's signature.
+/// Dash Core prints it. A single share is the quorum's signature. Bad shares give a bad signature:
+/// the caller has to verify it.
 pub fn recover_threshold_signature(
     shares: &[([u8; 32], [u8; 96])],
 ) -> Result<[u8; 96], ConsensusError> {
     if let [(_, signature)] = shares {
         return Ok(*signature);
     }
-    let failed = |_| ConsensusError::Signature("threshold share");
-    let shares = shares
+    let failed = || ConsensusError::Signature("threshold share");
+    let points = shares
         .iter()
-        .map(|(pro_tx_hash, signature)| {
-            Ok(BlsSigShare::new(
-                share_id(pro_tx_hash),
-                BlsSignature::<BlsScIetf>::from_bytes(signature).map_err(failed)?,
-            ))
-        })
-        .collect::<Result<Vec<_>, ConsensusError>>()?;
-    let shares: Vec<_> = shares.iter().collect();
-    BlsSignature::recover_shares(&shares)
-        .map(|signature| signature.to_bytes())
-        .map_err(failed)
+        .map(|(_, signature)| Signature::from_bytes(signature).map_err(|_| failed()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let weights = weights_at_zero(shares.iter().map(|(id, _)| id)).ok_or_else(failed)?;
+    Ok(points.mult(&weights, SCALAR_BITS).to_signature().to_bytes())
 }
 
 /// Recovers a quorum's public key from all its members' shares, as
@@ -295,20 +290,58 @@ fn recover_threshold_public_key(
     if let [(_, key)] = shares {
         return Ok(*key);
     }
-    let failed = |_| ConsensusError::malformed("validator set", "an invalid public key share");
-    let shares = shares
+    let failed = || ConsensusError::malformed("validator set", "an invalid public key share");
+    let points = shares
         .iter()
-        .map(|(pro_tx_hash, key)| {
-            Ok(BlsPkShare::new(
-                share_id(pro_tx_hash),
-                BlsPublicKey::<BlsScIetf>::from_bytes(key).map_err(failed)?,
-            ))
+        .map(|(_, key)| PublicKey::key_validate(key).map_err(|_| failed()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let weights = weights_at_zero(shares.iter().map(|(id, _)| id)).ok_or_else(failed)?;
+    let recovered = points
+        .mult(&weights, SCALAR_BITS)
+        .to_public_key()
+        .to_bytes();
+    PublicKey::key_validate(&recovered).map_err(|_| failed())?;
+    Ok(recovered)
+}
+
+const SCALAR_BITS: usize = 255;
+
+/// What to multiply the shares of members by, so that their sum is what the quorum's polynomial
+/// is at zero: for each member, the product of `x / (x - own)` over the others. Nothing when there
+/// are no members, or two with one ID.
+fn weights_at_zero<'a>(pro_tx_hashes: impl Iterator<Item = &'a [u8; 32]>) -> Option<Vec<u8>> {
+    let ids: Vec<_> = pro_tx_hashes
+        .map(|pro_tx_hash| {
+            // The hash as Dash Core prints it is a number whose lowest byte comes first.
+            let mut wide = [0; 64];
+            wide[..32].copy_from_slice(pro_tx_hash);
+            Scalar::from_bytes_wide(&wide)
         })
-        .collect::<Result<Vec<_>, ConsensusError>>()?;
-    let shares: Vec<_> = shares.iter().collect();
-    BlsPublicKey::recover_shares(&shares)
-        .map(|key| key.to_bytes())
-        .map_err(failed)
+        .collect();
+    let divisors = ids.iter().enumerate().map(|(index, own)| {
+        let others = ids.iter().enumerate().filter(|(other, _)| *other != index);
+        others.fold(*own, |product, (_, id)| product * (id - own))
+    });
+    let mut before = Scalar::one();
+    let divisors: Vec<_> = divisors
+        .map(|divisor| {
+            let product = before;
+            before *= divisor;
+            (divisor, product)
+        })
+        .collect();
+    if divisors.is_empty() {
+        return None;
+    }
+    let product: Scalar = ids.iter().product();
+    // One inversion serves them all.
+    let mut inverse = Option::<Scalar>::from(before.invert())? * product;
+    let mut weights = vec![0; ids.len() * 32];
+    for (weight, (divisor, before)) in weights.chunks_mut(32).zip(&divisors).rev() {
+        weight.copy_from_slice(&(inverse * before).to_bytes());
+        inverse *= divisor;
+    }
+    Some(weights)
 }
 
 /// The curve reads a member's ID in the reverse of the order Dash Core prints the proTxHash in.
@@ -384,6 +417,8 @@ impl QuorumKey {
 
 #[cfg(test)]
 mod tests {
+    use dashcore_crypto::dash_pkc::bls::{BlsPublicKey, BlsSigShare, BlsSignature};
+
     use super::*;
 
     const HASH: [u8; 32] = [9; 32];
@@ -403,6 +438,16 @@ mod tests {
         slices.collect()
     }
 
+    /// Verifies as the library that Dash's other Rust code uses.
+    fn verifies_elsewhere(key: &[u8], signature: &[u8]) -> bool {
+        let (Ok(key), Ok(signature)) = (key.try_into(), signature.try_into()) else {
+            return false;
+        };
+        let key = BlsPublicKey::<BlsScIetf>::from_bytes(key);
+        let signature = BlsSignature::<BlsScIetf>::from_bytes(signature);
+        key.is_ok_and(|key| signature.is_ok_and(|one| key.verify_digest(&HASH, &one).is_ok()))
+    }
+
     fn sum(signatures: [&[u8; 96]; 2]) -> [u8; 96] {
         let signatures =
             signatures.map(|bytes| BlsSignature::<BlsScIetf>::from_bytes(bytes).unwrap());
@@ -419,6 +464,9 @@ mod tests {
                 Bls.verify_each(&HASH, &slices(&good[..count])),
                 vec![true; count]
             );
+        }
+        for (key, signature) in slices(&good) {
+            assert!(Bls.verify(key, &HASH, signature) && verifies_elsewhere(key, signature));
         }
         assert_eq!(Bls.verify_each(&[8; 32], &slices(&good)), vec![false; 12]);
 
@@ -438,6 +486,7 @@ mod tests {
             (&[0xff; 48][..], &good[0].1[..]),
         ] {
             assert!(!Bls.verify(key, &HASH, signature));
+            assert!(!verifies_elsewhere(key, signature));
             for place in [0, 5, 11] {
                 let mut signatures = slices(&good);
                 signatures[place] = (key, signature);
@@ -487,5 +536,59 @@ mod tests {
             let known = |hash| remembering.recall(&signature_digest(key, hash, signature));
             assert_eq!((known(&HASH), known(&[8; 32])), (Some(true), None));
         }
+    }
+
+    #[test]
+    fn should_recover_what_the_whole_key_makes() {
+        for (size, threshold) in [(2, 2), (4, 3), (12, 9), (100, 67)] {
+            let members: Vec<_> = (0..size).map(|index| sha256(&[index])).collect();
+            let (whole, keys) = QuorumKey::split(&[7; 32], threshold, &members).unwrap();
+            let signature = |(id, key): (&[u8; 32], &QuorumKey)| (*id, key.sign(&HASH));
+            let mut signatures: Vec<_> = members.iter().zip(&keys).map(signature).collect();
+            let key = |(id, key): (&[u8; 32], &QuorumKey)| (*id, key.public_key());
+            let keys: Vec<_> = members.iter().zip(&keys).map(key).collect();
+            assert_eq!(
+                recover_threshold_public_key(&keys).unwrap(),
+                whole.public_key()
+            );
+            for _ in 0..3 {
+                signatures.rotate_left(1);
+                let recovered = recover_threshold_signature(&signatures[..threshold]).unwrap();
+                assert_eq!(recovered, whole.sign(&HASH));
+            }
+            let others = signatures[..threshold].iter().map(|share| {
+                BlsSigShare::<BlsScIetf>::new(
+                    share_id(&share.0),
+                    BlsSignature::from_bytes(&share.1).unwrap(),
+                )
+            });
+            let others: Vec<_> = others.collect();
+            let others = BlsSignature::recover_shares(&others.iter().collect::<Vec<_>>()).unwrap();
+            assert_eq!(others.to_bytes(), whole.sign(&HASH));
+            let too_few = recover_threshold_signature(&signatures[..threshold - 1]);
+            assert_ne!(too_few.unwrap(), whole.sign(&HASH));
+        }
+    }
+
+    #[test]
+    fn should_recover_nothing_from_shares_that_cannot_be_right() {
+        let members = [[1; 32], [2; 32], [3; 32]];
+        let (_, keys) = QuorumKey::split(&[7; 32], 2, &members).unwrap();
+        let share = |index: usize| (members[index], keys[index].sign(&HASH));
+        // The group's order, which is zero as a scalar.
+        let mut order = (-Scalar::one()).to_bytes();
+        order[0] += 1;
+        let no_point = (members[1], [0xff; 96]);
+        for shares in [
+            vec![],
+            vec![share(0), share(0)],
+            vec![share(0), ([0; 32], share(1).1)],
+            vec![share(0), (order, share(1).1)],
+            vec![share(0), no_point],
+        ] {
+            assert!(recover_threshold_signature(&shares).is_err());
+        }
+        let bad_key = [([1; 32], keys[0].public_key()), ([2; 32], [0xff; 48])];
+        assert!(recover_threshold_public_key(&bad_key).is_err());
     }
 }

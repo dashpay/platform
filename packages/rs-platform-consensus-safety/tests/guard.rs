@@ -1,6 +1,6 @@
 //! What the guard signs, refuses and remembers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::rc::Rc;
@@ -20,16 +20,25 @@ use platform_consensus_safety::{
 const VALIDATOR: [u8; 32] = [9; 32];
 const PRECISION: i64 = SECOND / 2;
 
-/// Signs everything, as Dash Core does, and remembers it.
+/// Signs everything, as Dash Core does, and remembers what it was asked for.
 #[derive(Clone)]
 struct Signer {
     key: QuorumKey,
     signed: Rc<RefCell<Vec<[u8; 32]>>>,
+    is_silent: Rc<Cell<bool>>,
+    /// An answer to something else that arrives instead.
+    late: Rc<RefCell<Option<Vec<u8>>>>,
 }
 
 impl QuorumSigner for Signer {
     fn sign(&mut self, request: &SigningRequest, _: i64) -> Result<Vec<u8>, SignerError> {
         self.signed.borrow_mut().push(request.sign_hash());
+        if self.is_silent.get() {
+            return Err(SignerError::Failed("no answer".to_string()));
+        }
+        if let Some(late) = self.late.borrow_mut().take() {
+            return Ok(late);
+        }
         Ok(self.key.sign(&request.sign_hash()).to_vec())
     }
 }
@@ -99,6 +108,8 @@ impl Bench {
         let signer = Signer {
             key,
             signed: Rc::default(),
+            is_silent: Rc::default(),
+            late: Rc::default(),
         };
         let store = Memory::default();
         let guard =
@@ -216,6 +227,132 @@ fn should_ask_again_only_for_the_last_vote() {
         Err(Refusal::Past { .. })
     ));
     assert_eq!(bench.signer.signed.borrow().len(), 4);
+}
+
+/// The record goes first, so a vote that got no answer binds like a signed one. A block, another one,
+/// nothing, or other extensions: whatever a guard is asked for after a restart, only the vote that was
+/// recorded reaches the signer.
+#[test]
+fn should_ask_for_no_other_vote_after_one_without_an_answer() {
+    let extension = |byte: u8| VoteExtension {
+        r#type: VoteExtensionType::ThresholdRecover.into(),
+        extension: vec![byte; 32],
+        ..Default::default()
+    };
+    let choices = |vote_type| {
+        let ids = [block(1), block(2), BlockId::default()];
+        let mut votes = ids.map(|id| vote(vote_type, (7, 3), id)).to_vec();
+        if vote_type == VoteType::Precommit {
+            for byte in [1, 2] {
+                let mut extended = vote(vote_type, (7, 3), block(1));
+                extended.extensions = vec![extension(byte)];
+                votes.push(extended);
+            }
+        }
+        votes
+    };
+    for vote_type in [VoteType::Prevote, VoteType::Precommit] {
+        for first in choices(vote_type) {
+            for restarts in [false, true] {
+                let mut bench = Bench::new();
+                bench.signer.is_silent.set(true);
+                let lock =
+                    |vote: &Vote| (vote_type == VoteType::Precommit).then(|| vote.block_id.clone());
+                let first_lock = lock(&first);
+                let request = SignRequest::Vote {
+                    vote: &first,
+                    lock: first_lock.as_ref().map(|id| (3, id)),
+                    pol_round: -1,
+                };
+                let answer = bench.guard.sign(&Bls, &bench.quorum, request, SECOND);
+                assert!(matches!(answer, Ok(Err(Refusal::Signer(_)))));
+                let asked = bench.signer.signed.take();
+                assert!(!asked.is_empty());
+                if restarts {
+                    bench.restart();
+                }
+                bench.signer.is_silent.set(false);
+                for next in choices(vote_type) {
+                    let next_lock = lock(&next);
+                    let held = next_lock.as_ref().map(|id| (3, id));
+                    let request = SignRequest::Vote {
+                        vote: &next,
+                        lock: held,
+                        pol_round: -1,
+                    };
+                    let answer = bench.guard.sign(&Bls, &bench.quorum, request, SECOND);
+                    let again =
+                        bench
+                            .guard
+                            .sign_again(&Bls, &bench.quorum, &next, held, -1, SECOND);
+                    let is_same = next == first;
+                    assert_eq!(answer.unwrap().is_ok(), is_same, "{first:?} and {next:?}");
+                    assert_eq!(again.is_ok(), is_same, "{first:?} and {next:?}");
+                }
+                let signed = bench.signer.signed.take();
+                assert!(signed.starts_with(&asked));
+                let (once, twice) = signed.split_at(signed.len() / 2);
+                assert_eq!(once, twice, "both asked for the same");
+            }
+        }
+    }
+}
+
+/// The prevote and the precommit of a round have the same request ID. What is signed tells them apart, so
+/// an answer that comes late never counts for the other, and the prevote never comes back.
+#[test]
+fn should_keep_the_two_votes_of_a_round_apart() {
+    for restarts in [false, true] {
+        let mut bench = Bench::new();
+        let votes =
+            [VoteType::Prevote, VoteType::Precommit].map(|kind| vote(kind, (1, 0), block(1)));
+        let items = votes
+            .each_ref()
+            .map(|vote| vote.sign_item(&bench.quorum.chain_id));
+        assert_eq!(items[0].request_id, items[1].request_id);
+        assert_ne!(items[0].message_hash, items[1].message_hash);
+
+        let id = block(1);
+        let ask = |bench: &mut Bench, number: usize, again: bool| {
+            let lock = (number == 1).then_some((0, &id));
+            let Bench { quorum, guard, .. } = bench;
+            if again {
+                return guard.sign_again(&Bls, quorum, &votes[number], lock, -1, SECOND);
+            }
+            let request = SignRequest::Vote {
+                vote: &votes[number],
+                lock,
+                pol_round: -1,
+            };
+            guard.sign(&Bls, quorum, request, SECOND).unwrap()
+        };
+        bench.signer.is_silent.set(true);
+        assert!(matches!(ask(&mut bench, 0, false), Err(Refusal::Signer(_))));
+        let prevote = bench.signer.signed.borrow()[0];
+        bench.signer.is_silent.set(false);
+
+        // The precommit is asked for next, and gets the answer for the prevote.
+        let late = bench.signer.key.sign(&prevote).to_vec();
+        *bench.signer.late.borrow_mut() = Some(late);
+        assert!(matches!(ask(&mut bench, 1, false), Err(Refusal::Signer(_))));
+        if restarts {
+            bench.restart();
+        }
+        for again in [true, false] {
+            assert!(matches!(
+                ask(&mut bench, 0, again),
+                Err(Refusal::Past { .. })
+            ));
+        }
+        let signed = ask(&mut bench, 1, true).unwrap();
+        let requests = bench.signer.signed.borrow().clone();
+        let [_, first, second] = requests[..] else {
+            panic!("{requests:?}");
+        };
+        assert_eq!(first, second, "the prevote went out no more");
+        assert!(Bls.verify(&bench.quorum.public_key, &second, &signed.signature));
+        assert!(!Bls.verify(&bench.quorum.public_key, &prevote, &signed.signature));
+    }
 }
 
 #[test]
