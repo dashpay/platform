@@ -45,6 +45,9 @@ pub(crate) enum OutpointRead {
     Proved {
         state: StoredAssetLockInfo,
         height: u64,
+        /// The Core height the ChainLock of that block's Core chain is at: a ChainLock proof of a
+        /// higher one is refused by a node that is no further.
+        core_chain_locked_height: u32,
     },
     /// No verified answer, for a reason that can pass: transport, no address to ask, a node behind,
     /// a proof that does not verify.
@@ -66,6 +69,7 @@ impl OutpointRead {
                 return Self::Proved {
                     state,
                     height: metadata.height,
+                    core_chain_locked_height: metadata.core_chain_locked_height,
                 }
             }
             // The read proves absence as `NotPresent`, so this is no answer.
@@ -331,6 +335,7 @@ impl IdentityWallet {
             OutpointRead::Proved {
                 state: StoredAssetLockInfo::FullyConsumed,
                 height,
+                ..
             } => (height, false),
             OutpointRead::Proved { state, .. } => {
                 return self

@@ -34,6 +34,7 @@ use crate::changeset::{
     PersistenceError, PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
+use crate::outbox::crash_point::Stage;
 use crate::wallet::core::{InBroadcastPin, WalletGeneration, CORE_FEE_RATE_DUFFS_PER_KB};
 use crate::wallet::ledger::Refusal;
 use crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs;
@@ -2066,6 +2067,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 });
             }
             self.track_asset_lock(tracked).await;
+            self.core.outbox.reached(Stage::LockRowStored);
         } else {
             let cs_built = self.track_asset_lock(tracked).await;
             if cs_built.asset_locks.contains_key(&out_point) {
@@ -2268,6 +2270,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
             return Err(e.into());
         }
+        self.core.outbox.reached(Stage::LockBroadcast);
         drop(lifecycle);
         in_broadcast_pin.settle_pending_spend();
 
