@@ -252,10 +252,11 @@ errors are:
 - the SDK is not configured to verify the proofs it requested;
 - the key of the quorum that signed a block to read did not become available in time. A key
   source may serve only recent quorums, so a subscription resumed from an old height can be
-  unable to verify its first blocks. The SDK gives up once a source has been refused for missing
-  keys for 5 minutes, a proved read of a later block verifies, and the block is refused once more
-  after that read: until then the key source may only be behind, and the subscription stays
-  interrupted;
+  unable to verify its first blocks. A source gives up once it has been refused for missing keys
+  for 5 minutes, a proved read of a later block verifies, and the block is refused once more
+  after that read: until then the key source may only be behind. The subscription ends when
+  every source has given up. While one can still stream, its transitions are delivered and the
+  checkpoint waits;
 - 8 nodes in a row passed over, because they lack the heights asked for or refuse what
   another source's node serves.
 

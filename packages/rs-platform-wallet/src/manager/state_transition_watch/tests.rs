@@ -1622,6 +1622,26 @@ async fn should_read_our_identity_whole_when_a_new_watch_first_gets_a_stream() {
         .await;
 }
 
+/// The DashPay sync can stop while the stream opens. The read is asked for once, so it stays
+/// owed for when the sync runs again.
+#[tokio::test]
+async fn should_owe_the_whole_read_while_the_dashpay_sync_is_stopped() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let me = identifier(OWNER);
+    // Without a script the watch asks the coordinators themselves, and none was started.
+    *fixture.watch().script.lock().unwrap() = None;
+    assert!(!fixture.watch().dashpay_sync_runs());
+    fixture
+        .watch()
+        .read_missed(&BTreeSet::from([me]), LIVE_START);
+    let asked = fixture.asked();
+    assert_eq!(
+        asked.identities,
+        BTreeMap::from([(me, (true, LIVE_START - 1))])
+    );
+    assert_eq!(asked.dashpay, None);
+}
+
 /// A transition this wallet sent itself and was given the result of is not read again: once
 /// its sender has stored the balance the result proved, nothing is left to read, though the
 /// transition was a DashPay document.

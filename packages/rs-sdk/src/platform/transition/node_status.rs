@@ -177,8 +177,11 @@ impl Sdk {
                 },
             )),
         };
+        let settings = self
+            .dapi_client_settings
+            .override_by(settings.unwrap_or_default());
         let response = request
-            .execute(self, settings.unwrap_or_default())
+            .execute(self, settings)
             .await
             .into_inner()
             .map_err(Error::from)?;

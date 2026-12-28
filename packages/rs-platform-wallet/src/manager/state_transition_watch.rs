@@ -660,12 +660,17 @@ impl StateTransitionWatch {
     /// where a stream started live after blocks no stream delivered. The timed read takes an
     /// identity's keys only when its revision moved, and a change of a key's limits does not
     /// move it, so nothing else would notice one made in those blocks.
+    ///
+    /// Marked even when the DashPay sync does not run, as it can stop while the stream opens:
+    /// this is asked once, and the marks wait for the pass it makes when it starts again.
     fn read_missed(&self, own_identities: &BTreeSet<Identifier>, live_from: u64) {
-        let reads = Reads {
-            identities: own_identities.iter().map(|id| (*id, true)).collect(),
-            ..Default::default()
-        };
-        self.ask_for(&reads, live_from.saturating_sub(1));
+        for identity_id in own_identities {
+            self.dashpay_sync
+                .mark_identity_due(*identity_id, true, live_from.saturating_sub(1));
+        }
+        if !own_identities.is_empty() && self.dashpay_sync_runs() {
+            self.dashpay_trigger().wake_for_due();
+        }
     }
 
     fn runs(&self, worker: WalletWorker) -> bool {
