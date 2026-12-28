@@ -543,6 +543,29 @@ impl Drive {
                     let index_operations = if leaving {
                         batch_operations.drain(leaving_operations_start..).collect()
                     } else {
+                        // From protocol version 16 the windows this change creates join the
+                        // queue the block end removes expired windows from, and the change
+                        // prepays the removal of every tree it creates under the level.
+                        // Added in place in this generation, which protocol version 15
+                        // selects too: `add_time_range_ttl_write_operations` is `None` in
+                        // the method tables of every protocol version before 16, where the
+                        // call returns without reading or changing anything. A change is
+                        // estimated as an insert, so no estimate reaches this line.
+                        if let Some(transform) = current_index_level.time_range() {
+                            self.add_time_range_ttl_write_operations(
+                                contract.id_ref().as_bytes(),
+                                document_type.name(),
+                                &index_path,
+                                current_index_level,
+                                transform,
+                                &mut ephemeral_local_operations,
+                                previous_batch_operations,
+                                &mut None,
+                                transaction,
+                                &mut batch_operations,
+                                platform_version,
+                            )?;
+                        }
                         ephemeral_local_operations
                     };
                     batch_operations.extend(

@@ -176,6 +176,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
         expire_documents: Some(0), // new in v14: document ttl cleanup
         store_random_requests: None,
         has_pending_random_requests: None,
+        drain_expired_time_range_windows: None,
     },
     platform_state_storage: DriveAbciPlatformStateStorageMethodVersions {
         fetch_platform_state: 1, // changed: reads structure 1 records together with their masternode and validator set entries

@@ -95,7 +95,10 @@ mod token_selling_tests {
             // billed more bytes to reach
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+5_100 in fees).
-            699_866_754_100,
+            // PROTOCOL_VERSION_16: 1_480 credits more in fees: the queue of time range
+            // windows joins `Misc` below the token supplies tree the purchase rewrites, whose
+            // node holds one link more.
+            699_866_752_620,
         )
         .await;
     }

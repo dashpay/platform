@@ -261,6 +261,12 @@ export interface Spec extends TurboModule {
     senderIdentityId: string,
     account: number | null,
   ): Promise<void>;
+  acceptPublicContactRequest(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+  ): Promise<void>;
   privateContactReadiness(
     managerId: string,
     walletId: string,

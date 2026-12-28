@@ -699,7 +699,10 @@ struct WalletMemoryDetailView: View {
                         )
                         KVRow(label: "Lock Type", value: trackedAssetLockTypeLabel(lock.lockType))
                         KVRow(label: "Status", value: trackedAssetLockStatusLabel(lock.status))
-                        KVRow(label: "Reg Index", value: "\(lock.registrationIndex)")
+                        KVRow(
+                            label: "Reg Index",
+                            value: PersistentAssetLock.identitySlotLabel(lock.registrationIndex)
+                        )
                         KVRow(label: "InstantLock", value: lock.instantLockPresent ? "yes" : "no")
                         KVRow(label: "ChainLock Height", value: "\(lock.chainLockHeight)")
                     } label: {

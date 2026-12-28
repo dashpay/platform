@@ -764,6 +764,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_time_range_overlap_factor: None,
         max_time_range_ttl_seconds: None,
         min_time_range_ttl_drop_operations_per_write: None,
+        max_time_range_ttl_drops_per_block: None,
         min_document_ttl_seconds: None,
         max_document_ttl_seconds: None,
         max_document_expirations_per_block: 0,
@@ -788,6 +789,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_document_generated_bytes: None, // read only from protocol version 16
         max_random_draw_work_per_block: None, // no type draws a value before protocol version 17
         max_random_draw_work_per_document: None, // no type draws a value before protocol version 17
+        max_referenced_contracts_per_document: None, // read only from protocol version 16
     },
     consensus: ConsensusVersions {
         segregated_witness_active: false,

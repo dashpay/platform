@@ -1063,24 +1063,16 @@ mod tests {
 
     #[test]
     fn should_capture_a_batch_of_several_items_where_the_version_proves_one() {
-        let network = PlatformVersion::latest();
-        // The version a node runs once a batch takes several items
-        let mut several = network.clone();
-        several.system_limits.max_transitions_in_documents_batch = 10;
+        let several = PlatformVersion::latest();
+        let mut capped = several.clone();
+        capped.system_limits.max_transitions_in_documents_batch = 1;
 
-        // One item is proved at either
-        assert!(is_captured(&batch_of(1), network));
-        assert!(is_captured(&batch_of(1), &several));
-
-        // Several are proved where the merged prover takes them: their keys follow from the
-        // items and their contracts, and are bounded before a contract is looked up
-        assert!(is_captured(&batch_of(2), &several));
-        assert!(is_captured(&batch_of(10), &several));
-        // Not past the items a batch takes, where the prover refuses the batch
-        assert!(!is_captured(&batch_of(11), &several));
-        // Nor while a batch takes one item, as on the network today
-        assert_eq!(network.system_limits.max_transitions_in_documents_batch, 1);
-        assert!(!is_captured(&batch_of(2), network));
+        assert!(is_captured(&batch_of(1), &capped));
+        assert!(!is_captured(&batch_of(2), &capped));
+        assert!(is_captured(&batch_of(1), several));
+        assert!(is_captured(&batch_of(2), several));
+        assert!(is_captured(&batch_of(10), several));
+        assert!(!is_captured(&batch_of(11), several));
         // Nor without the merged prover
         let mut without_merged_prover = several.clone();
         without_merged_prover

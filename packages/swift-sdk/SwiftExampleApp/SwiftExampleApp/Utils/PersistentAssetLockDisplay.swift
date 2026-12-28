@@ -113,6 +113,12 @@ extension PersistentAssetLock {
             : "Someone else (recorded with the lock)"
     }
 
+    /// An identity slot as the screens show it. `UInt32.max` is the slot of a
+    /// registration lock rebuilt from the chain that no resume took one for.
+    static func identitySlotLabel(_ slot: UInt32) -> String {
+        slot == .max ? "unknown" : "#\(slot)"
+    }
+
     var statusLabel: String {
         switch statusRaw {
         case 0: return "Built"
@@ -141,5 +147,18 @@ extension PersistentAssetLock {
         )
         guard parts.count == 2 else { return outPointHex }
         return "\(parts[0].prefix(8)):\(parts[1])"
+    }
+}
+
+extension PlatformWalletManager {
+    /// The identity slot Rust gives each lock the wallet tracks
+    /// (`TrackedAssetLockSnapshot.registrationIndex`), by
+    /// `PersistentAssetLock.outPointHex`.
+    func assetLockIdentitySlots(for walletId: Data) throws -> [String: UInt32] {
+        try trackedAssetLocks(for: walletId).reduce(into: [:]) { slots, lock in
+            let vout = withUnsafeBytes(of: lock.outpointVout.littleEndian) { Data($0) }
+            slots[PersistentAssetLock.encodeOutPoint(rawBytes: lock.outpointTxid + vout)] =
+                lock.registrationIndex
+        }
     }
 }

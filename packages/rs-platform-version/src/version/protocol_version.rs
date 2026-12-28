@@ -91,7 +91,7 @@ pub const PLATFORM_VERSIONS: &[PlatformVersion] = &[
 // We use OnceLock to be able to modify the version mocks
 pub static PLATFORM_TEST_VERSIONS: OnceLock<Vec<PlatformVersion>> = OnceLock::new();
 #[cfg(feature = "mock-versions")]
-const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
+pub(super) const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V2,
     TEST_PLATFORM_V3,
     TEST_PLATFORM_V4,

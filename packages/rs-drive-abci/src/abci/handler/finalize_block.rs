@@ -2311,46 +2311,6 @@ mod tests {
             }
         }
 
-        /// A registered batch of two items, which is decoded and not proved: the network's
-        /// version takes one item per batch, so no proof is made of a batch of several.
-        fn registered_batch_of_two_items(
-            platform: &TempPlatform<MockCoreRPCLike>,
-            n: u8,
-        ) -> Vec<u8> {
-            let transitions = [n, n + 100]
-                .into_iter()
-                .map(|id| {
-                    BatchedTransition::Document(DocumentTransition::Create(
-                        DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
-                            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
-                                id: Identifier::from([id; 32]),
-                                identity_contract_nonce: u64::from(id),
-                                document_type_name: "preorder".to_string(),
-                                data_contract_id: SystemDataContract::DPNS.id(),
-                            }),
-                            entropy: [id; 32],
-                            data: BTreeMap::from([(
-                                "saltedDomainHash".to_string(),
-                                Value::Bytes32([id; 32]),
-                            )]),
-                            prefunded_voting_balance: None,
-                        }),
-                    ))
-                })
-                .collect();
-            let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
-                owner_id: Identifier::from([5; 32]),
-                transitions,
-                ..Default::default()
-            }));
-            let raw = batch.serialize_to_bytes().expect("expected to serialize");
-            platform
-                .state_transition_execution_proofs
-                .register(hash_single(&raw), lease_of(1_000 + u64::from(n)))
-                .expect("expected to register");
-            raw
-        }
-
         #[tokio::test]
         async fn should_spend_the_time_of_a_block_on_registered_state_transitions_of_other_kinds() {
             let mut platform = platform();
@@ -2367,10 +2327,12 @@ mod tests {
                 .register(hash_single(&transfer), LEASE)
                 .expect("expected to register");
 
-            // Three registered batches of two items, each decoded to learn that it is not
-            // proved, come before the transfer
+            // Each oversized batch takes time to decode but has no proof.
+            let cap = PlatformVersion::latest()
+                .system_limits
+                .max_transitions_in_documents_batch;
             let mut block = (1..=3)
-                .map(|n| registered_batch_of_two_items(&platform, n))
+                .map(|n| registered_preorder_creates(&platform, u32::from(cap) + n).1)
                 .collect::<Vec<_>>();
             block.push(transfer);
             let budget = |milliseconds| BlockProvingBudget {
@@ -2439,8 +2401,10 @@ mod tests {
         /// needs no signature, only the contract its items name.
         fn registered_preorder_creates(
             platform: &TempPlatform<MockCoreRPCLike>,
-            creates: u8,
+            creates: u32,
         ) -> (StateTransition, Vec<u8>) {
+            let creates = u8::try_from(creates)
+                .expect("each registered preorder needs a distinct nonzero one-byte document ID");
             let transitions = (1..=creates)
                 .map(|n| {
                     BatchedTransition::Document(DocumentTransition::Create(
@@ -2666,7 +2630,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn should_not_prove_a_registered_batch_of_several_items_while_a_batch_takes_one() {
+        async fn should_not_prove_a_registered_batch_above_the_item_limit() {
             let platform = platform();
             let app = FullAbciApplication::new(&platform.platform);
             let platform_version = PlatformVersion::latest();
@@ -2674,17 +2638,10 @@ mod tests {
             finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
                 .expect("the first block must finalize");
 
-            // The network's version takes one item per batch: a batch of several does not
-            // execute, and the prover makes no proof of one. The pair of such a batch is
-            // proved at a version that takes it, which
-            // `tests/atomic_batch_replay.rs` runs a block at
-            assert_eq!(
-                platform_version
-                    .system_limits
-                    .max_transitions_in_documents_batch,
-                1
-            );
-            let (batch, raw) = registered_preorder_creates(&platform, 2);
+            let cap = platform_version
+                .system_limits
+                .max_transitions_in_documents_batch;
+            let (batch, raw) = registered_preorder_creates(&platform, u32::from(cap) + 1);
             assert!(
                 !Drive::state_transition_proof_has_fixed_keys(&batch, platform_version)
                     .expect("expected the prover to answer")

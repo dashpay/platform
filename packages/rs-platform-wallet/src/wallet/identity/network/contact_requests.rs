@@ -120,6 +120,10 @@ pub trait ContactCryptoProvider {
     /// The default derives the secp256k1 key, the one of DIP-9's identity authentication path,
     /// through [`Self::receiving_xpub`], and refuses every other type. A provider backed by the
     /// seed derives them all.
+    ///
+    /// [`PlatformWalletError::KeyDerivation`] means that the provider derives no key of the type, so
+    /// the slot is not proved by one. Every other error means that it could not answer, as when the
+    /// seed could not be read.
     async fn master_key_hash(
         &self,
         network: key_wallet::Network,
@@ -139,6 +143,28 @@ pub trait ContactCryptoProvider {
         )?;
         let xpub = self.receiving_xpub(&path).await?;
         Ok(ripemd160_sha256(&xpub.public_key.to_compressed()))
+    }
+
+    /// The Orchard full viewing key, in its 96-byte encoding, that the wallet's seed derives on
+    /// `network` for each of the shielded `accounts`, in their order
+    /// (`AccountViewingKeys::to_fvk_bytes` of `OrchardKeySet::from_seed`): what the wallet binds
+    /// the account of an identity with that was registered or found since its last bind. The
+    /// spending keys stay in the provider, which resolves its seed once for all of them.
+    ///
+    /// Defaulted to an "unsupported" error, as [`Self::export_invitation_private_key`] is. A
+    /// request that needs the account bound is then refused before it is sent, until the host binds
+    /// it (`PlatformWallet::prepare_shielded_identity_address`).
+    async fn shielded_viewing_keys(
+        &self,
+        _network: key_wallet::Network,
+        _accounts: &[u32],
+    ) -> WalletResult<Vec<[u8; 96]>> {
+        Err(PlatformWalletError::ShieldedKeyDerivation(
+            "the shielded account of the identity is not bound, and this crypto provider derives \
+             no shielded viewing key to bind it with; prepare the identity's shielded address, \
+             then send again"
+                .to_string(),
+        ))
     }
 
     /// ECDH shared secret between our key at `path` and the contact's `peer`
@@ -164,8 +190,9 @@ pub trait ContactCryptoProvider {
     ) -> WalletResult<EcdsaSecretKey>;
 
     /// The key of the contact code `owner_id` shows for requests through a key exchange, from the
-    /// private key at `path`, an auto-accept path as [`Self::export_auto_accept_private_key`] takes.
-    /// One-way from that private key.
+    /// private key at `path`, and one-way from it. `path` MUST be the one
+    /// `contact_code_key_derivation_path` builds (`m/9'/coin'/16'/expiry'/0'`), one step below the one
+    /// [`Self::export_auto_accept_private_key`] takes: no private key at it ever leaves the signer.
     ///
     /// Defaulted to an "unsupported" error, as [`Self::export_invitation_private_key`] is: adding it
     /// breaks no provider, and none has its private key exported in its place. A provider backed by a
@@ -486,6 +513,18 @@ fn private_pair_refusal(
     Ok(())
 }
 
+/// What settling a held public request came to
+/// (`DashPayView::settle_held_public_request`).
+#[derive(Debug, Default)]
+pub(super) struct SettledPublicRequest {
+    /// The held request's document was found on Platform: the two identities are linked on
+    /// chain, whichever request the wallet tracks now.
+    pub(super) delivered: bool,
+    /// The request found, where it is the one the wallet tracks as sent. `None` beside
+    /// `delivered` where the wallet tracks a newer one, which is kept.
+    pub(super) recorded: Option<ContactRequest>,
+}
+
 /// What a contact request to send is built from, whether it is published as a `contactRequest`
 /// document or sealed privately: see `DashPayView::prepare_contact_request`.
 pub(super) struct PreparedContactRequest {
@@ -612,7 +651,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             read.is_ok(),
         ))
         .await;
-        if let Some(request) = settled {
+        if let Some(request) = settled.recorded {
             return Ok((!adopt_reply).then_some(request));
         }
         let mut claim = {
@@ -803,11 +842,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             ),
         }
 
-        // 4e. The sender's shielded payment address for this contact, when
-        //     `crypto` proves the identity's slot (the identity carries the master
-        //     key the seed derives there), the slot's shielded account is bound
-        //     and the network's contact requests carry one; the request goes
-        //     without it otherwise.
+        // 4e. The sender's shielded payment address for this contact, when the
+        //     wallet has a shielded side, `crypto` proves the identity's slot (the
+        //     identity carries the master key the seed derives there) and the
+        //     network's contact requests carry one; the request goes without it
+        //     otherwise. The slot's shielded account is bound first if it is not.
         let shielded_address = self
             .contact_shielded_address(
                 sender_identity_id,
@@ -896,10 +935,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let SignedContactRequest {
             state_transition, ..
         } = signed;
+        // What a bind can have changed at any time while this request was prepared and signed is
+        // looked at last, with nothing waited for between it and the dispatch. A restore of the
+        // wallet's private payments that failed holds every request back; that hold is not raised
+        // during a dispatch.
+        let dispatching = self.persister.held_request_dispatch().await;
         if let Some(shielded_address) = &shielded_address {
             self.check_contact_shielded_address(shielded_address)
                 .await
                 .map_err(PlatformWalletError::before_dispatch)?;
+        }
+        if self.persister.private_payments_unrestored() {
+            return Err(PlatformWalletError::PrivateContactPaymentsNotRestored.before_dispatch());
         }
         claim.dispatching(
             &state_transition,
@@ -913,6 +960,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             None,
         ))
         .await;
+        drop(dispatching);
         let confirmed = match delivery {
             BroadcastDelivery::NeverDelivered(error) => {
                 claim.settled();
@@ -1129,20 +1177,34 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .public_contact_request_unconfirmed(recipient))
     }
 
-    /// Settle a held public request by proved sender, recipient and account reference. Record and
-    /// return a found document. Release a missing one only if execution is impossible or a proved
-    /// used nonce precedes the absence proof: read the nonce first, then the document at least as
-    /// high.
-    ///
-    /// Otherwise keep the hold regardless of rebroadcast outcome. Only rebroadcast identical
-    /// bytes when permitted and still eligible. Private sends never request it; public sends
-    /// require a successful store read.
+    /// What [`Self::settle_held_public_request`] recorded, for the tests that settle a held request
+    /// directly.
+    #[cfg(test)]
     pub(super) async fn settle_unconfirmed_public_request(
         &self,
         sender: &Identifier,
         recipient: &Identifier,
         broadcast_again: bool,
     ) -> WalletResult<Option<ContactRequest>> {
+        Box::pin(self.settle_held_public_request(sender, recipient, broadcast_again))
+            .await
+            .map(|settled| settled.recorded)
+    }
+
+    /// Settle a held public request by proved sender, recipient and account reference. Record a
+    /// found document, and say that it was found ([`SettledPublicRequest`]). Release a missing
+    /// one only if execution is impossible or a proved used nonce precedes the absence proof:
+    /// read the nonce first, then the document at least as high.
+    ///
+    /// Otherwise keep the hold regardless of rebroadcast outcome. Only rebroadcast identical
+    /// bytes when permitted and still eligible. Private sends never request it; public sends
+    /// require a successful store read.
+    async fn settle_held_public_request(
+        &self,
+        sender: &Identifier,
+        recipient: &Identifier,
+        broadcast_again: bool,
+    ) -> WalletResult<SettledPublicRequest> {
         let held = {
             let state = self.core.ledger().read().await;
             state
@@ -1157,7 +1219,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 })
         };
         let Some(held) = held else {
-            return Ok(None);
+            return Ok(SettledPublicRequest::default());
         };
         let outcome = self
             .core
@@ -1193,23 +1255,28 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     );
                 }
             }
-            return Ok(None);
+            return Ok(SettledPublicRequest::default());
         }
         let _lifecycle = self.core.generation_payment_guard().await;
         if !self.core.is_current_generation().await {
-            return Ok(None);
+            return Ok(SettledPublicRequest::default());
         }
         match found {
             Some(request) => {
-                self.record_settled_public_request(
-                    sender,
-                    recipient,
-                    request,
-                    held.attempt,
-                    held.account_index,
-                    held.contact_xpub,
-                )
-                .await
+                let recorded = self
+                    .record_settled_public_request(
+                        sender,
+                        recipient,
+                        request,
+                        held.attempt,
+                        held.account_index,
+                        held.contact_xpub,
+                    )
+                    .await?;
+                Ok(SettledPublicRequest {
+                    delivered: true,
+                    recorded,
+                })
             }
             None => {
                 let mut state = self.core.ledger().write().await;
@@ -1220,7 +1287,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 {
                     managed.settle_unconfirmed_public_request(recipient, held.attempt);
                 }
-                Ok(None)
+                Ok(SettledPublicRequest::default())
             }
         }
     }
@@ -1255,11 +1322,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sender: &Identifier,
         recipient: &Identifier,
         broadcast_again: bool,
-    ) -> Option<ContactRequest> {
-        match Box::pin(self.settle_unconfirmed_public_request(sender, recipient, broadcast_again))
-            .await
-        {
-            Ok(recorded) => recorded,
+    ) -> SettledPublicRequest {
+        match Box::pin(self.settle_held_public_request(sender, recipient, broadcast_again)).await {
+            Ok(settled) => settled,
             Err(error) => {
                 tracing::warn!(
                     sender = %sender,
@@ -1267,7 +1332,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     %error,
                     "an unconfirmed public contact request could not be settled; it stays held"
                 );
-                None
+                SettledPublicRequest::default()
             }
         }
     }

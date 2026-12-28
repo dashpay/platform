@@ -60,8 +60,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// protocol version the SDK runs at. Local; the balance is the caller's, read beforehand. The
     /// identity need not be one of a wallet: a masternode's owner identity pays the same.
     ///
-    /// The withdrawal calls do not check their amount against it. A smaller or larger one is
-    /// signed and sent, and refused by the node.
+    /// [`PlatformWallet::withdraw_identity_credits`](crate::PlatformWallet::withdraw_identity_credits)
+    /// refuses an amount outside the protocol's own limits before it signs. It does not check
+    /// that the balance covers the amount and the fee reserve, which this range adds. An amount
+    /// inside the protocol limits that the balance cannot cover is signed and sent, and refused
+    /// by the node. The other withdrawal calls check neither.
     pub fn identity_withdrawal_amounts(
         &self,
         balance: Credits,

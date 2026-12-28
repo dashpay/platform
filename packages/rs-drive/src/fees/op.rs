@@ -673,12 +673,10 @@ impl LowLevelDriveOperation {
         //
         // Several `DocumentTtl` groups (one document written at two prices)
         // would apply in first-appearance order, which is only right when no
-        // later group creates a tree an earlier one writes under. No apply
-        // holds two such documents: a documents batch carries one transition
-        // (`max_transitions_in_documents_batch`), and the only operation
-        // writing several documents at once serves system contracts, which
-        // declare no `ttl`. A feature batching document writes must keep one
-        // document's writes in one group or revisit this order.
+        // later group creates a tree an earlier one writes under. Through PV15
+        // a document batch holds one item. PV16 applies atomic items separately.
+        // The system contracts that write several documents in one apply declare
+        // no `ttl`. Revisit this order before grouping multiple TTL documents.
         ephemeral_groups.sort_by_key(|(pricing, _)| pricing.apply_rank());
         (
             GroveDbOpBatch::from_operations(grove_operations),

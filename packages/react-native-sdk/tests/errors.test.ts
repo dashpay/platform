@@ -140,6 +140,11 @@ describe('errors', () => {
     });
   });
 
+  it('should name the code of a payment refused while an unsettled one holds other notes', () => {
+    // `PlatformWalletFFIResultCode::ErrorShieldedBalanceHeld`.
+    expect(api.SHIELDED_BALANCE_HELD_ERROR_CODE).toBe(130);
+  });
+
   // The retry Rust's wallet classes each refusal with (`PlatformWalletError::class`). `readNotSettled`
   // has both: it is final only for a recipient with more keys than the wallet reads.
   it.each<[keyof typeof api.KEY_EXCHANGE_ERROR_CODES, boolean]>([

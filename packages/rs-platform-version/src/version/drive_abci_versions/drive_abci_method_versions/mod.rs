@@ -190,6 +190,10 @@ pub struct DriveAbciBlockEndMethodVersions {
     /// Deletes documents whose type declares a `ttl` once it has passed, after the block's
     /// state transitions. `None` before protocol version 14, where the keyword does not parse.
     pub expire_documents: OptionalFeatureVersion,
+    /// Removes the expired windows of `timeRange` indexes with a `ttl`, after the block's
+    /// state transitions and the expired documents. `None` before protocol version 16, where
+    /// the writes that follow remove them.
+    pub drain_expired_time_range_windows: OptionalFeatureVersion,
     /// Records the anchor of every token shielded pool a block touched and prunes that
     /// pool's anchors older than the retention window. `None` before token pools exist.
     pub record_token_shielded_pool_anchors: OptionalFeatureVersion,

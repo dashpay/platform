@@ -295,10 +295,9 @@ pub(crate) fn read_property_constraint_aggregates_for_restore(
 /// reads a total only where `parse_property_constraints` is `Some(_)`, so earlier versions
 /// read nothing and bill nothing here.
 ///
-/// The document batch carries one transition (`SystemLimits::max_transitions_in_documents_batch`),
-/// and every state transition of a block is applied before the next is validated, so no
-/// write of the same block is missing from the totals read here. Raising that limit needs
-/// the batch's own earlier writes added to them.
+/// Each state transition sees the preceding writes in the block. Through PV15 a
+/// document batch has one item. In PV16 the atomic executor applies each item
+/// before validating the next, so these totals include earlier items' writes.
 ///
 /// [`DocumentSystemValues::aggregates`]: dpp::data_contract::document_type::property_constraints::DocumentSystemValues::aggregates
 #[allow(clippy::too_many_arguments)]
@@ -367,12 +366,9 @@ fn read_property_constraint_aggregates(
 /// for whoever deletes (generation 2, protocol version 16). A type without delete rules reads
 /// nothing.
 ///
-/// Delete state validation reads committed state, and the batch's transitions are all
-/// validated before any is applied, so these totals leave out the batch's own earlier writes.
-/// That holds only while the document batch carries one transition
-/// (`SystemLimits::max_transitions_in_documents_batch`): raising the limit would let a batch
-/// create a vote pointing at a poll and delete the poll, the delete reading no vote. Raising it
-/// needs the batch's earlier writes added to these totals, as to the write path's.
+/// The transaction includes earlier writes in the block, including prior items
+/// of a PV16 atomic batch. A delete of a poll therefore counts a vote created by
+/// an earlier item of that batch.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read_delete_constraint_aggregates(
     drive: &Drive,

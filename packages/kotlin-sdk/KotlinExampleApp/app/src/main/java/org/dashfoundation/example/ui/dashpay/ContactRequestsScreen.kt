@@ -48,7 +48,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.di.LocalAppContainer
@@ -59,7 +58,6 @@ import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
-import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -133,11 +131,11 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     var rowErrors by remember { mutableStateOf(emptyMap<String, String>()) }
     // Why an accept stopped as the requests could not be read, until they were.
     var readErrors by remember { mutableStateOf(emptyMap<String, String>()) }
-    // The contact (lower hex) whose request would be accepted through a key
-    // exchange, and so be paid for, while the user is asked.
-    var keyExchangeAccept by rememberSaveable { mutableStateOf<String?>(null) }
+    // The contact (lower hex) whose request would be accepted with a reply paid from
+    // the shielded balance, and how, while the user is asked.
+    var acceptToConfirm by rememberSaveable { mutableStateOf<Pair<String, CollisionAccept>?>(null) }
     // The first proof does not wait for the prover's key then.
-    rememberProverReady(active = container.shieldedService.isAvailable && keyExchangeAccept != null)
+    rememberProverReady(active = container.shieldedService.isAvailable && acceptToConfirm != null)
     var isRefreshing by remember { mutableStateOf(false) }
     // Hex ids whose pair the wallet holds for a private request, as a send
     // decides it, or for a public request awaiting its outcome
@@ -333,7 +331,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         val contactId = hex.hexToBytes()
         submit(hex, Request(Kind.REPLY, nameInText(hex), accept.way)) { w, m ->
             if (checked) {
-                val route = ContactRequestRouteState.Loaded(Dashpay.ContactRequestRoute.CLASSICAL)
+                val route = ContactRequestRouteState.Loaded(accept.route)
                 replyToRequest(w, m, idBytes, contactId, accept) { route }
             } else {
                 replyToRequest(w, m, idBytes, contactId, accept)
@@ -342,7 +340,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     }
 
     // Accept was tapped. Finds out how the contact is reached, which takes a
-    // while and sends nothing, then asks, says why not, or accepts the older way.
+    // while and sends nothing, then asks where the reply is paid from the shielded
+    // balance, says why not, or accepts publicly.
     fun accept(contactId: ByteArray) {
         val w = wallet ?: return
         val m = manager ?: return
@@ -350,9 +349,9 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         rowErrors = rowErrors - hex
         readErrors = readErrors - hex
         coordinator.forget(listOf(keyOf(hex)))
-        val reply = Request(Kind.REPLY, nameInText(hex), Way.IN_KIND)
+        val reply = Request(Kind.REPLY, nameInText(hex), CollisionAccept.PublicReply.way)
         looks.start(container.contactRequestLooks, scope, hex, reply) { look ->
-            var olderGoesOut = false
+            var publicGoesOut = false
             var isUnread = false
             val result = try {
                 acceptOnRoute(
@@ -360,8 +359,9 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                         .also { isUnread = it is ContactRequestRouteState.Failed },
                     agreedTo = null,
                     find = { requestToAccept(w, idBytes, contactId) },
+                    repliesPrivately = { walletRepliesPrivately(w, idBytes, contactId) },
                     accept = { _, _ ->
-                        olderGoesOut = true
+                        publicGoesOut = true
                         null
                     },
                 )
@@ -377,15 +377,15 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                     } else {
                         rowErrors = rowErrors + (hex to result.message)
                     }
-                AcceptResult.AskFirst -> keyExchangeAccept = hex
+                is AcceptResult.AskFirst -> acceptToConfirm = hex to result.accept
                 AcceptResult.Missing -> rowErrors = rowErrors + (hex to AcceptResult.Missing.message)
                 AcceptResult.AlreadyAnswered -> {
                     removedOverlayIds = removedOverlayIds + hex
                     kickDashPaySync(scope, m)
                 }
-                AcceptResult.Accepted -> if (olderGoesOut) {
+                AcceptResult.Accepted -> if (publicGoesOut) {
                     looks.sends(look, hex)
-                    reply(hex, CollisionAccept.ReplyInKind, checked = true)
+                    reply(hex, CollisionAccept.PublicReply, checked = true)
                 }
             }
             pendingReadVersion++
@@ -550,23 +550,26 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         }
     }
 
-    keyExchangeAccept?.let { contactId ->
-        KeyExchangeAcceptDialog(
+    acceptToConfirm?.let { (contactId, accept) ->
+        PaidAcceptDialog(
             contactName = nameInText(contactId),
             // It can come back with the screen before the wallet is loaded.
             canAccept = wallet != null && manager != null,
             onAccept = {
-                keyExchangeAccept = null
-                reply(contactId, CollisionAccept.ThroughKeyExchange)
+                acceptToConfirm = null
+                reply(contactId, accept)
             },
-            onDismiss = { keyExchangeAccept = null },
+            onDismiss = { acceptToConfirm = null },
         )
     }
 }
 
-/** Asks before an accept that is paid for. ← Swift `ContactRequestsView`'s "Accept privately?" alert. */
+/**
+ * Asks before an accept that is paid from the shielded balance, whichever private kind it is.
+ * ← Swift `ContactRequestsView`'s "Accept privately?" alert.
+ */
 @Composable
-private fun KeyExchangeAcceptDialog(
+private fun PaidAcceptDialog(
     contactName: String,
     canAccept: Boolean,
     onAccept: () -> Unit,

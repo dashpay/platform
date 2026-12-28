@@ -7,6 +7,7 @@ use super::activity_recorder::{
     build_pending_entry, changeset_for_entry, non_zero_memo, with_status, LiveEntryParams,
 };
 use super::anchor_cache::{fetch_recorded_anchor_set, RecordedAnchorCache};
+use super::dispatch::{ShieldedDispatch, ShieldedDispatchPayload, SpendDispatch};
 use super::keys::{AccountViewingKeys, OrchardKeySet};
 use super::note_selection::{self, select_priced_notes, SelectionFee};
 use super::note_selection::{
@@ -1373,6 +1374,7 @@ pub async fn identity_top_up_from_pool_with_plan<S: ShieldedStore, P: OrchardPro
         account,
         identity_id,
         amount,
+        None,
         prover,
         expected_plan,
     )
@@ -1394,6 +1396,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     account: u32,
     identity_id: Identifier,
     amount: u64,
+    dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
 ) -> WalletResult<(Option<Credits>, ResponseMetadata)> {
@@ -1411,6 +1414,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
         keys,
         amount,
         Payout::IdentityTopUp(identity_id),
+        dispatch,
         prover,
         expected_plan,
         || async { Ok(()) },
@@ -1578,6 +1582,43 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
     total_agreed_price: Credits,
     prover: &P,
 ) -> WalletResult<ShieldedTokenPurchaseOutcome> {
+    token_purchase_from_pool_dispatched(
+        sdk,
+        store,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        data_contract_id,
+        token_contract_position,
+        token_count,
+        total_agreed_price,
+        None,
+        prover,
+    )
+    .await
+}
+
+/// [`token_purchase_from_pool`], with the spend shown to the host's hook `dispatch` before its
+/// first broadcast when there is one ([`ShieldedDispatch`]).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::wallet) async fn token_purchase_from_pool_dispatched<
+    S: ShieldedStore,
+    P: OrchardProver,
+>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &OrchardKeySet,
+    account: u32,
+    data_contract_id: Identifier,
+    token_contract_position: TokenContractPosition,
+    token_count: TokenAmount,
+    total_agreed_price: Credits,
+    dispatch: Option<&dyn ShieldedDispatch>,
+    prover: &P,
+) -> WalletResult<ShieldedTokenPurchaseOutcome> {
     ensure_token_purchase_count(token_count)?;
     sdk.ensure_protocol_requirement(token_purchase_from_shielded_pool_requirement())
         .await?;
@@ -1669,6 +1710,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
         save_spend_then_broadcast(
             store,
             persister,
+            dispatch.map(SpendDispatch::of_credit_spend),
             id,
             &pending_entry,
             anchor_bytes,
@@ -1809,6 +1851,7 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
     let result = save_spend_then_broadcast(
         store,
         None,
+        None,
         id,
         &pending_entry,
         [7; 32],
@@ -1838,7 +1881,7 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
 
 /// Where a token pool spend paid from the credit pool sends its tokens.
 #[derive(Debug, Clone, Copy)]
-enum TokenPoolSpendTarget<'a> {
+pub(in crate::wallet) enum TokenPoolSpendTarget<'a> {
     /// To an Orchard address in the same pool (type 26).
     ShieldedTransfer { recipient: &'a OrchardAddress },
     /// Out of the pool into an identity's token balance (type 27).
@@ -1906,7 +1949,8 @@ pub struct ShieldedTokenSpendPreview {
 /// notes: a zero amount, an unshield above the most one transition moves
 /// (`MAX_DISTRIBUTION_PARAM`), too few tokens
 /// ([`PlatformWalletError::TokenShieldedInsufficientBalance`]), too few credits for the fee
-/// ([`PlatformWalletError::ShieldedInsufficientBalance`]), or more notes than fit
+/// ([`PlatformWalletError::ShieldedInsufficientBalance`], or
+/// [`PlatformWalletError::ShieldedBalanceHeld`] while others are held), or more notes than fit
 /// ([`PlatformWalletError::ShieldedTooManyNotes`]). The spend itself may still be refused for what
 /// this does not read: the network, the token's configuration, the anchors.
 pub async fn token_pool_spend_preview<S>(
@@ -1944,7 +1988,8 @@ where
         2,
         token_spend_fee(kind, token_actions, token_contract_position, amount),
         platform_version,
-    )?;
+    )
+    .map_err(|e| name_held_credits(e, &*store, id))?;
     if selected.len() > max_fee_notes {
         return Err(PlatformWalletError::ShieldedTooManyNotes {
             required_notes: selected.len(),
@@ -2082,6 +2127,7 @@ where
         token_contract_position,
         TokenPoolSpendTarget::ShieldedTransfer { recipient },
         amount,
+        None,
         prover,
     )
     .await
@@ -2119,13 +2165,16 @@ where
         token_contract_position,
         TokenPoolSpendTarget::Unshield { recipient_id },
         amount,
+        None,
         prover,
     )
     .await
 }
 
+/// [`token_shielded_transfer`] or [`token_unshield`], as `target` says, with the spend shown to
+/// the host's hook `dispatch` before its first broadcast when there is one ([`ShieldedDispatch`]).
 #[allow(clippy::too_many_arguments)]
-async fn token_pool_spend<S, P>(
+pub(in crate::wallet) async fn token_pool_spend<S, P>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -2136,6 +2185,7 @@ async fn token_pool_spend<S, P>(
     token_contract_position: TokenContractPosition,
     target: TokenPoolSpendTarget<'_>,
     amount: TokenAmount,
+    dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
 ) -> WalletResult<ShieldedTokenSpendOutcome>
 where
@@ -2353,6 +2403,10 @@ where
         save_spend_then_broadcast(
             store,
             persister,
+            dispatch.map(|hook| SpendDispatch {
+                hook,
+                token_notes: &token_notes,
+            }),
             id,
             &pending_entry,
             fee_anchor.to_bytes(),
@@ -2509,6 +2563,40 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
 ) -> WalletResult<()> {
+    unshield_dispatched(
+        sdk,
+        store,
+        anchor_cache,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        to_address,
+        amount,
+        None,
+        prover,
+        expected_plan,
+    )
+    .await
+}
+
+/// [`unshield_with_plan`], with the spend shown to the host's hook `dispatch` before its first
+/// broadcast when there is one ([`ShieldedDispatch`]).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::wallet) async fn unshield_dispatched<S: ShieldedStore, P: OrchardProver>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    anchor_cache: &RecordedAnchorCache,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &OrchardKeySet,
+    account: u32,
+    to_address: &PlatformAddress,
+    amount: u64,
+    dispatch: Option<&dyn ShieldedDispatch>,
+    prover: &P,
+    expected_plan: Option<&[u8; 32]>,
+) -> WalletResult<()> {
     execute_payout(
         sdk,
         store,
@@ -2518,6 +2606,7 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
         keys,
         amount,
         Payout::Unshield(*to_address),
+        dispatch,
         prover,
         expected_plan,
         || async { Ok(()) },
@@ -2589,20 +2678,27 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
         to_address,
         amount,
         memo,
+        None,
         prover,
         expected_plan,
         || async { Ok(()) },
         None,
     )
     .await
+    .map(drop)
 }
 
 /// A plan that no longer holds is refused at the reservation, before any note is claimed;
 /// `once_claimed` then runs all the same, and its refusal is returned instead, so the plan is the
 /// last check either way.
 ///
+/// Returns the transfer's history id ([`ProvedSpend::activity_id`]).
+///
 /// `tip`, for a transfer that pays a tip, is staged with the transfer's record
 /// ([`ShieldedStore::arm_tip_redrive`]), and decided with it.
+///
+/// `dispatch` is the host's hook, shown the spend before its first broadcast when there is one
+/// ([`ShieldedDispatch`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -2615,11 +2711,12 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     to_address: &PaymentAddress,
     amount: u64,
     memo: [u8; 36],
+    dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
     once_claimed: C,
     tip: Option<&TipStage>,
-) -> WalletResult<()>
+) -> WalletResult<[u8; 32]>
 where
     S: ShieldedStore,
     P: OrchardProver,
@@ -2637,13 +2734,14 @@ where
         keys,
         amount,
         Payout::Transfer { recipient, memo },
+        dispatch,
         prover,
         expected_plan,
         once_claimed,
         tip,
     )
     .await
-    .map(drop)
+    .map(|spend| spend.activity_id)
 }
 
 /// Withdraw funds from `account`'s shielded notes to a Core L1 address.
@@ -2696,6 +2794,42 @@ pub async fn withdraw_with_plan<S: ShieldedStore, P: OrchardProver>(
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
 ) -> WalletResult<()> {
+    withdraw_dispatched(
+        sdk,
+        store,
+        anchor_cache,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        to_address,
+        amount,
+        core_fee_per_byte,
+        None,
+        prover,
+        expected_plan,
+    )
+    .await
+}
+
+/// [`withdraw_with_plan`], with the spend shown to the host's hook `dispatch` before its first
+/// broadcast when there is one ([`ShieldedDispatch`]).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::wallet) async fn withdraw_dispatched<S: ShieldedStore, P: OrchardProver>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    anchor_cache: &RecordedAnchorCache,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &OrchardKeySet,
+    account: u32,
+    to_address: &dashcore::Address,
+    amount: u64,
+    core_fee_per_byte: u32,
+    dispatch: Option<&dyn ShieldedDispatch>,
+    prover: &P,
+    expected_plan: Option<&[u8; 32]>,
+) -> WalletResult<()> {
     execute_payout(
         sdk,
         store,
@@ -2708,6 +2842,7 @@ pub async fn withdraw_with_plan<S: ShieldedStore, P: OrchardProver>(
             address: to_address,
             core_fee_per_byte,
         },
+        dispatch,
         prover,
         expected_plan,
         || async { Ok(()) },
@@ -2731,6 +2866,47 @@ pub async fn identity_create_from_shielded_pool<S, P, IS>(
     denomination: u64,
     send_to_address_on_creation_failure: PlatformAddress,
     identity_signer: &IS,
+    prover: &P,
+) -> WalletResult<(Identifier, Identity)>
+where
+    S: ShieldedStore,
+    P: OrchardProver,
+    IS: Signer<IdentityPublicKey>,
+{
+    identity_create_from_shielded_pool_dispatched(
+        sdk,
+        store,
+        anchor_cache,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        public_keys,
+        denomination,
+        send_to_address_on_creation_failure,
+        identity_signer,
+        None,
+        prover,
+    )
+    .await
+}
+
+/// [`identity_create_from_shielded_pool`], with the spend shown to the host's hook `dispatch`
+/// before its first broadcast when there is one ([`ShieldedDispatch`]).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::wallet) async fn identity_create_from_shielded_pool_dispatched<S, P, IS>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    anchor_cache: &RecordedAnchorCache,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &OrchardKeySet,
+    account: u32,
+    public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
+    denomination: u64,
+    send_to_address_on_creation_failure: PlatformAddress,
+    identity_signer: &IS,
+    dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
 ) -> WalletResult<(Identifier, Identity)>
 where
@@ -2844,6 +3020,7 @@ where
             sdk,
             store,
             persister,
+            dispatch,
             id,
             &pending_entry,
             anchor_bytes,
@@ -2985,6 +3162,7 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     anchor: [u8; 32],
@@ -3000,6 +3178,7 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
     save_spend_then_broadcast(
         store,
         persister,
+        dispatch.map(SpendDispatch::of_credit_spend),
         id,
         pending_entry,
         anchor,
@@ -3605,9 +3784,13 @@ pub async fn plan_spend<S: ShieldedStore>(
     kind: ShieldedSpendKind,
     amount: ShieldedSpendAmount,
 ) -> WalletResult<ShieldedSpendPlan> {
-    let (unspent, version) =
-        planning_notes(sdk, store, SubwalletId::new(wallet_id, account)).await?;
+    let PlanningNotes {
+        unspent,
+        held,
+        version,
+    } = planning_notes(sdk, store, SubwalletId::new(wallet_id, account)).await?;
     note_selection::plan_spend(&unspent, kind, amount, version)
+        .map_err(|e| with_held_credits(e, held))
 }
 
 /// Plan the same Core output that [`withdraw_with_plan`] will price.
@@ -3619,9 +3802,14 @@ pub async fn plan_withdrawal<S: ShieldedStore>(
     amount: ShieldedSpendAmount,
     core_fee_per_byte: u32,
 ) -> WalletResult<ShieldedSpendPlan> {
-    let (unspent, version) = planning_notes(sdk, store, id).await?;
+    let PlanningNotes {
+        unspent,
+        held,
+        version,
+    } = planning_notes(sdk, store, id).await?;
     let script = CoreScript::from_bytes(to_address.script_pubkey().to_bytes());
     note_selection::plan_withdrawal(&unspent, &script, amount, core_fee_per_byte, version)
+        .map_err(|e| with_held_credits(e, held))
 }
 
 /// How long a fee preview waits to learn the network's protocol version.
@@ -3656,23 +3844,38 @@ pub(crate) async fn learn_network_version(sdk: &dash_sdk::Sdk) {
     }
 }
 
-/// The unspent notes to plan with and the version to price at, the network's
-/// ([`learn_network_version`]).
+/// What a spend is planned from, read under one store guard.
+struct PlanningNotes {
+    /// The notes the spend can select.
+    unspent: Vec<ShieldedNote>,
+    /// The credits of the account's other unspent notes, which pending spends reserve.
+    held: u64,
+    /// The version to price at, the network's ([`learn_network_version`]).
+    version: &'static PlatformVersion,
+}
+
 async fn planning_notes<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
-) -> WalletResult<(Vec<ShieldedNote>, &'static PlatformVersion)> {
+) -> WalletResult<PlanningNotes> {
     learn_network_version(sdk).await;
     let version = sdk.version();
     ensure_plan_version_matches_network(sdk, version)?;
-    let unspent = store
-        .read()
-        .await
-        .get_unspent_notes(id)
-        .map_err(PlatformWalletError::shielded_store)?;
+    let (unspent, held) = {
+        let store = store.read().await;
+        let unspent = store
+            .get_unspent_notes(id)
+            .map_err(PlatformWalletError::shielded_store)?;
+        // Read for the text of a refusal only: a sum that does not read holds back no plan.
+        (unspent, store.reserved_balance(id).unwrap_or(0))
+    };
     ensure_plan_version_matches_network(sdk, version)?;
-    Ok((unspent, version))
+    Ok(PlanningNotes {
+        unspent,
+        held,
+        version,
+    })
 }
 
 fn payment_address_to_orchard(addr: &PaymentAddress) -> WalletResult<OrchardAddress> {
@@ -3762,6 +3965,8 @@ mod shield_recipient_tests {
 
 #[cfg(test)]
 mod redrive_tests;
+#[cfg(test)]
+pub(super) use redrive_tests::expect_epoch_refresh;
 
 #[cfg(test)]
 mod classify_spend_wait_failure_tests;

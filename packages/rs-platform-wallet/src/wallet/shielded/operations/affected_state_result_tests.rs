@@ -190,6 +190,7 @@ async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_pro
     let submitted = submit_private_document_payment(
         PrivateDocumentSubmission {
             store: &store,
+            dispatch: None,
             persister: None,
             wallet_id: WALLET,
             id,

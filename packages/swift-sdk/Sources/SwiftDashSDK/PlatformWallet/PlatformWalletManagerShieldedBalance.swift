@@ -42,6 +42,22 @@ public struct ShieldedBalanceUpdate: Sendable, Equatable {
         guard case .ready(let balance) = state else { return nil }
         return balance.accountBalance(account)
     }
+
+    /// Credits of the wallet's ordinary accounts held by payments that are
+    /// not settled yet, which `ordinaryBalance` leaves out; 0 while the
+    /// state is not ready.
+    public var ordinaryReservedCredits: UInt64 {
+        guard case .ready(let balance) = state else { return 0 }
+        return balance.ordinaryReservedCredits
+    }
+
+    /// Credits of one account held by payments that are not settled yet,
+    /// which `accountBalance(_:)` leaves out; 0 while the state is not
+    /// ready or the account is not bound.
+    public func accountReservedCredits(_ account: UInt32) -> UInt64 {
+        guard case .ready(let balance) = state else { return 0 }
+        return balance.accounts[account]?.reservedCredits ?? 0
+    }
 }
 
 public enum ShieldedBalanceState: Sendable, Equatable {
@@ -59,6 +75,10 @@ public struct ShieldedReadyBalance: Sendable, Equatable {
     /// balance unless `ordinaryBalanceEstablished`; read
     /// [`ordinaryBalance`] instead of this field.
     public let ordinarySpendableCredits: UInt64
+    /// Credits of the ordinary accounts held by payments that are not
+    /// settled yet, the total of their `reservedCredits` as Rust computes
+    /// it. Not in `ordinarySpendableCredits`.
+    public let ordinaryReservedCredits: UInt64
     /// Whether every ordinary account rests on restored notes or a
     /// completed scan. False for a wallet restored without history, whose
     /// credits read 0 before its first scan.
@@ -68,10 +88,12 @@ public struct ShieldedReadyBalance: Sendable, Equatable {
 
     public init(
         ordinarySpendableCredits: UInt64,
+        ordinaryReservedCredits: UInt64 = 0,
         ordinaryBalanceEstablished: Bool,
         accounts: [UInt32: ShieldedBalanceAccount]
     ) {
         self.ordinarySpendableCredits = ordinarySpendableCredits
+        self.ordinaryReservedCredits = ordinaryReservedCredits
         self.ordinaryBalanceEstablished = ordinaryBalanceEstablished
         self.accounts = accounts
     }
@@ -94,6 +116,12 @@ public struct ShieldedBalanceAccount: Sendable, Equatable {
     /// Credits a send from this account can select now. A known amount
     /// only when `established`.
     public let spendableCredits: UInt64
+    /// Credits of the account's unspent notes held by payments that are not
+    /// settled yet: one in progress, or one that may have been sent and is
+    /// sent again by later syncs. Not in `spendableCredits`, and not gone:
+    /// a shielded sync spends them or makes them spendable again. Show
+    /// them next to the balance when not zero.
+    public let reservedCredits: UInt64
     /// Whether `spendableCredits` is a known amount for this account. This
     /// is Rust's decision, sent per account; Swift does not derive it from
     /// `source` or anything else.
@@ -106,11 +134,13 @@ public struct ShieldedBalanceAccount: Sendable, Equatable {
 
     public init(
         spendableCredits: UInt64,
+        reservedCredits: UInt64 = 0,
         established: Bool,
         lastScannedIndex: UInt64?,
         source: ShieldedBalanceSource
     ) {
         self.spendableCredits = spendableCredits
+        self.reservedCredits = reservedCredits
         self.established = established
         self.lastScannedIndex = lastScannedIndex
         self.source = source
@@ -146,6 +176,7 @@ extension ShieldedBalanceUpdate {
             }
             state = .ready(ShieldedReadyBalance(
                 ordinarySpendableCredits: ffi.ordinary_spendable_credits,
+                ordinaryReservedCredits: ffi.ordinary_reserved_credits,
                 ordinaryBalanceEstablished: ffi.ordinary_balance_established,
                 accounts: try decodeAccounts(ffi.accounts, count: ffi.accounts_count)))
         default:
@@ -181,6 +212,7 @@ extension ShieldedBalanceUpdate {
             }
             accounts[entry.account_index] = ShieldedBalanceAccount(
                 spendableCredits: entry.spendable_credits,
+                reservedCredits: entry.reserved_credits,
                 established: entry.established,
                 lastScannedIndex: entry.has_last_scanned_index ? entry.last_scanned_index : nil,
                 source: source)

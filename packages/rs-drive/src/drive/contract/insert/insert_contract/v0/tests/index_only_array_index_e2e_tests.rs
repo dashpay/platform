@@ -727,7 +727,7 @@ fn should_drain_the_per_element_entries_of_an_expired_window() {
             );
         }
     }
-    // A later like drains the expired windows, entries and all
+    // The block of a later like drains the expired windows, entries and all
     insert_at(
         &drive,
         &contract,
@@ -737,6 +737,7 @@ fn should_drain_the_per_element_entries_of_an_expired_window() {
         None,
     )
     .expect("a later like inserts");
+    drive.end_block_for_expired_time_range_windows(later, None, platform_version());
     for window in windows.iter() {
         assert!(!window_stands(&drive, &contract, window));
     }
@@ -757,6 +758,7 @@ fn should_drain_the_per_element_entries_of_an_expired_window() {
         None,
     )
     .expect("a later like inserts");
+    drive.end_block_for_expired_time_range_windows(later, None, platform_version());
     assert!(windows
         .iter()
         .all(|window| !window_stands(&drive, &contract, window)));
@@ -821,8 +823,8 @@ fn should_delete_a_like_without_its_time_when_only_an_outliving_window_holds_it(
         }
     }
 
-    // A like again writes over the entries the deleted one left, and a later
-    // like drains the windows
+    // A like again writes over the entries the deleted one left, and the block of a
+    // later like drains the windows
     insert(&drive, &contract, &liked, true);
     let later = T_MS + 9 * DAY_MS;
     insert_at(
@@ -834,6 +836,7 @@ fn should_delete_a_like_without_its_time_when_only_an_outliving_window_holds_it(
         None,
     )
     .expect("a later like inserts");
+    drive.end_block_for_expired_time_range_windows(later, None, platform_version());
     for window in windows.iter() {
         assert!(read_grove_element(
             &drive,

@@ -1553,6 +1553,33 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorShieldedBalanceHeld` (native code 130). The account's free
+         * shielded notes do not cover the payment, and others are held by a
+         * payment that is not settled yet. The held amount is not gone
+         * (`ShieldedLocalAccountBalance.reservedCredits`). Nothing was sent;
+         * it is not retryable as it is: a shielded sync settles the earlier
+         * payment. Never offer to pay that one again.
+         * ← Swift `PlatformWalletError.shieldedBalanceHeld`.
+         */
+        class ShieldedBalanceHeld(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPublicContactRequestAlreadyDelivered` (native code 131). A
+         * private contact request was asked for while a public one to the
+         * same identity had no proved outcome, and the wallet's read proved
+         * the public one on Platform. It is recorded as sent, and nothing was
+         * signed or paid: the two identities are linked on chain already,
+         * which a private request cannot undo. Not retryable as it is. Say
+         * that the public request was delivered and let the user choose
+         * whether to send a private one too; the same call, made again, sends
+         * it.
+         * ← Swift `PlatformWalletError.publicContactRequestAlreadyDelivered`.
+         */
+        class PublicContactRequestAlreadyDelivered(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorIdentityUpdateKeysAlreadyHeld` (native code 106). An identity
          * update would add keys that conflict with keys the identity
          * [identityId] (base58) already holds: by key id, or as the same key
@@ -2117,6 +2144,8 @@ sealed class DashSdkError(
             127 -> PlatformWallet.KeyExchangeSigningTurnedOff(message, cause)
             128 -> PlatformWallet.KeyExchangeRequestsUsedUp(message, cause)
             129 -> PlatformWallet.ContactInfoNotFullyReadable(message, cause)
+            130 -> PlatformWallet.ShieldedBalanceHeld(message, cause)
+            131 -> PlatformWallet.PublicContactRequestAlreadyDelivered(message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

@@ -18,6 +18,9 @@ pub(in crate::execution) mod expire_documents;
 /// Stores what a block asks its random seed for, which the next block draws
 pub(in crate::execution) mod store_random_requests;
 
+/// Removes the expired windows of time range indexes with a time to live, after the block's
+/// state transitions
+pub(in crate::execution) mod drain_expired_time_range_windows;
 /// Whether the last block asked its random seed for anything
 pub(crate) mod has_pending_random_requests;
 

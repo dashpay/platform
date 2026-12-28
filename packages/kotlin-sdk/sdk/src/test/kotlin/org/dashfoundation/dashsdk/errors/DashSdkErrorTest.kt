@@ -1017,6 +1017,39 @@ class DashSdkErrorTest {
         assertFalse("saving again meets the same refusal", mapped.isRetryable)
     }
 
+    /**
+     * A payment refused while an unsettled one holds other shielded notes
+     * keeps its own code, so the app can say where they are; not retryable.
+     */
+    @Test
+    fun shouldReportAHeldShieldedBalanceByItsOwnCode() {
+        val detail = "Insufficient shielded balance: available 1, required 2; 3 more is held"
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 130, detail, 0, 0, NOT_SENT, false,
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedBalanceHeld)
+        assertEquals(detail, mapped.message)
+        assertFalse("the same payment meets the same refusal", mapped.isRetryable)
+    }
+
+    /**
+     * A private request refused because the public one it waited on was
+     * delivered keeps its own code, so the app can say the pair is linked on
+     * chain already; nothing was sent, and it is not offered as a retry.
+     */
+    @Test
+    fun shouldReportADeliveredPublicContactRequestByItsOwnCode() {
+        val detail = "a public contact request to 4EfA was delivered"
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 131, detail, 0, 0, NOT_SENT, false,
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.PublicContactRequestAlreadyDelivered)
+        assertEquals(detail, mapped.message)
+        assertFalse("a second private request is the user's choice", mapped.isRetryable)
+    }
+
     @Test
     fun consumedShieldedIdentityCreateCode91MapsTyped() {
         val detail = "Shielded identity create did not create its identity"

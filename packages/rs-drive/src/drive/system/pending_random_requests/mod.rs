@@ -66,7 +66,7 @@ impl PendingRandomRequests {
 mod tests {
     use super::{PendingRandomRequests, PendingRandomRequestsV0, PENDING_RANDOM_REQUESTS_KEY};
     use crate::drive::document::draw_random_document_properties::RandomDocumentRequest;
-    use crate::drive::system::misc_path;
+    use crate::drive::system::{misc_path, misc_path_vec};
     use crate::drive::Drive;
     use crate::error::drive::DriveError;
     use crate::error::Error;
@@ -74,7 +74,8 @@ mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::block::epoch::Epoch;
     use dpp::version::PlatformVersion;
-    use grovedb::Element;
+    use grovedb::query_result_type::QueryResultType;
+    use grovedb::{Element, PathQuery, Query};
 
     fn requests(documents: u8) -> PendingRandomRequests {
         PendingRandomRequests::V0(PendingRandomRequestsV0 {
@@ -95,12 +96,18 @@ mod tests {
         })
     }
 
-    fn root_hash(drive: &Drive, platform_version: &PlatformVersion) -> [u8; 32] {
-        drive
-            .grove
-            .root_hash(None, &platform_version.drive.grove_version)
-            .unwrap()
-            .expect("the root hash")
+    fn misc(drive: &Drive, platform_version: &PlatformVersion) -> Vec<(Vec<u8>, Element)> {
+        let query = PathQuery::new_unsized(misc_path_vec(), Query::new_range_full());
+        let (found, _) = drive
+            .grove_get_raw_path_query(
+                &query,
+                None,
+                QueryResultType::QueryKeyElementPairResultType,
+                &mut vec![],
+                &platform_version.drive,
+            )
+            .expect("the items read");
+        found.to_key_elements()
     }
 
     #[test]
@@ -112,7 +119,7 @@ mod tests {
                 .fetch_pending_random_requests(None, platform_version)
                 .expect("the item reads")
         };
-        let empty_root = root_hash(&drive, platform_version);
+        let before = misc(&drive, platform_version);
         assert_eq!(fetch(&drive), None);
 
         drive
@@ -130,7 +137,7 @@ mod tests {
             .delete_pending_random_requests(None, platform_version)
             .expect("the item is deleted");
         assert_eq!(fetch(&drive), None);
-        assert_eq!(root_hash(&drive, platform_version), empty_root);
+        assert_eq!(misc(&drive, platform_version), before);
     }
 
     /// The bytes are part of the state every node agrees on.

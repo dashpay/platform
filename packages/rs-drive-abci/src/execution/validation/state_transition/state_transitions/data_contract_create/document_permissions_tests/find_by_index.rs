@@ -53,7 +53,7 @@ async fn register_local(requests: Value, platform_version: &PlatformVersion) -> 
         .0
 }
 
-async fn register(
+pub(super) async fn register(
     owner: &Owner,
     contract: Value,
     nonce: u64,
@@ -82,7 +82,7 @@ async fn register_foreign(
 
 /// Reopen the actual bytes committed at protocol version 15, with full validation at
 /// the latest version, then submit the same contract with its version incremented.
-async fn update_registered(owner: &Owner, id: Identifier) -> Outcome {
+pub(super) async fn update_registered(owner: &Owner, id: Identifier) -> Outcome {
     let stored = owner
         .platform
         .drive

@@ -63,7 +63,8 @@ use super::{
 ///   against a reference reading `$actorId` with the identity signing it, which generation 1
 ///   is not handed: a `findBy` source, a function param, a `where` equality on the writer and a
 ///   `notEqual` or `contains` bound naming the actor read it, while every place naming
-///   `$ownerId` reads the owner as generation 1 reads the writer. It also bills the elements
+///   `$ownerId` reads the owner as generation 1 reads the writer. The references of one write
+///   read at most `max_referenced_contracts_per_document` different contracts. It also bills the elements
 ///   of a list an `inList` reference or role leaf collects, `where_list_credits_per_element`
 ///   each, once per list for a write's references and once for a decision's role leaves,
 ///   before the value is checked, which generation 1 does not. A role leaf finding a document
@@ -109,6 +110,13 @@ use super::{
 ///   On every document type the transfer's also refuses a recipient that is no identity.
 /// - the batch `token_claim_to_pool_transition_structure_validation`, 1 rather than 0:
 ///   a version 1 claim signs an amount in `1..=i64::MAX`. Version 0 keeps its structure checks.
+/// - the contract update `basic_structure`, `Some(3)` rather than `Some(2)`: the token rules a
+///   stored token may not meet are left to the state validation, which holds only the tokens
+///   the update adds to them (`DataContract::validate_added_tokens`).
+/// - the batch `token_config_update_transition_structure_validation`, 1 rather than 0: names
+///   and decimals a change sets follow the rules of a new token's, and a change of the
+///   recipient of new tokens, or of whether a minter may choose one, leaves the token a
+///   possible recipient.
 /// - `validate_identity_public_keys_limits`, `Some(1)` rather than `Some(0)`: a temporary
 ///   classical key, an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only because it has
 ///   an expiry, is refused when that expiry is more than
@@ -238,6 +246,12 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .state_transitions
                     .masternode_vote_state_transition
             },
+            contract_update_state_transition: DriveAbciStateTransitionValidationVersion {
+                basic_structure: Some(3), // the state validation checks the tokens an update adds
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .contract_update_state_transition
+            },
             batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
                 basic_structure: 1,
                 state: 1,
@@ -251,6 +265,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 identity_minimum_balance_pre_check: 2, // multi-item refusals are funded by the signer
                 revision: 1, // check the count before reading contract nonces
                 token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
+                token_config_update_transition_structure_validation: 1, // a change follows the rule of a new token it touches
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
                 advanced_structure: 3, // a cost in another contract's token is signed for like a transfer of it
                 transform_into_action: 3, // the per-document generation 1 on types with permissions

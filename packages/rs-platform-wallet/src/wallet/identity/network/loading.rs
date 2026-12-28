@@ -130,6 +130,12 @@ impl IdentityWallet {
                         lookup.unverified[0]
                     )))
                 }
+                None if lookup.too_many_holders => {
+                    Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "more identities hold a master key of identity index {identity_index} \
+                         than the wallet reads, and none of those it read is the wallet's"
+                    )))
+                }
                 None => {
                     self.ensure_current_generation().await?;
                     Ok(None)
@@ -224,14 +230,12 @@ impl IdentityWallet {
                 identity = managed.identity.clone();
             }
         }
-        self.watch_earlier_top_ups(
-            identity_index,
-            match source {
-                LoadKeyHashSource::Seed(seed) => Some(seed),
-                LoadKeyHashSource::ResidentWallet => None,
-            },
-        )
-        .await;
+        let seed = match source {
+            LoadKeyHashSource::Seed(seed) => Some(seed),
+            LoadKeyHashSource::ResidentWallet => None,
+        };
+        self.watch_earlier_top_ups(identity_index, seed).await;
+        self.watch_earlier_private_payments(seed).await;
         self.read_nonces_again(&identity_id).await;
 
         match self.fetch_owned_dpns_names(identity_id, None).await {

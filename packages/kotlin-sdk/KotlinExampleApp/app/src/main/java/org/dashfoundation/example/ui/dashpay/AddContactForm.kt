@@ -89,24 +89,27 @@ internal class AddContactForm {
 
     /**
      * Send was tapped: looks whether the recipient of [submission] sent a request
-     * that waits ([theirRequestWaits]), then asks ([collision]) or [send]s. Nothing
-     * goes out past that look: one that failed, or that ended with its screen, sends
-     * nothing. Returns why it failed, null when it did not.
+     * that waits ([theirRequestWaits]), then asks ([collision]) or [send]s. Where it
+     * waits, [repliesPrivately] says whether the wallet answers it privately, so that the
+     * question can say what it costs. Nothing goes out past that look: one that failed, or
+     * that ended with its screen, sends nothing. Returns why it failed, null when it did
+     * not.
      */
     suspend fun submit(
         submission: ContactRequestSubmission,
         theirRequestWaits: suspend () -> Boolean,
+        repliesPrivately: suspend () -> Boolean,
         send: suspend (ContactRequestSubmission) -> Unit,
     ): String? {
-        val waits = try {
-            theirRequestWaits()
+        val answer = try {
+            if (theirRequestWaits()) submission.answering(privately = repliesPrivately()) else null
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             return "It could not be read whether this contact sent you a request, so nothing was sent. " +
                 "Try again. ${errorMessageWithCode(e).orEmpty()}"
         }
         currentCoroutineContext().ensureActive()
-        if (waits) collision = submission else send(submission)
+        if (answer != null) collision = answer else send(submission)
         return null
     }
 
@@ -141,6 +144,7 @@ internal class AddContactForm {
                     form.collision?.sendPrivately,
                     form.collision?.accountLabel,
                     form.collision?.dpnsLabel,
+                    form.collision?.repliesPrivately,
                 )
             },
             restore = { saved ->
@@ -164,6 +168,7 @@ internal class AddContactForm {
                     val isPrivate = flag()
                     val label = text()
                     val dpnsLabel = text()
+                    val repliesPrivately = flag()
                     collision = both(recipient, route) { id, name ->
                         ContactRequestSubmission(
                             recipient = id.hexToBytes(),
@@ -171,6 +176,7 @@ internal class AddContactForm {
                             sendPrivately = isPrivate,
                             accountLabel = label,
                             dpnsLabel = dpnsLabel,
+                            repliesPrivately = repliesPrivately,
                         )
                     }
                 }

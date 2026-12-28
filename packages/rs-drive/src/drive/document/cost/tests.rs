@@ -7,6 +7,7 @@ use crate::drive::document::fixture_contracts::{
 };
 use crate::drive::document::{make_document_reference, uses_current_document_history_layout};
 use crate::drive::{Drive, RootTree};
+use crate::fees::op::LowLevelDriveOperation;
 use crate::util::grove_operations::DirectQueryType;
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
@@ -1641,6 +1642,95 @@ fn should_price_a_time_window_with_a_ttl_without_flags_as_processing() {
         .processing
         .iter()
         .any(|part| part.code == "timeWindowTtl" && part.credits.new_values > 0));
+    // The removal of every tree the first document of its windows creates, and of each
+    // window's queue entry, is prepaid, exactly as Drive charges it; a document whose
+    // values are stored creates none.
+    let prepaid: Credits = drive
+        .add_document_for_contract_operations(
+            DocumentAndContractInfo {
+                owned_document_info: OwnedDocumentInfo {
+                    document_info: DocumentRefInfo((&document, None)),
+                    owner_id: None,
+                },
+                contract: &contract,
+                document_type: ping,
+            },
+            false,
+            &BlockInfo::default_with_time(document.created_at().expect("created at")),
+            &mut None,
+            &mut None,
+            Some(&drive.grove.start_transaction()),
+            platform_version,
+        )
+        .expect("expected the operations")
+        .into_iter()
+        .map(|operation| match operation {
+            LowLevelDriveOperation::PreCalculatedFeeResult(fee) => fee.processing_fee,
+            _ => 0,
+        })
+        .sum();
+    let cleanup = cost
+        .processing
+        .iter()
+        .find(|part| part.code == "timeWindowCleanup")
+        .expect("expected the prepaid removal");
+    assert!(prepaid > 0);
+    assert_eq!(cleanup.credits.new_values, prepaid);
+    assert_eq!(cleanup.credits.known_values, 0);
+    assert!(cleanup.exact);
+    // Protocol version 15 charges nobody for the removal and keeps no queue.
+    let before = PlatformVersion::get(15).expect("protocol version 15 exists");
+    let cost_before = document_create_cost(
+        &contract,
+        ping,
+        &document,
+        &CostAssumptions::new(before),
+        before,
+    )
+    .expect("expected a cost");
+    assert!(cost_before
+        .processing
+        .iter()
+        .all(|part| part.code != "timeWindowCleanup"));
+    // From protocol version 16 each of the four windows also writes its queue entry: a key
+    // of the expiry time, the contract id, `ping`, a zero byte and the index's level key,
+    // and an empty item, priced like the windows' other elements.
+    let window_bytes = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "timeWindowTtl")
+            .expect("expected the time window part")
+            .credits
+    };
+    let level_key = ping.indexes()["recent"]
+        .time_range
+        .as_ref()
+        .expect("a window")
+        .storage_key("$createdAt");
+    let entry_key_len = (8 + 32 + "ping".len() + 1 + level_key.len()) as u32;
+    let entry_value_len = grovedb::Element::Item(vec![], None)
+        .serialized_size(&platform_version.drive.grove_version)
+        .expect("expected the entry's size") as u32;
+    let entry_bytes = u64::from(new_element_bytes(
+        entry_key_len,
+        PricedElement::Serialized {
+            serialized_len: entry_value_len,
+        },
+        NodeKind::Normal,
+    ));
+    assert_eq!(
+        window_bytes(&cost).new_values - window_bytes(&cost_before).new_values,
+        4 * entry_bytes
+            * platform_version
+                .fee_version
+                .storage
+                .ttl_ephemeral_disk_usage_credit_per_byte
+    );
+    assert_eq!(
+        window_bytes(&cost).known_values,
+        window_bytes(&cost_before).known_values,
+        "a document whose windows stand writes no entry"
+    );
     // What is not ephemeral is storage, exactly as Drive charges it.
     let fee = insert_at(
         &drive,
