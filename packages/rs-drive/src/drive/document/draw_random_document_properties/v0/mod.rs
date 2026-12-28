@@ -1,7 +1,7 @@
 use crate::drive::contract::DataContractFetchInfo;
 use crate::drive::document::draw_random_document_properties::RandomDocumentRequest;
 use crate::drive::document::expiration::pricing::{
-    document_remaining_lifetime_ms, document_ttl_pricing,
+    document_expiration_cleanup_fee_for_bytes, document_remaining_lifetime_ms, document_ttl_pricing,
 };
 use crate::drive::document::paths::contract_documents_primary_key_path;
 use crate::drive::Drive;
@@ -79,7 +79,9 @@ impl Drive {
 
     /// Generation 0 of [`Self::prepay_random_document_draw`], priced on the document holding a
     /// value of its range in the place of each pending one: every value of an integer type
-    /// takes the same bytes, in the document and in an index key.
+    /// takes the same bytes, in the document and in an index key. The reduced type of the index
+    /// entries does not tell a tree that only another index ranks, so the higher price of removing
+    /// such a tree from an expired window is not in it.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn prepay_random_document_draw_v0(
@@ -131,10 +133,21 @@ impl Drive {
             },
             ..Default::default()
         });
-        let mut drive_operations = vec![match ttl_pricing {
-            Some(pricing) => growth.retag_ephemeral_with(pricing),
-            None => growth,
-        }];
+        let mut drive_operations = match ttl_pricing {
+            // The deletion of the bytes the draw adds is prepaid too, as a change of the
+            // document prepays it for those it adds
+            Some(pricing) => vec![
+                growth.retag_ephemeral_with(pricing),
+                LowLevelDriveOperation::PreCalculatedFeeResult(FeeResult::default_with_fees(
+                    0,
+                    document_expiration_cleanup_fee_for_bytes(
+                        drawn_length.saturating_sub(stored_length) as u64,
+                        &platform_version.fee_version,
+                    )?,
+                )),
+            ],
+            None => vec![growth],
+        };
 
         self.add_estimated_drawn_index_entries_v0(
             &drawn_document,
@@ -1314,6 +1327,45 @@ mod tests {
             "an hour of storage costs less than storage for good: {} against {}",
             fleeting.storage_fee,
             lasting.storage_fee
+        );
+
+        // It also prepays the deletion of the bytes the draw adds to it
+        let mut free_deletion = platform_version.clone();
+        free_deletion
+            .fee_version
+            .document_ttl
+            .cleanup_processing_cost_per_document_byte = 0;
+        let without_deletion = drive
+            .prepay_random_document_draw(
+                &fleeting_card,
+                Identifier::from(OWNER),
+                &contract,
+                contract
+                    .document_type_for_name("fleetingCard")
+                    .expect("the type"),
+                &BlockInfo::default(),
+                None,
+                &free_deletion,
+            )
+            .expect("the prepayment is priced");
+        let mut drawn_card = fleeting_card.clone();
+        drawn_card.set("rarity", Value::I64(1));
+        let length = |document: &Document| {
+            let document_type = contract
+                .document_type_for_name("fleetingCard")
+                .expect("the type");
+            document
+                .serialize(document_type, &contract, platform_version)
+                .expect("serializes")
+                .len() as u64
+        };
+        assert_eq!(
+            fleeting.processing_fee - without_deletion.processing_fee,
+            (length(&drawn_card) - length(&fleeting_card))
+                * platform_version
+                    .fee_version
+                    .document_ttl
+                    .cleanup_processing_cost_per_document_byte
         );
     }
 
