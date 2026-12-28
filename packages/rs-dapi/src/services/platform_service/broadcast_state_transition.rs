@@ -471,7 +471,7 @@ mod tests {
     use axum::routing::post;
     use axum::{Json, Router};
     use dapi_grpc::platform::v0::platform_server::Platform;
-    use dpp::platform_value::{BinaryData, Identifier};
+    use dpp::platform_value::{BinaryData, Identifier, platform_value};
     use dpp::serialization::PlatformSerializable;
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
@@ -479,7 +479,7 @@ mod tests {
     use dpp::state_transition::split_form::RawStateTransition;
     use dpp::state_transition::{self, StateTransition};
     use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
-    use rs_dapi_client::transport::TransportError;
+    use rs_dapi_client::transport::{TransportError, TransportRequest};
     use serde_json::{Value, json};
     use std::collections::VecDeque;
     use std::net::Ipv4Addr;
@@ -655,7 +655,6 @@ mod tests {
         };
         use axum::{Json, Router, routing::post};
         use dpp::consensus::ConsensusError;
-        use dpp::platform_value::platform_value;
         use dpp::serialization::PlatformSerializableWithPlatformVersion;
         use serde::Deserialize;
         use serde_json::{Value, json};
@@ -1426,6 +1425,92 @@ mod tests {
                 transport.committed_height(),
                 (code == -32006).then_some(12345)
             );
+        }
+    }
+
+    /// The `info` Drive puts on a CheckTx response: base64 of the CBOR map holding its error.
+    fn drive_error_info(message: &str) -> String {
+        let cbor = platform_value!({ "message": message })
+            .to_cbor_buffer()
+            .expect("encode cbor");
+        BASE64_STANDARD.encode(cbor)
+    }
+
+    /// The status a broadcast answers with, and whether the client takes the node to have
+    /// possibly accepted the transition.
+    async fn classified_broadcast(replies: Vec<Value>) -> (tonic::Status, bool) {
+        let stub = StubTenderdash::start(replies).await;
+        let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+        let status = service
+            .broadcast_state_transition(broadcast_request_from_source(vec![1], "203.0.113.12"))
+            .await
+            .expect_err("the broadcast fails");
+        assert!(
+            stub.state.replies.lock().unwrap().is_empty(),
+            "every scripted reply was asked for"
+        );
+        let possibly_accepted = BroadcastStateTransitionRequest::default()
+            .classify_error(&TransportError::Grpc(status.clone()))
+            .possibly_accepted;
+        (status, possibly_accepted)
+    }
+
+    fn assert_internal_with_code(status: &tonic::Status, code: &str) {
+        assert_eq!(status.code(), Code::Internal);
+        assert_eq!(status.metadata().get("code").unwrap(), code);
+    }
+
+    #[tokio::test]
+    async fn should_let_the_client_read_a_failed_check_tx_as_not_accepted() {
+        let text = "storage: identity: critical balance overflow error";
+        let (status, possibly_accepted) = classified_broadcast(vec![json!({
+            "result": {"code": 13, "data": "", "info": drive_error_info(text)}
+        })])
+        .await;
+
+        assert_internal_with_code(&status, "13");
+        assert!(!possibly_accepted);
+        assert_eq!(
+            TransportError::Grpc(status)
+                .check_tx_internal_error()
+                .as_deref(),
+            Some(text)
+        );
+    }
+
+    /// After a cache hit an earlier copy may still be admitted, so the failed recheck must not
+    /// reach the client in the shape of a refused delivery.
+    #[tokio::test]
+    async fn should_keep_a_failed_recheck_after_a_cache_hit_uncertain() {
+        let text = "storage: identity: a unique key with that hash already exists";
+        for (data, info) in [
+            (String::new(), drive_error_info(text)),
+            (drive_error_info(text), String::new()),
+        ] {
+            let (status, possibly_accepted) = classified_broadcast(vec![
+                json!({"result": {"code": 1, "data": "tx already exists in cache"}}),
+                json!({"error": {"code": -32603, "message": "transaction ABCD not found"}}),
+                json!({"result": {}}),
+                json!({"result": {"code": 13, "data": data, "info": info}}),
+            ])
+            .await;
+
+            assert_internal_with_code(&status, "13");
+            assert!(possibly_accepted, "{status:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn should_keep_a_json_rpc_error_uncertain() {
+        let data = drive_error_info("storage: identity: a unique key already exists");
+        for code in [-32603, 13] {
+            let (status, possibly_accepted) = classified_broadcast(vec![json!({
+                "error": {"code": code, "message": "Internal error", "data": data.clone()}
+            })])
+            .await;
+
+            assert_internal_with_code(&status, &code.to_string());
+            assert!(possibly_accepted, "{status:?}");
         }
     }
 }

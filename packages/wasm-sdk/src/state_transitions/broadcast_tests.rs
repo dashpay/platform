@@ -15,6 +15,7 @@ use dapi_grpc::platform::v0::{
     GetRecentStateTransitionStatusRequest, GetRecentStateTransitionStatusResponse, Proof,
     WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
 };
+use dapi_grpc::tonic::metadata::MetadataValue;
 use dapi_grpc::tonic::{Code, Status};
 use dapi_grpc::Message;
 use dash_sdk::dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
@@ -22,7 +23,8 @@ use dash_sdk::dpp::dashcore::Network;
 use dash_sdk::dpp::data_contract::{DataContract, TokenConfiguration};
 use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dash_sdk::dpp::platform_value::Identifier;
+use dash_sdk::dpp::platform_value::string_encoding::{encode, Encoding};
+use dash_sdk::dpp::platform_value::{platform_value, Identifier, Value};
 use dash_sdk::dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dash_sdk::dpp::state_transition::proof_result::{
@@ -228,6 +230,86 @@ fn transfer_fixture() -> (StateTransition, IdentityPublicKeyWasm, IdentitySigner
     }
     .into();
     (transition, key, signer)
+}
+
+/// DAPI's answer when Drive failed to evaluate the CheckTx of the bytes just sent.
+fn failed_check_tx(text: &str) -> Status {
+    let cbor = |value: Value| value.to_cbor_buffer().expect("encode CBOR");
+    let info = encode(
+        &cbor(platform_value!({ "message": text })),
+        Encoding::Base64,
+    );
+    let mut status = Status::internal("drive failed");
+    status
+        .metadata_mut()
+        .insert("code", "13".parse().expect("header value"));
+    status.metadata_mut().insert_bin(
+        "drive-error-data-bin",
+        MetadataValue::from_bytes(&cbor(platform_value!({ "code": 13, "message": info }))),
+    );
+    status
+}
+
+/// A node whose CheckTx Drive failed to evaluate did not take the transition, so the call
+/// ends with Drive's error and asks for no result.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_a_failed_check_tx_without_sending_a_wait() {
+    let text = "storage: identity: critical balance overflow error";
+    let (transition, key, signer) = transfer_fixture();
+    let version = PlatformVersion::latest();
+    let intent = IdentityTransitionIntent::sign(transition, &key.into(), &signer, None, version)
+        .await
+        .unwrap();
+    let raw = intent.first_attempt();
+    let broadcast = raw.broadcast_request_for_state_transition().unwrap();
+    let wait = default_wait_request(raw.id(), version);
+    let address = "http://127.0.0.1:9000"
+        .parse::<rs_dapi_client::Address>()
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    // The mock runs no retry loop, so the transport's reading of this one answer is the
+    // history of the call.
+    let failure = TransportError::Grpc(failed_check_tx(text));
+    dump(
+        directory.path(),
+        &broadcast,
+        Err(ExecutionError {
+            possibly_accepted: broadcast.classify_error(&failure).possibly_accepted,
+            inner: DapiClientError::Transport(failure),
+            retries: 0,
+            address: Some(address.clone()),
+        }),
+    );
+    dump(
+        directory.path(),
+        &wait,
+        Ok(ExecutionResponse {
+            inner: WaitForStateTransitionResultResponse::default(),
+            retries: 0,
+            address,
+        }),
+    );
+    let mut inner = SdkBuilder::new_mock()
+        .with_version(version)
+        .with_dump_dir(directory.path())
+        .build()
+        .unwrap();
+    let client = WasmSdk::new_for_testing(inner.clone(), None);
+
+    let error = client
+        .broadcast_raw_state_transition_and_wait(
+            &RawStateTransitionWasm::from(raw.clone()),
+            Some(ProofGuaranteeWasm::AffectedState),
+            None,
+        )
+        .await
+        .err()
+        .expect("the broadcast fails");
+
+    assert_eq!(error.kind(), WasmSdkErrorKind::DriveInternalError);
+    assert!(error.message().ends_with(text), "{}", error.message());
+    assert_eq!(inner.mock().request_count(&broadcast).await, 1);
+    assert_eq!(inner.mock().request_count(&wait).await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

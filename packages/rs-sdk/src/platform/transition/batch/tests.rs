@@ -4,6 +4,7 @@ use crate::internal_cache::IdentityContractPair;
 use crate::platform::emergency_switches::{
     EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
 };
+use crate::error::test_statuses::failed_check_tx;
 use crate::platform::transition::broadcast::retry_tests::{retrying_broadcast, Attempt};
 use crate::platform::transition::broadcast::{batch_broadcast_error, default_wait_request, BroadcastStateTransition, StateBeforeBlockVerification, StateTransitionResultAroundBlock, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
@@ -2795,6 +2796,83 @@ async fn should_remember_uncertain_batch_dispatch_before_a_later_witness_refusal
             .unwrap_err();
         assert_eq!(intent.attempts().len(), 1);
         assert!(matches!(error, BatchError::Sdk(e) if e.is_state_transition_result_unconfirmed()));
+    }
+}
+
+/// A relay whose node answers that Drive failed to evaluate the CheckTx of the pair.
+struct FailedCheckTxRelay;
+
+#[async_trait]
+impl SplitBatchTransport for FailedCheckTxRelay {
+    async fn broadcast_pair(&self, _: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
+        Err(
+            DapiClientError::Transport(TransportError::Grpc(failed_check_tx("drive failed")))
+                .into(),
+        )
+    }
+}
+
+/// A failed CheckTx speaks for its own delivery only: it leaves a batch that may already be
+/// out unresolved, on the split relay and on the legacy fallback.
+#[tokio::test]
+async fn should_keep_a_batch_unresolved_when_a_failed_check_tx_follows_a_possible_delivery() {
+    for (legacy, delivered_before) in [(false, false), (false, true), (true, false), (true, true)] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (key, signer) = signer();
+        let witness_limit = if legacy { 0 } else { 9999 };
+        let mut intent = two(u64::MAX)
+            .with_verified_max_witness_bytes(witness_limit)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let request = intent.attempts()[0]
+            .raw()
+            .broadcast_request_for_state_transition()
+            .unwrap();
+        if delivered_before {
+            if legacy {
+                let mut dapi = sdk.mock_dapi().lock().await;
+                dapi.expect(
+                    &request,
+                    &Err(refused(Status::deadline_exceeded("timeout"), true)),
+                )
+                .unwrap();
+                drop(dapi);
+                assert!(intent.submit(&signer, None, None).await.is_err());
+                assert!(sdk.mock_dapi().lock().await.remove(&request));
+            } else {
+                assert!(intent
+                    .submit(&signer, None, Some(&TimedOutRelay))
+                    .await
+                    .is_err());
+            }
+        }
+        let result = if legacy {
+            sdk.mock_dapi()
+                .lock()
+                .await
+                .expect(
+                    &request,
+                    &Err(refused(failed_check_tx("drive failed"), false)),
+                )
+                .unwrap();
+            intent.submit(&signer, None, None).await
+        } else {
+            intent
+                .submit(&signer, None, Some(&FailedCheckTxRelay))
+                .await
+        };
+        let Err(BatchError::Sdk(error)) = result else {
+            panic!("expected the broadcast to fail: {result:?}");
+        };
+        assert_eq!(
+            error.is_state_transition_result_unconfirmed(),
+            delivered_before,
+            "legacy {legacy}: {error:?}"
+        );
+        assert_eq!(intent.attempts().len(), 1);
+        assert!(!intent.is_resolved());
     }
 }
 

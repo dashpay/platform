@@ -151,7 +151,9 @@ pub enum Error {
     /// Drive returned an internal error that is not a consensus error.
     ///
     /// Contains the decoded human-readable message extracted from the
-    /// `drive-error-data-bin` gRPC metadata (CBOR map, `message` field).
+    /// `drive-error-data-bin` gRPC metadata (CBOR map, `message` field), or,
+    /// for a CheckTx Drive failed to evaluate, from the encoded error info that
+    /// field then holds.
     /// Typically a storage-level failure (e.g., GroveDB constraint violation).
     #[error("Drive internal error: {0}")]
     DriveInternalError(String),
@@ -666,7 +668,7 @@ impl TryFrom<StateTransitionBroadcastErrorProto> for StateTransitionBroadcastErr
 // TODO: Decompose DapiClientError to more specific errors like connection, node error instead of DAPI client error
 impl From<DapiClientError> for Error {
     fn from(value: DapiClientError) -> Self {
-        if let DapiClientError::Transport(TransportError::Grpc(status)) = &value {
+        if let DapiClientError::Transport(transport @ TransportError::Grpc(status)) = &value {
             // If we have some consensus error metadata, we deserialize it and return as ConsensusError
             if let Some(consensus_error_value) = status
                 .metadata()
@@ -691,6 +693,10 @@ impl From<DapiClientError> for Error {
                         // TODO: Introduce a specific error for this case
                         Self::Generic(format!("Invalid consensus error encoding: {e}"))
                     });
+            }
+            // A failed CheckTx carries Drive's text still encoded
+            if let Some(message) = transport.check_tx_internal_error() {
+                return Self::DriveInternalError(message);
             }
             // Check drive-error-data-bin for decoded Drive error messages
             if status.code() == Code::Internal {
@@ -1510,6 +1516,79 @@ mod tests {
         fn test_deeply_nested_cbor_rejected_without_stack_exhaustion() {
             let payload = vec![0xA1u8; 60_000];
             assert!(super::extract_drive_error_message(&payload).is_none());
+        }
+    }
+}
+
+/// Statuses in DAPI's wire shape, for tests of how the SDK reads them.
+#[cfg(test)]
+pub(crate) mod test_statuses {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use ciborium::{cbor, Value};
+    use dapi_grpc::tonic::metadata::MetadataValue;
+    use dapi_grpc::tonic::Status;
+
+    fn cbor_bytes(value: Value) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&value, &mut bytes).expect("encode CBOR");
+        bytes
+    }
+
+    /// Drive's `info`: base64 of the CBOR map holding its error text.
+    pub(crate) fn drive_info(text: &str) -> String {
+        STANDARD.encode(cbor_bytes(cbor!({"message" => text}).expect("CBOR map")))
+    }
+
+    /// An `Internal` status with a `code` header and the matching `drive-error-data-bin`.
+    pub(crate) fn internal_status(code: i64, message: &str) -> Status {
+        let data = cbor_bytes(cbor!({"code" => code, "message" => message}).expect("CBOR map"));
+        let mut status = Status::internal("opaque");
+        status
+            .metadata_mut()
+            .insert("code", code.to_string().parse().expect("header value"));
+        status
+            .metadata_mut()
+            .insert_bin("drive-error-data-bin", MetadataValue::from_bytes(&data));
+        status
+    }
+
+    /// DAPI's answer when Drive failed to evaluate the CheckTx of the bytes just sent.
+    pub(crate) fn failed_check_tx(text: &str) -> Status {
+        internal_status(13, &drive_info(text))
+    }
+}
+
+#[cfg(test)]
+mod check_tx_internal_error_tests {
+    use super::test_statuses::{drive_info, failed_check_tx, internal_status};
+    use super::*;
+
+    const TEXT: &str = "storage: identity: critical balance overflow error";
+
+    fn converted(status: dapi_grpc::tonic::Status) -> Error {
+        DapiClientError::Transport(TransportError::Grpc(status)).into()
+    }
+
+    #[test]
+    fn should_give_drives_text_for_a_check_tx_drive_failed_to_evaluate() {
+        let error = converted(failed_check_tx(TEXT));
+        assert!(
+            matches!(&error, Error::DriveInternalError(text) if text == TEXT),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn should_keep_the_text_of_other_internal_statuses() {
+        let envelope = drive_info(TEXT);
+        // A JSON-RPC error carries the same text, but says nothing about admission.
+        for (code, message) in [(-32603, envelope.as_str()), (13, "plain text")] {
+            let error = converted(internal_status(code, message));
+            assert!(
+                matches!(&error, Error::DriveInternalError(text) if text == message),
+                "{error:?}"
+            );
         }
     }
 }

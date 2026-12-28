@@ -1,9 +1,25 @@
 //! Classification belongs to the broadcast transport, never to generic reads.
 use crate::transport::{RequestErrorClassification, TransportError};
 use crate::{CanRetry, TenderdashErrorCode};
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::{alphabet, Engine};
+use ciborium::Value;
 use dapi_grpc::platform::COMMITTED_HEIGHT_HEADER;
 use dapi_grpc::tonic::{Code, ConnectError};
 use std::error::Error;
+
+/// The largest CBOR map read out of a status.
+const MAX_ENVELOPE_SIZE: usize = 65_536;
+
+/// The code of Drive's own failure in a CheckTx response.
+const DRIVE_INTERNAL_ERROR: u8 = 13;
+
+/// Drive pads the base64 of its error info. The padding can be lost where the text is copied,
+/// so it is not required.
+const INFO_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
 
 const PROCESSING_REJECTION: &str = "State Transition processing error. Please report faulty state transition and try to create a new state transition with different hash as a workaround.";
 
@@ -21,6 +37,33 @@ impl TransportError {
         (kind.grpc_code() == status.code()).then_some(kind)
     }
 
+    /// Drive's error text when this is DAPI's answer that Drive failed to evaluate the CheckTx
+    /// of the bytes just sent, and nothing else.
+    ///
+    /// Tenderdash adds no transaction the application answered with a code, so such a node did
+    /// not accept this delivery. DAPI passes Drive's error info on still encoded only there.
+    /// After a cache hit or a JSON-RPC error, which say nothing about admission, it decodes the
+    /// text or sends none, even under the same status and code. Anything but the encoded info
+    /// is therefore `None`, and so is an answer that could be read two ways.
+    pub fn check_tx_internal_error(&self) -> Option<String> {
+        let Self::Grpc(status) = self;
+        let header = status.metadata().get("code")?.to_str().ok()?;
+        if status.code() != Code::Internal || header != DRIVE_INTERNAL_ERROR.to_string() {
+            return None;
+        }
+        let data = status
+            .metadata()
+            .get_bin("drive-error-data-bin")?
+            .to_bytes()
+            .ok()?;
+        let (code, info) = read_error_map(&data)?;
+        if code != Some(Value::from(DRIVE_INTERNAL_ERROR)) {
+            return None;
+        }
+        let (_, message) = read_error_map(&INFO_BASE64.decode(info).ok()?)?;
+        (!message.is_empty()).then_some(message)
+    }
+
     /// Commit height reported by the node. This is a hint, not an inclusion proof.
     pub fn committed_height(&self) -> Option<u64> {
         if self.tenderdash_code()? != TenderdashErrorCode::TxAlreadyCommitted {
@@ -35,6 +78,36 @@ impl TransportError {
             .parse()
             .ok()
     }
+}
+
+/// The `code` and the text `message` of the CBOR map that is the whole of `bytes`. `None` when
+/// `bytes` are longer than [MAX_ENVELOPE_SIZE], something follows the map, or either key occurs
+/// twice.
+fn read_error_map(bytes: &[u8]) -> Option<(Option<Value>, String)> {
+    if bytes.len() > MAX_ENVELOPE_SIZE {
+        return None;
+    }
+    // ciborium reads one value and leaves what follows it. It bounds the nesting itself.
+    let mut rest = bytes;
+    let map = ciborium::from_reader::<Value, _>(&mut rest)
+        .ok()?
+        .into_map()
+        .ok()?;
+    if !rest.is_empty() {
+        return None;
+    }
+    let (mut code, mut message) = (None, None);
+    for (key, value) in map {
+        let field = match key.as_text() {
+            Some("code") => &mut code,
+            Some("message") => &mut message,
+            _ => continue,
+        };
+        if field.replace(value).is_some() {
+            return None;
+        }
+    }
+    Some((code, message?.into_text().ok()?))
 }
 
 pub(super) fn classify_error(error: &TransportError) -> RequestErrorClassification {
@@ -87,6 +160,10 @@ pub(super) fn classify_error(error: &TransportError) -> RequestErrorClassificati
         // does not rule out the original submission. Stop sending, but check its result.
         return uncertain(false);
     }
+    // This node did not take the bytes, and another may.
+    if error.check_tx_internal_error().is_some() {
+        return definite(error.can_retry());
+    }
     if status.code() == Code::AlreadyExists {
         return uncertain(!matches!(
             message,
@@ -116,6 +193,9 @@ pub(super) fn classify_error(error: &TransportError) -> RequestErrorClassificati
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use ciborium::Value;
     use dapi_grpc::tonic::metadata::MetadataValue;
     use dapi_grpc::tonic::Status;
 
@@ -252,5 +332,266 @@ mod tests {
                 .tenderdash_code(),
             None
         );
+    }
+
+    /// The CheckTx `info` of the report this classification exists for, without its final `=`.
+    const UNPADDED_INFO: &str = "oWdtZXNzYWdleG9zdG9yYWdlOiBpZGVudGl0eTogY3JpdGljYWwgYmFsYW5jZSBvdmVyZmxvdyBlcnJvcjogdHJ5aW5nIHRvIHNldCBiYWxhbmNlIHRvIG92ZXIgbWF4IGNyZWRpdHMgYW1vdW50IChpNjQ6Ok1BWCk";
+    const BALANCE_OVERFLOW: &str = "storage: identity: critical balance overflow error: trying to set balance to over max credits amount (i64::MAX)";
+
+    fn cbor(value: &Value) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(value, &mut bytes).unwrap();
+        bytes
+    }
+
+    fn map(entries: &[(&str, Value)]) -> Vec<u8> {
+        cbor(&Value::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (Value::from(*key), value.clone()))
+                .collect(),
+        ))
+    }
+
+    /// Drive's `info`: base64 of the CBOR map holding its error text.
+    fn info(message: &str) -> String {
+        STANDARD.encode(map(&[("message", Value::from(message))]))
+    }
+
+    /// DAPI's `drive-error-data-bin`.
+    fn drive_data(code: i64, message: &str) -> Vec<u8> {
+        map(&[
+            ("code", Value::from(code)),
+            ("message", Value::from(message)),
+            ("consensus_error", Value::Null),
+        ])
+    }
+
+    fn status(grpc: Code, header: Option<&str>, data: Option<&[u8]>) -> TransportError {
+        let mut status = Status::new(grpc, "opaque");
+        if let Some(header) = header {
+            status
+                .metadata_mut()
+                .insert("code", header.parse().unwrap());
+        }
+        if let Some(data) = data {
+            status
+                .metadata_mut()
+                .insert_bin("drive-error-data-bin", MetadataValue::from_bytes(data));
+        }
+        TransportError::Grpc(status)
+    }
+
+    /// The answer DAPI gives when Tenderdash returns CheckTx code 13 to a broadcast.
+    fn failed_check_tx(message: &str) -> TransportError {
+        status(Code::Internal, Some("13"), Some(&drive_data(13, message)))
+    }
+
+    #[test]
+    fn should_classify_a_check_tx_drive_failed_to_evaluate_as_not_accepted() {
+        let outcome = classify_error(&failed_check_tx(&info(BALANCE_OVERFLOW)));
+        assert!(!outcome.possibly_accepted);
+        assert!(outcome.retry);
+    }
+
+    #[test]
+    fn should_read_drives_text_with_and_without_base64_padding() {
+        assert_eq!(UNPADDED_INFO.len(), 163);
+        let padded = format!("{UNPADDED_INFO}=");
+        assert_eq!(padded, info(BALANCE_OVERFLOW));
+        for encoded in [UNPADDED_INFO, padded.as_str()] {
+            assert_eq!(
+                failed_check_tx(encoded)
+                    .check_tx_internal_error()
+                    .as_deref(),
+                Some(BALANCE_OVERFLOW)
+            );
+        }
+
+        // Only one envelope is opened.
+        let nested = info("inner");
+        assert_eq!(
+            failed_check_tx(&info(&nested)).check_tx_internal_error(),
+            Some(nested)
+        );
+    }
+
+    #[test]
+    fn should_keep_every_other_internal_status_possibly_accepted() {
+        let envelope = info(BALANCE_OVERFLOW);
+        let text = |message: &str| Value::from(message);
+        let encoded_map = |entries: &[(&str, Value)]| STANDARD.encode(map(entries));
+        let trailing = |mut bytes: Vec<u8>| {
+            bytes.push(0);
+            bytes
+        };
+        // The text DAPI reads out of a CheckTx `data` field after a cache hit.
+        let decoded = "storage: identity: a unique key with that hash already exists: the key already exists in the non unique set [135, 202]";
+
+        let mut cases = vec![
+            (
+                "JSON-RPC error",
+                status(
+                    Code::Internal,
+                    Some("-32603"),
+                    Some(&drive_data(-32603, &envelope)),
+                ),
+            ),
+            (
+                "another application code",
+                status(Code::Internal, Some("1"), Some(&drive_data(1, &envelope))),
+            ),
+            (
+                "malformed Tenderdash code",
+                status(
+                    Code::Internal,
+                    Some("4294967295"),
+                    Some(&drive_data(4294967295, &envelope)),
+                ),
+            ),
+            (
+                "processing rejection",
+                TransportError::Grpc(Status::internal(PROCESSING_REJECTION)),
+            ),
+            (
+                "no metadata",
+                TransportError::Grpc(Status::internal("opaque")),
+            ),
+            (
+                "no header",
+                status(Code::Internal, None, Some(&drive_data(13, &envelope))),
+            ),
+            ("no data", status(Code::Internal, Some("13"), None)),
+            (
+                "header and map disagree",
+                status(
+                    Code::Internal,
+                    Some("13"),
+                    Some(&drive_data(-32603, &envelope)),
+                ),
+            ),
+            (
+                "map without a code",
+                status(
+                    Code::Internal,
+                    Some("13"),
+                    Some(&map(&[("message", text(&envelope))])),
+                ),
+            ),
+            (
+                "map that is not CBOR",
+                status(Code::Internal, Some("13"), Some(&[0xff, 0x00])),
+            ),
+            (
+                "data that is not a map",
+                status(Code::Internal, Some("13"), Some(&cbor(&text(&envelope)))),
+            ),
+            (
+                "data with bytes after the map",
+                status(
+                    Code::Internal,
+                    Some("13"),
+                    Some(&trailing(drive_data(13, &envelope))),
+                ),
+            ),
+            (
+                "data with a second code",
+                status(
+                    Code::Internal,
+                    Some("13"),
+                    Some(&map(&[
+                        ("code", Value::from(13)),
+                        ("message", text(&envelope)),
+                        ("code", Value::from(-32603)),
+                    ])),
+                ),
+            ),
+            (
+                "data with a second message",
+                status(
+                    Code::Internal,
+                    Some("13"),
+                    Some(&map(&[
+                        ("code", Value::from(13)),
+                        ("message", text(&envelope)),
+                        ("message", text("another")),
+                    ])),
+                ),
+            ),
+            (
+                "data over the size limit",
+                status(
+                    Code::Internal,
+                    Some("13"),
+                    Some(&map(&[
+                        ("code", Value::from(13)),
+                        ("message", text(&envelope)),
+                        ("padding", Value::Bytes(vec![0; MAX_ENVELOPE_SIZE])),
+                    ])),
+                ),
+            ),
+            ("empty text", failed_check_tx("")),
+            (
+                "plain text",
+                failed_check_tx("storage: identity: balance overflow"),
+            ),
+            ("decoded text", failed_check_tx(decoded)),
+        ];
+        for (name, info) in [
+            ("envelope that is not base64", "not base64!".to_string()),
+            ("envelope that is not CBOR", STANDARD.encode([0xff, 0x00])),
+            (
+                "envelope that is not a map",
+                STANDARD.encode(cbor(&text("error"))),
+            ),
+            (
+                "envelope without a message",
+                encoded_map(&[("code", Value::from(13))]),
+            ),
+            ("envelope with an empty message", info("")),
+            (
+                "envelope whose message is not text",
+                encoded_map(&[("message", Value::from(13))]),
+            ),
+            (
+                "envelope with bytes after the map",
+                STANDARD.encode(trailing(map(&[("message", text("error"))]))),
+            ),
+            (
+                "envelope with a second message",
+                encoded_map(&[("message", text("error")), ("message", text("another"))]),
+            ),
+            (
+                "envelope with a second code",
+                encoded_map(&[
+                    ("code", Value::from(13)),
+                    ("message", text("error")),
+                    ("code", Value::from(-32603)),
+                ]),
+            ),
+            (
+                "envelope over the size limit",
+                info_of_length_over_the_limit(),
+            ),
+        ] {
+            cases.push((name, failed_check_tx(&info)));
+        }
+        cases.push((
+            "another gRPC code",
+            status(
+                Code::Unavailable,
+                Some("13"),
+                Some(&drive_data(13, &envelope)),
+            ),
+        ));
+
+        for (name, error) in cases {
+            assert_eq!(error.check_tx_internal_error(), None, "{name}");
+            assert!(classify_error(&error).possibly_accepted, "{name}");
+        }
+    }
+
+    fn info_of_length_over_the_limit() -> String {
+        info(&"e".repeat(MAX_ENVELOPE_SIZE))
     }
 }

@@ -4,6 +4,7 @@ use super::super::broadcast_request::BroadcastRequestForStateTransition;
 #[cfg(feature = "mocks")]
 use super::tests::document_create;
 use super::*;
+use crate::error::test_statuses::failed_check_tx;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 #[cfg(feature = "mocks")]
 use crate::SdkBuilder;
@@ -128,6 +129,15 @@ async fn retrying_submission(
     attempts: Vec<Attempt>,
     retries: usize,
 ) -> (Result<(), Error>, Vec<Vec<u8>>, usize) {
+    retrying_submission_with_banning(submission, attempts, retries, None).await
+}
+
+async fn retrying_submission_with_banning(
+    submission: &TransitionSubmission<'_>,
+    attempts: Vec<Attempt>,
+    retries: usize,
+    ban_failed_address: Option<bool>,
+) -> (Result<(), Error>, Vec<Vec<u8>>, usize) {
     let addresses =
         "http://127.0.0.1:3001,http://127.0.0.1:3002,http://127.0.0.1:3003,http://127.0.0.1:3004"
             .parse::<AddressList>()
@@ -142,6 +152,7 @@ async fn retrying_submission(
         RequestSettings {
             retries: Some(retries),
             timeout: Some(Duration::from_millis(1)),
+            ban_failed_address,
             ..Default::default()
         },
         |request, settings| {
@@ -929,4 +940,92 @@ fn should_preserve_committed_for_a_non_batch_broadcast() {
         Some(TenderdashErrorCode::TxAlreadyCommitted)
     );
     check_broadcast_for_wait(Err(error)).unwrap();
+}
+
+const DRIVE_ERROR: &str = "storage: identity: critical balance overflow error";
+
+fn failed_check_tx_attempt() -> Attempt {
+    Attempt::Error(failed_check_tx(DRIVE_ERROR))
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_return_a_failed_check_tx_without_waiting() {
+    let (outcome, sent, _) =
+        retrying_broadcast(&signed_transition(), vec![failed_check_tx_attempt()], 0).await;
+    assert_eq!(sent.len(), 1);
+    let result: Result<(), Error> = wait_after_broadcast(outcome, async {
+        panic!("a transition no node accepted has no result to wait for")
+    })
+    .await;
+    assert!(
+        matches!(&result, Err(Error::DriveInternalError(text)) if text == DRIVE_ERROR),
+        "{result:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_wait_when_an_attempt_before_or_after_a_failed_check_tx_was_uncertain() {
+    for attempts in [
+        vec![Attempt::Stall, failed_check_tx_attempt()],
+        vec![failed_check_tx_attempt(), Attempt::Stall],
+    ] {
+        let (outcome, sent, _) = retrying_broadcast(&signed_transition(), attempts, 1).await;
+        assert_eq!(sent.len(), 2);
+        assert!(outcome
+            .as_ref()
+            .unwrap_err()
+            .is_state_transition_result_unconfirmed());
+        assert_eq!(
+            wait_after_broadcast(outcome, async { Ok(42) })
+                .await
+                .unwrap(),
+            42
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_succeed_when_another_node_accepts_after_a_failed_check_tx() {
+    let (outcome, sent, _) = retrying_broadcast(
+        &signed_transition(),
+        vec![failed_check_tx_attempt(), Attempt::Success],
+        1,
+    )
+    .await;
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+}
+
+/// With banning, the four nodes of the fixture run out before the retries do, and the error
+/// is the one that says so. Without it, the last node's error is returned.
+#[test_case::test_case(true, 4; "the nodes run out")]
+#[test_case::test_case(false, 6; "the retries run out")]
+#[tokio::test(start_paused = true)]
+async fn should_return_without_waiting_when_failed_check_txs_exhaust_the_nodes(
+    banning: bool,
+    sends: usize,
+) {
+    let transition = signed_transition();
+    let submission = TransitionSubmission::for_legacy_wait(&transition).unwrap();
+    let (outcome, sent, _) = retrying_submission_with_banning(
+        &submission,
+        (0..sends).map(|_| failed_check_tx_attempt()).collect(),
+        5,
+        Some(banning),
+    )
+    .await;
+    assert_eq!(sent.len(), sends);
+    let error = outcome.as_ref().unwrap_err();
+    assert!(!error.is_state_transition_result_unconfirmed(), "{error:?}");
+    if banning {
+        assert!(error.is_no_available_addresses(), "{error:?}");
+    } else {
+        assert!(matches!(error, Error::DriveInternalError(_)), "{error:?}");
+    }
+    let result: Result<(), Error> = wait_after_broadcast(outcome, async {
+        panic!("a transition no node accepted has no result to wait for")
+    })
+    .await;
+    assert!(result.is_err());
 }
