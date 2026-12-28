@@ -19,9 +19,9 @@
 //!   salt  = HMAC(key, exchange id || u8(bucket) || u64le(counter) || H(payload))[..16]
 //! ```
 //!
-//! For a contact code, `P` is the private key at `m/9'/coin_type'/16'/expiry'` of the identity
-//! that shows it, `expiry` the Unix time in seconds it is valid until, `sender` who scanned it and
-//! sends the request, and `recipient` who showed it:
+//! For a contact code, `P` is the private key at `m/9'/coin_type'/16'/expiry'/0'` of the wallet that
+//! shows it (`dash_sdk::platform::dashpay::contact_code_key_path`), `expiry` the Unix time in seconds
+//! it is valid until, `sender` who scanned it and sends the request, and `recipient` who showed it:
 //!
 //! ```text
 //! code key          = HMAC(H("Dash/DashPay/v2/auto-accept-key" || P), recipient id)
@@ -50,6 +50,11 @@
 //! shows that its maker had the code, not who the sender is: the exchange the request was written
 //! under says that. The code key is one-way from `P`, which the code does not give away. It belongs
 //! to the one identity that showed the code, whose id goes into it.
+//!
+//! **Why `P` is a child of its own.** DIP-15's code holds the private key at
+//! `m/9'/coin_type'/16'/expiry'` itself. A hardened child cannot be computed from that key alone: it
+//! takes the chain code beside it, which no code holds. So the DIP-15 code of a wallet does not give
+//! away the key of its other code for the same second.
 //!
 //! No cryptographer has reviewed any of these formulas.
 
@@ -232,7 +237,7 @@ impl std::fmt::Debug for AutoAcceptKey {
 
 impl AutoAcceptKey {
     /// The key of the code that the identity `owner_id` shows, from the private key at
-    /// `m/9'/coin_type'/16'/expiry'`.
+    /// `m/9'/coin_type'/16'/expiry'/0'`.
     pub fn derive(private_key: &[u8; 32], owner_id: &[u8; 32]) -> Self {
         let of_the_wallet = labelled_key(DOMAIN_AUTO_ACCEPT_KEY, private_key);
         Self(Zeroizing::new(hmac_sha256(&of_the_wallet, &[owner_id])))

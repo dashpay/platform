@@ -190,8 +190,9 @@ pub trait ContactCryptoProvider {
     ) -> WalletResult<EcdsaSecretKey>;
 
     /// The key of the contact code `owner_id` shows for requests through a key exchange, from the
-    /// private key at `path`, an auto-accept path as [`Self::export_auto_accept_private_key`] takes.
-    /// One-way from that private key.
+    /// private key at `path`, and one-way from it. `path` MUST be the one
+    /// `contact_code_key_derivation_path` builds (`m/9'/coin'/16'/expiry'/0'`), one step below the one
+    /// [`Self::export_auto_accept_private_key`] takes: no private key at it ever leaves the signer.
     ///
     /// Defaulted to an "unsupported" error, as [`Self::export_invitation_private_key`] is: adding it
     /// breaks no provider, and none has its private key exported in its place. A provider backed by a

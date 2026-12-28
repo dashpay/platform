@@ -11,7 +11,7 @@ use std::future::Future;
 
 use crate::util::now_secs;
 use crate::wallet::identity::crypto::auto_accept::{
-    auto_accept_derivation_path, parse_dashpay_contact_uri,
+    auto_accept_derivation_path, contact_code_key_derivation_path, parse_dashpay_contact_uri,
 };
 use crate::wallet::identity::crypto::contact_info::{
     decode_private_data, encode_private_data, ContactInfoPrivateData, UnreadableContactInfo,
@@ -81,6 +81,7 @@ use dpp::{
 };
 use key_wallet::Seed;
 use key_wallet::{account::account_collection::DashpayAccountKey, bip32::DerivationPath};
+use platform_encryption::AutoAcceptKey;
 use platform_encryption::{
     account_reference_version, decrypt_account_label, decrypt_extended_public_key,
 };
@@ -13298,13 +13299,21 @@ async fn should_show_a_private_key_only_in_the_code_of_an_identity_without_key_e
         let expiry = u32::from_be_bytes(blob[1..5].try_into().unwrap());
         assert_eq!(expiry, shown.valid_until, "{case}");
         assert!(u64::from(expiry) > now_secs() + 3_000, "{case}");
-        let path = auto_accept_derivation_path(wallet.network(), expiry).unwrap();
-        let private_key = crypto.export_auto_accept_private_key(&path).await.unwrap();
+        let older = auto_accept_derivation_path(wallet.network(), expiry).unwrap();
+        let private_key = crypto.export_auto_accept_private_key(&older).await.unwrap();
         let shows_it = blob[6..] == private_key.to_bytes()[..];
         assert_eq!(shows_it, kind == OlderRequest, "{case}");
         if !shows_it {
-            let key = crypto.auto_accept_key(&path, &identity.id()).await.unwrap();
+            let id = identity.id();
+            let path = contact_code_key_derivation_path(wallet.network(), expiry).unwrap();
+            let key = crypto.auto_accept_key(&path, &id).await.unwrap();
             assert_eq!(blob, key.to_code(expiry).to_vec(), "{case}");
+            // As the signer does, the provider gives neither at the other's path
+            assert!(crypto.auto_accept_key(&older, &id).await.is_err());
+            assert!(crypto.export_auto_accept_private_key(&path).await.is_err());
+            // The older code of this second holds that private key
+            let led_to = AutoAcceptKey::derive(&private_key.to_bytes(), id.as_bytes());
+            assert_ne!(blob, led_to.to_code(expiry).to_vec(), "{case}");
         }
     }
 

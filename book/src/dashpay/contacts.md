@@ -329,7 +329,7 @@ which kind of request it is for:
 | `0x00` | A secp256k1 private key (DIP-15) | A signature with it, 70 bytes | `contactRequest`, `privateContactRequest` |
 | `0x80` | A key derived for the identity that shows the code | An HMAC with it, 38 bytes | `privateContactRequestV2` |
 
-`P` is the private key at `m/9'/coin_type'/16'/expiry'` of the wallet that shows the code, and
+`P` is the private key at `m/9'/coin_type'/16'/expiry'/0'` of the wallet that shows the code, and
 `expiry` the Unix time in seconds the code is valid until. The sender is who scanned the code, the
 recipient who showed it:
 
@@ -343,6 +343,9 @@ proof    = 0x80 || expiry (4 bytes, big endian) || 0x20
 
 - A contact code belongs to the identity that showed it. A proof made from it verifies for no other
   identity.
+- A code of the first kind holds the private key at `m/9'/coin_type'/16'/expiry'`, one step above
+  `P`. It does not lead to `P`: a hardened child takes the chain code of its parent as well, which no
+  code holds. A wallet must not give that chain code away, as in an extended key of that path.
 - The account reference is that of the request the proof is in.
 - The proof compares in constant time, and counts only in a request sent before the code expired, by
   the time of the block that holds the request.
@@ -377,6 +380,14 @@ the expiry 1798243200 and the account reference `0x0000e3d9`:
 | Code | `806b2f038020` followed by the code key |
 | Proof | `806b2f038020af9323d33c03a737da73b1b99dc3071d9b79fd468b5282d9a3cda1bcb1127e59` |
 | Code key of the recipient ID 32 × `0x45` | `2c1c1e68694124c9d034dc36a4c34459a66119cbd38f64dc4d600302f079bdac` |
+
+With `P` from the path, for the recovery phrase `abandon` × 11 and `about` without a passphrase, the
+same recipient ID and expiry:
+
+| Coin type | Code key |
+|---|---|
+| `5'` (mainnet) | `27a4d4692fb61d952baa92ccfee0d7ba0f29e5954fc2d6ab2a08d7015d88ad74` |
+| `1'` (every other network) | `a7dc18b4354c963bd2ec45fb3a83b9ebb965812480b31c07a109f79b16f60414` |
 
 ### What stays
 

@@ -1,4 +1,8 @@
+use std::str::FromStr;
+
 use super::*;
+use crate::seed_for_mnemonic;
+use crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Seed;
 
@@ -436,4 +440,79 @@ fn should_be_refused_by_a_released_wallet_before_it_reads_a_private_key() {
     let key = SecretKey::from_bytes(&[7; 32]).unwrap();
     let older = encode_auto_accept_key_blob(&key, 999);
     assert_eq!(released_wallet_reads(&older), Ok(&[7u8; 32][..]));
+}
+
+/// The expiry of the check values, 1798243200.
+const CHECK_EXPIRY: u32 = 0x6B2F_0380;
+
+#[test]
+fn should_give_the_key_of_a_new_code_a_path_below_that_of_the_older_code() {
+    let path = |text: &str| DerivationPath::from_str(text).unwrap();
+    for (network, older, new) in [
+        (
+            Network::Mainnet,
+            "m/9'/5'/16'/1798243200'",
+            "m/9'/5'/16'/1798243200'/0'",
+        ),
+        (
+            Network::Testnet,
+            "m/9'/1'/16'/1798243200'",
+            "m/9'/1'/16'/1798243200'/0'",
+        ),
+    ] {
+        let expiry = CHECK_EXPIRY;
+        assert_eq!(
+            auto_accept_derivation_path(network, expiry).unwrap(),
+            path(older)
+        );
+        assert_eq!(
+            contact_code_key_derivation_path(network, expiry).unwrap(),
+            path(new)
+        );
+    }
+    // No hardened index
+    assert!(contact_code_key_derivation_path(Network::Testnet, 1 << 31).is_err());
+}
+
+/// The older code and the new one of one wallet, one identity and one second. What the older one holds,
+/// its private key, does not give the key of the new one: a proof made with what it leads to does not
+/// verify. The keys of the new codes are check values of this recovery phrase, computed outside Rust.
+#[test]
+fn should_not_give_the_key_of_a_new_code_away_with_the_older_code_of_the_same_second() {
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
+    let (sender, owner) = ([0x22; 32], [0x44; 32]);
+    for (network, key) in [
+        (
+            Network::Mainnet,
+            "27a4d4692fb61d952baa92ccfee0d7ba0f29e5954fc2d6ab2a08d7015d88ad74",
+        ),
+        (
+            Network::Testnet,
+            "a7dc18b4354c963bd2ec45fb3a83b9ebb965812480b31c07a109f79b16f60414",
+        ),
+    ] {
+        let options = WalletAccountCreationOptions::None;
+        let wallet = Wallet::from_seed(Seed::new(*seed), network, options).unwrap();
+        let older = derive_auto_accept_private_key(&wallet, network, CHECK_EXPIRY).unwrap();
+        let older = encode_auto_accept_key_blob(&older, CHECK_EXPIRY);
+        let path = contact_code_key_derivation_path(network, CHECK_EXPIRY).unwrap();
+        let private_key = wallet.derive_extended_private_key(&path).unwrap();
+        let new = AutoAcceptKey::derive(&private_key.private_key.to_bytes(), &owner)
+            .to_code(CHECK_EXPIRY);
+
+        let (given_away, expiry) = decode_auto_accept_key_blob(&older).unwrap();
+        let led_to = AutoAcceptKey::derive(&given_away.to_bytes(), &owner);
+        let (key_of_new, _) = AutoAcceptKey::from_code(&*new).unwrap();
+        let verifies = |made_with: &AutoAcceptKey| {
+            let proof = made_with.proof(expiry, &sender, &owner, 7);
+            key_of_new.verifies(&proof, &sender, &owner, 7)
+        };
+        assert!(verifies(&key_of_new));
+        assert!(!verifies(&led_to), "{network}");
+        assert_eq!(hex::encode(&new[6..]), key, "{network}");
+        assert_eq!(
+            released_wallet_reads(&*new),
+            Err("unsupported auto-accept key type (expected ECDSA)")
+        );
+    }
 }

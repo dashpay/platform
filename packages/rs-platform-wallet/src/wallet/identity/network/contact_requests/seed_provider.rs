@@ -1,4 +1,5 @@
 use super::*;
+use dash_sdk::platform::dashpay::{is_contact_code_key_path, is_older_contact_code_path};
 use dash_sdk::platform::identity_keys::master_key_hash_of_type;
 use dpp::identity::dashpay_address_roots::derive_dashpay_address_roots;
 use key_wallet::Seed;
@@ -30,6 +31,19 @@ impl SeedCryptoProvider {
             public_key_batches: std::sync::atomic::AtomicUsize::new(0),
             unanswered_master_key: None,
         }
+    }
+
+    /// Refuses a path the production signer refuses for the call.
+    fn refuse_unless(
+        &self,
+        takes_it: bool,
+        path: &key_wallet::bip32::DerivationPath,
+    ) -> Result<(), PlatformWalletError> {
+        takes_it.then_some(()).ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "the signer does not answer at {path}"
+            ))
+        })
     }
 
     /// The addresses a contact request gives, derived as the signer does. Each set is made once per
@@ -136,6 +150,7 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> Result<EcdsaSecretKey, PlatformWalletError> {
+        self.refuse_unless(is_older_contact_code_path(self.wallet.network, path), path)?;
         let xprv = self.wallet.derive_extended_private_key(path).map_err(
             PlatformWalletError::identity_failure("test export auto-accept"),
         )?;
@@ -148,9 +163,12 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         path: &key_wallet::bip32::DerivationPath,
         owner_id: &Identifier,
     ) -> Result<AutoAcceptKey, PlatformWalletError> {
-        let private_key = self.export_auto_accept_private_key(path).await?;
+        self.refuse_unless(is_contact_code_key_path(self.wallet.network, path), path)?;
+        let xprv = self.wallet.derive_extended_private_key(path).map_err(
+            PlatformWalletError::identity_failure("test auto-accept key"),
+        )?;
         Ok(AutoAcceptKey::derive(
-            &private_key.to_bytes(),
+            &xprv.private_key.to_bytes(),
             owner_id.as_bytes(),
         ))
     }

@@ -2874,6 +2874,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ShieldedInsufficientBalance { .. }
             | PlatformWalletError::ShieldedBuildError(..)
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+            | PlatformWalletError::ShieldedDispatchRefused { .. }
             | PlatformWalletError::ShieldedSyncFailed(..)
             | PlatformWalletError::ShieldedTreeUpdateFailed(..)
             | PlatformWalletError::ShieldedStoreError(..)

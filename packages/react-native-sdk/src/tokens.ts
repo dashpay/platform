@@ -41,14 +41,10 @@
  * execute in `batchMayStillExecute`. A batch that may still execute must
  * never be signed again, its items neither together nor one by one.
  *
- * **No batch executes today.** No protocol version released so far accepts
- * a documents batch of more than one transition, and neither does the one in
- * development: `max_transitions_in_documents_batch` is 1 in every protocol
- * version. Both SDKs take at least two items, so the SDK refuses every
- * batch, before signing anything, until a protocol version raises that
- * limit. `executeBatch` says what the caller then receives. The calls are
- * here because both reference apps expose batches; this package passes the
- * list on and leaves the refusal to the SDK.
+ * The SDK accepts 2 to 10 items on PV16 and can sign and send the batch.
+ * PV1–15 allow only one item, below the batch API's two-item minimum.
+ * Rust checks the limit for the SDK's current protocol version. See
+ * `executeBatch` for refusals, including ones that charge fees.
  *
  * The three batch calls need the wallet's durable pending-batch store,
  * which every wallet of a manager has once `configureShielded` has run on
@@ -1771,14 +1767,12 @@ export interface BatchResult {
  * verifies the outcome and keeps a record of the batch until a proof
  * resolves it. The batch executes all or nothing.
  *
- * **No batch executes today: the SDK refuses every one.** Both SDKs take at
- * least two items (one item keeps the typed result of its own call), and no
- * protocol version released so far accepts a documents batch of more than
- * one transition: `max_transitions_in_documents_batch` is 1 in every
- * protocol version, the one in development included. Until a protocol
- * version raises it, every call rejects before anything is signed or sent,
- * with `batchMayStillExecute` `false` and `batchIntent` `null`, in the first
- * of these that applies, in the order Rust checks them:
+ * **PV16 can execute 2 to 10 items.** A signed batch can succeed or incur
+ * a paid refusal that rolls back item writes but still consumes fees and
+ * nonces. PV1–15 allow just one item, below this API's minimum.
+ *
+ * Rust checks the following before signing or sending. These refusals set
+ * `batchMayStillExecute` to `false` and `batchIntent` to `null`.
  *
  * - no item at all, or more than 64: the parser's refusal ("a batch takes at
  *   least one item", or the item limit), before any other check;
@@ -1787,15 +1781,14 @@ export interface BatchResult {
  * - two or more items, on a wallet without a durable pending-batch store
  *   (below): Rust's "Signing a batch needs a durable pending-batch store ..."
  *   (wallet code 110 on Android; `null` on iOS);
- * - two or more items with the store: the protocol's limit, `consensusCode` 10412
+ * - more items than the SDK's current protocol version allows, with the
+ *   store available: `consensusCode` 10412
  *   (`MaxDocumentsTransitionsExceededError`, kind `basic`), checked before
  *   any contract or document is fetched (wallet code 6 on Android; `null`
  *   on iOS).
  *
  * On iOS the codes are `null` because the Swift SDK's `BatchError` keeps no
- * Rust code (see below). This package checks neither count; the SDK does,
- * and the call is kept so that a host already works the day a protocol
- * version accepts batches.
+ * Rust code (see below). Rust checks the item count.
  *
  * **The wallet needs a durable pending-batch store**, where it keeps a
  * signed batch until a proof resolves it. It is the shielded store the
@@ -1853,9 +1846,9 @@ export function executeBatch(managerId: ManagerId, walletId: WalletId, args: Exe
  * once `configureShielded` has run on its manager, in every process, with
  * no `bindShielded` (see {@link executeBatch}).
  * Without it the call rejects with wallet code 110
- * (`PendingBatchStoreUnavailable`) on both platforms. While no protocol
- * version accepts a batch (see {@link executeBatch}), this wallet can have
- * signed none, so the list is empty.
+ * (`PendingBatchStoreUnavailable`) on both platforms. After a restart, a
+ * PV16 batch signed before shutdown can still appear here with the same
+ * intent until a proof resolves it.
  *
  * iOS: `ManagedPlatformWallet.listPendingBatches(identityId:)`. Android:
  * `PlatformWalletManager.listPendingBatches(walletId, identityId)`.

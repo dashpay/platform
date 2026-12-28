@@ -126,8 +126,9 @@ use {
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
-        token_purchase_from_pool, token_shielded_transfer, token_unshield, PrivateDocumentAppend,
+        token_pool_spend, token_purchase_from_pool_dispatched, PrivateDocumentAppend,
         PrivateDocumentPurpose, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
+        TokenPoolSpendTarget,
     },
     super::shielded::store::{
         PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord,
@@ -617,6 +618,7 @@ pub(crate) struct ShieldedSession {
     binds: Arc<ShieldedBinds>,
     pub(crate) prepared_tips: std::sync::Mutex<BTreeMap<Identifier, PreparedTipAccount>>,
     pub(crate) tip_send: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) proposals: super::shielded::proposals::ShieldedProposals,
     /// A handle outliving removal must never register the wallet again.
     detached: std::sync::atomic::AtomicBool,
     binding: std::sync::Mutex<std::sync::Weak<NetworkShieldedCoordinator>>,

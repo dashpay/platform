@@ -17,6 +17,7 @@ pub(crate) mod contact_address;
 #[cfg(test)]
 mod contact_address_tests;
 pub mod coordinator;
+pub mod dispatch;
 pub mod file_store;
 #[cfg(test)]
 mod first_seen_activity_tests;
@@ -27,7 +28,9 @@ pub mod keys;
 pub mod note_selection;
 pub mod operations;
 mod pending_batches;
+pub mod proposals;
 pub mod prover;
+mod rebroadcast_pace;
 #[cfg(test)]
 mod refused_pass_tests;
 #[cfg(test)]
@@ -79,6 +82,10 @@ pub use balance::{
 };
 pub(crate) use contact_address::ContactShieldedAddresses;
 pub use coordinator::NetworkShieldedCoordinator;
+pub use dispatch::{
+    DispatchRefused, DispatchedNote, DispatchedTokenSpend, ShieldedDispatch, ShieldedDispatchKind,
+    ShieldedDispatchPayload,
+};
 pub use file_store::{FileBackedShieldedStore, FileShieldedStoreError};
 pub use keys::{AccountViewingKeys, OrchardKeySet};
 pub use note_selection::TokenPoolSpendKind;
@@ -86,6 +93,7 @@ pub use operations::{
     ShieldedTokenPurchaseAvailability, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
     ShieldedTokenSpendPreview,
 };
+pub use proposals::{SentShieldedTransfer, ShieldedProposalRefusal, ShieldedTransferProposal};
 pub use prover::CachedOrchardProver;
 pub use seed_pool::{SeedPoolOutcome, SeedPoolProgress, DEFAULT_SEED_POOL_TARGET_NOTES};
 pub use store::{

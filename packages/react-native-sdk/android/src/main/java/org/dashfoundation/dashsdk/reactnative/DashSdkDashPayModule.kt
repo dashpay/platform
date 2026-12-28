@@ -425,6 +425,37 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         null
     }
 
+    /**
+     * `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
+     * `dashpay.acceptContactRequest(request, signerHandle, coreSignerHandle)`, which
+     * replies publicly or not at all. No such request in local state is a `bridge`
+     * rejection, as for `acceptContactRequest`.
+     */
+    override fun acceptPublicContactRequest(
+        managerId: String?,
+        walletId: String?,
+        ourIdentityId: String?,
+        senderIdentityId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
+        val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
+        val entry = entry(managerId)
+        val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
+        val request = dashpay.incomingContactRequest(ours, sender) ?: throw BridgeException(
+            "The wallet holds no incoming contact request from senderIdentityId to ourIdentityId; " +
+                "sync contact requests first",
+        )
+        request.use {
+            dashpay.acceptContactRequest(
+                it,
+                signerHandle = entry.manager.signerHandle,
+                coreSignerHandle = entry.manager.mnemonicResolverHandle,
+            ).close()
+        }
+        null
+    }
+
     /** `dashpay.privateContactReadiness(ourIdentityId)`. */
     override fun privateContactReadiness(managerId: String?, walletId: String?, identityId: String?, promise: Promise) =
         calls.run(promise) {

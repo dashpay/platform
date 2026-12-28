@@ -166,9 +166,19 @@ pub(super) async fn platform_wallet_with<P>(persister: Arc<P>) -> PlatformWallet
 where
     P: PlatformWalletPersistence + 'static,
 {
+    platform_wallet_on(persister, Arc::new(mock_testnet())).await
+}
+
+/// [`platform_wallet_with`] over the caller's `sdk`.
+pub(super) async fn platform_wallet_on<P>(
+    persister: Arc<P>,
+    sdk: Arc<dash_sdk::Sdk>,
+) -> PlatformWallet
+where
+    P: PlatformWalletPersistence + 'static,
+{
     let (wallet_manager, wallet_id, balance, _signer) =
         funded_wallet_manager_from_seed(BIND_SEED, StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(mock_testnet());
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         Arc::clone(&wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),

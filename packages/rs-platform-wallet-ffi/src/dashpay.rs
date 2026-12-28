@@ -2306,7 +2306,19 @@ pub unsafe extern "C" fn platform_wallet_drainable_contact_crypto_count(
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
+    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
+    use dpp::identity::{Purpose, SecurityLevel};
+    use dpp::system_data_contracts::key_exchange_contract;
+    use key_wallet::bip32::DerivationPath;
+    use platform_encryption::AutoAcceptKey;
+    use platform_wallet::master_key_for_mnemonic;
+    use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
+    use platform_wallet::wallet::identity::crypto::auto_accept::parse_dashpay_contact_uri;
 
     use super::*;
     use crate::handle::NULL_HANDLE;
@@ -2403,6 +2415,88 @@ mod tests {
                 (0, 0, false)
             );
         }
+        PLATFORM_WALLET_STORAGE.remove(wallet);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The code of an identity that can use key exchanges, from the host's resolver on: its key is made
+    /// at the path of its own. The private key at the older code's path leads to another.
+    #[test]
+    fn should_make_the_key_of_a_new_contact_code_at_its_own_path() {
+        let (_manager, wallet) = stored_wallet(Some(OWNER));
+        let resolver = test_mnemonic_resolver();
+        let key = |id, key_type, purpose, contract_bounds| {
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id,
+                purpose,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds,
+                key_type,
+                ..Default::default()
+            })
+        };
+        let for_exchanges = ContractBounds::SingleContractDocumentType {
+            id: key_exchange_contract::ID,
+            document_type_name: "keyExchange".to_string(),
+        };
+        PLATFORM_WALLET_STORAGE
+            .with_item(wallet, |wallet| {
+                let mut manager = runtime().block_on(wallet.wallet_manager().write());
+                let identity = &mut manager
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager
+                    .managed_identity_mut(&Identifier::from(OWNER))
+                    .expect("the identity")
+                    .identity;
+                identity.add_public_keys([
+                    key(1, KeyType::ECDSA_P384, Purpose::AUTHENTICATION, None),
+                    key(
+                        2,
+                        KeyType::ML_KEM_768_ECDH_P384,
+                        Purpose::DECRYPTION,
+                        Some(for_exchanges),
+                    ),
+                ]);
+            })
+            .expect("the wallet");
+
+        let mut shown = ShownContactCodeFFI::empty();
+        let result = unsafe {
+            platform_wallet_show_contact_code(
+                wallet,
+                OWNER.as_ptr(),
+                c"alice".as_ptr(),
+                resolver,
+                &mut shown,
+            )
+        };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::Success,
+            "{}",
+            message(&result)
+        );
+        assert_eq!(shown.kind, CONTACT_CODE_KIND_KEY_EXCHANGE_REQUEST);
+        let text = unsafe { CStr::from_ptr(shown.code) }
+            .to_str()
+            .expect("UTF-8");
+        let (_, code) = parse_dashpay_contact_uri(text).expect("a code");
+
+        let expiry = shown.valid_until;
+        let network = key_wallet::Network::Testnet;
+        let master = master_key_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "", network);
+        let master = master.expect("the master key");
+        for (path, is_its_own) in [
+            (format!("m/9'/1'/16'/{expiry}'/0'"), true),
+            (format!("m/9'/1'/16'/{expiry}'"), false),
+        ] {
+            let path = DerivationPath::from_str(&path).expect("a path");
+            let derived = master.derive_priv(&path).expect("a key");
+            let key = AutoAcceptKey::derive(&derived.private_key.to_bytes(), &OWNER);
+            assert_eq!(code == key.to_code(expiry).to_vec(), is_its_own, "{path}");
+        }
+        unsafe { crate::platform_wallet_string_free(shown.code) };
         PLATFORM_WALLET_STORAGE.remove(wallet);
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
     }

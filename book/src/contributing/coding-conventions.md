@@ -618,6 +618,16 @@ view that iterated the gap limit, built the DIP-9 path, and pulled the mnemonic
 across the FFI twice to do what one `preview_identity_registration_keys` call
 now does.
 
+### Native bindings are our own, never UniFFI's
+
+Do not use [UniFFI](https://mozilla.github.io/uniffi-rs/) in any crate or
+package, a small or separate library included. Swift calls a C interface whose
+header cbindgen writes (`rs-platform-wallet-ffi`, `rs-sdk-ffi`), and Kotlin calls
+JNI functions (`rs-unified-sdk-jni`). The reasons: one way to write bindings
+across the repository, no code generator and no JNA library to carry on Android,
+and our own say in what crosses the boundary and how a failure does.
+`rs-shielded-wallet-ffi` shows the two side by side for a small library.
+
 ## Commits, pull requests, and what to run before pushing
 
 - **Conventional Commits, with the repository's own scope list.** Types and

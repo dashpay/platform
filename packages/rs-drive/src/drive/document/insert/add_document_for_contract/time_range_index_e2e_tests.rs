@@ -34,14 +34,26 @@ use dpp::version::PlatformVersion;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-fn index_only_ttl_contract(step: u64, ttl: u64, permanent: bool) -> DataContract {
+/// Protocol version 15, the last one whose writes remove expired windows themselves: from
+/// protocol version 16 the block end removes them (`time_range_ttl_windows`). Protocol
+/// version 14 does the same but for an insert into an expired window, which it still makes.
+fn removing_in_writes() -> &'static PlatformVersion {
+    PlatformVersion::get(15).expect("protocol version 15 exists")
+}
+
+fn index_only_ttl_contract(
+    step: u64,
+    ttl: u64,
+    permanent: bool,
+    platform_version: &PlatformVersion,
+) -> DataContract {
     let mut indices = vec![platform_value!({"name": "windowed",
         "properties": [{"$createdAt": "asc"}, {"hashtag": "asc"}], "terminal": "$ownerId",
         "timeRange": {"on": "$createdAt", "range": 7200, "step": step, "ttl": ttl}})];
     if permanent {
         indices.push(platform_value!({"name": "allTime", "properties": [{"hashtag": "asc"}], "terminal": "$ownerId"}));
     }
-    DataContractFactory::new(PlatformVersion::latest().protocol_version)
+    DataContractFactory::new(platform_version.protocol_version)
         .unwrap()
         .create_with_value_config(
             Identifier::from([240; 32]),
@@ -69,7 +81,12 @@ fn ttl_like(time: u64, tag: &str) -> Document {
     })
 }
 
-fn insert_ttl_like(drive: &Drive, contract: &DataContract, doc: &Document) {
+fn insert_ttl_like(
+    drive: &Drive,
+    contract: &DataContract,
+    doc: &Document,
+    platform_version: &PlatformVersion,
+) {
     drive
         .add_document_for_contract(
             DocumentAndContractInfo {
@@ -87,15 +104,15 @@ fn insert_ttl_like(drive: &Drive, contract: &DataContract, doc: &Document) {
             },
             true,
             None,
-            PlatformVersion::latest(),
+            platform_version,
         )
         .unwrap();
 }
 
 fn assert_index_only_ttl_delete(step: u64, ttl: u64, elapsed: u64, permanent: bool) {
-    let pv = PlatformVersion::latest();
+    let pv = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(pv));
-    let contract = index_only_ttl_contract(step, ttl, permanent);
+    let contract = index_only_ttl_contract(step, ttl, permanent, removing_in_writes());
     drive
         .apply_contract(
             &contract,
@@ -109,9 +126,14 @@ fn assert_index_only_ttl_delete(step: u64, ttl: u64, elapsed: u64, permanent: bo
     let dt = contract.document_type_for_name("like").unwrap();
     let t0 = 5000 * HOUR_MS;
     let old = ttl_like(t0, "old");
-    insert_ttl_like(&drive, &contract, &old);
+    insert_ttl_like(&drive, &contract, &old, removing_in_writes());
     let now = t0 + elapsed;
-    insert_ttl_like(&drive, &contract, &ttl_like(now, "new"));
+    insert_ttl_like(
+        &drive,
+        &contract,
+        &ttl_like(now, "new"),
+        removing_in_writes(),
+    );
     let commitment = crate::drive::document::index_only_row_commitment(&old, dt, pv).unwrap();
     for index in dt.indexes().values() {
         assert!(drive
@@ -186,7 +208,7 @@ fn should_delete_index_only_document_while_newer_bucket_is_live() {
 fn should_require_commitments_and_members_in_standing_expired_ttl_trees() {
     let pv = PlatformVersion::latest();
     let drive = setup_drive_with_initial_state_structure(Some(pv));
-    let contract = index_only_ttl_contract(7200, 14400, true);
+    let contract = index_only_ttl_contract(7200, 14400, true, PlatformVersion::latest());
     drive
         .apply_contract(
             &contract,
@@ -199,7 +221,7 @@ fn should_require_commitments_and_members_in_standing_expired_ttl_trees() {
         .unwrap();
     let dt = contract.document_type_for_name("like").unwrap();
     let old = ttl_like(5000 * HOUR_MS, "old");
-    insert_ttl_like(&drive, &contract, &old);
+    insert_ttl_like(&drive, &contract, &old, PlatformVersion::latest());
     let now = old.created_at().unwrap() + 6 * HOUR_MS;
     let index = dt.indexes().get("windowed").unwrap();
     let commitment = crate::drive::document::index_only_row_commitment(&old, dt, pv).unwrap();
@@ -284,7 +306,7 @@ fn assert_maximum_overlap_ttl_throughput(deep_and_burst: bool) {
     use dpp::data_contract::document_type::DocumentPropertyType;
     use grovedb::query_result_type::QueryResultType;
     use grovedb::{PathQuery, Query, SizedQuery};
-    let pv = PlatformVersion::latest();
+    let pv = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(pv));
     let factory = DataContractFactory::new(pv.protocol_version).unwrap();
     let indices = if deep_and_burst {
@@ -433,12 +455,12 @@ fn assert_ttl_document_batch(case: TtlBatchCase, ttl: bool) {
         DriveOperation, UpdateOperationInfo,
     };
     use crate::util::object_size_info::{DataContractInfo, DocumentTypeInfo};
-    let pv = PlatformVersion::latest();
+    let pv = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(pv));
     let contract = if ttl {
-        build_ttl_contract_with_index_keys(230, vec![])
+        build_ttl_contract_with_index_keys(230, vec![], removing_in_writes())
     } else {
-        build_time_range_contract_with_index_keys(230, None, vec![])
+        build_time_range_contract_with_index_keys(230, None, vec![], removing_in_writes())
     };
     drive
         .apply_contract(
@@ -674,7 +696,7 @@ fn should_apply_time_range_batches_through_raw_conversion_without_ttl() {
 /// without the caller's transaction. Neither refusal may leave a trace.
 #[test]
 fn raw_conversion_refuses_ttl_operations_and_requires_a_transaction() {
-    for pv in [PlatformVersion::get(14).unwrap(), PlatformVersion::latest()] {
+    for pv in [PlatformVersion::get(14).unwrap(), removing_in_writes()] {
         assert_raw_conversion_refusals(pv);
     }
 }
@@ -684,7 +706,7 @@ fn assert_raw_conversion_refusals(pv: &PlatformVersion) {
     use crate::util::batch::drive_op_batch::{DocumentOperationType, DriveOperation};
     use crate::util::object_size_info::{DataContractInfo, DocumentTypeInfo};
     let drive = setup_drive_with_initial_state_structure(Some(pv));
-    let contract = build_ttl_contract_with_index_keys(230, vec![]);
+    let contract = build_ttl_contract_with_index_keys(230, vec![], PlatformVersion::latest());
     drive
         .apply_contract(
             &contract,
@@ -2622,12 +2644,11 @@ fn ttl_drops_expired_buckets_and_walkers_skip_them() {
     use dpp::data_contract::document_type::DocumentPropertyType;
     use grovedb_path::SubtreePath;
 
-    let platform_version = PlatformVersion::latest();
+    let platform_version = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
     // Tumbling 2h windows, TTL 4h, ranked hashtags per window.
-    let factory =
-        DataContractFactory::new(PlatformVersion::latest().protocol_version).expect("factory");
+    let factory = DataContractFactory::new(removing_in_writes().protocol_version).expect("factory");
     let index_map = vec![
         (
             Value::Text("name".to_string()),
@@ -3228,13 +3249,12 @@ fn ttl_partial_drain_resumes_across_writes_and_removals_stay_exact() {
     use dpp::data_contract::document_type::DocumentPropertyType;
     use grovedb_path::SubtreePath;
 
-    let platform_version = PlatformVersion::latest();
+    let platform_version = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
     // Same shape as the lifecycle test: tumbling 2h windows, TTL 4h,
     // ranked hashtags per window.
-    let factory =
-        DataContractFactory::new(PlatformVersion::latest().protocol_version).expect("factory");
+    let factory = DataContractFactory::new(removing_in_writes().protocol_version).expect("factory");
     let index_map = vec![
         (
             Value::Text("name".to_string()),
@@ -3452,8 +3472,14 @@ fn ttl_partial_drain_resumes_across_writes_and_removals_stay_exact() {
 fn build_ttl_contract_with_index_keys(
     seed: u8,
     extra_index_keys: Vec<(Value, Value)>,
+    platform_version: &PlatformVersion,
 ) -> DataContract {
-    build_time_range_contract_with_index_keys(seed, Some(4 * HOUR_SECONDS), extra_index_keys)
+    build_time_range_contract_with_index_keys(
+        seed,
+        Some(4 * HOUR_SECONDS),
+        extra_index_keys,
+        platform_version,
+    )
 }
 
 /// Same contract shape with the TTL declaration as the only degree of
@@ -3463,8 +3489,16 @@ fn build_time_range_contract_with_index_keys(
     seed: u8,
     ttl_seconds: Option<u64>,
     extra_index_keys: Vec<(Value, Value)>,
+    platform_version: &PlatformVersion,
 ) -> DataContract {
-    build_time_range_contract_with_amount(seed, ttl_seconds, extra_index_keys, 100_000_000, false)
+    build_time_range_contract_with_amount(
+        seed,
+        ttl_seconds,
+        extra_index_keys,
+        100_000_000,
+        false,
+        platform_version,
+    )
 }
 
 /// The same contract with `amount` declared up to `amount_maximum`, and, when
@@ -3477,9 +3511,9 @@ fn build_time_range_contract_with_amount(
     extra_index_keys: Vec<(Value, Value)>,
     amount_maximum: u64,
     sums_documents: bool,
+    platform_version: &PlatformVersion,
 ) -> DataContract {
-    let factory =
-        DataContractFactory::new(PlatformVersion::latest().protocol_version).expect("factory");
+    let factory = DataContractFactory::new(platform_version.protocol_version).expect("factory");
     let mut index_map = vec![
         (
             Value::Text("name".to_string()),
@@ -3555,7 +3589,7 @@ fn run_ttl_drain_cycle(contract: &DataContract) {
     use dpp::data_contract::document_type::DocumentPropertyType;
     use grovedb_path::SubtreePath;
 
-    let platform_version = PlatformVersion::latest();
+    let platform_version = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
     drive
         .apply_contract(
@@ -3655,6 +3689,7 @@ fn ttl_drainage_covers_every_parent_layout() {
             Value::Text("countable".to_string()),
             Value::Text("countable".to_string()),
         )],
+        removing_in_writes(),
     ));
     // ProvableCountIndexedTree parent (rankedCountable).
     run_ttl_drain_cycle(&build_ttl_contract_with_index_keys(
@@ -3670,6 +3705,7 @@ fn ttl_drainage_covers_every_parent_layout() {
                 Value::Bool(true),
             ),
         ],
+        removing_in_writes(),
     ));
     // ProvableSumIndexedTree parent (rankedSummable over `amount`).
     run_ttl_drain_cycle(&build_ttl_contract_with_index_keys(
@@ -3682,6 +3718,7 @@ fn ttl_drainage_covers_every_parent_layout() {
             (Value::Text("rangeSummable".to_string()), Value::Bool(true)),
             (Value::Text("rankedSummable".to_string()), Value::Bool(true)),
         ],
+        removing_in_writes(),
     ));
     // ProvableCountProvableSumIndexedTree parent (rankedAverageable).
     run_ttl_drain_cycle(&build_ttl_contract_with_index_keys(
@@ -3700,6 +3737,7 @@ fn ttl_drainage_covers_every_parent_layout() {
                 Value::Bool(true),
             ),
         ],
+        removing_in_writes(),
     ));
 }
 
@@ -3715,6 +3753,7 @@ fn ttl_drainage_covers_the_parent_layouts_of_128_bit_sums() {
             keys,
             u64::from(u32::MAX),
             true,
+            removing_in_writes(),
         );
         assert!(contract
             .document_type_for_name("post")
@@ -3782,6 +3821,7 @@ fn ttl_budget_boundary_after_zero_tree_keeps_deletes_exact() {
                 Value::Bool(true),
             ),
         ],
+        PlatformVersion::latest(),
     );
     drive
         .apply_contract(
@@ -3944,7 +3984,7 @@ fn ttl_budget_boundary_after_zero_tree_keeps_deletes_exact() {
 /// expired bucket.
 #[test]
 fn ttl_draining_write_never_exceeds_its_estimate() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
     let contract = build_ttl_contract_with_index_keys(
         215,
@@ -3959,6 +3999,7 @@ fn ttl_draining_write_never_exceeds_its_estimate() {
                 Value::Bool(true),
             ),
         ],
+        removing_in_writes(),
     );
     drive
         .apply_contract(
@@ -4047,7 +4088,7 @@ fn ttl_update_only_write_drains_expired_buckets() {
     use dpp::data_contract::document_type::DocumentPropertyType;
     use grovedb_path::SubtreePath;
 
-    let platform_version = PlatformVersion::latest();
+    let platform_version = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
     let contract = build_ttl_contract_with_index_keys(
         216,
@@ -4062,6 +4103,7 @@ fn ttl_update_only_write_drains_expired_buckets() {
                 Value::Bool(true),
             ),
         ],
+        removing_in_writes(),
     );
     drive
         .apply_contract(
@@ -4188,9 +4230,18 @@ fn ttl_index_bytes_bill_to_processing_without_refunds() {
             ),
         ]
     };
-    let ttl_contract =
-        build_time_range_contract_with_index_keys(217, Some(4 * HOUR_SECONDS), index_keys());
-    let standing_contract = build_time_range_contract_with_index_keys(218, None, index_keys());
+    let ttl_contract = build_time_range_contract_with_index_keys(
+        217,
+        Some(4 * HOUR_SECONDS),
+        index_keys(),
+        PlatformVersion::latest(),
+    );
+    let standing_contract = build_time_range_contract_with_index_keys(
+        218,
+        None,
+        index_keys(),
+        PlatformVersion::latest(),
+    );
     // Same document schema with no indexes at all: its insert pays for the
     // primary document row alone, giving the exact storage fee a TTL'd
     // contract must match if its index bytes truly bill zero storage.
@@ -4366,11 +4417,10 @@ fn ttl_shared_grid_drains_once_per_write() {
     use dpp::data_contract::document_type::DocumentPropertyType;
     use grovedb_path::SubtreePath;
 
-    let platform_version = PlatformVersion::latest();
+    let platform_version = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
-    let factory =
-        DataContractFactory::new(PlatformVersion::latest().protocol_version).expect("factory");
+    let factory = DataContractFactory::new(removing_in_writes().protocol_version).expect("factory");
     let shared_grid_index = |name: &str, second_property: &str| -> Value {
         Value::Map(vec![
             (
@@ -4631,7 +4681,7 @@ fn ttl_delete_only_write_drains_expired_buckets() {
     use dpp::data_contract::document_type::DocumentPropertyType;
     use grovedb_path::SubtreePath;
 
-    let platform_version = PlatformVersion::latest();
+    let platform_version = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
     let contract = build_ttl_contract_with_index_keys(
         221,
@@ -4639,6 +4689,7 @@ fn ttl_delete_only_write_drains_expired_buckets() {
             Value::Text("countable".to_string()),
             Value::Text("countable".to_string()),
         )],
+        removing_in_writes(),
     );
     drive
         .apply_contract(
@@ -4774,6 +4825,7 @@ fn grouped_creates_reuse_pending_trees_under_a_ttl_level() {
             Value::Text("countable".to_string()),
             Value::Text("countable".to_string()),
         )],
+        PlatformVersion::latest(),
     );
     drive
         .apply_contract(
@@ -4881,7 +4933,7 @@ fn apply_drive_operations_rolls_back_ttl_preparation_when_conversion_fails_witho
     use crate::util::batch::drive_op_batch::{DocumentOperationType, DriveOperation};
     use crate::util::object_size_info::{DataContractInfo, DocumentTypeInfo};
 
-    let platform_version = PlatformVersion::latest();
+    let platform_version = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
     let contract = build_ttl_contract_with_index_keys(
         243,
@@ -4889,6 +4941,7 @@ fn apply_drive_operations_rolls_back_ttl_preparation_when_conversion_fails_witho
             Value::Text("countable".to_string()),
             Value::Text("countable".to_string()),
         )],
+        removing_in_writes(),
     );
     drive
         .apply_contract(
@@ -4985,9 +5038,9 @@ fn apply_drive_operations_rolls_back_ttl_preparation_when_conversion_fails_witho
 #[test]
 fn delete_index_only_document_rolls_back_ttl_preparation_when_the_tuple_mismatches_without_a_caller_transaction(
 ) {
-    let pv = PlatformVersion::latest();
+    let pv = removing_in_writes();
     let drive = setup_drive_with_initial_state_structure(Some(pv));
-    let contract = index_only_ttl_contract(7200, 14400, true);
+    let contract = index_only_ttl_contract(7200, 14400, true, removing_in_writes());
     drive
         .apply_contract(
             &contract,
@@ -5000,7 +5053,12 @@ fn delete_index_only_document_rolls_back_ttl_preparation_when_the_tuple_mismatch
         .unwrap();
     let dt = contract.document_type_for_name("like").unwrap();
     let t0 = 5000 * HOUR_MS;
-    insert_ttl_like(&drive, &contract, &ttl_like(t0, "old"));
+    insert_ttl_like(
+        &drive,
+        &contract,
+        &ttl_like(t0, "old"),
+        removing_in_writes(),
+    );
     let root_before = drive
         .grove
         .root_hash(None, &pv.drive.grove_version)
