@@ -69,8 +69,7 @@ pub struct IncomingCreditGap {
 /// # Durability order (backend contract)
 ///
 /// A resume height says that every transfer to its identity below it has a durable row, or
-/// that a durable gap covers the range, or that the wallets owned its sender and no row was
-/// written. This holds as far as the stream's sources were honest: a node can leave a match
+/// that a durable gap covers the range. This holds as far as the stream's sources were honest: a node can leave a match
 /// out and no proof shows it, so a transfer is certain to have been seen only when every
 /// height below was scanned by at least one honest node (see the SDK's
 /// `platform::subscriptions`). So a persisted resume height never becomes durable
@@ -118,11 +117,11 @@ pub struct IncomingCreditGap {
 ///
 /// # Own senders (reader contract)
 ///
-/// A transfer from an identity of the user's own is not an incoming credit. The wallet writes
-/// no row when a wallet of the manager owns the sender at the time of the write, but it cannot
-/// know an identity it has not discovered yet. So the reader of the rows hides every row whose
-/// sender is **currently** owned, derived each time the rows are read and never stored on the
-/// row.
+/// A transfer from an identity of the user's own is not an incoming credit to show. The wallet
+/// writes a row for every transfer, whoever sent it: whether the sender is owned can change
+/// (an identity discovered later, a wallet removed), and the row must be there when it does.
+/// The reader of the rows hides every row whose sender is **currently** owned, derived each
+/// time the rows are read and never stored on the row.
 ///
 /// Owned is one stored fact: an [`IdentityEntry`](crate::changeset::IdentityEntry) of the
 /// sender with both `wallet_id` and `identity_index`, whose wallet is one the reader keeps for
@@ -136,7 +135,7 @@ pub struct IncomingCreditGap {
 /// That includes an identity owned in memory whose entry is still owed to the store after a
 /// refused write, and one that cannot take its slot because another identity holds it: that
 /// one is not owned, and its rows stay. A hidden row shows again once the sender identity or
-/// its wallet is removed.
+/// its wallet is removed, as a credit from that identity.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IncomingCreditChangeSet {
@@ -145,8 +144,8 @@ pub struct IncomingCreditChangeSet {
     /// what the chain charges to make them.
     pub entries: Vec<IncomingCreditEntry>,
     /// Per identity, the first block height not yet scanned for it: every transfer to it below
-    /// that height has a row, unless a gap covers its block, the wallets owned its sender, or
-    /// every node that scanned the block left it out. Only moves up.
+    /// that height has a row, unless a gap covers its block or every node that scanned the
+    /// block left it out. Only moves up.
     pub resume_heights: BTreeMap<Identifier, u64>,
     /// Ranges no stream scanned, at most one per identity and `to_height`. A host upserts a
     /// gap by that pair and keeps the lowest `from_height` (`None` is the lowest).

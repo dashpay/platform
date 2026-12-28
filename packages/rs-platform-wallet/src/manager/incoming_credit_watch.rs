@@ -11,9 +11,11 @@
 //! durable rows or by a durable gap ([`IncomingCreditGap`](crate::changeset::IncomingCreditGap)),
 //! as far as the stream's sources were honest: a node can leave a match out and no proof shows
 //! it, so completeness needs every height scanned by at least one honest node.
-//! A transfer whose sender the wallets owned when it was due to be written has no row.
-//! See [`machine`] for how each state is kept per wallet generation, written through one
-//! ordered queue per generation, and moved when the nodes cannot serve a start.
+//! Every transfer to a watched identity has a row, whoever sent it; the reader hides those from
+//! the user's own identities
+//! ([`IncomingCreditChangeSet`](crate::changeset::IncomingCreditChangeSet)). See [`machine`]
+//! for how each state is kept per wallet generation, written one store at a time, and moved
+//! when the nodes cannot serve a start.
 
 // Used by the driver of the next part; tested here.
 #[allow(dead_code)]
