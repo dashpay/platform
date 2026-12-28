@@ -837,6 +837,61 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted_on_a_rebroadcast(
     assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
 }
 
+/// The first send of a withdrawal ends with no node known to have taken it, and the wallet
+/// next looks at it long after (the app was closed). That pass finds the nonce free by when
+/// the bytes were last sent, sends them again, and a node admits them: the withdrawal is
+/// expected to execute, so the pass gives its nonce to nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_nonce_of_a_withdrawal_whose_resend_in_the_same_pass_was_admitted() {
+    let mut fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let reads = ScriptedReads::answering(still_possible());
+    let sent = fixture.wallet.pending_operation();
+    assert_eq!(sent.attempts[0].dispatch, DispatchState::MaybeSent);
+    let sent_at = sent.last_attempt_at.expect("sent");
+    admit_broadcasts_of(&mut fixture.sdk, &sent);
+
+    fixture
+        .look_at(
+            &reads,
+            sent_at + UNADMITTED_WITHDRAWAL_SETTLE_TIME.as_secs(),
+        )
+        .await;
+
+    let resent = fixture.wallet.pending_operation();
+    assert_eq!(resent.rebroadcasts, 1);
+    assert_eq!(resent.attempts[0].dispatch, DispatchState::Admitted);
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE + 1);
+}
+
+/// A pass that sends the bytes again and hears of no node taking them gives the nonce away
+/// all the same. It is judged by when the bytes were last sent before the pass: the pass's
+/// own resend, a moment ago, does not hold the nonce back.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_the_nonce_of_a_withdrawal_whose_resend_in_the_same_pass_no_node_admitted() {
+    let fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let reads = ScriptedReads::answering(still_possible());
+    let id = fixture.wallet.pending_operation().id;
+    // Sent again long enough ago, with no node known to have taken it.
+    let settle_time = UNADMITTED_WITHDRAWAL_SETTLE_TIME.as_secs();
+    fixture
+        .wallet
+        .outbox()
+        .store()
+        .note_rebroadcast(id, now() - 2 * settle_time)
+        .expect("an earlier resend");
+
+    fixture.look_at(&reads, now()).await;
+
+    let resent = fixture.wallet.pending_operation();
+    assert_eq!(resent.rebroadcasts, 2);
+    assert_eq!(resent.attempts[0].dispatch, DispatchState::MaybeSent);
+    // The pass's resend is the last send now, and it was a moment ago.
+    assert!(now() - resent.last_attempt_at.expect("sent") < settle_time);
+    assert_eq!(fixture.next_transition_nonce().await, WITHDRAWAL_NONCE);
+}
+
 /// #7700, a record from before the fix: the withdrawal was refused, the identity went on to
 /// other transitions, and the record is all that is left of it after a restart (an iOS wallet
 /// stores it). Platform's nonce is past the withdrawal's and lists it as not seen. A look

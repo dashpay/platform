@@ -617,13 +617,17 @@ async fn should_note_an_admission_a_rebroadcast_proved() {
         vec![attempt_admitted()]
     );
 
-    // Another node knows nothing of them.
-    let (sdk, _port) = sdk_refusing_connections();
-    fixture
+    // Another node answers nothing of them.
+    let silent = dash_sdk::Sdk::new_mock();
+    let delivery = fixture
         .outbox
-        .rebroadcast_once(&sdk, &fixture.wallet, id)
+        .rebroadcast_once(&silent, &fixture.wallet, id)
         .await
         .expect("rebroadcast");
+    assert!(
+        matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+        "{delivery:?}"
+    );
     assert_eq!(
         stored(&*fixture.store, id).attempts,
         vec![attempt_admitted()]
