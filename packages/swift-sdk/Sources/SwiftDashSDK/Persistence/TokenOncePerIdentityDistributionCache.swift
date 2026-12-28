@@ -5,8 +5,7 @@ import Foundation
 /// once-per-identity distribution block and whether the token is
 /// transferable (both protocol version 14).
 ///
-/// The type keeps its first value's name because the frozen schema snapshots
-/// call it by that name and are never edited.
+/// The type keeps the name of the first value it held.
 ///
 /// `PersistentToken.oncePerIdentityDistribution` has no column to read: the
 /// value is derived from the owning contract's `serializedContract`, and
