@@ -41,9 +41,10 @@
 //!   `discover_from_seed` (the scan looks each index up by the MASTER key
 //!   the seed derives there in each type it finds an identity by: the
 //!   post-quantum types whose keys are unique and that Platform takes a new
-//!   MASTER key of, and the ECDSA key of the BIP32 path. An identity whose
-//!   MASTER key is of another type, a hashed one included, is not looked
-//!   up, so an empty result does not rule one out. The scan derives
+//!   MASTER key of, the ECDSA key of the BIP32 path, and, where these find
+//!   none, the `ECDSA_HASH160` form of that ECDSA key. An identity whose
+//!   MASTER key is of another type is not looked up, so an empty result
+//!   does not rule one out. The scan derives
 //!   each found key's breadcrumb
 //!   candidate by key type, the keys of the hardened tree and the P-384
 //!   tree from the seed those trees start at). The mnemonic and seed live in
