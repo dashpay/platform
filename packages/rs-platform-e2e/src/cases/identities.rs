@@ -446,7 +446,7 @@ async fn missing_key_proof(ctx: Arc<CaseContext>) -> Result<()> {
         .find(|key| key.id() == 0)
         .context("No master key in identity create")?;
     let code = match master.key_type() {
-        KeyType::ML_DSA_65 => 20019,
+        KeyType::ML_DSA_65_ECDSA_P384 => 20022,
         KeyType::ECDSA_SECP256K1 => 20009,
         other => bail!("Unexpected master key type {other:?}"),
     };
