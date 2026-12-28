@@ -799,7 +799,7 @@ fn refused(
 #[test]
 fn should_move_nothing_when_a_start_inside_the_window_is_refused_as_behind_it() {
     let mut at = Instant::now();
-    let inside = TIP_NEXT - 1 - NODE_REPLAY_BLOCKS;
+    let inside = TIP_NEXT - 1 - DEFAULT_REPLAY_BLOCKS;
     for from in [inside, 90_000, TIP_NEXT] {
         let mut machine = streaming(from, at);
         for _ in 0..8 {
@@ -818,7 +818,7 @@ fn should_move_nothing_when_a_start_inside_the_window_is_refused_as_behind_it() 
 fn should_move_only_the_identities_behind_every_window_to_the_window() {
     let now = Instant::now();
     let window = TIP_NEXT - REPLAY_BLOCKS;
-    let behind = TIP_NEXT - 2 - NODE_REPLAY_BLOCKS;
+    let behind = TIP_NEXT - 2 - DEFAULT_REPLAY_BLOCKS;
     for failure in [Failure::BehindWindow, Failure::HeightsUnavailable] {
         let mut machine = Machine::new(host(&[(1, 7, behind), (1, 8, 90_000)]));
         machine.on(start(&[(7, &[G1]), (8, &[G1])]), now);

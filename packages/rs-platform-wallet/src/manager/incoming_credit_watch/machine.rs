@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dash_sdk::dash_platform_queries::subscriptions::{
-    identity_credit, IdentityCreditKind, MAX_FILTERS, MAX_IDENTITIES_PER_FILTER,
+    identity_credit, IdentityCreditKind, DEFAULT_REPLAY_BLOCKS, MAX_FILTERS,
+    MAX_IDENTITIES_PER_FILTER,
 };
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::dpp::version::PlatformVersion;
@@ -31,12 +32,9 @@ pub(super) const MAX_BACKOFF: Duration = Duration::from_secs(600);
 /// Shortest time between two raises of one wallet's resume heights while no row came.
 pub(super) const RAISE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// How far below the proved tip the replay window starts: under the 50,000 blocks a node
-/// replays by default, leaving room for the tip to move and for a node that keeps fewer.
+/// How far below the proved tip the replay window starts: under the [`DEFAULT_REPLAY_BLOCKS`] a
+/// node replays by default, leaving room for the tip to move and for a node that keeps fewer.
 pub(super) const REPLAY_BLOCKS: u64 = 45_000;
-
-/// How many blocks behind its tip a node replays by default.
-pub(super) const NODE_REPLAY_BLOCKS: u64 = 50_000;
 
 /// Refusals for want of the heights (`FailedPrecondition`) at one start inside the replay
 /// window after which the nodes are taken not to serve it, when they span at least
@@ -789,7 +787,7 @@ impl<G: Generation> Machine<G> {
         };
         // Further behind the proved tip than any node replays by default.
         let behind =
-            |height: u64| height.saturating_add(NODE_REPLAY_BLOCKS) < tip_next.saturating_sub(1);
+            |height: u64| height.saturating_add(DEFAULT_REPLAY_BLOCKS) < tip_next.saturating_sub(1);
         // Above the newest tip the proved read shows: the read may be old, a node may refuse
         // what it should serve, or the chain was reset. Nothing durable changes, and the
         // start is tried again.
