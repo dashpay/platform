@@ -301,6 +301,20 @@ final class DashModelMigrationTests: XCTestCase {
         }
     }
 
+    /// The hashes compared above cannot see a default value or a delete rule;
+    /// the model each fixture archived can.
+    func testShouldBuildV1AndV2WithTheModelTheirFixturesArchived() throws {
+        for fixture in Self.fixtures {
+            let (directory, url) = try copyFixture(fixture)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            XCTAssertEqual(
+                try DashSchemaFixtureSupport.archivedModelDifferences(
+                    building: fixture.version, in: directory, shipped: url),
+                [],
+                "\(fixture.name): the frozen version no longer builds the model the store archived")
+        }
+    }
+
     private static func describe(_ version: Schema.Version) -> String {
         "\(version.major).\(version.minor).\(version.patch)"
     }
@@ -856,7 +870,7 @@ final class DashModelMigrationTests: XCTestCase {
             let key = DashSchemaV2.PersistentPublicKey(
                 keyId: 3, purpose: .authentication, securityLevel: .high,
                 keyType: .ecdsaSecp256k1, publicKeyData: Data(repeating: 0x02, count: 33),
-                identityId: identity.identityIdString)
+                identityId: identity.identityId.toHexString())
             key.identity = identity
             context.insert(key)
             context.insert(DashSchemaV2.PersistentKeyword(keyword: "preserved", contractId: "contract"))
