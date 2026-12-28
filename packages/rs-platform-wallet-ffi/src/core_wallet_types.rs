@@ -1069,6 +1069,12 @@ pub struct TrackedAssetLockEntryFFI {
     /// 4=Consumed, 5=RecoveredFromChain (final on Core, Platform-side use
     /// unknown), 6=DrainCompleted, 7=Refunded.
     pub status: u8,
+    /// The identity slot of a registration or a bound top-up, the one to
+    /// resume it at. A registration lock rebuilt from the chain does not say
+    /// which slot it was made for: until a resume takes one, this is the
+    /// lowest slot the wallet has free, the same for several such locks, so
+    /// read the list again after each resume. `u32::MAX` once such a lock is
+    /// consumed.
     pub registration_index: u32,
     pub instant_lock_present: bool,
     pub chain_lock_height: u32,

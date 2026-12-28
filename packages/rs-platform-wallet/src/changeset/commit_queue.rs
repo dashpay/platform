@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use crate::changeset::changeset::PlatformWalletChangeSet;
+use dashcore::OutPoint;
+
+use crate::changeset::changeset::{AssetLockChangeSet, AssetLockEntry, PlatformWalletChangeSet};
 use crate::changeset::merge::Merge;
 use crate::changeset::traits::{PersistenceError, PersistenceErrorKind, PlatformWalletPersistence};
 use crate::wallet::platform_wallet::WalletId;
@@ -47,6 +49,9 @@ pub(crate) struct WalletCommits {
     /// Set when an owed change was refused for good and dropped: memory holds what the disk never
     /// will, until the wallet is loaded again.
     lost: AtomicBool,
+    /// The identity slot a resume took for a registration lock, once it is stored
+    /// ([`Self::commit_registration_slot`]). Read and written with the turn held.
+    registration_slots: Mutex<BTreeMap<OutPoint, u32>>,
 }
 
 /// What became of the changes a wallet owed. Ordered from best to worst.
@@ -102,6 +107,7 @@ impl CommitQueue {
             retired: AtomicBool::new(false),
             owed: Mutex::default(),
             lost: AtomicBool::new(false),
+            registration_slots: Mutex::default(),
         }
     }
 
@@ -147,9 +153,48 @@ impl WalletCommits {
     /// exception is [`PersistenceErrorKind::Unsettled`]: a restart may find it.
     pub(crate) fn commit(
         &self,
-        changeset: PlatformWalletChangeSet,
+        mut changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        self.in_order(|backend| backend.store(self.wallet_id, changeset))
+        self.in_order(|backend| {
+            self.keep_registration_slots(&mut changeset);
+            backend.store(self.wallet_id, changeset)
+        })
+    }
+
+    /// [`Self::commit`] `lock`, a registration lock with the identity slot a resume takes for it.
+    ///
+    /// A chain event read before may still be on its way here with a snapshot of the lock from
+    /// before it had this slot. Once this is on disk, every snapshot is stored with it.
+    pub(crate) fn commit_registration_slot(
+        &self,
+        lock: AssetLockEntry,
+    ) -> Result<(), PersistenceError> {
+        let (out_point, slot) = (lock.out_point, lock.identity_index);
+        let mut locks = AssetLockChangeSet::default();
+        locks.asset_locks.insert(out_point, lock);
+        self.in_order(|backend| {
+            backend.store(
+                self.wallet_id,
+                PlatformWalletChangeSet {
+                    asset_locks: Some(locks),
+                    ..Default::default()
+                },
+            )?;
+            locked(&self.registration_slots).insert(out_point, slot);
+            Ok(())
+        })
+    }
+
+    fn keep_registration_slots(&self, changeset: &mut PlatformWalletChangeSet) {
+        let Some(locks) = changeset.asset_locks.as_mut() else {
+            return;
+        };
+        let slots = locked(&self.registration_slots);
+        for (out_point, lock) in locks.asset_locks.iter_mut() {
+            if let Some(slot) = slots.get(out_point) {
+                lock.identity_index = *slot;
+            }
+        }
     }
 
     /// Commit `changeset`, or owe it when the backend may take it later. The failure is returned
@@ -165,10 +210,11 @@ impl WalletCommits {
     /// written later.
     pub(crate) fn commit_or_owe_part(
         &self,
-        changeset: PlatformWalletChangeSet,
+        mut changeset: PlatformWalletChangeSet,
         part: impl FnOnce(PlatformWalletChangeSet) -> PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         let _turn = locked(&self.turn);
+        self.keep_registration_slots(&mut changeset);
         let mut owed = locked(&self.owed);
         let refused = self.write_owed(&mut owed).and_then(|()| {
             self.refuse_once_retired()?;
