@@ -24,7 +24,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::state_v1::DocumentCreateTransitionActionStateValidationV1;
-use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::{ConsumedLookupDocument, DocumentReferenceValidation};
+use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::{ConsumedLookupDocument, DocumentReferenceValidation, ReferencedContracts};
 use crate::execution::validation::state_transition::batch::state::v0::fetch_documents::has_contested_document_with_document_id;
 use crate::platform_types::platform::PlatformStateRef;
 
@@ -159,6 +159,8 @@ impl DocumentCreateTransitionActionStateValidationV2 for DocumentCreateTransitio
             consumed_documents,
             Some(&mut derived_index_values),
             &mut referenced_documents,
+            // A create reads no contract for its references before this
+            &mut ReferencedContracts::new(),
             transaction,
             execution_context,
             platform_version,

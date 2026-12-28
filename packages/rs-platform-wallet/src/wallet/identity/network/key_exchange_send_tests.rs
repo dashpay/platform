@@ -3068,6 +3068,59 @@ mod whole_send {
         assert!(source.0.lock().await.pages_read().is_empty());
     }
 
+    /// An account whose only note another pending payment holds is told so, with the amount: its
+    /// funds are held, and shielding more is not what it needs. Like an empty one it is refused
+    /// before any key is read or anything is signed.
+    #[tokio::test]
+    async fn should_say_that_another_payment_holds_the_only_note_of_the_account() {
+        let alice = Party::new(0xA0, &[(5, 0x45)]);
+        let bob = Party::new(0xB0, &[(5, 0x47)]);
+        let crypto = WriterCrypto::of(&[&alice]);
+        let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob])));
+        let to_bob = LiveWrites::new(&alice, &bob, &source);
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
+        scanned_account_0(&wallet, &coordinator).await;
+        let id = SubwalletId::new(wallet.wallet_id(), 0);
+        let funded = {
+            let mut store = coordinator.store().write().await;
+            let funded = store.spendable_balance(id).expect("reads");
+            store.mark_pending(id, &FUNDED_NULLIFIER).expect("held");
+            funded
+        };
+        assert!(funded > 0);
+
+        let refused = wallet
+            .send_key_exchange_through(
+                &coordinator,
+                0,
+                &alice.id,
+                &bob.id,
+                &crypto,
+                &source,
+                &to_bob,
+                |_, _| async { panic!("nothing is paid for") },
+            )
+            .await
+            .expect_err("no free note pays for it");
+
+        assert!(
+            matches!(
+                refused,
+                PlatformWalletError::ShieldedBalanceHeld {
+                    available: 0,
+                    held,
+                    required: None,
+                } if held == funded
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(!refused.is_retryable());
+        assert_eq!(crypto.signatures(), 0);
+        assert!(source.0.lock().await.pages_read().is_empty());
+    }
+
     /// The balance leaves out the notes a pending spend reserved. A wallet whose only note
     /// pays for its own unconfirmed exchange with the recipient shows none, and is told the
     /// exchange is pending, not to fund the account: the pending check comes first. The

@@ -537,7 +537,7 @@ fn should_refuse_null_and_malformed_inputs_without_panicking() {
 
 #[test]
 fn should_carry_the_typed_refusal_of_a_batch_above_the_cap() {
-    // The latest protocol version holds a batch to one item: the wallet's batch is refused
+    // The wallet refuses an oversized batch
     // before a nonce is reserved or anything is signed, and the host reads the typed refusal.
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(dashcore::Network::Testnet)
@@ -578,7 +578,11 @@ fn should_carry_the_typed_refusal_of_a_batch_above_the_cap() {
     });
     let handle = durable_wallet_handle(sdk);
     let signer = signing_signer();
-    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let cap = PlatformVersion::latest()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = vec![mint(&contract_id); usize::from(cap) + 1];
+    let items = CString::new(json!(items).to_string()).unwrap();
     let mut result_json: *mut c_char = ptr::null_mut();
     let mut error_json: *mut c_char = ptr::null_mut();
     let result = unsafe {

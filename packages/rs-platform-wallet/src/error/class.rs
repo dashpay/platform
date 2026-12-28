@@ -180,6 +180,9 @@ impl PlatformWalletError {
             | Self::SpvProcessRestartRequired(_)
             | Self::ShieldedNoUnspentNotes
             | Self::ShieldedInsufficientBalance { .. }
+            // Another payment holds the notes: the same call meets the same refusal until a
+            // shielded sync settles it.
+            | Self::ShieldedBalanceHeld { .. }
             | Self::ShieldedPlanChanged { .. }
             | Self::ShieldedSpendTooManyNotes { .. }
             | Self::ShieldedWithdrawalAmountOutOfRange { .. }
@@ -203,6 +206,8 @@ impl PlatformWalletError {
             // pay twice.
             | Self::PendingOperationInProgress { .. }
             | Self::EarlierOperationExecuted { .. }
+            // The host's own refusal: the host knows whether it would refuse the call again.
+            | Self::ShieldedDispatchRefused { .. }
             // Giving up on an operation is asked for once, by the user.
             | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
@@ -217,6 +222,8 @@ impl PlatformWalletError {
             | Self::ShieldedTreeUpdateFailed(_)
             | Self::ShieldedKeyDerivation(_)
             | Self::ShieldedNotBound
+            // Another keyset to pass: the same one meets the same refusal.
+            | Self::ShieldedKeysetMismatch { .. }
             | Self::PendingBatchStoreUnavailable
             | Self::ShieldedTooManyNotes { .. }
             | Self::ShieldedProtocolVersionMismatch { .. }

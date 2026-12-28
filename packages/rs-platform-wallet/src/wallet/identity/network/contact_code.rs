@@ -47,8 +47,9 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::util::now_secs;
 use crate::wallet::identity::crypto::auto_accept::{
-    auto_accept_derivation_path, encode_auto_accept_key_blob, encode_dashpay_contact_uri,
-    read_contact_code, ContactCodeKey, ContactCodeKind, AUTO_ACCEPT_TTL_SECS,
+    auto_accept_derivation_path, contact_code_key_derivation_path, encode_auto_accept_key_blob,
+    encode_dashpay_contact_uri, read_contact_code, ContactCodeKey, ContactCodeKind,
+    AUTO_ACCEPT_TTL_SECS,
 };
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::WalletResult;
@@ -167,6 +168,7 @@ impl DashPayView<'_> {
                 recorded: false,
             });
         }
+        let path = contact_code_key_derivation_path(self.core.sdk.network, valid_until)?;
         let key = provider.auto_accept_key(&path, owner_identity_id).await?;
         let blob = key.to_code(valid_until);
         #[cfg(feature = "shielded")]

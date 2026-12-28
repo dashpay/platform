@@ -1,0 +1,199 @@
+package org.dashfoundation.example.ui.wallet
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
+import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator.Transfer
+import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.theme.ExampleTheme
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/** What the Send form shows of a shielded transfer, and that a held one offers no plain second send (TEST_PLAN SH-05). */
+@RunWith(RobolectricTestRunner::class)
+class ShieldedTransferAreaTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val coordinator = ShieldedTransferCoordinator(CoroutineScope(Dispatchers.Unconfined))
+    private var isOpen by mutableStateOf(true)
+    private var payments = 0
+    private lateinit var colors: ColorScheme
+
+    /** The parts of the form that are about the transfer, as `SendTransactionScreen` puts them together. */
+    @Composable
+    private fun Form() = ExampleTheme {
+        colors = MaterialTheme.colorScheme
+        val states by coordinator.states.collectAsState()
+        if (isOpen) {
+            Column {
+                ShieldedTransferHold(states["aa"], onRelease = { coordinator.release("aa") })
+                SubmitButton(
+                    text = "Send",
+                    isLoading = states["aa"] is ShieldedTransferCoordinator.State.InFlight,
+                    enabled = shieldedTransferPermitted(states["aa"]),
+                    modifier = Modifier.testTag("send.submitButton"),
+                ) { payments++ }
+            }
+            ShieldedTransferOutcome(states["aa"], onTold = { coordinator.told("aa") }, onLeave = { isOpen = false })
+        }
+    }
+
+    private fun walletError(delivery: PaymentDelivery) = DashSdkError.PlatformWallet.WalletOperation(
+        "detail",
+        DashSDKException(1006, "detail", null, paymentDelivery = delivery),
+    )
+
+    private fun fail(delivery: PaymentDelivery) {
+        coordinator.start("aa", Transfer("bob", 150_000_000_000)) { throw walletError(delivery) }
+        compose.waitForIdle()
+    }
+
+    private fun reopen() {
+        isOpen = true
+        compose.waitForIdle()
+    }
+
+    private fun assertHeld() {
+        compose.onNodeWithTag("send.shieldedTransfer.hold")
+            .assertIsDisplayed()
+            .assertTextContains("1.5 DASH to bob", substring = true)
+        compose.onNodeWithTag("send.submitButton").assertIsNotEnabled()
+    }
+
+    private fun colorOf(tag: String): Color {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithTag(tag, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single().layoutInput.style.color
+    }
+
+    @Test
+    fun `should still hold after the message was closed and the form opened again`() {
+        compose.setContent { Form() }
+        fail(PaymentDelivery.MAYBE_SENT)
+        compose.onNodeWithTag("send.paymentFailure").assertIsDisplayed()
+        compose.onNodeWithText("OK").performClick()
+        compose.waitForIdle()
+        assertEquals("the form closes, as before", false, isOpen)
+
+        repeat(2) {
+            reopen()
+            compose.onNodeWithTag("send.paymentFailure").assertDoesNotExist()
+            assertHeld()
+            isOpen = false
+            compose.waitForIdle()
+        }
+        assertEquals(0, payments)
+    }
+
+    /** Left by another tab, so nobody has seen how it ended. */
+    @Test
+    fun `should tell how it ended on the form that is opened next, and hold`() {
+        compose.setContent { Form() }
+        isOpen = false
+        fail(PaymentDelivery.MAYBE_SENT)
+        reopen()
+        compose.onNodeWithTag("send.paymentFailure").assertIsDisplayed()
+        assertHeld()
+    }
+
+    @Test
+    fun `should still run and still hold after the device was turned`() {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Form() }
+        val proof = CompletableDeferred<Unit>()
+        coordinator.start("aa", Transfer("bob", 150_000_000_000)) { proof.await() }
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithTag("send.submitButton").assertIsNotEnabled()
+
+        proof.completeExceptionally(walletError(PaymentDelivery.MAYBE_SENT))
+        compose.waitForIdle()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithTag("send.paymentFailure").assertIsDisplayed()
+        assertHeld()
+    }
+
+    @Test
+    fun `should send again only after the confirmed release`() {
+        compose.setContent { Form() }
+        fail(PaymentDelivery.MAYBE_SENT)
+        coordinator.told("aa")
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("send.shieldedTransfer.release").performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        assertHeld()
+        compose.onNodeWithTag("send.shieldedTransfer.release").performClick()
+        compose.onNodeWithTag("send.shieldedTransfer.release.confirm").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("send.shieldedTransfer.hold").assertDoesNotExist()
+        compose.onNodeWithTag("send.submitButton").assertIsEnabled()
+    }
+
+    @Test
+    fun `should keep the form open for another try after a refusal`() {
+        compose.setContent { Form() }
+        fail(PaymentDelivery.NOT_SENT)
+        compose.onNodeWithTag("send.paymentFailure").assertTextContains("Nothing was sent.", substring = true)
+        compose.onNodeWithTag("send.shieldedTransfer.hold").assertDoesNotExist()
+        compose.onNodeWithText("OK").performClick()
+        compose.waitForIdle()
+        assertEquals(true, isOpen)
+        compose.onNodeWithTag("send.submitButton").assertIsEnabled()
+    }
+
+    @Test
+    fun `should show a refusal and a hold as errors`() {
+        compose.setContent { Form() }
+        fail(PaymentDelivery.NOT_SENT)
+        assertEquals(colors.error, colorOf("send.paymentFailure"))
+        coordinator.told("aa")
+        fail(PaymentDelivery.MAYBE_SENT)
+        assertEquals(colors.error, colorOf("send.paymentFailure"))
+        assertEquals(colors.error, colorOf("send.shieldedTransfer.hold"))
+    }
+
+    @Test
+    fun `should say that a transfer is complete, and close the form`() {
+        compose.setContent { Form() }
+        coordinator.start("aa", Transfer("bob", 1)) {}
+        compose.waitForIdle()
+        compose.onNodeWithTag("send.successMessage").assertTextContains("Shielded transfer complete")
+        compose.onNodeWithText("Done").performClick()
+        compose.waitForIdle()
+        assertEquals(false, isOpen)
+        assertEquals(null, coordinator.states.value["aa"])
+    }
+}

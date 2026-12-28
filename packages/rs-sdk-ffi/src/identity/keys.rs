@@ -1,147 +1,9 @@
-//! Identity key selection operations
+//! Identity public key operations
 
 use crate::types::{IdentityHandle, IdentityPublicKeyHandle};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult};
-use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dash_sdk::dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
-use dash_sdk::dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
-use dash_sdk::dpp::prelude::Identity;
-use dash_sdk::platform::transition::put_contract::{
-    contract_write_signing_key, CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS,
-};
-
-/// State transition type for key selection
-#[repr(C)]
-pub enum StateTransitionType {
-    IdentityUpdate = 0,
-    IdentityTopUp = 1,
-    IdentityCreditTransfer = 2,
-    IdentityCreditWithdrawal = 3,
-    DocumentsBatch = 4,
-    DataContractCreate = 5,
-    DataContractUpdate = 6,
-}
-
-/// Get the appropriate signing key for a state transition
-///
-/// This function finds a key that meets the purpose and security level requirements
-/// for the specified state transition type. A key with a budget or an expiry is returned only
-/// when no other key qualifies, and never for a data contract create or update, which Platform
-/// refuses when such a key signs it.
-///
-/// # Parameters
-/// - `identity_handle`: Handle to the identity
-/// - `transition_type`: Type of state transition to be signed
-///
-/// # Returns
-/// - Handle to the identity public key on success
-/// - Error if no suitable key is found
-///
-/// # Safety
-/// - `identity_handle` must be a valid, non-null pointer to an `IdentityHandle` that remains valid for the duration of the call.
-/// - On success, the returned `DashSDKResult` contains a heap-allocated handle which must be destroyed with the SDK's
-///   corresponding destroy function.
-/// - Passing invalid or dangling pointers results in undefined behavior.
-#[no_mangle]
-pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
-    identity_handle: *const IdentityHandle,
-    transition_type: StateTransitionType,
-) -> DashSDKResult {
-    if identity_handle.is_null() {
-        return DashSDKResult::error(DashSDKError::new(
-            DashSDKErrorCode::InvalidParameter,
-            "Identity handle is null".to_string(),
-        ));
-    }
-
-    let identity = &*(identity_handle as *const Identity);
-
-    let contract_write_levels = match transition_type {
-        StateTransitionType::DataContractCreate => Some(&CONTRACT_CREATE_SIGNING_LEVELS[..]),
-        StateTransitionType::DataContractUpdate => Some(&CONTRACT_UPDATE_SIGNING_LEVELS[..]),
-        _ => None,
-    };
-    if let Some(levels) = contract_write_levels {
-        return match contract_write_signing_key(identity, levels) {
-            Some(key) => {
-                let handle = Box::into_raw(Box::new(key.clone())) as *mut IdentityPublicKeyHandle;
-                DashSDKResult::success(handle as *mut std::os::raw::c_void)
-            }
-            None => DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::NotFound,
-                format!(
-                    "No AUTHENTICATION key without a budget or an expiry found at a security \
-                     level of {levels:?}"
-                ),
-            )),
-        };
-    }
-
-    // Determine purpose and security level requirements based on transition type
-    let (required_purposes, required_security_levels) = match transition_type {
-        StateTransitionType::IdentityCreditTransfer
-        | StateTransitionType::IdentityCreditWithdrawal => {
-            // Transfer and withdrawal require TRANSFER purpose at CRITICAL level
-            (vec![Purpose::TRANSFER], vec![SecurityLevel::CRITICAL])
-        }
-        _ => {
-            // All other transitions use AUTHENTICATION purpose
-            // and can use HIGH or CRITICAL security levels
-            (
-                vec![Purpose::AUTHENTICATION],
-                vec![SecurityLevel::HIGH, SecurityLevel::CRITICAL],
-            )
-        }
-    };
-
-    // A key whose expiry has passed the wall clock cannot sign any more (the block time
-    // trails the wall clock by seconds at most).
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or_default();
-
-    // Search for keys matching the requirements, preferring lower security levels
-    for security_level in required_security_levels.iter() {
-        for purpose in required_purposes.iter() {
-            let matching_keys: Vec<&IdentityPublicKey> = identity
-                .public_keys()
-                .values()
-                .filter(|key| {
-                    key.purpose() == *purpose
-                        && key.security_level() == *security_level
-                        && key.disabled_at().is_none() // Only consider enabled keys
-                        && !key.is_expired_at(now_ms)
-                })
-                .collect();
-
-            if !matching_keys.is_empty() {
-                // A key without limits first: a key with a budget or an expiry is an
-                // application key, taken only when nothing else qualifies.
-                let key = matching_keys
-                    .iter()
-                    .find(|key| !key.has_limits())
-                    .copied()
-                    .unwrap_or(matching_keys[0])
-                    .clone();
-                let handle = Box::into_raw(Box::new(key)) as *mut IdentityPublicKeyHandle;
-                return DashSDKResult::success(handle as *mut std::os::raw::c_void);
-            }
-        }
-    }
-
-    // If no suitable key found, return error
-    let error_msg = match transition_type {
-        StateTransitionType::IdentityCreditTransfer
-        | StateTransitionType::IdentityCreditWithdrawal => {
-            "No TRANSFER key found at CRITICAL security level".to_string()
-        }
-        _ => "No AUTHENTICATION key found at HIGH or CRITICAL security level".to_string(),
-    };
-
-    DashSDKResult::error(DashSDKError::new(DashSDKErrorCode::NotFound, error_msg))
-}
+use dash_sdk::dpp::identity::{IdentityPublicKey, SecurityLevel};
 
 /// Whether an authentication key at `key_level` may sign a document whose type
 /// requires `required_level`
@@ -389,11 +251,7 @@ pub unsafe extern "C" fn dash_sdk_identity_public_key_destroy(
 mod tests {
     use super::*;
     use crate::error::dash_sdk_error_free;
-    use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dash_sdk::dpp::identity::v0::IdentityV0;
     use dash_sdk::dpp::identity::KeyType;
-    use dash_sdk::dpp::prelude::Identifier;
-    use std::ffi::CStr;
 
     /// The constructor reads the key type through dpp's own conversion, so every key type dpp
     /// knows is accepted, the post-quantum ones included, and a byte that names none is an
@@ -445,80 +303,6 @@ mod tests {
             ));
             unsafe { dash_sdk_error_free(result.error) };
         }
-    }
-
-    /// A key with a budget is taken for a document when no other key qualifies, and never for a
-    /// contract create or update, which Platform refuses when such a key signs it.
-    #[test]
-    fn should_give_no_key_with_limits_for_a_contract_write() {
-        let key = |id: u32, security_level| {
-            IdentityPublicKey::from(IdentityPublicKeyV0 {
-                id,
-                purpose: Purpose::AUTHENTICATION,
-                security_level,
-                contract_bounds: None,
-                key_type: KeyType::ECDSA_SECP256K1,
-                read_only: false,
-                data: vec![2; 33].into(),
-                disabled_at: None,
-            })
-        };
-        let critical = |id| key(id, SecurityLevel::CRITICAL);
-        let limited = || critical(1).with_limits(Some(1_000), None);
-        let pick = |keys: Vec<IdentityPublicKey>, transition_type| {
-            let identity = Identity::V0(IdentityV0 {
-                id: Identifier::from([1; 32]),
-                public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
-                balance: 0,
-                revision: 0,
-            });
-            let result = unsafe {
-                dash_sdk_identity_get_signing_key_for_transition(
-                    &identity as *const Identity as *const IdentityHandle,
-                    transition_type,
-                )
-            };
-            if !result.error.is_null() {
-                assert!(matches!(
-                    unsafe { &*result.error }.code,
-                    DashSDKErrorCode::NotFound
-                ));
-                let message = unsafe { CStr::from_ptr((*result.error).message) }
-                    .to_str()
-                    .unwrap()
-                    .to_string();
-                unsafe { dash_sdk_error_free(result.error) };
-                return Err(message);
-            }
-            let handle = result.data as *mut IdentityPublicKeyHandle;
-            let id = unsafe { &*(handle as *const IdentityPublicKey) }.id();
-            unsafe { dash_sdk_identity_public_key_destroy(handle) };
-            Ok(id)
-        };
-
-        assert_eq!(
-            pick(vec![limited()], StateTransitionType::DocumentsBatch),
-            Ok(1)
-        );
-        for contract_write in [
-            || StateTransitionType::DataContractCreate,
-            || StateTransitionType::DataContractUpdate,
-        ] {
-            let refusal = pick(vec![limited()], contract_write()).unwrap_err();
-            assert!(
-                refusal.contains("without a budget or an expiry"),
-                "{refusal}"
-            );
-            assert_eq!(pick(vec![limited(), critical(2)], contract_write()), Ok(2));
-        }
-
-        // A HIGH key signs a create and never an update
-        let high = || key(3, SecurityLevel::HIGH);
-        let create = || StateTransitionType::DataContractCreate;
-        let update = || StateTransitionType::DataContractUpdate;
-        assert_eq!(pick(vec![critical(2), high()], create()), Ok(3));
-        assert_eq!(pick(vec![critical(2), high()], update()), Ok(2));
-        assert!(pick(vec![high()], update()).is_err());
     }
 
     /// A `MASTER` key signs no document whose type requires another level, and a

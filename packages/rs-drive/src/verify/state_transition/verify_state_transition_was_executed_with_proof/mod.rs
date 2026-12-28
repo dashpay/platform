@@ -136,7 +136,12 @@ impl Drive {
             // writes in the document owner's name (protocol version 16) is read by the rules
             // of generation 2 below, so a caller's older generation cannot claim more of its
             // proof than that producer's own generation does. Both compare a create's or a
-            // replace's document with the proved one by value, as they shipped.
+            // replace's document with the proved one by value, as they shipped. In
+            // this shared body, which generation 2 runs too, a document older than the revision a
+            // transfer gave it, or still listed at that revision, is refused on every document
+            // type: the recipient may be the owner, so the owner alone does not show the transfer.
+            // The merged proof of several items generation 2 reads is not checked so: it reports
+            // the state each item leaves, not that the item executed.
             0 | 1 => Drive::verify_state_transition_was_executed_with_proof_v0(
                 state_transition,
                 block_info,
@@ -732,21 +737,17 @@ mod tests {
         assert!(!Drive::state_transition_may_have_merged_proof(&v0_two_item));
 
         let latest = PlatformVersion::latest();
-        let mut active_producer = latest.clone();
-        active_producer
-            .system_limits
-            .max_transitions_in_documents_batch = 10;
+        let mut capped = latest.clone();
+        capped.system_limits.max_transitions_in_documents_batch = 1;
 
         // Active producer + latest verifier (gen 2) selects merged proof
-        assert!(Drive::state_transition_expects_merged_proof(
-            &multi_item,
-            &active_producer,
-            latest
-        )
-        .expect("known versions"));
+        assert!(
+            Drive::state_transition_expects_merged_proof(&multi_item, latest, latest)
+                .expect("known versions")
+        );
         // Cap = 1 keeps singleton layout
         assert!(
-            !Drive::state_transition_expects_merged_proof(&multi_item, latest, latest)
+            !Drive::state_transition_expects_merged_proof(&multi_item, &capped, latest)
                 .expect("known versions")
         );
         // Older verifier generation (0 or 1) keeps singleton layout
@@ -760,7 +761,7 @@ mod tests {
                 .verify_state_transition_was_executed_with_proof = old_gen;
             assert!(!Drive::state_transition_expects_merged_proof(
                 &multi_item,
-                &active_producer,
+                latest,
                 &old_verifier,
             )
             .expect("old verifier generation"));
@@ -776,7 +777,7 @@ mod tests {
         assert!(matches!(
             Drive::state_transition_expects_merged_proof(
                 &multi_item,
-                &active_producer,
+                latest,
                 &unknown_verifier,
             ),
             Err(Error::Drive(DriveError::UnknownVersionMismatch {
@@ -786,7 +787,7 @@ mod tests {
             })) if method == "verify_state_transition_was_executed_with_proof"
         ));
         // Unknown multi-item prover generation is rejected via merged_batch
-        let mut unknown_prover = active_producer;
+        let mut unknown_prover = latest.clone();
         unknown_prover
             .drive
             .methods

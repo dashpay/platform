@@ -57,14 +57,14 @@ final class ContactRequestActivityTests: XCTestCase {
     /// once it is back, unless they were answered from another screen since.
     func testShouldKeepTheQuestionUntilItIsAnswered() {
         let activity = ContactRequestActivity()
-        activity.ask(about: pair)
+        activity.ask(about: pair, .privateReply)
         activity.forgetEndings(of: pair.identityId, at: .requests)
         XCTAssertTrue(activity.begin(other, .preparing))
-        XCTAssertEqual(activity.question, pair)
+        XCTAssertEqual(activity.question, .init(pair: pair, accept: .privateReply))
         XCTAssertTrue(activity.begin(pair, .sending(reply)))
         XCTAssertNil(activity.question)
 
-        activity.ask(about: pair)
+        activity.ask(about: pair, .privateReply)
         activity.endQuestion()
         XCTAssertNil(activity.question)
     }
@@ -189,27 +189,28 @@ final class ContactRequestActivityTests: XCTestCase {
         [
             Submission(kind: .request, way: .publicly, contactName: "alice"),
             Submission(kind: .request, way: .privately, contactName: "alice"),
-            Submission(kind: .reply, way: .inKind, contactName: "alice"),
+            Submission(kind: .reply, way: .publicly, contactName: "alice"),
             Submission(kind: .reply, way: .privately, contactName: "alice"),
         ]
     }
 
     /// The words KotlinExampleApp uses: only a request that is paid for is
-    /// called private, and the wallet decides which one a reply in kind is.
+    /// called private.
     func testShouldNameEachOlderKind() {
         XCTAssertEqual(
             olderSubmissions.map { $0.runningText(canLeave: true) },
             [
                 "Sending your request to alice. This can take a minute",
                 "Sending your private request to alice. This takes a minute or two",
-                "Sending your reply to alice. This takes a minute or two",
+                "Sending your reply to alice. This can take a minute",
                 "Sending your private reply to alice. This takes a minute or two",
             ].map { $0 + ", and goes on if you leave this page." })
         XCTAssertEqual(olderSubmissions[0].runningText(canLeave: false), "Sending your request to alice. This can take a minute.")
         XCTAssertEqual(olderSubmissions[0].sentText, "Your request to alice was sent.")
         XCTAssertEqual(olderSubmissions[2].sentText, "Your reply to alice was sent.")
         XCTAssertEqual(CollisionAccept.privateReply.way, .privately)
-        XCTAssertEqual(CollisionAccept.replyInKind.way, .inKind)
+        XCTAssertEqual(CollisionAccept.throughKeyExchange.way, .privately)
+        XCTAssertEqual(CollisionAccept.publicReply.way, .publicly)
     }
 
     private func row(

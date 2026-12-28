@@ -306,7 +306,7 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              packages/rs-platform-wallet/*|packages/rs-platform-wallet-ffi/*|packages/rs-platform-wallet-storage/*)
+              packages/rs-platform-wallet/*|packages/rs-platform-wallet-ffi/*|packages/rs-platform-wallet-storage/*|packages/rs-shielded-wallet-ffi/*)
                 has_wallet=true ;;
               packages/swift-sdk/*)
                 # Swift sources are not part of the Rust workspace and cannot

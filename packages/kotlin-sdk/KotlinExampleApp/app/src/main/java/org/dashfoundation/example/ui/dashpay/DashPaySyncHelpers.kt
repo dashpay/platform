@@ -256,17 +256,16 @@ suspend fun syncAllPrivateContactRequests(
  * [CollisionAccept.ThroughKeyExchange] is for a contact Rust says is reached
  * through a key exchange, and pays for the reply from the shielded balance;
  * no identity signer signs it. The other two are the older accepts, signed by
- * the manager's identity signer. [CollisionAccept.ReplyInKind] is
- * the wallet's one older accept, which replies the way the request came:
- * privately (paid from the wallet's shielded balance) or with a document; the
- * wallet decides and the app makes one call. [CollisionAccept.PrivateReply]
- * replies privately, paid from the shielded balance, even to a request that
- * came publicly: Add Contact's collision accept with "Send privately" on.
+ * the manager's identity signer. [CollisionAccept.PrivateReply] replies
+ * privately, paid from the shielded balance: to a request that came privately, and
+ * even to one that came publicly from Add Contact with "Send privately" on.
+ * [CollisionAccept.PublicReply] replies with a document. It is not the accept
+ * that replies in kind (`acceptContactRequestReplyingInKind`), which would pay
+ * for a private reply where the wallet finds a private request only now.
  * [onCalling] runs right before the call that can send: what fails before it
  * sent nothing. Close the contact it returns.
- * ← Swift `PlatformWalletManager.acceptContactRequestReplyingInKind`,
- * `acceptPrivateContactRequest` and `acceptThroughKeyExchange`, as
- * `ContactRequestsView.swift` and `AddContactView.swift` call them.
+ * ← Swift `PlatformWalletManager.acceptContactRequest(_:as:wallet:of:signer:)`
+ * (`ContactRequestRoutes.swift`).
  */
 suspend fun acceptContactRequest(
     wallet: ManagedPlatformWallet,
@@ -279,9 +278,13 @@ suspend fun acceptContactRequest(
         onCalling()
         manager.acceptPrivateContactRequest(wallet.walletId, request)
     }
-    CollisionAccept.ReplyInKind -> {
+    CollisionAccept.PublicReply -> {
         onCalling()
-        manager.acceptContactRequestReplyingInKind(wallet.walletId, request)
+        wallet.dashpay.acceptContactRequest(
+            request,
+            signerHandle = manager.signerHandle,
+            coreSignerHandle = manager.mnemonicResolverHandle,
+        )
     }
     CollisionAccept.ThroughKeyExchange ->
         manager.acceptContactRequestThroughKeyExchange(wallet.walletId, request, onPaying = onCalling)

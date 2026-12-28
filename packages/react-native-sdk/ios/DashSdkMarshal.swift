@@ -209,6 +209,7 @@ enum DashSdkMarshal {
                 return [
                     "account": NSNumber(value: number),
                     "spendableCredits": decimal(entry.spendableCredits),
+                    "reservedCredits": decimal(entry.reservedCredits),
                     "established": entry.established,
                     "lastScannedIndex": orNull(entry.lastScannedIndex.map(decimal)),
                     "source": balanceSource(entry.source),
@@ -217,6 +218,7 @@ enum DashSdkMarshal {
             return [
                 "kind": "ready",
                 "ordinarySpendableCredits": decimal(ready.ordinarySpendableCredits),
+                "ordinaryReservedCredits": decimal(ready.ordinaryReservedCredits),
                 "ordinaryBalanceEstablished": ready.ordinaryBalanceEstablished,
                 "accounts": accounts,
             ]

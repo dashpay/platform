@@ -121,9 +121,9 @@ pub enum PlatformWalletError {
         reason: UnreadableContactInfo,
     },
 
-    /// No key of the identity can sign `transition`: none has one of `purposes`, one of
-    /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
-    /// its contract bounds.
+    /// Automatic selection found no key of the identity eligible to sign `transition` under
+    /// the wallet's policy (one of `purposes`, `security_levels` and `key_types`, enabled,
+    /// inside its contract bounds) and its local clock (unexpired).
     #[error(
         "identity {identity_id} has no usable key with purpose in {purposes:?} \
          of type {key_types:?} at security level {security_levels:?} to sign {transition}"
@@ -1135,6 +1135,21 @@ pub enum PlatformWalletError {
     #[error("Insufficient shielded balance: available {available}, required {required}")]
     ShieldedInsufficientBalance { available: u64, required: u64 },
 
+    /// The free notes of the account do not cover a shielded spend, and `held` credits of its
+    /// other unspent notes are reserved by spends that are not settled yet: one in progress, or
+    /// one that may have been sent and is sent again by later syncs. The credits are not gone: a
+    /// shielded sync settles each such spend, which either spends its notes or frees them.
+    /// `required` is what the spend needed, or `None` when no note was free, so none was priced.
+    /// `available + held` may still fall short of it. Raised in place of
+    /// [`Self::ShieldedInsufficientBalance`] and [`Self::ShieldedNoUnspentNotes`] before anything
+    /// is reserved or sent.
+    #[error("{}", shielded_balance_held_message(*.available, *.held, *.required))]
+    ShieldedBalanceHeld {
+        available: u64,
+        held: u64,
+        required: Option<u64>,
+    },
+
     /// A spend run against a `ShieldedSpendPlan` selected different notes, or a
     /// different fee, than the plan: the wallet's notes changed since it was made (a sync
     /// added or spent one, or another spend reserved one), or the spend is priced at another
@@ -1605,6 +1620,12 @@ pub enum PlatformWalletError {
     )]
     ShieldedSpendNotExecuted { operation: &'static str },
 
+    /// The host's dispatch hook refused a shielded spend before its first
+    /// broadcast (`wallet::shielded::dispatch::ShieldedDispatch`). Nothing was
+    /// sent: the spend's record was retired and its notes released.
+    #[error("Shielded spend was not sent: {reason}")]
+    ShieldedDispatchRefused { reason: String },
+
     /// A masternode (evonode) identity credit withdrawal was broadcast and accepted, or may have
     /// been delivered, but its execution result could not be confirmed (a broadcast attempt that
     /// failed in transport, an endpoint's refusal or consensus verdict, which no proof backs, a
@@ -1672,6 +1693,15 @@ pub enum PlatformWalletError {
 
     #[error("Shielded sub-wallet not bound: call bind_shielded first")]
     ShieldedNotBound,
+
+    /// A shielded spend's `*_with_keyset` entry point was handed an Orchard
+    /// keyset that does not match `account`'s bound keys, so it was refused
+    /// before anything was parsed, built, proven or written. The keyset may
+    /// come from another seed, account or network, or be inconsistent in its
+    /// own fields: nothing was reserved or recorded, and the spend can be
+    /// retried with the account's own keyset.
+    #[error("Shielded keyset does not match the bound keys for shielded account {account}")]
+    ShieldedKeysetMismatch { account: u32 },
 
     /// The wallet has no durable store for the batches it signs, so a signed batch would
     /// leave nothing that outlives the process to hold its attempts and nonces until a proof
@@ -1795,12 +1825,12 @@ pub enum PlatformWalletError {
     /// A key exchange was not written: the shielded account that would pay
     /// for it (`account`) has no currently spendable notes in its local
     /// ledger, as of a note scan completed in this process (not as of the
-    /// chain's tip). Pending spends may have reserved its unspent notes. An
-    /// account that shows none before such a scan gives
-    /// [`Self::KeyExchangeShieldedBalanceNotKnown`] instead. Raised before
-    /// anything is sealed, signed or sent, so nothing left the wallet. Not
-    /// retryable as it is: wait for pending spends to settle, or shield
-    /// funds into the account, before trying again.
+    /// chain's tip). One whose unspent notes pending spends have reserved
+    /// gives [`Self::ShieldedBalanceHeld`] instead, and one that shows none
+    /// before such a scan [`Self::KeyExchangeShieldedBalanceNotKnown`].
+    /// Raised before anything is sealed, signed or sent, so nothing left the
+    /// wallet. Not retryable as it is: shield funds into the account before
+    /// trying again.
     #[error(
         "Shielded account {account} has no spendable notes to pay for a key exchange; nothing \
          was signed or sent"
@@ -2445,6 +2475,15 @@ pub fn pending_batch_recovery_failure_payment_class() -> (PaymentDelivery, bool)
     (PaymentDelivery::MaybeSent, false)
 }
 
+/// The class of a confirmation of a shielded transfer proposal that did not get as far as its
+/// proposal: the wallet is not open, or does not hold the id. This confirmation sent nothing, but
+/// an earlier one of the same proposal may have, its answer lost with the process that waited for
+/// it, so it is [`PaymentDelivery::MaybeSent`]: anything less invites the host to quote and pay
+/// again. A boundary that cannot reach the wallet reports this class; it does not choose its own.
+pub fn proposal_confirmation_failure_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::MaybeSent, false)
+}
+
 pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
     match error {
         dash_sdk::Error::ProtocolVersionNotActive { .. } => PaymentDelivery::NotSent,
@@ -2773,6 +2812,15 @@ pub(crate) fn preserve_platform_verdict_or(
     } else {
         preserve_signer_key_unavailable_or(error, wrap)
     }
+}
+
+/// The text of [`PlatformWalletError::ShieldedBalanceHeld`].
+fn shielded_balance_held_message(available: u64, held: u64, required: Option<u64>) -> String {
+    let required = required.map_or_else(String::new, |required| format!(", required {required}"));
+    format!(
+        "Insufficient shielded balance: available {available}{required}; {held} more is held by a \
+         payment that is not settled yet, which a shielded sync settles"
+    )
 }
 
 #[cfg(test)]

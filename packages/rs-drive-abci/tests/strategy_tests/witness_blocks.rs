@@ -37,6 +37,13 @@ pub fn asset_lock(seed: u8) -> (AssetLockProof, [u8; 32]) {
 }
 
 pub async fn create(seed: u8) -> (Identity, SimpleSigner, RawStateTransition) {
+    create_for_version(seed, VERSION).await
+}
+
+pub async fn create_for_version(
+    seed: u8,
+    platform_version: &PlatformVersion,
+) -> (Identity, SimpleSigner, RawStateTransition) {
     let (proof, secret) = asset_lock(seed);
     let mut rng = StdRng::seed_from_u64(seed.into());
     let mut signer = SimpleSigner::default();
@@ -58,7 +65,13 @@ pub async fn create(seed: u8) -> (Identity, SimpleSigner, RawStateTransition) {
         (2, Purpose::TRANSFER, SecurityLevel::CRITICAL, ML_DSA_65),
     ] {
         let (key, private) = IdentityPublicKey::random_key_with_private_key_bytes(
-            id, &mut rng, purpose, level, key_type, None, VERSION,
+            id,
+            &mut rng,
+            purpose,
+            level,
+            key_type,
+            None,
+            platform_version,
         )
         .unwrap();
         signer.add_identity_public_key(key.clone(), private);
@@ -78,11 +91,11 @@ pub async fn create(seed: u8) -> (Identity, SimpleSigner, RawStateTransition) {
         &signer,
         &NativeBlsModule,
         0,
-        VERSION,
+        platform_version,
     )
     .await
     .unwrap();
-    let mut signing = SplitSigning::new(create, VERSION).unwrap();
+    let mut signing = SplitSigning::new(create, platform_version).unwrap();
     signing.sign_asset_lock(&secret).unwrap();
     for i in 0..3 {
         signing
@@ -90,7 +103,11 @@ pub async fn create(seed: u8) -> (Identity, SimpleSigner, RawStateTransition) {
             .await
             .unwrap();
     }
-    (identity, signer, signing.into_raw(VERSION).unwrap())
+    (
+        identity,
+        signer,
+        signing.into_raw(platform_version).unwrap(),
+    )
 }
 
 pub fn top_up(identity: &Identity, seed: u8) -> RawStateTransition {
@@ -107,6 +124,15 @@ pub fn proposal(
     height: i64,
     time_ms: u64,
     pairs: Vec<RawStateTransition>,
+) -> RequestProcessProposal {
+    proposal_for_version(height, time_ms, pairs, VERSION)
+}
+
+pub fn proposal_for_version(
+    height: i64,
+    time_ms: u64,
+    pairs: Vec<RawStateTransition>,
+    platform_version: &PlatformVersion,
 ) -> RequestProcessProposal {
     let (txs, witnesses) = pairs
         .into_iter()
@@ -129,10 +155,10 @@ pub fn proposal(
         core_chain_locked_height: 1,
         proposer_pro_tx_hash: vec![0; 32],
         quorum_hash: vec![0; 32],
-        proposed_app_version: VERSION.protocol_version.into(),
+        proposed_app_version: platform_version.protocol_version.into(),
         version: Some(Consensus {
             block: 0,
-            app: VERSION.protocol_version.into(),
+            app: platform_version.protocol_version.into(),
         }),
         ..Default::default()
     }

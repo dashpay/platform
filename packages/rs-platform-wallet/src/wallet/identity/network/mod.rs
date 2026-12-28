@@ -73,6 +73,8 @@ mod latest_key_expiry;
 mod loading;
 pub(crate) use loading::FoldStoreFailure;
 mod master_key_lookup;
+#[cfg(test)]
+pub(crate) use master_key_lookup::test_support as master_key_lookup_test_support;
 mod multiple_choice_proposal;
 mod new_identity_keys;
 mod proposals_contract;

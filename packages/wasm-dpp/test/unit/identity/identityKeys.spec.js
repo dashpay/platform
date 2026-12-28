@@ -79,14 +79,25 @@ describe('identity keys', () => {
         .to.deep.equal(testnet);
     });
 
-    it('should refuse the hashed composite key type, which the hardened tree has no branch for', () => {
-      expect(() => deriveHardenedIdentityPrivateKey(
+    it('should derive the ML_DSA_65_ECDSA_P384_HASH256 key key-wallet derives', () => {
+      const privateKey = deriveHardenedIdentityPrivateKey(
         seed,
-        'testnet',
+        'mainnet',
         TYPES.ML_DSA_65_ECDSA_P384_HASH256,
         0,
         0,
-      )).to.throw();
+      );
+
+      expect(Buffer.from(privateKey).toString('hex')).to.equal(
+        '0cc92ec9e84604cc1e97922895f81490c3a0788045b2f51db80206afa73f7fc6'
+        + '93449d68b82f570afc151b81eae9f0eb6defe4b08084368c3e4b2d27cc09d3ea'
+        + '9a6dcad31ce7c825bc26a9c0212522f6',
+      );
+      expect(Buffer.from(
+        publicKeyDataFromPrivateKey(TYPES.ML_DSA_65_ECDSA_P384_HASH256, privateKey),
+      ).toString('hex')).to.equal(
+        '891a193b50a9cfe5a0593254265d5edca926fbaa91394df1674f3dfdc7b4cf45',
+      );
     });
 
     it('should refuse a key type that is not derived in the hardened tree', () => {
