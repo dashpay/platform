@@ -16,6 +16,8 @@ use super::{
 ///   proposal execution and raw transition processing accept separated witnesses.
 /// - Block fees include the archive pool. Epoch changes check the horizon before spreading
 ///   either pool, recycle skipped archive shares and pay proposers with wide products.
+/// - `state_transition_processing.process_batch` (`Some(0)`) executes multi-item V1
+///   batches atomically, in wire order.
 /// - `state_transition_processing.validate_fees_of_event` (2) and `execute_event` (3)
 ///   check and collect the archive fee from the gas payer.
 /// - `state_transition_processing.decode_raw_state_transitions` 2 checks contract creates and
@@ -88,6 +90,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMet
         ..DRIVE_ABCI_METHOD_VERSIONS_V11.fee_pool_outwards_distribution
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+        process_batch: Some(0),
         process_raw_state_transitions: 1,
         decode_raw_state_transitions: 2,
         validate_fees_of_event: 2,
