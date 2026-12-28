@@ -13,20 +13,20 @@ pub fn read_log(directory: &Path) -> Result<Vec<TimedWalMessage>, Box<dyn Error>
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<_, _>>()?;
     paths.sort_by_key(|path| (path.extension().is_none(), path.clone()));
-    let mut bytes = Vec::new();
-    for path in paths {
-        bytes.extend(fs::read(path)?);
-    }
     let mut messages = Vec::new();
-    let mut rest = bytes.as_slice();
-    // A checksum, a length and the message. The last one may be cut short.
-    while let Some((head, tail)) = rest.split_at_checked(8) {
-        let length = u32::from_be_bytes(head[4..].try_into()?) as usize;
-        let Some((message, tail)) = tail.split_at_checked(length) else {
-            break;
-        };
-        messages.push(TimedWalMessage::decode(message)?);
-        rest = tail;
+    for path in paths {
+        let bytes = fs::read(path)?;
+        let mut rest = bytes.as_slice();
+        // A checksum, a length and the message. The last one of a file may be cut short, and the
+        // log then went on in another file.
+        while let Some((head, tail)) = rest.split_at_checked(8) {
+            let length = u32::from_be_bytes(head[4..].try_into()?) as usize;
+            let Some((message, tail)) = tail.split_at_checked(length) else {
+                break;
+            };
+            messages.push(TimedWalMessage::decode(message)?);
+            rest = tail;
+        }
     }
     Ok(messages)
 }
