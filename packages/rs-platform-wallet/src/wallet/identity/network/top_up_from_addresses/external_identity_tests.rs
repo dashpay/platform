@@ -29,7 +29,10 @@ use dash_sdk::{
         BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof, ResponseMetadata,
         WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
     },
-    dapi_grpc::tonic::Status,
+    dapi_grpc::tonic::{
+        metadata::{MetadataMap, MetadataValue},
+        Code, Status,
+    },
     platform::transition::{
         asset_lock_submission::as_state_transition_max_size_exceeded,
         broadcast::default_wait_request,
@@ -42,9 +45,14 @@ use dash_sdk::{
 };
 use dpp::{
     address_funds::{AddressFundsFeeStrategyStep, AddressWitness},
-    consensus::{state::state_error::StateError, ConsensusError},
+    consensus::{
+        codes::ErrorWithCode,
+        state::{address_funds::AddressesNotEnoughFundsError, state_error::StateError},
+        ConsensusError,
+    },
     dashcore::signer,
     identity::{signer::Signer, IdentityV0},
+    serialization::PlatformSerializableWithPlatformVersion,
     state_transition::{
         identity_topup_from_addresses_transition::{
             methods::IdentityTopUpFromAddressesTransitionMethodsV0,
@@ -1594,6 +1602,239 @@ async fn should_not_retry_a_split_top_up_after_ambiguous_or_other_refusals() {
         );
         assert!(fixture.address_is_held());
     }
+}
+
+/// Platform's rules refusing the top-up: the address holds less than it spends.
+fn not_enough_funds() -> ConsensusError {
+    ConsensusError::StateError(StateError::AddressesNotEnoughFundsError(
+        AddressesNotEnoughFundsError::new(BTreeMap::from([(ADDRESS, (0, AMOUNT))]), AMOUNT + 1),
+    ))
+}
+
+/// A node's answer to a broadcast it refuses with `refusal`, as it arrives.
+fn consensus_refusal(refusal: &ConsensusError) -> MockResult<BroadcastStateTransitionRequest> {
+    let bytes = refusal
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+        .unwrap();
+    let mut metadata = MetadataMap::new();
+    metadata.insert_bin(
+        "dash-serialized-consensus-error-bin",
+        MetadataValue::from_bytes(&bytes),
+    );
+    let status = Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata);
+    Err(ExecutionError {
+        inner: DapiClientError::Transport(TransportError::Grpc(status)),
+        possibly_accepted: false,
+        retries: 0,
+        address: None,
+    })
+}
+
+/// A top-up the one node it is sent to answers with `broadcast_result`.
+async fn answered(broadcast_result: MockResult<BroadcastStateTransitionRequest>) -> Fixture {
+    Fixture::build_with(
+        Some(true),
+        AMOUNT,
+        PlatformVersion::latest(),
+        Arc::new(InMemoryOutboxStore::new()),
+        broadcast_result,
+    )
+    .await
+}
+
+/// A node that refuses a top-up by Platform's rules as it arrives holds no result to wait
+/// for: the refusal comes back at once with its consensus error, classed as possibly sent, so
+/// a host shows it as Platform's refusal and offers no second payment.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_a_top_ups_consensus_refusal_without_waiting_for_its_result() {
+    let mut fixture = answered(consensus_refusal(&not_enough_funds())).await;
+
+    let error = fixture.top_up().await.unwrap_err();
+
+    let (broadcasts, waits, _) = fixture.submissions().await;
+    assert_eq!((broadcasts, waits), (1, 0), "{error:?}");
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(not_enough_funds().code()),
+        "{error:?}"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(error.is_platform_refusal());
+    assert!(!error.is_retryable());
+}
+
+/// The refusal is one node's word and no proof: the record stays open with the bytes that
+/// were sent, and holds the identity's top-up and the address until proved reads settle it
+/// or the user gives up on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_record_and_the_address_hold_of_a_refused_top_up() {
+    let fixture = answered(consensus_refusal(&not_enough_funds())).await;
+
+    let error = fixture.top_up().await.unwrap_err();
+    assert!(error.is_platform_refusal(), "{error:?}");
+
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(record.attempts.len(), 1);
+    assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert_eq!(record.attempts[0].dispatch, DispatchState::MaybeSent);
+    assert_eq!(record.gates, vec![Gate::PlatformAddress(ADDRESS)]);
+    assert!(fixture.address_is_held());
+    let second = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::answering(still_possible()))
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(&second, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{second:?}"
+    );
+}
+
+/// A node that did not answer in time refused nothing: it may hold the top-up, so the result
+/// is waited for, and an unproved one is unconfirmed as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_still_wait_after_a_delivery_error_that_is_no_refusal() {
+    let mut fixture = answered(Err(ExecutionError {
+        inner: DapiClientError::Transport(TransportError::Grpc(Status::deadline_exceeded(
+            "no answer in time",
+        ))),
+        possibly_accepted: true,
+        retries: 0,
+        address: None,
+    }))
+    .await;
+
+    let error = fixture.top_up().await.unwrap_err();
+
+    let (broadcasts, waits, _) = fixture.submissions().await;
+    assert_eq!((broadcasts, waits), (1, 1), "{error:?}");
+    assert_matches!(
+        &error,
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(!error.is_platform_refusal());
+    assert!(fixture.address_is_held());
+}
+
+/// The split form's `WitnessesForbidden` is answered with the legacy form first. Platform's
+/// refusal of that one is then the top-up's answer, with both forms recorded.
+#[tokio::test]
+async fn should_take_the_legacy_fallback_before_reporting_a_refusal_of_the_split_form() {
+    let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+    let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+    let request = legacy.broadcast_request_for_state_transition().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    save(
+        &directory,
+        &request,
+        &consensus_refusal(&not_enough_funds()),
+    );
+    fixture
+        .sdk
+        .mock()
+        .load_expectations_sync(directory.path())
+        .unwrap();
+
+    let error = fixture.top_up().await.unwrap_err();
+
+    assert!(error.is_platform_refusal(), "{error:?}");
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(not_enough_funds().code())
+    );
+    assert_eq!(fixture.submissions().await, (1, 0, 2));
+    assert_eq!(fixture.sdk.mock().request_count(&request).await, 1);
+    let wait = default_wait_request(legacy.id(), split_version());
+    assert_eq!(fixture.sdk.mock().request_count(&wait).await, 0);
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert_eq!(record.attempts[1].bytes, legacy.transaction);
+    assert!(fixture.address_is_held());
+}
+
+/// The resume pass can send a record's bytes again while its first send is still under way,
+/// and a node that one reached may hold them. The refusal that then ends the first send can
+/// be the effect of that delivery, so it is not shown as the reason: the result is waited
+/// for, as after any send that may have been delivered.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_wait_for_the_result_when_the_bytes_were_sent_again_beside_a_refused_send() {
+    for admitted in [false, true] {
+        let mut fixture = answered(consensus_refusal(&not_enough_funds())).await;
+        let store = Arc::clone(fixture.wallet.outbox().store());
+        let wallet_id = fixture.wallet.wallet_id();
+        fixture.wallet.outbox().on_stage(move |stage| {
+            if stage == Stage::Dispatched {
+                let record = &store.open_operations(wallet_id).unwrap()[0];
+                store.note_rebroadcast(record.id, now()).unwrap();
+                if admitted {
+                    store
+                        .note_delivery(record.id, DispatchState::Admitted)
+                        .unwrap();
+                }
+            }
+        });
+
+        let error = fixture.top_up().await.unwrap_err();
+
+        let (broadcasts, waits, _) = fixture.submissions().await;
+        assert_eq!((broadcasts, waits), (1, 1), "{admitted}: {error:?}");
+        assert_matches!(
+            &error,
+            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+        );
+        assert!(!error.is_platform_refusal(), "{admitted}: {error:?}");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(fixture.address_is_held());
+    }
+}
+
+/// The same of the legacy form sent after the split form's `WitnessesForbidden`: a
+/// rebroadcast that ran beside its send takes its refusal as the reason away.
+#[tokio::test]
+async fn should_wait_for_the_result_when_the_legacy_form_was_sent_again_beside_its_refused_send() {
+    let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+    let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+    let request = legacy.broadcast_request_for_state_transition().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    save(
+        &directory,
+        &request,
+        &consensus_refusal(&not_enough_funds()),
+    );
+    fixture
+        .sdk
+        .mock()
+        .load_expectations_sync(directory.path())
+        .unwrap();
+    let store = Arc::clone(fixture.wallet.outbox().store());
+    let wallet_id = fixture.wallet.wallet_id();
+    let sends = AtomicUsize::new(0);
+    fixture.wallet.outbox().on_stage(move |stage| {
+        // The second send is the legacy form's.
+        if stage == Stage::Dispatched && sends.fetch_add(1, Ordering::SeqCst) == 1 {
+            let record = &store.open_operations(wallet_id).unwrap()[0];
+            store.note_rebroadcast(record.id, now()).unwrap();
+        }
+    });
+
+    let error = fixture.top_up().await.unwrap_err();
+
+    assert_matches!(
+        &error,
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+    );
+    assert!(!error.is_platform_refusal(), "{error:?}");
+    assert_eq!(fixture.sdk.mock().request_count(&request).await, 1);
+    let wait = default_wait_request(legacy.id(), split_version());
+    assert_eq!(fixture.sdk.mock().request_count(&wait).await, 1);
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.rebroadcasts, 1);
+    assert!(fixture.address_is_held());
 }
 
 #[tokio::test(flavor = "multi_thread")]

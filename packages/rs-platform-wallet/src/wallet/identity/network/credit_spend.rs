@@ -347,7 +347,13 @@ impl IdentityWallet {
             .send_recorded(&self.core.sdk, wallet, reservation, &raw, settings, version)
             .await;
         let broadcast_answer = match sent {
-            Ok(Sent { id, hash, delivery }) => {
+            // The tracker's `refusal` is not read: a spend judges the last error itself.
+            Ok(Sent {
+                id,
+                hash,
+                delivery,
+                refusal: _,
+            }) => {
                 if id != operation || hash != raw.id() {
                     return Err(unconfirmed(dash_sdk::Error::Generic(format!(
                         "the recorded {noun} does not match the submission"

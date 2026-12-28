@@ -227,7 +227,7 @@ pub(crate) fn signed_identity_nonce(
             transfer.identity_id,
             signed_credit_transfer(record).map(|signed| (signed.identity_id(), signed.nonce())),
         ),
-        // It spends address nonces, which the wallet reads from Platform for every spend.
+        // It spends address nonces, which its gates hold while the record is open.
         OperationKind::IdentityTopUpFromAddresses(_) => return None,
         // Its asset lock pays, and it spends no nonce.
         OperationKind::IdentityCreateFromAssetLock(_) => return None,
