@@ -1116,15 +1116,13 @@ async fn instant_lock_changeset(
         .keys()
         .any(|out_point| out_point.txid == *txid)
     {
-        let coins = asset_lock_coins(info, txid);
-        cs.new_utxos = coins.new_utxos;
-        cs.spent_utxos = coins.spent_utxos;
+        cs.merge(asset_lock_coins(info, txid));
     }
     cs
 }
 
-/// The coins the asset lock transaction `txid` took from the wallet, and those of its own the
-/// wallet still holds.
+/// The coins the asset lock transaction `txid` took from the wallet, those of its own the wallet
+/// still holds, and the InstantSend lock that makes these spendable before the block.
 ///
 /// The load replays an unsettled lock from its row, so the wallet knows the transaction without a
 /// `TransactionDetected` that told the store of these coins. A lock that is settled or consumed is
@@ -1137,6 +1135,11 @@ pub(crate) fn asset_lock_coins(info: &PlatformWalletInfo, txid: &Txid) -> CoreCh
         }
         if let Some(record) = account.transactions().get(txid) {
             coins.spent_utxos.extend(derive_spent_utxos(record));
+            if let TransactionContext::InstantSend(lock) = &record.context {
+                coins
+                    .instant_locks_for_non_final_records
+                    .insert(*txid, lock.clone());
+            }
         }
         if let Some(funds) = account.as_funds() {
             let held = funds.utxos.values();

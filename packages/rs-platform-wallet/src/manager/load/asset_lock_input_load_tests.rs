@@ -473,10 +473,6 @@ async fn should_restore_the_finality_of_the_change_from_the_proof() {
             loaded.coins().await[&change_of(&lock)].is_instantlocked,
             is_final
         );
-        // key-wallet reports the InstantSend lock of a transaction it holds as unlocked, and that
-        // report is what the store learns the lock from.
-        let record = loaded.record(&lock.txid()).await.unwrap();
-        assert_eq!(record.context, TransactionContext::Mempool);
     }
 }
 
@@ -523,7 +519,7 @@ async fn should_store_the_coins_of_a_replayed_lock_with_its_end() {
     ] {
         let (mut host, coins) = Host::holding(1).await;
         let lock = host.lock_spending(&coins, COIN, 0);
-        let row = row(&lock, AssetLockStatus::Broadcast);
+        let row = proven_row(&lock, AssetLockStatus::InstantSendLocked);
         let out_point = row.out_point;
         host.locks = vec![row];
         let mut sdk = dash_sdk::SdkBuilder::new_mock()
@@ -568,6 +564,8 @@ async fn should_store_the_coins_of_a_replayed_lock_with_its_end() {
         let outpoints = |coins: &[Utxo]| coins.iter().map(|coin| coin.outpoint).collect::<Vec<_>>();
         assert_eq!(outpoints(&core.spent_utxos), coins, "{end:?}");
         assert_eq!(outpoints(&core.new_utxos), [change_of(&lock)], "{end:?}");
+        let locked: Vec<_> = core.instant_locks_for_non_final_records.keys().collect();
+        assert_eq!(locked, [&lock.txid()], "{end:?}: the change stays final");
     }
 }
 

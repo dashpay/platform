@@ -14,7 +14,6 @@ use key_wallet::account::AccountType;
 use key_wallet::managed_account::managed_account_type::ManagedAccountType;
 use key_wallet::transaction_checking::transaction_context::TransactionContext;
 use key_wallet::transaction_checking::wallet_checker::WalletTransactionChecker;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
@@ -82,20 +81,18 @@ pub(crate) async fn replay_unsettled_lock_spends(
                 continue;
             }
             forget_restored_record(wallet_info, &txid);
+            // The change of a transaction with an InstantSend lock can be spent before the block.
+            let context = match &lock.proof {
+                Some(AssetLockProof::Instant(proof)) => {
+                    TransactionContext::InstantSend(proof.instant_lock().clone())
+                }
+                _ => TransactionContext::Mempool,
+            };
             let result = wallet_info
-                .check_core_transaction(
-                    transaction,
-                    TransactionContext::Mempool,
-                    wallet,
-                    true,
-                    true,
-                )
+                .check_core_transaction(transaction, context, wallet, true, true)
                 .await;
             if result.is_relevant {
                 outcome.replayed += 1;
-            }
-            if matches!(lock.proof, Some(AssetLockProof::Instant(_))) {
-                mark_change_locked(wallet_info, &txid);
             }
         }
         waiting = blocked;
@@ -136,20 +133,6 @@ fn forget_restored_record(wallet_info: &mut ManagedWalletInfo, txid: &Txid) {
     for mut account in wallet_info.accounts.all_accounts_mut() {
         account.transactions_mut().remove(txid);
     }
-}
-
-/// Marks the coins of `txid`, whose InstantSend lock the row's proof holds, as locked, so they can
-/// be spent before the block. The transaction itself stays in the `Mempool` context: key-wallet
-/// reports an InstantSend lock once, and the store still has to hear of it.
-fn mark_change_locked(wallet_info: &mut ManagedWalletInfo, txid: &Txid) {
-    for account in wallet_info.accounts.all_funding_accounts_mut() {
-        for coin in account.utxos.values_mut() {
-            if coin.outpoint.txid == *txid {
-                coin.is_instantlocked = true;
-            }
-        }
-    }
-    wallet_info.update_balance();
 }
 
 /// The accounts whose addresses the credit outputs of asset locks pay, as they are now.

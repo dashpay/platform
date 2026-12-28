@@ -8,13 +8,17 @@
 use crate::common::secure_tempdir;
 use crate::sqlite_dashpay_backfill_relaunch::{close, open, relaunch};
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{Address, Block, InstantLock, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
+use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+use dpp::prelude::AssetLockProof;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use key_wallet::Utxo;
 use platform_wallet::changeset::{
     AssetLockChangeSet, AssetLockEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
@@ -67,7 +71,12 @@ fn asset_lock(coin: OutPoint, change: &Address) -> Transaction {
     }
 }
 
-fn store_built_row(persister: &SqlitePersister, wallet_id: WalletId, lock: &Transaction) {
+fn store_row(
+    persister: &SqlitePersister,
+    wallet_id: WalletId,
+    lock: &Transaction,
+    proof: Option<InstantLock>,
+) {
     let out_point = OutPoint::new(lock.txid(), 0);
     let entry = AssetLockEntry {
         out_point,
@@ -76,8 +85,13 @@ fn store_built_row(persister: &SqlitePersister, wallet_id: WalletId, lock: &Tran
         funding_type: AssetLockFundingType::IdentityRegistration,
         identity_index: 0,
         amount_duffs: CREDIT,
-        status: AssetLockStatus::Built,
-        proof: None,
+        status: match proof {
+            Some(_) => AssetLockStatus::InstantSendLocked,
+            None => AssetLockStatus::Built,
+        },
+        proof: proof.map(|instant_lock| {
+            AssetLockProof::Instant(InstantAssetLockProof::new(instant_lock, lock.clone(), 0))
+        }),
         operation_id: None,
         shielded_recipient: None,
         identity_recipient: None,
@@ -97,13 +111,17 @@ fn store_built_row(persister: &SqlitePersister, wallet_id: WalletId, lock: &Tran
         .expect("store the lock row");
 }
 
-async fn coins(wallet: &PlatformWallet) -> Vec<OutPoint> {
+async fn outpoints(wallet: &PlatformWallet) -> Vec<OutPoint> {
+    coins(wallet).await.into_keys().collect()
+}
+
+async fn coins(wallet: &PlatformWallet) -> BTreeMap<OutPoint, Utxo> {
     let state = wallet.state().await;
     let account = state
         .core_wallet
         .first_bip44_managed_account()
         .expect("bip44 account");
-    account.utxos.keys().copied().collect()
+    account.utxos.clone()
 }
 
 /// Wait until the manager's event adapter has committed a row for `txid` to `table`.
@@ -125,22 +143,49 @@ async fn wait_for_row(persister: &SqlitePersister, table: &str, txid: Txid) {
     }
 }
 
+/// What the store hears between the launch that replays the lock and the next one.
+#[derive(Default)]
+struct Heard {
+    /// The lock's row had its InstantSend proof before the replay.
+    proof: bool,
+    /// The Core event of the InstantSend lock is stored.
+    instant_lock: bool,
+    /// Platform used the lock.
+    consumed: bool,
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_the_coins_of_a_replayed_lock_consumed_after_its_instant_lock() {
-    check_the_launch_after_a_replayed_lock(true, true).await;
+    check_the_launch_after_a_replayed_lock(Heard {
+        instant_lock: true,
+        consumed: true,
+        ..Heard::default()
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_the_coins_of_a_replayed_lock_consumed_before_any_core_event() {
-    check_the_launch_after_a_replayed_lock(false, true).await;
+    for proof in [false, true] {
+        check_the_launch_after_a_replayed_lock(Heard {
+            proof,
+            consumed: true,
+            ..Heard::default()
+        })
+        .await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_the_coins_of_a_replayed_lock_its_instant_lock_settled() {
-    check_the_launch_after_a_replayed_lock(true, false).await;
+    check_the_launch_after_a_replayed_lock(Heard {
+        instant_lock: true,
+        ..Heard::default()
+    })
+    .await;
 }
 
-async fn check_the_launch_after_a_replayed_lock(instant_lock_stored: bool, consumed: bool) {
+async fn check_the_launch_after_a_replayed_lock(heard: Heard) {
     let tmp = secure_tempdir().expect("tempdir");
     let path = tmp.path().join("wallet.db");
 
@@ -175,19 +220,20 @@ async fn check_the_launch_after_a_replayed_lock(instant_lock_stored: bool, consu
     wait_for_row(&persister, "core_transactions", funding.txid()).await;
     let lock = asset_lock(coin, &change);
     let change = OutPoint::new(lock.txid(), 1);
-    store_built_row(&persister, wallet_id, &lock);
+    let instant_lock = InstantLock {
+        txid: lock.txid(),
+        ..InstantLock::default()
+    };
+    let proof = heard.proof.then(|| instant_lock.clone());
+    store_row(&persister, wallet_id, &lock, proof);
     close(manager, wallet, persister).await;
 
     // The next launch holds the input and sends the lock.
     let persister = open(&path);
     let manager = relaunch(&persister).await;
     let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-    assert_eq!(coins(&wallet).await, vec![change], "the load replays it");
-    if instant_lock_stored {
-        let instant_lock = InstantLock {
-            txid: lock.txid(),
-            ..InstantLock::default()
-        };
+    assert_eq!(outpoints(&wallet).await, [change], "the load replays it");
+    if heard.instant_lock {
         wallet
             .wallet_manager()
             .write()
@@ -196,7 +242,7 @@ async fn check_the_launch_after_a_replayed_lock(instant_lock_stored: bool, consu
             .await;
         wait_for_row(&persister, "core_instant_locks", lock.txid()).await;
     }
-    if consumed {
+    if heard.consumed {
         consume_asset_lock_for_test(&wallet, &OutPoint::new(lock.txid(), 0)).await;
     }
     close(manager, wallet, persister).await;
@@ -205,6 +251,12 @@ async fn check_the_launch_after_a_replayed_lock(instant_lock_stored: bool, consu
     let persister = open(&path);
     let manager = relaunch(&persister).await;
     let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-    assert_eq!(coins(&wallet).await, vec![change]);
+    let coins = coins(&wallet).await;
+    assert_eq!(coins.keys().collect::<Vec<_>>(), [&change]);
+    assert_eq!(
+        coins[&change].is_instantlocked,
+        heard.proof || heard.instant_lock,
+        "the change stays final"
+    );
     close(manager, wallet, persister).await;
 }
