@@ -49,6 +49,10 @@ pub(super) const MIN_STRIKE_SPAN: Duration = Duration::from_secs(900);
 /// Writes a wallet may have waiting before it is left out of the subscription.
 pub(super) const MAX_QUEUED_WRITES: usize = 256;
 
+/// Writes a wallet left out for a full queue may have waiting when it is streamed again.
+/// Below the cap, so a busy identity's replay is not reopened for every store that lands.
+pub(super) const RESUME_QUEUED_WRITES: usize = MAX_QUEUED_WRITES / 2;
+
 /// Most identities one subscription watches: the rest are left out.
 pub(super) const MAX_WATCHED_IDENTITIES: usize = MAX_FILTERS * MAX_IDENTITIES_PER_FILTER;
 
@@ -201,6 +205,9 @@ struct GenerationState {
     rows_since_raise: bool,
     /// When the next raise may be tried, stamped at each attempt.
     next_raise_at: Option<Instant>,
+    /// Left out for a queue over [`MAX_QUEUED_WRITES`], until it is down to
+    /// [`RESUME_QUEUED_WRITES`].
+    over_cap: bool,
 }
 
 impl GenerationState {
@@ -216,13 +223,22 @@ impl GenerationState {
             retry_at: None,
             rows_since_raise: false,
             next_raise_at: None,
+            over_cap: false,
         }
     }
 
-    /// Streamed: no placement waiting, and the queue under its cap.
+    /// Streamed: no placement waiting, and the queue not left out for its size.
     fn streamable(&self) -> bool {
-        self.queue.len() <= MAX_QUEUED_WRITES
-            && !self.queue.iter().any(|queued| queued.write.is_placement())
+        !self.over_cap && !self.queue.iter().any(|queued| queued.write.is_placement())
+    }
+
+    /// Follow the queue's size after it changed.
+    fn update_cap(&mut self) {
+        if self.queue.len() > MAX_QUEUED_WRITES {
+            self.over_cap = true;
+        } else if self.queue.len() <= RESUME_QUEUED_WRITES {
+            self.over_cap = false;
+        }
     }
 
     /// Forget every identity the generation no longer holds: its heights, its scanned
@@ -257,6 +273,7 @@ impl GenerationState {
             self.store_pending = false;
             self.retry_at = None;
         }
+        self.update_cap();
         head_went
     }
 
@@ -524,6 +541,7 @@ impl<G: Generation> Machine<G> {
             Event::Disabled => {
                 for state in self.generations.values_mut() {
                     state.queue.clear();
+                    state.update_cap();
                     state.recorded.clear();
                     state.store_pending = false;
                     state.retry_at = None;
@@ -721,6 +739,7 @@ impl<G: Generation> Machine<G> {
         };
         let was_streamable = state.streamable();
         state.queue.push_back(Queued { seq, write });
+        state.update_cap();
         let first = state.queue.len() == 1;
         if was_streamable && !state.streamable() {
             self.request_restart(actions);
@@ -1006,6 +1025,7 @@ impl<G: Generation> Machine<G> {
             state.retry_at = Some(now + state.backoff);
             state.backoff = state.backoff.saturating_mul(2).min(MAX_BACKOFF);
         }
+        state.update_cap();
         let streamable_again = !was_streamable && state.streamable();
         if self.placed(generation, actions) {
             return;

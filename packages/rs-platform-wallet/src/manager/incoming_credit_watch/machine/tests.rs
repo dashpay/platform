@@ -474,6 +474,28 @@ fn should_leave_out_a_generation_whose_queue_is_full() {
     assert_eq!(waits(&actions).len(), 1, "nothing left to stream");
 }
 
+/// A generation left out for a full queue comes back only once the queue is down to
+/// [`RESUME_QUEUED_WRITES`], not at the first store under the cap.
+#[test]
+fn should_stream_again_a_full_generation_only_after_its_queue_drained() {
+    let now = Instant::now();
+    let mut machine = streaming(10, now);
+    for n in 0..=MAX_QUEUED_WRITES {
+        let mut row = event(credit_transfer(id(1), id(7)));
+        row.state_transition_hash[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        machine.on(Event::Match(Box::new(row)), now);
+    }
+    machine.on(Event::Restart, now);
+    let mut restarted_at = Vec::new();
+    while !machine.queued(&G1).is_empty() {
+        let actions = answer(&mut machine, G1, true, now);
+        if restarts(&actions) > 0 {
+            restarted_at.push(machine.queued(&G1).len());
+        }
+    }
+    assert_eq!(restarted_at, vec![RESUME_QUEUED_WRITES]);
+}
+
 /// A store the driver dropped (a wait that ended, a start over) is armed again: the first
 /// write of a queue always has a store on its way or a retry time.
 #[test]
