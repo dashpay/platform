@@ -107,11 +107,11 @@ final class IdentityToAddressTransferTests: XCTestCase {
 
     @MainActor
     func testShouldRefuseASecondTransferWhileOneRuns() {
-        let transfers = IdentityToAddressTransfers()
+        let transfers = IdentityPaymentSlots()
         XCTAssertTrue(transfers.begin(identityId))
         XCTAssertTrue(transfers.isRunning(identityId))
         XCTAssertFalse(transfers.begin(identityId))
-        XCTAssertTrue(transfers.permitsTransfer(from: otherId), "only the identity that sends")
+        XCTAssertTrue(transfers.permitsPayment(from: otherId), "only the identity that sends")
 
         transfers.succeed(identityId)
         XCTAssertFalse(transfers.isRunning(identityId))
@@ -124,13 +124,13 @@ final class IdentityToAddressTransferTests: XCTestCase {
     @MainActor
     func testShouldHoldAfterATransferThatMayHaveGoneThroughUntilReleased() {
         for payment in [PlatformPaymentClass.maybeSent, nil] {
-            let transfers = IdentityToAddressTransfers()
+            let transfers = IdentityPaymentSlots()
             XCTAssertTrue(transfers.begin(identityId))
             transfers.fail(identityId, error: error(payment))
             transfers.clearSettledFailure(of: identityId)
             XCTAssertNotNil(transfers.failure(of: identityId))
             XCTAssertFalse(transfers.begin(identityId))
-            XCTAssertTrue(transfers.permitsTransfer(from: otherId))
+            XCTAssertTrue(transfers.permitsPayment(from: otherId))
 
             transfers.release(identityId)
             XCTAssertTrue(transfers.begin(identityId))
@@ -139,11 +139,11 @@ final class IdentityToAddressTransferTests: XCTestCase {
 
     @MainActor
     func testShouldAllowANewTransferAfterOneThatSentNothing() {
-        let transfers = IdentityToAddressTransfers()
+        let transfers = IdentityPaymentSlots()
         XCTAssertTrue(transfers.begin(identityId))
         transfers.fail(identityId, error: error(PlatformPaymentClass(delivery: .notSent, isRetryable: false)))
         XCTAssertEqual(transfers.failure(of: identityId)?.message.hasPrefix("Nothing was sent."), true)
-        XCTAssertTrue(transfers.permitsTransfer(from: identityId))
+        XCTAssertTrue(transfers.permitsPayment(from: identityId))
         transfers.clearSettledFailure(of: identityId)
         XCTAssertNil(transfers.failure(of: identityId))
 
@@ -151,6 +151,6 @@ final class IdentityToAddressTransferTests: XCTestCase {
         XCTAssertTrue(transfers.begin(identityId))
         transfers.fail(identityId, error: CocoaError(.fileNoSuchFile))
         XCTAssertNil(transfers.failure(of: identityId))
-        XCTAssertTrue(transfers.permitsTransfer(from: identityId))
+        XCTAssertTrue(transfers.permitsPayment(from: identityId))
     }
 }
