@@ -13,9 +13,10 @@ Drive rewinds the trial, discarding the earlier items' writes before settling a
 paid refusal. The refusal can still debit fees and consume the first nonce in
 each affected contract's reserved range.
 
-`SystemLimits::max_transitions_in_documents_batch` sets the item cap to
-`1` while the multi-item executor is inactive. Platform refuses batches
-above the cap at admission.
+PV16 raises `SystemLimits::max_transitions_in_documents_batch` from one
+item in PV1–15 to ten items for V1 batches. V0 batches still take one item.
+Platform refuses batches above the cap at admission and limits paid
+rewinds to four per block.
 
 ## Fees and gas sponsorship
 

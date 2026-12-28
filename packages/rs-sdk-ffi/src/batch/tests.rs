@@ -30,6 +30,7 @@ use dash_sdk::dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dash_sdk::dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
+use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::transition::batch::{
     BatchError, BatchItemKind, BatchItemResult, BatchRefusal, EntryState, StateEntry, StateKey,
     StateValue, VerifiedBatchFinalState, VerifiedTransactionReceipt,
@@ -55,7 +56,6 @@ fn b58(bytes: [u8; 32]) -> String {
 fn latest_contract() -> DataContract {
     use dash_sdk::dpp::data_contract::DataContractFactory;
     use dash_sdk::dpp::platform_value::platform_value;
-    use dash_sdk::dpp::version::PlatformVersion;
     DataContractFactory::new(PlatformVersion::latest().protocol_version)
         .unwrap()
         .create_with_value_config(
@@ -356,9 +356,17 @@ fn should_refuse_null_and_malformed_inputs_at_the_boundary() {
     destroy_mock_sdk_handle(sdk);
 }
 
+fn oversized_batch(contract: &str) -> CString {
+    let cap = PlatformVersion::latest()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = vec![mint(contract); usize::from(cap) + 1];
+    CString::new(json!(items).to_string()).unwrap()
+}
+
 #[test]
 fn should_carry_a_typed_refusal_across_the_boundary() {
-    // The latest protocol version holds a batch to one item: the SDK refuses two before
+    // The SDK refuses an oversized batch before
     // reserving a nonce or signing, and the typed refusal reaches the host.
     let sdk = create_mock_sdk_handle_at_latest_version();
     let contract = latest_contract();
@@ -383,7 +391,7 @@ fn should_carry_a_typed_refusal_across_the_boundary() {
     let key = create_mock_identity_public_key();
     let signer = create_mock_signer();
     let contract_id = contract_id.to_string(Encoding::Base58);
-    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let items = oversized_batch(&contract_id);
     let mut error_json: *mut c_char = ptr::null_mut();
     let mut result = unsafe {
         dash_sdk_batch_execute(
@@ -914,7 +922,6 @@ fn should_free_a_string_result_and_its_error_once() {
 /// Allow several items and keep the legacy wire form for the signed-batch error response.
 /// Register the version because the SDK reads its version tables by number.
 pub(crate) fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
-    use dash_sdk::dpp::version::PlatformVersion;
     use platform_version::version::mocks::{
         v8_test::TEST_PLATFORM_V8, TEST_PROTOCOL_VERSION_SHIFT_BYTES,
     };
@@ -1122,9 +1129,9 @@ fn should_answer_a_host_calling_from_inside_a_tokio_runtime() {
     let key = critical_key();
     let signer = create_mock_signer();
     let contract_id = contract_id.to_string(Encoding::Base58);
-    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let items = oversized_batch(&contract_id);
     let host = tokio::runtime::Runtime::new().unwrap();
-    // The latest protocol holds a batch to one item: the call answers with that refusal
+    // The call returns the count refusal for the oversized batch
     // instead of panicking on the host's runtime.
     let mut result = host.block_on(async {
         let mut error_json: *mut c_char = ptr::null_mut();
