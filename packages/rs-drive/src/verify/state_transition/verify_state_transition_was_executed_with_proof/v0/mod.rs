@@ -719,22 +719,30 @@ impl Drive {
                                 if document.owner_id() != recipient_owner_id {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not have the transfer executed after expected transfer with id {}", transfer_transition.base().id()))));
                                 }
-                                // On a type with permissions the transferred document is at least
-                                // at the revision the transfer gave it, and at that revision it is
-                                // unlisted and names its sender as `$editorId` when that is not the
-                                // previous owner, which the proof does not hold: the signer, or no
-                                // one. A later revision is a later write's
-                                if writes_in_the_owners_name
+                                // The transferred document is at least at the revision the transfer
+                                // gave it, and at that revision it is unlisted: the recipient may
+                                // be the owner, whose document shows that owner before the
+                                // transfer too. A later revision is a later write's. This holds
+                                // on every document type and for every generation of this
+                                // verifier, which runs in clients and never in block execution:
+                                // every protocol version's transfer bumps the revision by one to
+                                // the one it names and removes `$price`
+                                let at_the_transfer_revision = proved_at_the_write_revision(
+                                    &document,
+                                    transfer_transition.revision(),
+                                    "transfer",
+                                )?;
+                                // On a type with permissions it also names its sender as
+                                // `$editorId` there when that is not the previous owner, which
+                                // the proof does not hold: the signer, or no one
+                                let names_another_editor = writes_in_the_owners_name
                                     && document_type.permissions().is_some()
-                                    && proved_at_the_write_revision(
-                                        &document,
-                                        transfer_transition.revision(),
-                                        "transfer",
-                                    )?
+                                    && document.editor_id().is_some_and(|editor_id| {
+                                        editor_id != documents_batch_transition.owner_id()
+                                    });
+                                if at_the_transfer_revision
                                     && (document.properties().contains_key(PRICE)
-                                        || document.editor_id().is_some_and(|editor_id| {
-                                            editor_id != documents_batch_transition.owner_id()
-                                        }))
+                                        || names_another_editor)
                                 {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not show the document a transfer leaves, at its revision, after transfer with id {}", transfer_transition.base().id()))));
                                 }
@@ -4239,6 +4247,9 @@ mod permission_tests;
 
 #[cfg(test)]
 mod stored_encoding_tests;
+
+#[cfg(test)]
+mod transfer_tests;
 
 /// The identity a proof of its named keys holds: the keys `key_ids` name that it has, its
 /// revision, and its balance when `with_balance`. The query is the one
