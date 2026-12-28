@@ -5253,14 +5253,23 @@ async fn should_carry_the_shielded_address_in_the_session_that_registered_the_id
 
 /// A signer that, the first time it signs, binds Bob's seed's keys as the keys of Alice's identity
 /// shielded account, as a bind with another seed would while the request is signed:
-/// after the address is derived and before the request leaves the wallet. With `holds` it holds the
-/// wallet's requests back instead, as a bind does whose restore of the private payments fails.
+/// after the address is derived and before the request leaves the wallet. Or it does what a bind does
+/// that fails meanwhile.
 #[cfg(feature = "shielded")]
 struct RekeyingSigner {
     inner: simple_signer::signer::SimpleSigner,
     wallet: Arc<PlatformWallet>,
     rekeyed: AtomicBool,
-    holds: bool,
+    meanwhile: Meanwhile,
+}
+
+#[cfg(feature = "shielded")]
+enum Meanwhile {
+    Rekeys,
+    /// The restore of the private payments failed: the wallet's requests are held back.
+    HoldsRequests,
+    /// The restore of the stored notes failed: the wallet's accounts are not watched.
+    LosesTheWatch(Arc<NetworkShieldedCoordinator>),
 }
 
 #[cfg(feature = "shielded")]
@@ -5279,10 +5288,20 @@ impl Signer<IdentityPublicKey> for RekeyingSigner {
         data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
         let first = !self.rekeyed.swap(true, Ordering::SeqCst);
-        if first && self.holds {
-            let persister = self.wallet.persister();
-            persister.hold_until_private_payments_restored().await;
-        } else if first {
+        if first {
+            match &self.meanwhile {
+                Meanwhile::Rekeys => {}
+                Meanwhile::HoldsRequests => {
+                    let persister = self.wallet.persister();
+                    persister.hold_until_private_payments_restored().await;
+                }
+                Meanwhile::LosesTheWatch(coordinator) => {
+                    let wallet_id = self.wallet.wallet_id();
+                    coordinator.mark_hydrated(wallet_id, false).await;
+                }
+            }
+        }
+        if first && matches!(self.meanwhile, Meanwhile::Rekeys) {
             let account = shielded_identity_account_index(0).unwrap();
             let other = fixtures::orchard_keys(&seed(BOB_PHRASE), account).viewing_keys();
             self.wallet
@@ -5314,33 +5333,44 @@ fn refused_for_rekeyed_address(error: &PlatformWalletError) -> bool {
         if message.contains("no longer bound to that key"))
 }
 
-/// The wallet looks for the hold on its requests once more when the request is about to leave, so one
-/// raised while the host signs, by a bind of the host's own, holds this request back too.
+/// What a bind of the host's own can change while the host signs is looked at once more when the
+/// request is about to leave: a hold on the wallet's requests, and whether the wallet still watches
+/// the account whose address the request gives.
 #[cfg(feature = "shielded")]
 #[tokio::test]
-async fn should_not_dispatch_a_public_request_held_back_while_signing() {
-    let (_manager, alice_wallet, alice, bob, _dir, _coordinator) = alice_bound_at_her_slot().await;
-    expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
-    let holding = RekeyingSigner {
-        inner: signer(ALICE_PHRASE, &alice),
-        wallet: Arc::clone(&alice_wallet),
-        rekeyed: AtomicBool::new(false),
-        holds: true,
-    };
-    let sent = alice_wallet
-        .test_dashpay()
-        .send_public(&alice, &bob, &holding, &crypto_for(ALICE_PHRASE))
+async fn should_not_dispatch_a_public_request_after_a_bind_that_failed_while_signing() {
+    for holds in [true, false] {
+        let (_manager, alice_wallet, alice, bob, _dir, coordinator) =
+            alice_bound_at_her_slot().await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+        let meanwhile = if holds {
+            Meanwhile::HoldsRequests
+        } else {
+            Meanwhile::LosesTheWatch(coordinator)
+        };
+        let failing = RekeyingSigner {
+            inner: signer(ALICE_PHRASE, &alice),
+            wallet: Arc::clone(&alice_wallet),
+            rekeyed: AtomicBool::new(false),
+            meanwhile,
+        };
+        let sent = alice_wallet
+            .test_dashpay()
+            .send_public(&alice, &bob, &failing, &crypto_for(ALICE_PHRASE))
+            .await;
+        assert!(failing.rekeyed.load(Ordering::SeqCst));
+        let refused = match source_of(&sent) {
+            Err(PlatformWalletError::PrivateContactPaymentsNotRestored) => holds,
+            Err(error) => !holds && refused_for_rekeyed_address(error),
+            Ok(_) => false,
+        };
+        assert!(refused, "holds: {holds}, {sent:?}");
+        assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+        managed(&alice_wallet, ALICE, |managed| {
+            assert!(!managed.dashpay().public_contact_request_claimed(&bob.id()));
+        })
         .await;
-    assert!(holding.rekeyed.load(Ordering::SeqCst));
-    assert_matches!(
-        source_of(&sent),
-        Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
-    );
-    assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
-    managed(&alice_wallet, ALICE, |managed| {
-        assert!(!managed.dashpay().public_contact_request_claimed(&bob.id()));
-    })
-    .await;
+    }
 }
 
 #[cfg(feature = "shielded")]
@@ -5360,7 +5390,7 @@ async fn should_refuse_a_public_request_whose_address_keys_were_replaced_while_s
         inner: signer(ALICE_PHRASE, &alice),
         wallet: Arc::clone(&alice_wallet),
         rekeyed: AtomicBool::new(false),
-        holds: false,
+        meanwhile: Meanwhile::Rekeys,
     };
 
     let sent = alice_wallet
@@ -5413,7 +5443,7 @@ async fn should_refuse_a_private_request_whose_address_keys_were_replaced_before
         inner: signer(ALICE_PHRASE, &alice),
         wallet: Arc::clone(&alice_wallet),
         rekeyed: AtomicBool::new(false),
-        holds: false,
+        meanwhile: Meanwhile::Rekeys,
     };
     let view = alice_wallet.test_dashpay();
 

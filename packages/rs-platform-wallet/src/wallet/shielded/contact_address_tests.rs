@@ -972,6 +972,19 @@ async fn should_give_no_address_the_coordinator_does_not_watch() {
         .await
         .unwrap();
 
+    // Nor does an identity found since, whose key the provider does not give, stand in the way
+    let slot = IDENTITY_INDEX + 1;
+    bound
+        .register(Identifier::from([0x67; 32]), slot, slot)
+        .await;
+    bound.coordinator.mark_hydrated(wallet_id, false).await;
+    let unsupported = SlotProvider::giving(&bound.seed, ViewingKeys::Unsupported);
+    assert_eq!(
+        bound.send_address(&bound.id, &unsupported).await.unwrap(),
+        Some(given.address)
+    );
+    assert!(unsupported.asked().is_empty());
+
     bound.coordinator.unregister_wallet(wallet_id).await;
     assert!(identity
         .check_contact_shielded_address(&given)

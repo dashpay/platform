@@ -96,11 +96,14 @@ impl PlatformWallet {
             .await
     }
 
-    /// Bind the shielded accounts of the identities registered or found since the last bind, beside
-    /// those bound: before that, such an identity has no address to give a contact. As for every
-    /// bind, [`Self::accounts_to_bind`] names the accounts. Their viewing keys come from `crypto`,
-    /// so a caller without the seed can bind them too, and stay with the wallet for its next start.
-    /// Where no account is new, it finishes a bind whose restore failed.
+    /// Bind the shielded account `account` of an identity registered or found since the last bind,
+    /// and with it those of every other such identity, beside those bound: before that, the identity
+    /// has no address to give a contact. As for every bind, [`Self::accounts_to_bind`] names the
+    /// accounts. Their viewing keys come from `crypto`, so a caller without the seed can bind them
+    /// too, and stay with the wallet for its next start.
+    ///
+    /// Where `account` is bound already, what is bound is bound again, which finishes a bind whose
+    /// restore failed. `crypto` is not asked then: one identity's address needs no other's key.
     ///
     /// `crypto` is refused ([`PlatformWalletError::SeedMismatch`]) when it derives another key for
     /// an account that is bound: the keys of another seed are never stored. The first bind is the
@@ -110,7 +113,11 @@ impl PlatformWallet {
     /// `crypto` can wait on the host's key store, so it is asked with nothing held. An identity
     /// found after that is left for the next bind. A caller must hold neither the funding lock, nor
     /// the lifecycle gate, nor the configuration lock ([`Self::begin_shielded_bind`]).
-    pub(crate) async fn bind_new_identity_accounts<C>(&self, crypto: &C) -> WalletResult<()>
+    pub(crate) async fn bind_identity_account<C>(
+        &self,
+        account: u32,
+        crypto: &C,
+    ) -> WalletResult<()>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -121,7 +128,11 @@ impl PlatformWallet {
             .settled_coordinator()
             .await
             .ok_or(PlatformWalletError::ShieldedNotBound)?;
-        let mut derived = self.viewing_keys_of_new_identities(crypto).await?;
+        let mut derived = if self.shielded_account_indices().await.contains(&account) {
+            BTreeMap::new()
+        } else {
+            self.viewing_keys_of_new_identities(crypto).await?
+        };
 
         let _binding = self.begin_shielded_bind().await?;
         let _config = self.shielded().config.lock().await;
@@ -142,8 +153,8 @@ impl PlatformWallet {
             .await
     }
 
-    /// Whether the wallet finds a payment to `account`, so that an address of it may be given: its key
-    /// is bound, and the coordinator watches the account
+    /// Whether an address of `account` may be given: its key is bound, and the coordinator watches the
+    /// account
     /// ([`NetworkShieldedCoordinator::watches`]). A bound key alone does not tell: it stays when the
     /// restore after it failed, when the wallet was unregistered, and when the coordinator is gone.
     pub(crate) async fn is_shielded_account_watched(&self, account: u32) -> bool {

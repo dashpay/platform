@@ -922,15 +922,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let SignedContactRequest {
             state_transition, ..
         } = signed;
+        // What a bind can have changed at any time while this request was prepared and signed is
+        // looked at last, with nothing waited for between it and the dispatch. A restore of the
+        // wallet's private payments that failed holds every request back; that hold is not raised
+        // during a dispatch.
+        let dispatching = self.persister.held_request_dispatch().await;
         if let Some(shielded_address) = &shielded_address {
             self.check_contact_shielded_address(shielded_address)
                 .await
                 .map_err(PlatformWalletError::before_dispatch)?;
         }
-        // A restore of the wallet's private payments that fails, as a bind makes one, holds every
-        // request back from then on. It can fail at any time while this one is prepared and signed:
-        // none is dispatched once the hold is raised, and it is not raised during a dispatch.
-        let dispatching = self.persister.held_request_dispatch().await;
         if self.persister.private_payments_unrestored() {
             return Err(PlatformWalletError::PrivateContactPaymentsNotRestored.before_dispatch());
         }

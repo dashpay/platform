@@ -69,7 +69,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// The shielded address `owner_id` gives `to_user_id` in a request of the older types, from the
     /// shielded account of its slot. An account that is not bound, as of an identity registered or
     /// found after the wallet was bound, is bound here first
-    /// (`PlatformWallet::bind_new_identity_accounts`), so a caller must hold none of the locks a
+    /// (`PlatformWallet::bind_identity_account`), so a caller must hold none of the locks a
     /// bind takes.
     ///
     /// `None` where the request cannot carry one: the wallet has no shielded side, the seed does
@@ -150,7 +150,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
             })?;
             if !wallet.is_shielded_account_watched(held.account).await {
-                let bind = Box::pin(wallet.bind_new_identity_accounts(crypto)).await;
+                let bind = Box::pin(wallet.bind_identity_account(held.account, crypto)).await;
                 // Another bind can have done it while this one failed
                 if let Err(error) = bind {
                     if !wallet.is_shielded_account_watched(held.account).await {
@@ -239,9 +239,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }))
     }
 
-    /// Refuses a request about to leave whose address the wallet would not find a payment to any more:
-    /// the account is bound to another key, or it is not watched
-    /// (`PlatformWallet::is_shielded_account_watched`), as after a bind that failed meanwhile.
+    /// Refuses a request about to leave whose address may not be given any more: the account is bound
+    /// to another key, or it is not watched (`PlatformWallet::is_shielded_account_watched`), as after
+    /// a bind that failed meanwhile. A bind that is still queued is not waited for: it can wait long
+    /// for a payment, and the account is watched until it begins.
     pub(crate) async fn check_contact_shielded_address(
         &self,
         address: &ContactShieldedAddress,

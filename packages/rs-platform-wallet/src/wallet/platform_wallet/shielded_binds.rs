@@ -16,8 +16,10 @@ pub(crate) struct ShieldedBinds {
 impl ShieldedBinds {
     /// A bind the host makes.
     pub(super) fn begin(self: &Arc<Self>) -> RunningShieldedBind {
+        // It runs before it can be seen to have begun, or a request would find none to wait for
+        let running = self.run();
         self.has_begun.store(true, Ordering::Release);
-        self.run()
+        running
     }
 
     /// Anything that installs accounts, which alone gives a wallet no shielded side.

@@ -33,8 +33,9 @@ The contracts are on the types they bind. These rules span more than one type:
   (`PrivateContactPaymentsNotRestored`).
 - **A wallet has a shielded side once a bind of it has begun.** From then on a
   public or first-version private contact request of an identity whose slot the
-  seed proves carries a shielded address, or is refused before it is sent. It
-  waits for a first bind that runs. A host that binds in steps, or asks for the
+  seed proves carries a shielded address, or is refused before it is sent. Only
+  a network whose contract has no field for the address still takes one without.
+  A request waits for a first bind that runs. A host that binds in steps, or asks for the
   seed in between, holds `PlatformWallet::shielded_bind_begun` over all of it.
 - **A wallet keeps its signed batches in its manager's shielded store.**
   `PlatformWalletManager::configure_shielded` gives the store to every wallet
