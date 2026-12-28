@@ -30,6 +30,7 @@ import {
   pairKey,
   runningMessage,
   saysThatOneMayBeSent,
+  sentFromCodeMessage,
 } from './contactRequests';
 import type {
   ContactRequest,
@@ -229,7 +230,7 @@ export function finalNotice(
     case 'sent':
       return {
         title: 'Sent',
-        message: endMessage(ended),
+        message: sentFromCodeMessage(end) ?? endMessage(ended),
         isUncertain: false,
       };
     case 'alreadySent':

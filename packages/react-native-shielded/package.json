@@ -1,0 +1,72 @@
+{
+  "name": "@dashevo/react-native-shielded",
+  "version": "5.2.0-dev.2",
+  "description": "The Dash Platform shielded wallet for React Native, and nothing else of Platform: a small native library for a host wallet with little room",
+  "license": "MIT",
+  "homepage": "https://github.com/dashpay/platform/tree/v5.2-dev/packages/react-native-shielded",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dashpay/platform.git",
+    "directory": "packages/react-native-shielded"
+  },
+  "bugs": {
+    "url": "https://github.com/dashpay/platform/issues"
+  },
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "react-native": "src/index.ts",
+  "source": "src/index.ts",
+  "files": [
+    "src",
+    "lib",
+    "ios",
+    "android/build.gradle",
+    "android/src/main",
+    "react-native-shielded.podspec",
+    "react-native.config.js",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf lib && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "jest",
+    "build:android": "scripts/build-android.sh",
+    "build:ios": "scripts/build-ios.sh",
+    "prepack": "node scripts/check-native.mjs && npm run build"
+  },
+  "peerDependencies": {
+    "react": "*",
+    "react-native": ">=0.86.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "eslint": "^9.39.5",
+    "eslint-config-airbnb-extended": "^3.3.0",
+    "globals": "^15.15.0",
+    "jest": "^30.5.2",
+    "react": "19.2.9",
+    "react-native": "0.86.3",
+    "ts-jest": "^29.4.15",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "codegenConfig": {
+    "name": "DashShieldedSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "org.dashfoundation.shielded.reactnative"
+    },
+    "ios": {
+      "modulesProvider": {
+        "DashShielded": "DashShielded"
+      }
+    }
+  }
+}

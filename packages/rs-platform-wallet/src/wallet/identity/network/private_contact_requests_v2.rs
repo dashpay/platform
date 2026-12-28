@@ -48,7 +48,7 @@
 //! contact request (`key_exchange_contacts`), also when the read ended early: what was kept
 //! before then does not wait for the next one.
 //!
-//! Not done here: checking an auto-accept proof. Sending is
+//! Not done here: checking an auto-accept proof is `contact_code`'s, and sending
 //! `private_contact_request_v2_send`'s.
 
 use std::collections::{BTreeMap, BTreeSet};

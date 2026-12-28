@@ -24,7 +24,8 @@ export const NATIVE_ERROR_CODE = 'DASH_SDK_ERROR';
  * The `wallet` codes ({@link DashSdkError.code}) that say why a key exchange,
  * or a contact request through one (protocol version 16), was not written, by
  * name. Each is refused before anything is paid or sent (`delivery`
- * `notSent`). `sendKeyExchangeContactRequest` and
+ * `notSent`). `sendKeyExchangeContactRequest`,
+ * `sendKeyExchangeContactRequestFromCode` and
  * `acceptContactRequestThroughKeyExchange` give them.
  *
  * - `noShieldedFunds`: the shielded account that would pay has no spendable
@@ -60,6 +61,14 @@ export const KEY_EXCHANGE_ERROR_CODES = {
   signingTurnedOff: 127,
   requestsUsedUp: 128,
 } as const;
+
+/**
+ * The wallet code of a payment refused because the account's free shielded notes do not cover it
+ * while others are held by a payment that is not settled yet. The held amount is not gone: it is
+ * `reservedCredits` of the shielded balance. Nothing was sent. Not retryable as it is: a shielded
+ * sync settles the earlier payment. Never offer to pay that one again.
+ */
+export const SHIELDED_BALANCE_HELD_ERROR_CODE = 130;
 
 /** One of {@link KEY_EXCHANGE_ERROR_CODES}. */
 export type KeyExchangeErrorCode = (typeof KEY_EXCHANGE_ERROR_CODES)[keyof typeof KEY_EXCHANGE_ERROR_CODES];

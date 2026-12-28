@@ -15,6 +15,7 @@ fn should_size_identity_entries_and_full_keys_independently() {
         (ML_DSA_65, 1952, 3309, 3309),
         (ML_DSA_65_HASH256, 1952, 3309, 5261),
         (ML_DSA_65_ECDSA_P384, 2001, 3405, 3405),
+        (ML_DSA_65_ECDSA_P384_HASH256, 2001, 3405, 5406),
         (SLH_DSA_SHA2_128S, 32, 7856, 7856),
     ];
     for ty in KeyType::all_key_types() {

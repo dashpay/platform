@@ -3720,50 +3720,25 @@ extension ManagedPlatformWallet {
         return ContactRequest(handle: requestHandle)
     }
 
-    /// Build a DIP-15 auto-accept QR URI (`dash:?du=<username>&dapk=<key_blob>`)
-    /// for `ownerIdentityId`, valid for 1 hour. The QR's `du` is the owner's DPNS
-    /// name; pass the locally-cached `username` when known, or an empty string to
-    /// have Rust resolve it on-chain (needed for imported/restored identities
-    /// whose name isn't cached locally). The returned URI is rendered as a QR; a
-    /// scanner sends a contact request the owner auto-accepts. All
-    /// derivation/encoding/resolution happens Rust-side.
+    /// The text of the contact code that
+    /// `showContactCode(ownerIdentityId:username:)` shows, without its kind, its
+    /// expiry and whether it was recorded: use that one to show a code. It throws
+    /// as that one does.
     public func buildAutoAcceptQR(
         ownerIdentityId: Identifier,
         username: String
     ) async throws -> String {
-        let handle = self.handle
-        let coreSigner = MnemonicResolver()
-        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
-            Array(UnsafeBufferPointer(start: ptr, count: 32))
-        }
-        return try await Task.detached(priority: .userInitiated) { () -> String in
-            var outURI: UnsafeMutablePointer<CChar>?
-            let result: PlatformWalletFFIResult = withExtendedLifetime(coreSigner) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp in
-                    username.withCString { uPtr in
-                        platform_wallet_build_auto_accept_qr(
-                            handle,
-                            ownerBp.baseAddress!,
-                            uPtr,
-                            coreSigner.handle,
-                            &outURI
-                        )
-                    }
-                }
-            }
-            try result.check()
-            guard let outURI else {
-                throw PlatformWalletError.nullPointer("auto-accept QR returned a null URI")
-            }
-            let uri = String(cString: outURI)
-            platform_wallet_string_free(outURI)
-            return uri
-        }.value
+        try await showContactCode(ownerIdentityId: ownerIdentityId, username: username).code
     }
 
-    /// Send a contact request from a scanned DIP-15 auto-accept QR
-    /// (`dash:?du=<username>&dapk=<key_blob>`): resolve the username, decode the
-    /// handed key, sign the proof, and broadcast — so the owner auto-accepts it.
+    /// Send a public contact request to the owner of `uri`, the text of a scanned
+    /// contact code (`dash:?du=<username>&dapk=<key>`), where the route names
+    /// DashPay's older types (`ContactRequestRoute.classical`). Rust reads the code,
+    /// looks its username up and asks the route again. A request that has to go
+    /// another way is refused as `.invalidParameter`, with nothing sent:
+    /// `PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned text
+    /// sends the one through a key exchange. `ContactRequest.hasContactCodeProof()`
+    /// says whether the request carries the proof that it came from the code.
     public func sendContactRequestFromQR(
         senderIdentityId: Identifier,
         uri: String,
@@ -3979,7 +3954,7 @@ extension ManagedPlatformWallet {
         let coreSigner = MnemonicResolver()
         // Pre-extract the inviter id bytes (nil ⇒ pure funding voucher). The FFI
         // takes the `*const u8` 32-byte identity-id shape shared with
-        // `buildAutoAcceptQR` / `read_identifier`.
+        // `read_identifier`.
         let inviterBytes: [UInt8]? = try inviterIdentityId.map { try $0.toFFIByteArray() }
         let username = inviterUsername
         return try await Task.detached(priority: .userInitiated) { () -> String in
@@ -4882,8 +4857,11 @@ extension ManagedPlatformWallet {
     /// the SwiftData contact rows) updates immediately; the network
     /// write is deferred by the Rust side under DIP-15's
     /// ≥2-established-contacts privacy rule.
-    /// Outcome of `setDashPayContactInfo`: local state is always updated,
-    /// but the cross-device document publish may be deferred or skipped.
+    /// Outcome of `setDashPayContactInfo`: with any outcome local state was
+    /// updated, but the cross-device document publish may be deferred or
+    /// skipped. A thrown `PlatformWalletError.contactInfoNotFullyReadable`
+    /// (saved details this wallet cannot read in full) changed nothing
+    /// locally or on Platform.
     /// Mirrors the Rust `ContactInfoPublishOutcome` / the FFI
     /// `CONTACT_INFO_*` discriminants.
     public enum ContactInfoPublishOutcome: Sendable {
@@ -5412,6 +5390,33 @@ extension ManagedPlatformWallet {
                 }
             }
             try result.check()
+        }.value
+    }
+
+    /// Why the wallet does not let one of an identity's keys be disabled on its
+    /// own, or `nil` when it may be, for a view that offers the action. Every
+    /// rule is Rust's (`IdentityWallet::key_disable_refusal`), judged on the
+    /// identity as the wallet holds it; `updateIdentity` refreshes the identity
+    /// and checks again before anything is signed.
+    ///
+    /// - Throws: `PlatformWalletError` when the wallet or the identity is unknown.
+    public func identityKeyDisableRefusal(identityId: Identifier, keyId: UInt32) async throws -> String? {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
+        let handle = self.handle
+        let idBytes = [UInt8](identityId)
+        return try await Task.detached(priority: .userInitiated) { [self] in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var refusal: UnsafeMutablePointer<CChar>?
+                try idBytes.withUnsafeBufferPointer { id in
+                    platform_wallet_identity_key_disable_refusal(handle, id.baseAddress!, keyId, &refusal)
+                }.check()
+                guard let refusal else { return nil }
+                defer { platform_wallet_string_free(refusal) }
+                return String(cString: refusal)
+            }
         }.value
     }
 
@@ -7347,9 +7352,10 @@ extension ManagedPlatformWallet {
     /// Caller MUST derive `identityPubkeys` and store their private keys
     /// in the Keychain BEFORE calling this, the same precondition as
     /// `registerIdentityWithFunding`: for an ordinary registration lock with
-    /// `prePersistIdentityKeysForRegistration(identityIndex:)` at the lock's
-    /// recorded slot, which is the only slot it pays for (provisioning picks
-    /// another slot, which the lock refuses). Only an invitation reclaimed
+    /// `prePersistIdentityKeysForRegistration(identityIndex:)` at the slot
+    /// `PlatformWalletManager.trackedAssetLocks(for:)` gives for the lock
+    /// (`registrationIndex`; provisioning picks another slot, which the lock
+    /// refuses). Only an invitation reclaimed
     /// with `consumeInvitationVoucher: true` registers at a new slot, and
     /// takes `provisionNewIdentity(withClassicalDashPayKeys: false)`.
     ///
@@ -7370,7 +7376,9 @@ extension ManagedPlatformWallet {
     ///   (`PlatformWalletError.assetLockRegistrationSlotMismatch`, code 114,
     ///   not sent, the lock still tracked): resume it with the recorded slot.
     ///   An invitation lock reclaimed with `consumeInvitationVoucher: true`
-    ///   registers at any slot.
+    ///   registers at any slot. A lock rebuilt from the chain, whose slot is not
+    ///   known, takes any slot with no identity in the wallet or on Platform and
+    ///   no other unfinished registration, and records it before anything is sent.
     /// - `identityPubkeys` that are not all the keys the wallet derives at
     ///   that slot for their key ids and types
     ///   (`PlatformWalletError.identityKeysNotDerivedAtSlot`, code 115, the
@@ -7650,6 +7658,11 @@ extension ManagedPlatformWallet {
     public struct IdentityTopUpResult: Equatable, Sendable {
         public let identityId: Data
         public let newBalance: UInt64
+
+        public init(identityId: Data, newBalance: UInt64) {
+            self.identityId = identityId
+            self.newBalance = newBalance
+        }
     }
 
     /// Top up someone else's identity — `identityId` (32 bytes), one this

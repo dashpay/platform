@@ -16,7 +16,7 @@ describe('IdentitySyncWorker#findIdentityByMasterKey', function suite() {
   let worker;
   let identitiesByHash;
   let secp256k1Hash;
-  let mlDsaHash;
+  let compositeHash;
 
   const identityWithId = (byte) => {
     const identity = new Identity(1);
@@ -50,22 +50,22 @@ describe('IdentitySyncWorker#findIdentityByMasterKey', function suite() {
 
     secp256k1Hash = wallet.identities.getIdentityHDKeyByIndex(0, 0)
       .privateKey.toPublicKey().hash.toString('hex');
-    const mlDsaKey = new IdentityPublicKey(1);
-    mlDsaKey.setType(KeyType.ML_DSA_65);
-    mlDsaKey.setData(publicKeyDataFromPrivateKey(
-      KeyType.ML_DSA_65,
-      await wallet.identities.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65),
+    const compositeKey = new IdentityPublicKey(1);
+    compositeKey.setType(KeyType.ML_DSA_65_ECDSA_P384);
+    compositeKey.setData(publicKeyDataFromPrivateKey(
+      KeyType.ML_DSA_65_ECDSA_P384,
+      await wallet.identities.getIdentityPrivateKeyByIndex(0, 0, KeyType.ML_DSA_65_ECDSA_P384),
     ));
-    mlDsaHash = Buffer.from(mlDsaKey.hash()).toString('hex');
+    compositeHash = Buffer.from(compositeKey.hash()).toString('hex');
   });
 
   afterEach(() => {
     wallet.disconnect();
   });
 
-  it('should find an identity by its ML_DSA_65 master key', async () => {
+  it('should find an identity by its ML_DSA_65_ECDSA_P384 master key', async () => {
     const identity = identityWithId(1);
-    identitiesByHash.set(mlDsaHash, identity);
+    identitiesByHash.set(compositeHash, identity);
 
     expect(await worker.findIdentityByMasterKey(0)).to.deep.equal(identity);
   });
@@ -76,7 +76,7 @@ describe('IdentitySyncWorker#findIdentityByMasterKey', function suite() {
 
   it('should refuse a slot whose two master keys belong to different identities', async () => {
     identitiesByHash.set(secp256k1Hash, identityWithId(1));
-    identitiesByHash.set(mlDsaHash, identityWithId(2));
+    identitiesByHash.set(compositeHash, identityWithId(2));
 
     await expect(worker.findIdentityByMasterKey(0))
       .to.be.rejectedWith('Identity index 0 is in conflict');
@@ -135,7 +135,7 @@ describe('IdentitySyncWorker#findIdentityByMasterKey', function suite() {
   it('should accept a slot whose two master keys belong to the same identity', async () => {
     const identity = identityWithId(1);
     identitiesByHash.set(secp256k1Hash, identity);
-    identitiesByHash.set(mlDsaHash, identity);
+    identitiesByHash.set(compositeHash, identity);
 
     expect(await worker.findIdentityByMasterKey(0)).to.deep.equal(identity);
   });

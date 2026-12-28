@@ -1,4 +1,5 @@
 use super::*;
+use dash_sdk::platform::dashpay::{is_contact_code_key_path, is_older_contact_code_path};
 use dash_sdk::platform::identity_keys::master_key_hash_of_type;
 use dpp::identity::dashpay_address_roots::derive_dashpay_address_roots;
 use key_wallet::Seed;
@@ -14,6 +15,8 @@ pub(crate) struct SeedCryptoProvider {
     seed: zeroize::Zeroizing<[u8; 64]>,
     pub(crate) scan_key_derivations: std::sync::atomic::AtomicUsize,
     pub(crate) public_key_batches: std::sync::atomic::AtomicUsize,
+    /// A MASTER key type it cannot answer for, as when the key store fails for one read of several.
+    pub(crate) unanswered_master_key: Option<KeyType>,
 }
 
 impl SeedCryptoProvider {
@@ -26,7 +29,21 @@ impl SeedCryptoProvider {
             seed: zeroize::Zeroizing::new(seed),
             scan_key_derivations: std::sync::atomic::AtomicUsize::new(0),
             public_key_batches: std::sync::atomic::AtomicUsize::new(0),
+            unanswered_master_key: None,
         }
+    }
+
+    /// Refuses a path the production signer refuses for the call.
+    fn refuse_unless(
+        &self,
+        takes_it: bool,
+        path: &key_wallet::bip32::DerivationPath,
+    ) -> Result<(), PlatformWalletError> {
+        takes_it.then_some(()).ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "the signer does not answer at {path}"
+            ))
+        })
     }
 
     /// The addresses a contact request gives, derived as the signer does. Each set is made once per
@@ -88,8 +105,27 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         key_type: KeyType,
         identity_index: u32,
     ) -> Result<[u8; 20], PlatformWalletError> {
+        if self.unanswered_master_key == Some(key_type) {
+            return Err(PlatformWalletError::WalletLocked);
+        }
         master_key_hash_of_type(&self.seed, network, key_type, identity_index)
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn shielded_viewing_keys(
+        &self,
+        network: key_wallet::Network,
+        accounts: &[u32],
+    ) -> Result<Vec<[u8; 96]>, PlatformWalletError> {
+        use crate::wallet::shielded::OrchardKeySet;
+        accounts
+            .iter()
+            .map(|&account| {
+                let keys = OrchardKeySet::from_seed(&self.seed[..], network, account)?;
+                Ok(keys.viewing_keys().to_fvk_bytes())
+            })
+            .collect()
     }
 
     async fn ecdh_shared_secret(
@@ -114,11 +150,27 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> Result<EcdsaSecretKey, PlatformWalletError> {
+        self.refuse_unless(is_older_contact_code_path(self.wallet.network, path), path)?;
         let xprv = self.wallet.derive_extended_private_key(path).map_err(
             PlatformWalletError::identity_failure("test export auto-accept"),
         )?;
         EcdsaSecretKey::from_bytes(&xprv.private_key.to_bytes())
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
+    }
+
+    async fn auto_accept_key(
+        &self,
+        path: &key_wallet::bip32::DerivationPath,
+        owner_id: &Identifier,
+    ) -> Result<AutoAcceptKey, PlatformWalletError> {
+        self.refuse_unless(is_contact_code_key_path(self.wallet.network, path), path)?;
+        let xprv = self.wallet.derive_extended_private_key(path).map_err(
+            PlatformWalletError::identity_failure("test auto-accept key"),
+        )?;
+        Ok(AutoAcceptKey::derive(
+            &xprv.private_key.to_bytes(),
+            owner_id.as_bytes(),
+        ))
     }
 
     async fn export_invitation_private_key(

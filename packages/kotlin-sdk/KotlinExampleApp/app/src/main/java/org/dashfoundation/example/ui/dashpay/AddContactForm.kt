@@ -24,8 +24,10 @@ internal sealed interface SearchState {
     data class Found(val results: List<DpnsSearchResult>) : SearchState
 }
 
-/** The owner of a scanned contact QR. */
-internal data class ScannedOwner(val username: String, val identityIdHex: String)
+/** The owner of the scanned contact [code], which has a key in it: [toString] leaves it out. */
+internal data class ScannedOwner(val username: String, val identityIdHex: String, val code: String) {
+    override fun toString(): String = "ScannedOwner(username=$username, identityIdHex=$identityIdHex)"
+}
 
 /**
  * What the user put into the Add Contact form and what it waits for. It is
@@ -87,24 +89,27 @@ internal class AddContactForm {
 
     /**
      * Send was tapped: looks whether the recipient of [submission] sent a request
-     * that waits ([theirRequestWaits]), then asks ([collision]) or [send]s. Nothing
-     * goes out past that look: one that failed, or that ended with its screen, sends
-     * nothing. Returns why it failed, null when it did not.
+     * that waits ([theirRequestWaits]), then asks ([collision]) or [send]s. Where it
+     * waits, [repliesPrivately] says whether the wallet answers it privately, so that the
+     * question can say what it costs. Nothing goes out past that look: one that failed, or
+     * that ended with its screen, sends nothing. Returns why it failed, null when it did
+     * not.
      */
     suspend fun submit(
         submission: ContactRequestSubmission,
         theirRequestWaits: suspend () -> Boolean,
+        repliesPrivately: suspend () -> Boolean,
         send: suspend (ContactRequestSubmission) -> Unit,
     ): String? {
-        val waits = try {
-            theirRequestWaits()
+        val answer = try {
+            if (theirRequestWaits()) submission.answering(privately = repliesPrivately()) else null
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             return "It could not be read whether this contact sent you a request, so nothing was sent. " +
                 "Try again. ${errorMessageWithCode(e).orEmpty()}"
         }
         currentCoroutineContext().ensureActive()
-        if (waits) collision = submission else send(submission)
+        if (answer != null) collision = answer else send(submission)
         return null
     }
 
@@ -114,8 +119,14 @@ internal class AddContactForm {
     }
 
     companion object {
-        val Saver: Saver<AddContactForm, Any> = Saver(
+        /**
+         * [codes] keeps the code of [ownerToConfirm], by its owner, for as long as the app runs.
+         * It has a key in it, so what Android saves leaves it out: once the app was closed the
+         * question is gone, and the code has to be scanned again.
+         */
+        fun saver(codes: MutableMap<String, String>): Saver<AddContactForm, Any> = Saver(
             save = { form ->
+                form.ownerToConfirm?.let { codes[it.identityIdHex] = it.code }
                 arrayListOf<Any?>(
                     form.mode.name,
                     form.searchText,
@@ -133,6 +144,7 @@ internal class AddContactForm {
                     form.collision?.sendPrivately,
                     form.collision?.accountLabel,
                     form.collision?.dpnsLabel,
+                    form.collision?.repliesPrivately,
                 )
             },
             restore = { saved ->
@@ -146,7 +158,9 @@ internal class AddContactForm {
                     idText = text()!!
                     accountLabel = text()!!
                     sendPrivately = flag()
-                    ownerToConfirm = both(text(), text(), ::ScannedOwner)
+                    ownerToConfirm = both(text(), text()) { username, id ->
+                        codes.remove(id)?.let { ScannedOwner(username, id, it) }
+                    }
                     submittedTo = text()
                     submittedFromQr = flag()
                     val recipient = text()
@@ -154,6 +168,7 @@ internal class AddContactForm {
                     val isPrivate = flag()
                     val label = text()
                     val dpnsLabel = text()
+                    val repliesPrivately = flag()
                     collision = both(recipient, route) { id, name ->
                         ContactRequestSubmission(
                             recipient = id.hexToBytes(),
@@ -161,6 +176,7 @@ internal class AddContactForm {
                             sendPrivately = isPrivate,
                             accountLabel = label,
                             dpnsLabel = dpnsLabel,
+                            repliesPrivately = repliesPrivately,
                         )
                     }
                 }
@@ -173,4 +189,5 @@ internal class AddContactForm {
 }
 
 @Composable
-internal fun rememberAddContactForm(): AddContactForm = rememberSaveable(saver = AddContactForm.Saver) { AddContactForm() }
+internal fun rememberAddContactForm(codes: MutableMap<String, String>): AddContactForm =
+    rememberSaveable(saver = AddContactForm.saver(codes)) { AddContactForm() }

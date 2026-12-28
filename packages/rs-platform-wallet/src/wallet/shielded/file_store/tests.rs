@@ -23,12 +23,12 @@ fn redrive_roundtrip_rehydration_and_resolution() {
     {
         let mut store = fixtures::open_store(&path);
         store.arm_redrive(id, redrive.clone()).unwrap();
-        assert_eq!(
-            store
-                .bump_redrive_attempts(id, &redrive.activity_id)
-                .unwrap(),
-            1
-        );
+        assert!(store
+            .set_redrive_attempts(id, &redrive.activity_id, 1)
+            .unwrap());
+        assert_eq!(store.redrive_attempts(id, &redrive.activity_id), Some(1));
+        assert!(!store.set_redrive_attempts(id, &[9u8; 32], 1).unwrap());
+        assert_eq!(store.redrive_attempts(id, &[9u8; 32]), None);
     }
     {
         let store = fixtures::open_store(&path);
@@ -82,7 +82,7 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
             )
             .unwrap();
         store.arm_redrive(id, record(4, 6)).unwrap();
-        store.bump_redrive_attempts(id, &[1u8; 32]).unwrap();
+        store.set_redrive_attempts(id, &[1u8; 32], 1).unwrap();
     }
     {
         let mut store = fixtures::open_store(&path);
@@ -279,6 +279,63 @@ fn should_keep_a_rotation_nobody_was_told_of_until_it_is_told() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A shown code is kept across a restart, per wallet, identity and expiry, for 30 days past its expiry.
+#[test]
+fn should_keep_the_contact_codes_this_device_showed() {
+    const DAY: u32 = 24 * 3_600;
+    let path = temp_tree_path("shown_contact_codes");
+    let (wallet_id, other_wallet) = ([0x5A; 32], [0x5B; 32]);
+    let (owner, other_owner) = ([1; 32], [2; 32]);
+    let expiry = 1_798_243_200;
+    let record = |store: &FileBackedShieldedStore, wallet, owner, expiry, now: u32| {
+        store
+            .record_shown_contact_code(wallet, owner, expiry, &[owner[0]; 38], u64::from(now))
+            .unwrap();
+    };
+    let store = fixtures::open_store(&path);
+    for _ in 0..2 {
+        record(&store, wallet_id, &owner, expiry, expiry - 3_600);
+    }
+    record(&store, other_wallet, &owner, expiry + 1, expiry - 3_600);
+    drop(store);
+
+    let mut store = fixtures::open_store(&path);
+    let showed = |store: &FileBackedShieldedStore, wallet, owner, expiry| {
+        let code = store.shown_contact_code(wallet, owner, expiry).unwrap();
+        assert!(code.is_none_or(|code| code == [owner[0]; 38]));
+        code.is_some()
+    };
+    assert!(showed(&store, wallet_id, &owner, expiry));
+    assert!(
+        !showed(&store, wallet_id, &other_owner, expiry),
+        "another identity"
+    );
+    assert!(
+        !showed(&store, wallet_id, &owner, expiry + 1),
+        "another code"
+    );
+    assert!(
+        !showed(&store, other_wallet, &owner, expiry),
+        "another wallet"
+    );
+
+    record(&store, wallet_id, &other_owner, u32::MAX, expiry + 30 * DAY);
+    assert!(showed(&store, wallet_id, &owner, expiry), "30 days later");
+    record(
+        &store,
+        wallet_id,
+        &other_owner,
+        u32::MAX,
+        expiry + 30 * DAY + 1,
+    );
+    assert!(!showed(&store, wallet_id, &owner, expiry), "after that");
+    assert!(showed(&store, other_wallet, &owner, expiry + 1));
+    store.purge_wallet(wallet_id).unwrap();
+    assert!(!showed(&store, wallet_id, &other_owner, u32::MAX));
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
 /// A file from before a record named the two of a request through a key exchange, and before the
 /// rotations nobody was told of were kept, opens. Its spend is there, to be sent again as it is.
 #[test]
@@ -305,7 +362,9 @@ fn should_open_a_file_from_before_requests_named_their_two() {
         .unwrap();
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE shielded_untold_rotations")
+        .execute_batch(
+            "DROP TABLE shielded_untold_rotations; DROP TABLE shielded_shown_contact_codes",
+        )
         .unwrap();
 
     let store = fixtures::open_store(&path);
@@ -323,6 +382,8 @@ fn should_open_a_file_from_before_requests_named_their_two() {
         recipient: [1; 32],
     };
     assert!(!store.is_rotation_untold(wallet_id, &pair, 0).unwrap());
+    let shown = store.shown_contact_code(wallet_id, &pair.sender, 1);
+    assert_eq!(shown.unwrap(), None);
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -1195,6 +1256,36 @@ fn should_find_every_commitment_a_scan_read_in_the_tree_and_no_other() {
 }
 
 #[test]
+fn should_keep_a_restart_due_when_the_tree_is_not_empty_after_it() {
+    let path = temp_tree_path("restart_keeps_leaves");
+    let mut store = fixtures::open_store(&path);
+    for leaf in 1..=6u8 {
+        store.append_commitment(&[leaf; 32], true).unwrap();
+    }
+    store.mark_restart_due().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE kept AS SELECT * FROM commitment_tree_shards;
+         CREATE TRIGGER put_back AFTER DELETE ON commitment_tree_cap
+         BEGIN INSERT OR REPLACE INTO commitment_tree_shards SELECT * FROM kept; END;
+         CREATE TRIGGER put_back_shards AFTER DELETE ON commitment_tree_shards
+         BEGIN INSERT OR REPLACE INTO commitment_tree_shards SELECT * FROM kept; END;",
+    )
+    .unwrap();
+
+    assert!(store.restart_trees().is_err());
+    assert!(store.is_restart_due().unwrap());
+
+    conn.execute_batch("DROP TRIGGER put_back; DROP TRIGGER put_back_shards;")
+        .unwrap();
+    store.restart_trees().unwrap();
+    assert_eq!(store.tree_size().unwrap(), 0);
+    assert!(!store.is_restart_due().unwrap());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn should_leave_the_tree_whole_when_a_reset_fails_half_way() {
     let path = temp_tree_path("reset_fails");
     let mut store = fixtures::open_store(&path);
@@ -1550,12 +1641,9 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
                 )
                 .unwrap(),
             "re-broadcast claimed" => {
-                assert_eq!(
-                    store
-                        .bump_redrive_attempts(id, &redrive.activity_id)
-                        .unwrap(),
-                    1
-                );
+                assert!(store
+                    .set_redrive_attempts(id, &redrive.activity_id, 1)
+                    .unwrap());
             }
             _ => {}
         }
@@ -1738,8 +1826,8 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("clear_pending_reserved_by");
     store.arm_redrive(id, redrive(4, 1)).unwrap();
     assert_raised("arm_redrive");
-    store.bump_redrive_attempts(id, &[4; 32]).unwrap();
-    assert_raised("bump_redrive_attempts");
+    store.set_redrive_attempts(id, &[4; 32], 1).unwrap();
+    assert_raised("set_redrive_attempts");
     store.clear_redrive(id, &[4; 32]).unwrap();
     assert_raised("clear_redrive");
     store.arm_redrive(id, redrive(5, 1)).unwrap();

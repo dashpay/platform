@@ -23,6 +23,8 @@ mod batch;
 mod test_versions;
 #[cfg(feature = "shielded")]
 pub(crate) use batch::is_pool_deposit;
+#[cfg(feature = "shielded")]
+pub(crate) use batch::ConfiguredBatchStore;
 pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
@@ -63,12 +65,16 @@ mod identity_provisioning;
 pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
 mod key_admission;
 pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
+mod key_disable;
+pub use key_disable::KeyDisableRefusal;
 mod key_limits;
 mod key_selection;
 mod latest_key_expiry;
 mod loading;
 pub(crate) use loading::FoldStoreFailure;
 mod master_key_lookup;
+#[cfg(test)]
+pub(crate) use master_key_lookup::test_support as master_key_lookup_test_support;
 mod multiple_choice_proposal;
 mod new_identity_keys;
 mod proposals_contract;
@@ -125,6 +131,9 @@ pub(crate) use withdrawal::{
 // Asking for the pages of a private store's buckets together.
 mod bucket_pages;
 mod contact_claim;
+// The contact code (QR) an identity shows, what a scan of one sends, and which requests came from one.
+mod contact_code;
+pub use contact_code::ShownContactCode;
 mod contact_info;
 mod contact_requests;
 mod contact_shielded_address;
@@ -224,6 +233,7 @@ pub(crate) use signing_key::credit_signing_key;
 mod tokens;
 
 pub use contact_info::ContactInfoPublishOutcome;
+pub(crate) use contact_requests::drop_replaced_accounts_of_broken_channels;
 #[cfg(feature = "shielded")]
 pub(crate) use contact_requests::ReplyOutcome;
 #[cfg(test)]

@@ -31,6 +31,9 @@ use crate::drive::document::expiration::pricing::{
 };
 use crate::drive::document::layout::LayoutRole;
 use crate::drive::document::sdk_value::{map, number, text, texts};
+use crate::drive::document::time_range_ttl_windows::paths::{
+    time_range_ttl_window_key_len, window_start_of_key, TIME_RANGE_TTL_WINDOWS_PATH_LEVELS,
+};
 use crate::drive::document::uses_current_document_history_layout;
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -346,6 +349,19 @@ pub fn document_create_cost(
         };
         if write.ephemeral {
             ephemeral_bytes.add(scenarios);
+            // A new window joins the queue of windows with an entry of its own.
+            if queues_time_windows(platform_version)
+                && write.path.len() == 1
+                && matches!(write.element, PricedElement::Tree { .. })
+                && time_window_start(write).is_some()
+            {
+                let entry_bytes =
+                    time_window_queue_entry_bytes(document_type.name(), write, platform_version)?;
+                ephemeral_bytes.add(Scenarios {
+                    new_values: entry_bytes,
+                    known_values: if known { entry_bytes } else { 0 },
+                });
+            }
         } else {
             storage_bytes.add(scenarios);
             if write.referring_type.is_some() {
@@ -425,6 +441,105 @@ pub fn document_create_cost(
         refund_after_one_year,
         fields: Vec::new(),
     })
+}
+
+/// The trees from the root of the state down to a document type's tree: the documents
+/// root, the contract, its documents and the type.
+const DOCUMENT_TYPE_PATH_LEVELS: u64 = 4;
+
+/// Whether the protocol version queues time windows with a `ttl` and has their writes prepay
+/// their removal (protocol version 16, `Drive::add_time_range_ttl_write_operations`).
+fn queues_time_windows(platform_version: &PlatformVersion) -> bool {
+    platform_version
+        .drive
+        .methods
+        .document
+        .time_range_ttl
+        .add_time_range_ttl_write_operations
+        .is_some()
+}
+
+/// The start of the time window `write` is in, when it is in one under an index with a
+/// `ttl`: the element itself right under the index's level, else the second key of its path.
+/// `None` for the entry of documents without the timestamp, which never expires.
+fn time_window_start(write: &Write) -> Option<u64> {
+    let window_key = match write.path.as_slice() {
+        [_] => write.key.as_slice(),
+        [_, window_key, ..] => window_key.as_slice(),
+        [] => return None,
+    };
+    window_start_of_key(window_key)
+}
+
+/// The bytes the entry of a new time window adds to the queue of windows: its key, the time
+/// the window expires, the contract id, the document type name, a zero byte and the key of
+/// the index's level, and an empty item. Priced like the window's other elements.
+fn time_window_queue_entry_bytes(
+    document_type_name: &str,
+    write: &Write,
+    platform_version: &PlatformVersion,
+) -> Result<u64, Error> {
+    let Some(level_key) = write.path.first() else {
+        return Ok(0);
+    };
+    let key_len = time_range_ttl_window_key_len(document_type_name, level_key);
+    let entry = grovedb::Element::Item(vec![], None)
+        .serialized_size(&platform_version.drive.grove_version)?;
+    Ok(u64::from(new_element_bytes(
+        key_len as u32,
+        PricedElement::Serialized {
+            serialized_len: entry as u32,
+        },
+        NodeKind::Normal,
+    )))
+}
+
+/// What the insert prepays for the removal of the trees it creates under time windows with
+/// a `ttl` once they expire, and of the queue entry of each window it creates (protocol
+/// version 16, `Drive::add_time_range_ttl_write_operations`): the fee schedule's cost per
+/// tree, per tree on the path to it and per tree created in a ranked tree. Nothing before
+/// protocol version 16, where nobody pays for the removal, nothing for a tree an earlier
+/// document created, and nothing under the entry of documents without the timestamp, which
+/// never expires. The bytes of the queue entries are priced with the windows' other elements
+/// (`timeWindowTtl`).
+fn time_window_cleanup(
+    writes: &[Write],
+    known: &[bool],
+    platform_version: &PlatformVersion,
+) -> Scenarios {
+    let mut cleanup = Scenarios::default();
+    if !queues_time_windows(platform_version) {
+        return cleanup;
+    }
+    let schedule = &platform_version.fee_version.time_range_ttl;
+    let removal = |levels: u64| {
+        schedule
+            .cleanup_processing_cost_per_tree_path_level
+            .saturating_mul(levels)
+            .saturating_add(schedule.cleanup_processing_cost_per_tree)
+    };
+    for (write, known) in writes.iter().zip(known.iter().copied()) {
+        if !write.ephemeral
+            || !matches!(write.element, PricedElement::Tree { .. })
+            || time_window_start(write).is_none()
+        {
+            continue;
+        }
+        let mut credits = removal(DOCUMENT_TYPE_PATH_LEVELS + write.path.len() as u64);
+        // A group of a ranked index: its tree is created in the ranked tree.
+        if write.parent.is_indexed_primary() {
+            credits = credits.saturating_add(schedule.cleanup_processing_cost_per_ranked_tree);
+        }
+        // A tree right under the level of the index is a window, and joins the queue.
+        if write.path.len() == 1 {
+            credits = credits.saturating_add(removal(TIME_RANGE_TTL_WINDOWS_PATH_LEVELS));
+        }
+        cleanup.add(Scenarios {
+            new_values: credits,
+            known_values: if known { credits } else { 0 },
+        });
+    }
+    cleanup
 }
 
 /// Refuses a platform version whose insert methods are not the ones the
@@ -844,6 +959,17 @@ fn processing_costs(
             text: "time window entries that expire, priced as processing".to_string(),
             credits: ephemeral_bytes
                 .scale(fee_version.storage.ttl_ephemeral_disk_usage_credit_per_byte),
+            exact: true,
+        });
+    }
+    let window_cleanup = time_window_cleanup(writes, known, platform_version);
+    if window_cleanup.new_values > 0 {
+        parts.push(ProcessingCost {
+            code: "timeWindowCleanup",
+            text: "the removal of the time window trees the document creates once they \
+                   expire, prepaid"
+                .to_string(),
+            credits: window_cleanup,
             exact: true,
         });
     }

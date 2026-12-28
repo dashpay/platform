@@ -394,7 +394,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
         val receivedPrivately: Boolean,
         /** This identity's request to the contact went privately. */
         val sentPrivately: Boolean,
-        /** The 43-byte Orchard address the contact asked to be paid at privately. */
+        /**
+         * The 43-byte Orchard address the contact asked to be paid at privately,
+         * as far as the requests were read. It can be stored from an earlier launch.
+         */
         val shieldedAddress: ByteArray?,
     ) {
         override fun equals(other: Any?): Boolean =
@@ -677,8 +680,12 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * How [ourIdentityId] and [contactId] exchanged private contact
      * requests: whether the contact's request came privately, whether ours
      * went privately, and the shielded address the contact asked to be paid
-     * at (only when its request came privately, and only once a private
-     * sync this launch has read it). Null when neither tracked request
+     * at (only when its request came privately, and only once a sync has read
+     * it). The wallet stores that address, so after a launch it is the one of
+     * an earlier run, which the contact may have replaced since: before paying
+     * it, sync the contact requests
+     * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests])
+     * and check that the sync read all. Null when neither tracked request
      * between them came or went privately, or the identity isn't managed by
      * this wallet. Read from a fresh managed-identity snapshot; local read.
      * ← Swift `ManagedIdentity.privateContact(contactId:)`
@@ -994,6 +1001,42 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * The contact code [identityId] shows to be added as a contact, valid for an
+     * hour, with what the wallet says of it. A code belongs to the identity that
+     * showed it. Rust decides which kind it is, and records it on this device before
+     * it is given, so that [contactRequestsFromCode] can tell the requests that came
+     * from it. [username] and [coreSignerHandle] are as for [buildAutoAcceptQr].
+     * It asks the network, and can wait for the shielded store.
+     */
+    suspend fun showContactCode(
+        identityId: ByteArray,
+        username: String,
+        coreSignerHandle: Long,
+    ): ShownContactCode = gate.op {
+        ShownContactCode.of(
+            mapNativeErrors {
+                DashpayNative.showContactCode(walletHandle, identityId, username, coreSignerHandle)
+            },
+        )
+    }
+
+    /**
+     * The senders of the pending requests to [ourIdentityId] that came from a contact
+     * code it showed on this device, for an app to show those first. Each waits for the
+     * user as any other does, and one that is not among them is an ordinary request.
+     *
+     * Ask after each
+     * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]
+     * and whenever the list is shown, and keep no copy: Rust makes the answer anew each
+     * time. The order says nothing of when they came. It asks neither the network nor a
+     * signer, but can wait for the shielded store. An identity the wallet does not manage
+     * is an error.
+     */
+    suspend fun contactRequestsFromCode(ourIdentityId: ByteArray): List<ByteArray> = gate.op {
+        decodeIdBlob(mapNativeErrors { TokensNative.contactRequestsFromCode(walletHandle, ourIdentityId) })
+    }
+
+    /**
      * Scan-to-send: parse an auto-accept QR [uri] and send the contact
      * request it describes from [senderIdentityId]. Blocking network
      * call; runs on IO. Returns the created request wrapped as a
@@ -1191,12 +1234,16 @@ class Dashpay internal constructor(private val walletHandle: Long,
 
     /**
      * Set the owner-private contactInfo (alias / note / [displayHidden])
-     * for `(identityId, contactId)`. Local state ALWAYS updates; the
-     * encrypted on-chain publish is DIP-15-gated — the returned
+     * for `(identityId, contactId)`. Every returned outcome means local state
+     * updated; the encrypted on-chain publish is DIP-15-gated — the returned
      * [ContactInfoPublishOutcome] tells the UI whether the change is
      * cross-device yet ([ContactInfoPublishOutcome.DEFERRED_UNTIL_TWO_CONTACTS]
      * means local-only until a second contact establishes; surface that,
-     * matching iOS). ← Swift `setDashPayContactInfo`.
+     * matching iOS). A thrown error refused before the document to write was
+     * known changes nothing locally: notably
+     * [DashSdkError.PlatformWallet.ContactInfoNotFullyReadable], where the
+     * contact's saved details hold data this wallet cannot read in full.
+     * Nothing is queued: the edit is not saved. ← Swift `setDashPayContactInfo`.
      */
     @Suppress("LongParameterList")
     suspend fun setContactInfo(
@@ -1279,6 +1326,17 @@ class Dashpay internal constructor(private val walletHandle: Long,
         }
 
         /**
+         * Which kind of request the scanned contact [code] holds a key for. It does not
+         * say how a request to its owner goes: that is [contactRequestRoute]'s. Where the
+         * two differ, the request carries no proof that it came from the code
+         * ([ContactRequestRef.hasContactCodeProof]). Refuses what [contactCodeUsername] does.
+         */
+        fun contactCodeKind(code: String): ContactCodeKind {
+            NativeLoader.ensureLoaded()
+            return ContactCodeKind.of(mapNativeErrors { DashpayNative.contactCodeKind(code) })
+        }
+
+        /**
          * Upper bound, in duffs, on the amount an invitation voucher may
          * lock — the Rust-enforced cap [createInvitation] rejects above.
          * Read it rather than restating it: Rust owns the value, and a
@@ -1335,6 +1393,55 @@ enum class ContactInfoPublishOutcome(val raw: Int) {
     }
 }
 
+/** Which kind of contact request a contact code holds a key for (`CONTACT_CODE_KIND_*`). */
+enum class ContactCodeKind(internal val raw: Int) {
+    /** One of DashPay's older types. */
+    OLDER_REQUEST(1),
+
+    /** One through a key exchange. */
+    KEY_EXCHANGE_REQUEST(2),
+    ;
+
+    internal companion object {
+        fun of(raw: Int): ContactCodeKind =
+            checkNotNull(entries.firstOrNull { it.raw == raw }) { "unknown contact code kind $raw" }
+    }
+}
+
+/**
+ * A contact code to show ([Dashpay.showContactCode]).
+ *
+ * @property code what the QR code holds. It has a key in it, so it is for the screen alone:
+ *   never log it. [toString] leaves it out.
+ * @property validUntil when it expires, in Unix seconds.
+ * @property recorded whether this device can tell the requests that came from it
+ *   ([Dashpay.contactRequestsFromCode]). False for [ContactCodeKind.OLDER_REQUEST], which has
+ *   no record, and where none could be kept: the code works all the same, and requests from
+ *   it are ordinary ones here. Showing a code again tries again.
+ */
+data class ShownContactCode(
+    val code: String,
+    val kind: ContactCodeKind,
+    val validUntil: Long,
+    val recorded: Boolean,
+) {
+    override fun toString(): String = "ShownContactCode(kind=$kind, validUntil=$validUntil, recorded=$recorded)"
+
+    internal companion object {
+        private const val HEADER_SIZE = 6
+
+        /** The code of the bytes [DashpayNative.showContactCode] returns: kind, recorded, expiry (`u32`), text. */
+        fun of(blob: ByteArray?): ShownContactCode {
+            check(blob != null && blob.size > HEADER_SIZE) { "expected a contact code, got ${blob?.size} bytes" }
+            val header = java.nio.ByteBuffer.wrap(blob) // big-endian by default
+            val kind = ContactCodeKind.of(header.get().toInt())
+            val recorded = header.get() != 0.toByte()
+            val validUntil = Integer.toUnsignedLong(header.int)
+            return ShownContactCode(blob.decodeToString(HEADER_SIZE), kind, validUntil, recorded)
+        }
+    }
+}
+
 /** Owned native `ContactRequest` handle from [Dashpay.sendContactRequest]. */
 class ContactRequestRef internal constructor(handle: Long) : AutoCloseable {
     private val handleRef = AtomicLong(handle)
@@ -1342,6 +1449,19 @@ class ContactRequestRef internal constructor(handle: Long) : AutoCloseable {
 
     internal val value: Long
         get() = handleRef.get().also { check(it != 0L) { "ContactRequestRef has been closed" } }
+
+    /**
+     * Whether the request carries the proof of a contact code of its own kind that was
+     * valid when it was sent. Of a request that a send from a scanned code returned, false
+     * means that the code holds a key for the other kind ([Dashpay.contactCodeKind]), that
+     * it had expired, or that the request had been sent before without one.
+     */
+    fun hasContactCodeProof(): Boolean = try {
+        mapNativeErrors { TokensNative.contactRequestHasContactCodeProof(value) }
+    } finally {
+        // Only the number crosses: without this the cleaner could free the handle during the call.
+        java.lang.ref.Reference.reachabilityFence(this)
+    }
 
     /** Idempotent: destroys the handle exactly once, on [close] or the GC backstop. */
     override fun close() {

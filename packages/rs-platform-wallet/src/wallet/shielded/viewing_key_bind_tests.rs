@@ -58,7 +58,10 @@ impl CapturingPersistence {
         *self.serve.lock().unwrap() = rows;
     }
 
-    fn serve_subwallets(&self, rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>) {
+    pub(super) fn serve_subwallets(
+        &self,
+        rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>,
+    ) {
         *self.serve_subwallets.lock().unwrap() = rows;
     }
 
@@ -66,17 +69,17 @@ impl CapturingPersistence {
         *self.load_calls.lock().unwrap()
     }
 
-    fn stored_count(&self) -> usize {
+    pub(super) fn stored_count(&self) -> usize {
         self.stored.lock().unwrap().len()
     }
 
-    fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
+    pub(crate) fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
         let (tx, rx) = std::sync::mpsc::channel();
         *self.load_gate.lock().unwrap() = Some(rx);
         tx
     }
 
-    async fn gated_load_entered(&self) {
+    pub(crate) async fn gated_load_entered(&self) {
         tokio::time::timeout(Duration::from_secs(60), self.gated_load_entered.notified())
             .await
             .unwrap();
@@ -163,9 +166,19 @@ pub(super) async fn platform_wallet_with<P>(persister: Arc<P>) -> PlatformWallet
 where
     P: PlatformWalletPersistence + 'static,
 {
+    platform_wallet_on(persister, Arc::new(mock_testnet())).await
+}
+
+/// [`platform_wallet_with`] over the caller's `sdk`.
+pub(super) async fn platform_wallet_on<P>(
+    persister: Arc<P>,
+    sdk: Arc<dash_sdk::Sdk>,
+) -> PlatformWallet
+where
+    P: PlatformWalletPersistence + 'static,
+{
     let (wallet_manager, wallet_id, balance, _signer) =
         funded_wallet_manager_from_seed(BIND_SEED, StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(mock_testnet());
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         Arc::clone(&wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
@@ -206,6 +219,10 @@ mod zero_amount_tests {
         Unshield,
         Withdraw,
         IdentityTopUp,
+        /// With a keyset of the bound account, or of another seed.
+        IdentityTopUpWithKeyset {
+            matching: bool,
+        },
         IdentityCreate,
     }
 
@@ -301,6 +318,20 @@ mod zero_amount_tests {
                         )
                         .await
                         .map(|_| ()),
+                    Spend::IdentityTopUpWithKeyset { matching } => {
+                        let keyset_seed = if matching { seed } else { [0x43; 64] };
+                        wallet
+                            .shielded_identity_top_up_from_pool_with_keyset(
+                                &coordinator,
+                                &OrchardKeySet::from_seed(&keyset_seed, network, 0).unwrap(),
+                                0,
+                                &identity_id,
+                                0,
+                                PanicProver,
+                            )
+                            .await
+                            .map(|_| ())
+                    }
                     Spend::IdentityCreate => wallet
                         .shielded_identity_create_from_pool(
                             &coordinator,
@@ -450,6 +481,15 @@ mod zero_amount_tests {
     #[tokio::test]
     async fn should_reject_zero_amount_identity_top_up_before_reserving_notes() {
         assert_zero_amount_rejected(Spend::IdentityTopUp).await;
+    }
+
+    /// The amount is looked at first: a zero top-up neither waits for a shielded operation nor is
+    /// reported as a keyset mismatch.
+    #[tokio::test]
+    async fn should_reject_zero_amount_keyset_top_up_before_checking_its_keyset() {
+        for matching in [true, false] {
+            assert_zero_amount_rejected(Spend::IdentityTopUpWithKeyset { matching }).await;
+        }
     }
 
     #[tokio::test]

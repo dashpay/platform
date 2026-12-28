@@ -38,6 +38,10 @@ pub fn from_dpp_err(pe: ProtocolError) -> JsValue {
              identity key it is to sign for",
         )
         .into(),
+        // A disabled key given to an identity builder, which would register it enabled
+        disabled @ ProtocolError::PublicKeyIsDisabledError(_) => {
+            JsError::new(&disabled.to_string()).into()
+        }
         // A contract a network would not register as it is held: an Error, so the caller
         // reads the way out (`rebuildAt`) from its message
         not_whole @ ProtocolError::DataContractNotWholeError(_) => {

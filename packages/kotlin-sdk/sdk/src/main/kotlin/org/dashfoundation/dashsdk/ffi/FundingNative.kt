@@ -420,6 +420,29 @@ internal object FundingNative {
         identityId: ByteArray,
     ): ByteArray
 
+    /**
+     * The shielded payments the wallet identity [identityId] received in its own
+     * account, each with the contact whose address was paid (bridges
+     * `platform_wallet_manager_received_shielded_payments`). Reads local state
+     * only.
+     *
+     * Returns one big-endian BLOB: `u8 isEstablished, u8 isAccountProved,
+     * u8 isEveryContactKnown, u64 loneTransferFee, u64 movableCredits,
+     * u64 unspentFromContacts, u32 count`, then for each payment
+     * `u8[32] noteCommitment, u8 paidTo` (0 other, 1 a contact, 2 an unknown contact),
+     * `u8[32] contactId, u64 credits, u64 seenAtHeight, u64 firstSeenMs`
+     * (0 unknown), `u8 isSpent, u8 needsOthersToSpend`. Decoded by
+     * [org.dashfoundation.dashsdk.wallet.decodeReceivedShieldedPayments].
+     *
+     * Code 1087 (`ErrorShieldedBalanceBusy`) means what it means for
+     * [shieldedIdentityBalance]: read again later.
+     */
+    external fun receivedShieldedPayments(
+        managerHandle: Long,
+        walletId: ByteArray,
+        identityId: ByteArray,
+    ): ByteArray
+
     // ── Shielded outgoing spends (types 16/17/19) ─────────────────────
     //
     // Manager-handle calls like the funding submits above; each signs with

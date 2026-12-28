@@ -1150,11 +1150,11 @@ pub(super) mod tests {
                 );
             }
 
-            // The root trees the block wrote to: the four the upgrade to 16 writes to, and
-            // the three the first block of any epoch writes to (the epoch's pools, the
-            // balances its fees are paid out to, and the signals for the next version). No
-            // identity, key, document of another contract, withdrawal or shielded note
-            // changed
+            // The root trees the block wrote to: the five the upgrade to 16 writes to (`Misc`
+            // for the queue of time range windows), and the three the first block of any
+            // epoch writes to (the epoch's pools, the balances its fees are paid out to, and
+            // the signals for the next version). No identity, key, document of another
+            // contract, withdrawal or shielded note changed
             assert_eq!(
                 after.root.keys().collect::<Vec<_>>(),
                 before.root.keys().collect::<Vec<_>>()
@@ -1172,6 +1172,7 @@ pub(super) mod tests {
                     RootTree::Votes as u8,
                     RootTree::AddressBalances as u8,
                     RootTree::NonUniquePublicKeyKeyHashesToIdentities as u8,
+                    RootTree::Misc as u8,
                     RootTree::Pools as u8,
                     RootTree::Balances as u8,
                     RootTree::Versions as u8,

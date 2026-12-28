@@ -151,6 +151,17 @@ class AppContainer(private val context: Context) {
         )
 
     /**
+     * The shielded transfers of the Send form, and each one that may have been
+     * sent until the user releases it, held past the form that started them and
+     * past the app's process.
+     */
+    val shieldedTransferCoordinator =
+        org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator(
+            applicationScope,
+            org.dashfoundation.example.services.shielded.ShieldedTransferStore(dataStore),
+        )
+
+    /**
      * The contact requests being sent, replies and rotations included. Some are
      * paid for, and none may be lost, so each is held past the screen that
      * started it.
@@ -160,6 +171,9 @@ class AppContainer(private val context: Context) {
 
     /** What became of the looks before a contact request, for a screen that comes back. */
     internal val contactRequestLooks = org.dashfoundation.example.ui.dashpay.ContactRequestLooks()
+
+    /** The scanned contact codes that the user is asked about, by their owner. In memory only (`AddContactForm`). */
+    internal val scannedCodes = mutableMapOf<String, String>()
 
     /** How far the contact requests of each identity were read, held past the list that reads them. */
     internal val contactRequestReads = org.dashfoundation.example.ui.dashpay.ContactRequestReads(applicationScope)

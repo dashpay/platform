@@ -10,6 +10,8 @@ use crate::changeset::{
     SentContactRequestKey,
 };
 use crate::wallet::identity::crypto::contact_info::ContactInfoPrivateData;
+#[cfg(any(feature = "shielded", test))]
+use crate::wallet::identity::types::dashpay::contact_request::key_exchange_address_reference;
 use crate::wallet::persister::WalletPersister;
 use crate::{ContactRequest, EstablishedContact};
 use dash_sdk::platform::dashpay::{AddressRoot, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS};
@@ -21,6 +23,8 @@ use dpp::state_transition::StateTransition;
 use key_wallet::bip32::ExtendedPubKey;
 use platform_encryption::account_reference_version;
 use sha2::{Digest, Sha256};
+#[cfg(any(feature = "shielded", test))]
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "shielded")]
 use std::sync::Arc;
@@ -283,6 +287,15 @@ impl ManagedIdentity {
         &self,
         recipient: &Identifier,
     ) -> Vec<(Identifier, u64)> {
+        self.sent_address_references()
+            .filter(|(to, _)| to != recipient)
+            .collect()
+    }
+
+    /// The reference of the shielded address in the newest request to each contact, sent or being
+    /// sent.
+    #[cfg(any(feature = "shielded", test))]
+    fn sent_address_references(&self) -> impl Iterator<Item = (Identifier, u64)> + '_ {
         self.dashpay
             .sent_contact_requests
             .values()
@@ -299,7 +312,38 @@ impl ManagedIdentity {
                     .iter()
                     .map(|(to, request)| (*to, u64::from(request.account_reference))),
             )
-            .filter(|(to, _)| to != recipient)
+    }
+
+    /// Every reference the identity is known to have given a contact a shielded address at: those of
+    /// [`Self::sent_address_references`], and of each request the identity's book of key exchanges
+    /// keeps in its own direction, a newer one that replaced it or not. The older kinds of request
+    /// leave no trace once a newer one is tracked.
+    ///
+    /// `StoredPrivateContactRequestV2::is_outgoing` goes by the direction, not by who wrote: both
+    /// parties hold the exchange's secret, so the contact can put a request in this direction too.
+    /// That does no harm. The address at its reference takes the identity's viewing key to derive,
+    /// so nobody was given it, and it would still be the same contact's.
+    #[cfg(any(feature = "shielded", test))]
+    pub(crate) fn given_address_references(&self) -> BTreeSet<(Identifier, u64)> {
+        let owner_id = self.id();
+        let book = &self.key_exchanges;
+        let through_key_exchanges =
+            book.private_contact_requests_v2()
+                .values()
+                .filter_map(|stored| {
+                    let PrivateContactRequestV2Contents::Request(request) = &stored.contents else {
+                        return None;
+                    };
+                    let exchange = book
+                        .exchange(&stored.initiator_id, &stored.exchange_id)
+                        .filter(|_| stored.is_outgoing(&owner_id))?;
+                    Some((
+                        exchange.counterparty(&owner_id),
+                        key_exchange_address_reference(request.account_reference),
+                    ))
+                });
+        self.sent_address_references()
+            .chain(through_key_exchanges)
             .collect()
     }
 
@@ -514,7 +558,8 @@ impl ManagedIdentity {
     /// next signer-present auto-accept drain. The signerless sweep can only do
     /// cheap local checks here — the cryptographic verify runs in the drain:
     ///
-    /// 1. Not already an established contact.
+    /// 1. Not already an established contact, and not a request through a key
+    ///    exchange, which has a proof of its own.
     /// 2. Carries a structurally-valid `autoAcceptProof` (DIP-15 size band +
     ///    the ECDSA key-type lead byte). The lower bound is the exact ECDSA
     ///    proof length — `key_type(1) + timestamp(4) + sig_size(1) +
@@ -531,7 +576,9 @@ impl ManagedIdentity {
         sender_id: &Identifier,
         request: &ContactRequest,
     ) -> bool {
-        if self.dashpay.established_contacts.contains_key(sender_id) {
+        if self.dashpay.established_contacts.contains_key(sender_id)
+            || request.came_through_key_exchange()
+        {
             return false;
         }
         let Some(proof) = request.auto_accept_proof.as_deref() else {

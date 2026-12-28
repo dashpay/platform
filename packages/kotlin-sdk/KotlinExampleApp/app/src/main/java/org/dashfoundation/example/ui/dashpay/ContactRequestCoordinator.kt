@@ -39,9 +39,6 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
         /** A `contactRequest` document. */
         PUBLIC,
-
-        /** A reply the way the request came, private or public: the wallet decides. */
-        IN_KIND,
         ;
 
         /** For one that may have gone through: which read shows it. */
@@ -49,7 +46,6 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
             get() = when (this) {
                 KEY_EXCHANGE, PRIVATE -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
                 PUBLIC -> ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE
-                IN_KIND -> ContactRequestSubmissionOutcome.IN_KIND_MAY_HAVE_GONE_THROUGH_MESSAGE
             }
     }
 
@@ -57,7 +53,9 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
      * What was asked for. [contactName] is what a text calls the contact.
      * [isRetry]: the user asked the wallet again about one that is held
      * ([State.retryOf]). [accountLabel] went out with a first request; a reply
-     * carries none.
+     * carries none. [code]: the scanned contact code that a first request through a key
+     * exchange is sent from. It has a key in it, so it is neither logged nor kept over the
+     * end of the app.
      */
     data class Request(
         val kind: Kind,
@@ -65,7 +63,12 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         val way: Way = Way.KEY_EXCHANGE,
         val isRetry: Boolean = false,
         val accountLabel: String? = null,
-    )
+        val code: String? = null,
+    ) {
+        /** Without the [code]. */
+        override fun toString(): String =
+            "Request(kind=$kind, contactName=$contactName, way=$way, isRetry=$isRetry, accountLabel=$accountLabel)"
+    }
 
     /**
      * The last request of a pair that ended. [number] counts the ends, so that

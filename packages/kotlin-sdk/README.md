@@ -64,7 +64,11 @@ If `underlying.delivery == PaymentDelivery.MAYBE_SENT`, or if any failure
 other than `BatchException` occurs during or after submission, the batch may
 already have been signed and sent. This also applies when the intent is null.
 
-After loading the wallet and attaching its durable store, call
+The wallet keeps its signed batches in the shielded store of its manager:
+`manager.configureShielded(dbPath)`, once per manager in every process, gives
+the store to every wallet of the manager, with no `bindShielded`. Before it
+the batch calls fail with native code 110 (`PendingBatchStoreUnavailable`).
+After that call and loading the wallet, call
 `manager.listPendingBatches(walletId, identityId)` to inspect unresolved
 records, oldest first. The example app lists them on **Batch Transactions**.
 Once submission has returned, **Resolve** checks the selected record by proof
@@ -253,6 +257,15 @@ account's ledger is not established (not known, which is not zero), and
 whole. `ShieldedBalanceBusy` means it did not finish in that time (the wallet's
 state or its shielded store was held): it is the only error that means keep the last state and read again later. Any other
 error is a failure to show.
+
+To show what an identity received there, tips and payments from contacts, call
+`manager.receivedShieldedPayments(walletId, identityId)`. Each payment names whom
+the address it was paid to was given to (`paidTo`), which is not proof of who
+paid, and says whether it can be spent on its own. The result's `movableCredits`
+is what a shielded transfer of the whole account would deliver: plan it with
+`shieldedPlanSpend` from the balance's `account`, show the plan, and pass it to
+`shieldedTransfer` to the wallet's own `shieldedDefaultAddress`. The read is
+local and is given the same 100 ms, with the same `ShieldedBalanceBusy`.
 
 ## Tracked masternodes
 

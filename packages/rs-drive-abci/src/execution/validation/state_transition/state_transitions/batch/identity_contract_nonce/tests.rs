@@ -99,8 +99,14 @@ async fn should_refuse_a_signed_oversized_batch_with_the_versions_first_error() 
             .unwrap();
         for legacy in [false, true] {
             for first in [1, 2] {
+                let cap = if legacy {
+                    1
+                } else {
+                    version.system_limits.max_transitions_in_documents_batch
+                };
+                let nonces: Vec<_> = (first..=first + u64::from(cap)).collect();
                 let mut signed: StateTransition =
-                    deletes(identity.id(), contract, legacy, &[first, first + 1]).into();
+                    deletes(identity.id(), contract, legacy, &nonces).into();
                 signed
                     .sign_external(&key, &signer, Some(|_, _| Ok(SecurityLevel::HIGH)))
                     .await
@@ -116,7 +122,7 @@ async fn should_refuse_a_signed_oversized_batch_with_the_versions_first_error() 
                 } else {
                     assert!(
                         matches!(result.as_slice(), [UnpaidConsensusError(ConsensusError::BasicError(
-                        BasicError::MaxDocumentsTransitionsExceededError(error)))] if error.max_transitions() == 1),
+                        BasicError::MaxDocumentsTransitionsExceededError(error)))] if error.max_transitions() == cap),
                         "{result:?}"
                     );
                 }
@@ -232,8 +238,6 @@ fn should_check_count_before_nonce_reads_only_from_generation_one() {
         assert_eq!(context.operations_slice().len(), reads);
         result.errors
     };
-    let mut raised = latest.clone();
-    raised.system_limits.max_transitions_in_documents_batch = 2;
     for legacy in [false, true] {
         assert!(check(legacy, &[0], 1, previous).is_empty());
         assert!(matches!(check(legacy, &[0], 1, latest).as_slice(),
@@ -262,25 +266,31 @@ fn should_check_count_before_nonce_reads_only_from_generation_one() {
         assert!(matches!(check(legacy, &[25, 26], 1, previous).as_slice(),
             [ConsensusError::StateError(StateError::InvalidIdentityNonceError(error))]
             if error.error == MergeIdentityNonceResult::NonceAlreadyPresentAtTip));
-        assert!(matches!(check(legacy, &[25, 26], 0, latest).as_slice(),
+        let cap = if legacy {
+            1
+        } else {
+            latest.system_limits.max_transitions_in_documents_batch
+        };
+        let oversized: Vec<_> = (25..=25 + u64::from(cap)).collect();
+        assert!(matches!(check(legacy, &oversized, 0, latest).as_slice(),
             [ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(error))]
-            if error.max_transitions() == 1));
+            if error.max_transitions() == cap));
         assert!(check(legacy, &[1], 1, previous).is_empty());
         assert!(matches!(check(legacy, &[1], 1, latest).as_slice(),
             [ConsensusError::StateError(StateError::InvalidIdentityNonceError(error))]
             if error.error == MergeIdentityNonceResult::NonceTooFarInPast));
         assert!(check(legacy, &[3], 1, latest).is_empty());
     }
-    assert!(matches!(check(true, &[26, 27], 0, &raised).as_slice(),
+    assert!(matches!(check(true, &[26, 27], 0, latest).as_slice(),
         [ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(error))]
         if error.max_transitions() == 1));
-    assert!(check(false, &[26, 27], 2, &raised).is_empty());
+    assert!(check(false, &[26, 27], 2, latest).is_empty());
     // The second nonce would fit after merging the first. It must fit the starting window.
-    assert!(matches!(check(false, &[26, 50], 2, &raised).as_slice(),
+    assert!(matches!(check(false, &[26, 50], 2, latest).as_slice(),
         [ConsensusError::StateError(StateError::InvalidIdentityNonceError(error))]
         if error.error == MergeIdentityNonceResult::NonceTooFarInFuture));
     for pair in [[27, 26], [26, 26]] {
-        assert!(matches!(check(false, &pair, 2, &raised).as_slice(),
+        assert!(matches!(check(false, &pair, 2, latest).as_slice(),
             [ConsensusError::BasicError(BasicError::NonIncreasingBatchNonceError(error))]
             if error.item_index() == 1));
     }

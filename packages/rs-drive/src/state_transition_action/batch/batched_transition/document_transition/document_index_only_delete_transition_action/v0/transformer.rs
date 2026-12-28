@@ -71,8 +71,28 @@ impl DocumentIndexOnlyDeleteTransitionActionV0 {
         // fail here: building the base action above already resolved the document type
         // (its deletion token cost is read from it).
         let mut data = data.clone();
-        base.document_type()?
-            .fill_generated_properties(&mut data, platform_version)?;
+        // In place, inert before protocol version 16: generations `None` and 0 of
+        // `fill_generated_properties` never return a refusal. Generation 1 refuses a document
+        // whose left-out values take more than `max_document_generated_bytes` bytes together,
+        // with nothing written: the refusal bumps the nonce and adds no fee of its own.
+        if let Some(refusal) = base
+            .document_type()?
+            .fill_generated_properties(&mut data, platform_version)?
+        {
+            let bump_action =
+                BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(
+                    &base,
+                    owner_id,
+                    user_fee_increase,
+                );
+            return Ok((
+                ConsensusValidationResult::new_with_data_and_errors(
+                    BatchedTransitionAction::BumpIdentityDataContractNonce(bump_action),
+                    vec![refusal],
+                ),
+                FeeResult::default(),
+            ));
+        }
 
         Ok((
             BatchedTransitionAction::DocumentAction(

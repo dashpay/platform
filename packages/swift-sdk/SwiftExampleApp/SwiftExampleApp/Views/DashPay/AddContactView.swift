@@ -111,7 +111,14 @@ struct AddContactView: View {
 
     /// Send-collision flow.
     @State private var showCollisionAlert = false
-    @State private var collisionRecipient: Identifier?
+    @State private var collision: Collision?
+
+    /// What the collision alert asks: whether to accept the recipient's request in
+    /// this way.
+    private struct Collision {
+        let recipient: Identifier
+        let accept: CollisionAccept
+    }
 
     /// Minimum prefix length before firing a search.
     private let minSearchLength = 2
@@ -281,18 +288,18 @@ struct AddContactView: View {
             .alert(
                 "Request already received",
                 isPresented: $showCollisionAlert,
-                presenting: collisionRecipient
-            ) { recipient in
-                Button(collisionAccept.buttonTitle) {
-                    acceptIncoming(from: recipient)
+                presenting: collision
+            ) { collision in
+                Button(collision.accept.buttonTitle) {
+                    acceptIncoming(from: collision.recipient, as: collision.accept)
                 }
                 .accessibilityIdentifier("dashpay.addContact.collision.accept")
                 Button("Continue anyway") {
-                    send(to: recipient)
+                    send(to: collision.recipient)
                 }
                 .accessibilityIdentifier("dashpay.addContact.collision.continue")
-            } message: { _ in
-                Text(collisionAccept.message)
+            } message: { collision in
+                Text(collision.accept.message)
             }
             .alert(
                 closingNotice?.title ?? "",
@@ -525,10 +532,6 @@ struct AddContactView: View {
         }
     }
 
-    private var collisionAccept: CollisionAccept {
-        .of(route: routeState.route, sendPrivately: sendPrivately)
-    }
-
     private var notes: AddContactNotes {
         guard let recipient = resolvedRecipient else {
             return AddContactNotes(wait: nil, hasEarlierRequest: false, notice: nil, error: failure)
@@ -722,9 +725,18 @@ struct AddContactView: View {
         Keyboard.close()
         failure = nil
 
-        switch FirstRequestStep.after(theirRequestWaits: { try hasPendingIncomingRequest(from: recipient) }) {
-        case .askFirst:
-            collisionRecipient = recipient
+        let step = FirstRequestStep.after(
+            theirRequestWaits: { try hasPendingIncomingRequest(from: recipient) },
+            accept: {
+                .of(
+                    route: routeState.route,
+                    repliesPrivately: try walletRepliesPrivately(
+                        wallet: requireWallet(), identityId: identity.identityId, to: recipient),
+                    sendPrivately: sendPrivately)
+            })
+        switch step {
+        case .askFirst(let accept):
+            collision = Collision(recipient: recipient, accept: accept)
             showCollisionAlert = true
         case .send:
             send(to: recipient)
@@ -783,7 +795,7 @@ struct AddContactView: View {
         guard offersRetry(to: recipient), let held = activity.heldSubmission(of: pair(recipient)) else { return }
         switch held.kind {
         case .request: send(to: recipient, repeating: held)
-        case .reply: acceptIncoming(from: recipient, repeating: held)
+        case .reply: acceptIncoming(from: recipient, as: .throughKeyExchange, repeating: held)
         }
     }
 
@@ -846,13 +858,8 @@ struct AddContactView: View {
                 case .keyExchange:
                     // Adding a contact is a first request: one already sent
                     // is found and not paid for again.
-                    let sent = try await walletManager.sendContactRequestThroughKeyExchange(
-                        wallet: wallet,
-                        from: identity.identityId,
-                        to: recipient,
-                        intent: .first,
-                        accountLabel: label
-                    )
+                    let sent = try await walletManager.sendThroughKeyExchange(
+                        submission, wallet: wallet, of: pair(recipient))
                     if case .alreadySent = sent {
                         // For the name: a restored wallet knows the request,
                         // not how the contact was found
@@ -905,21 +912,22 @@ struct AddContactView: View {
 
     /// Collision-alert "Accept" path: resolve the live incoming
     /// `ContactRequest` and accept it — establishing the contact
-    /// directly instead of sending a redundant request.
-    private func acceptIncoming(from recipient: Identifier, repeating held: ContactRequestActivity.Submission? = nil) {
+    /// directly instead of sending a redundant request. `accept` is what
+    /// the alert said.
+    private func acceptIncoming(
+        from recipient: Identifier, as accept: CollisionAccept,
+        repeating held: ContactRequestActivity.Submission? = nil
+    ) {
         // A private request to this contact may be pending in the wallet.
-        guard held != nil || offers(to: recipient).submit, let route = routeState.route,
-              begin(held ?? submission(.reply, collisionAccept.way, to: recipient), to: recipient) else { return }
-        // "Send privately" is the user's choice of a private request, so it
-        // holds for the accept too (`CollisionAccept`).
-        let accept = CollisionAccept.of(sendPrivately: sendPrivately)
+        guard held != nil || offers(to: recipient).submit,
+              begin(held ?? submission(.reply, accept.way, to: recipient), to: recipient) else { return }
         Task { @MainActor in
             defer { end(to: recipient) }
             // The route the accept takes, once it is one
             var acceptingOn: ContactRequestRoute?
             do {
                 let wallet = try requireWallet()
-                guard try await confirmRoute(route, to: recipient, wallet: wallet) else { return }
+                guard try await confirmRoute(accept.route, to: recipient, wallet: wallet) else { return }
                 let request: ContactRequest
                 switch try requestToAccept(
                     wallet: wallet, identityId: identity.identityId, senderId: recipient) {
@@ -933,34 +941,10 @@ struct AddContactView: View {
                     failure = .init(text: "Their request isn't in local state — pull to refresh and accept it from Requests.")
                     return
                 }
-                acceptingOn = route
-                if route == .keyExchange {
-                    try await walletManager.acceptThroughKeyExchange(
-                        wallet: wallet, request: request, of: pair(recipient))
-                    closeAfterSubmitting()
-                    return
-                }
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                switch accept {
-                case .privateReply:
-                    // A private reply, paid from the shielded balance, even to
-                    // a request that came publicly.
-                    _ = try await walletManager.acceptPrivateContactRequest(
-                        walletId: wallet.walletId,
-                        resolver: MnemonicResolver(),
-                        request: request,
-                        signer: signer
-                    )
-                case .replyInKind:
-                    // The wallet replies the way the request came: privately
-                    // (paid from the shielded balance) or with a document.
-                    _ = try await walletManager.acceptContactRequestReplyingInKind(
-                        walletId: wallet.walletId,
-                        resolver: MnemonicResolver(),
-                        request: request,
-                        signer: signer
-                    )
-                }
+                acceptingOn = accept.route
+                try await walletManager.acceptContactRequest(
+                    request, as: accept, wallet: wallet, of: pair(recipient),
+                    signer: KeychainSigner(modelContainer: modelContext.container, network: identity.network))
                 closeAfterSubmitting()
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: acceptingOn)

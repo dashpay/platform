@@ -80,13 +80,13 @@ fn actions(seed: u8, count: u8) -> Vec<SerializedAction> {
 fn key_with_proof_of_possession() -> IdentityPublicKeyInCreation {
     IdentityPublicKeyInCreation::V0(IdentityPublicKeyInCreationV0 {
         id: 0,
-        key_type: KeyType::ML_DSA_65,
+        key_type: KeyType::ML_DSA_65_ECDSA_P384,
         purpose: Purpose::AUTHENTICATION,
         security_level: SecurityLevel::MASTER,
         contract_bounds: None,
         read_only: false,
-        data: BinaryData::new(vec![1; 1952]),
-        signature: BinaryData::new(vec![7; 3309]),
+        data: BinaryData::new(vec![1; 2001]),
+        signature: BinaryData::new(vec![7; 3405]),
     })
 }
 

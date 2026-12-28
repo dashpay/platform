@@ -285,7 +285,7 @@ struct PrivateReplyReservation {
     payment_may_have_executed: bool,
 }
 
-fn removed_before_send(error: PlatformWalletError) -> PlatformWalletError {
+pub(super) fn removed_before_send(error: PlatformWalletError) -> PlatformWalletError {
     match error {
         PlatformWalletError::WalletNotFound(wallet_id) => {
             PlatformWalletError::WalletRemovedBeforeSend(wallet_id)
@@ -623,6 +623,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// reservation is in memory; a payment that may reach the network is first journaled in the
     /// shielded store, whose restoration after a restart holds its pair again
     /// (`PlatformWallet::restore_private_contact_payments`).
+    ///
+    /// A public request to the recipient whose outcome is not proved is settled first, by a proved
+    /// read, as a public send settles it. While it may still land the send is refused
+    /// ([`PlatformWalletError::PublicContactRequestUnconfirmed`]). Found on Platform, it is
+    /// recorded as sent and the send is refused with
+    /// [`PlatformWalletError::PublicContactRequestAlreadyDelivered`], nothing signed or paid: the
+    /// relationship is public already, and the caller decides whether to send a private request
+    /// as well, which the next call does.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_private_contact_request<S, C, F, Fut>(
         &self,
@@ -727,12 +735,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await);
         }
         self.release_discharged_private_requests().await?;
-        Box::pin(self.settle_unconfirmed_public_request_logged(
+        // A public request to the recipient whose outcome was not proved, which this read finds on
+        // Platform, is recorded as sent, unless the wallet tracks a newer one. Either way it
+        // publishes the relationship a private request is meant to keep off chain, so a send is
+        // told so before it pays for one. An accept goes on: its reply is the request the wallet
+        // tracks, which the check below adopts.
+        let delivered_publicly = Box::pin(self.settle_unconfirmed_public_request_logged(
             sender_identity_id,
             recipient_identity_id,
             false,
         ))
-        .await;
+        .await
+        .delivered;
+        if delivered_publicly && !adopt_reply {
+            return Err(PlatformWalletError::PublicContactRequestAlreadyDelivered(
+                *recipient_identity_id,
+            ));
+        }
         let held_by_wallet = self
             .persister
             .private_pair_journaled(sender_identity_id, recipient_identity_id);

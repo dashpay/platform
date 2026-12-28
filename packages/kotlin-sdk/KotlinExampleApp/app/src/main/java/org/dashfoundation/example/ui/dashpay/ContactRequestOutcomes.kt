@@ -149,15 +149,6 @@ sealed interface ContactRequestSubmissionOutcome {
             "private requests on Add Contact. Do not submit it again."
 
         /**
-         * [MAY_HAVE_GONE_THROUGH_MESSAGE] for an accept that replies in kind:
-         * the wallet may have replied privately, which only the Requests
-         * refresh (both reads) shows.
-         */
-        const val IN_KIND_MAY_HAVE_GONE_THROUGH_MESSAGE = "This may have gone through. It shows " +
-            "up once Requests is refreshed: pull to refresh on Requests, which reads public and " +
-            "private requests. Do not submit it again."
-
-        /**
          * A public request or accept that may have gone through, as the
          * wallet holds it until a sync settles its outcome.
          */
@@ -194,13 +185,20 @@ sealed interface ContactRequestSubmissionOutcome {
             "was sent, and nothing was paid."
 
         const val NO_SHIELDED_FUNDS_MESSAGE = "This wallet has no shielded funds to pay with. " +
-            "Shield some funds, or wait until pending ones settle, then try again."
+            "Shield some funds, then try again."
+
+        const val SHIELDED_BALANCE_HELD_MESSAGE = "Your free shielded funds do not cover this " +
+            "payment. Others are held by an earlier payment that is not settled yet. Let the " +
+            "shielded sync settle it, then try again."
 
         const val SHIELDED_BALANCE_NOT_KNOWN_MESSAGE = "This wallet's shielded balance has not " +
             "been read yet. Let the shielded sync finish, then try again."
 
         const val CONTACT_WITHOUT_KEYS_MESSAGE = "This contact cannot be reached through a key " +
             "exchange yet: their identity has no key for one. They have to add it first."
+
+        const val CODE_OWNER_CHANGED_MESSAGE = "The username of this code belongs to somebody else " +
+            "now. Scan the code again to see whom a request would go to."
 
         const val KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE = "The wallet could not finish checking " +
             "its key exchanges with the network."
@@ -234,6 +232,23 @@ sealed interface ContactRequestSubmissionOutcome {
         const val SDK_PINNED_MESSAGE = "This build's SDK is pinned below the protocol " +
             "version private contact requests need. Raise or remove the SDK's protocol " +
             "version pin."
+
+        /**
+         * The wallet refused to send or accept publicly (code 68): the requests between
+         * the two are private.
+         */
+        const val NEEDS_PRIVATE_REPLY_MESSAGE = "Your requests with this contact are private, and " +
+            "a public one would show that you are connected. To accept theirs, try again: you are " +
+            "then asked about a private reply. To send one, turn on Send privately."
+
+        /**
+         * The wallet found that the public request it was waiting on had
+         * arrived (code 131), and did not send the private one: the two
+         * identities are linked on chain already.
+         */
+        const val PUBLIC_REQUEST_DELIVERED_MESSAGE = "Your earlier public request to this " +
+            "contact did arrive, so it is already public that you are connected. A private " +
+            "request cannot hide that. To send one as well, send again."
 
         /** The wallet's last restoration of its private payments failed. */
         fun restoreFailedMessage(reason: String): String =
@@ -309,13 +324,19 @@ sealed interface ContactRequestSubmissionOutcome {
             is DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported ->
                 Failed(RECOVERY_UNSUPPORTED_MESSAGE)
             is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion -> Failed(SDK_PINNED_MESSAGE)
+            is DashSdkError.PlatformWallet.PrivateContactRequestNeedsPrivateReply -> Failed(NEEDS_PRIVATE_REPLY_MESSAGE)
+            is DashSdkError.PlatformWallet.PublicContactRequestAlreadyDelivered ->
+                Failed(PUBLIC_REQUEST_DELIVERED_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangePending -> KeyExchangePending
+            is DashSdkError.PlatformWallet.ShieldedBalanceHeld -> Failed(SHIELDED_BALANCE_HELD_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds -> Failed(NO_SHIELDED_FUNDS_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangeShieldedBalanceNotKnown ->
                 Failed(SHIELDED_BALANCE_NOT_KNOWN_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangeSigningKeyMissing ->
                 Failed(MissingDashPayKeys.KEY_EXCHANGE.addFirstMessage)
             is DashSdkError.PlatformWallet.KeyExchangeRecipientUnavailable -> Failed(CONTACT_WITHOUT_KEYS_MESSAGE)
+            // A contact request meets it only where it is sent from a scanned code.
+            is DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch -> Failed(CODE_OWNER_CHANGED_MESSAGE)
             is DashSdkError.PlatformWallet.KeyExchangeReadNotSettled -> Failed(
                 KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE + if (error.isRetryable) " Try again in a moment." else "",
             )
@@ -752,61 +773,77 @@ object PrivatePaymentsRecovery {
 }
 
 /**
- * How Add Contact's collision dialog accepts the request the recipient
- * already sent us. With "Send privately" on, the user chose a private
- * request, so the accept replies privately
- * (`PlatformWalletManager.acceptPrivateContactRequest`, paid from the
- * shielded balance as the private send is) even when their request came
- * publicly: a public reply would publish this user as its owner and the
- * contact as its recipient, against that choice. With it off, the wallet
- * replies the way the request came
- * (`PlatformWalletManager.acceptContactRequestReplyingInKind`). The toggle is
- * the user's explicit choice; which reply an in-kind accept takes stays the
- * wallet's. Where Rust says the contact is reached through a key exchange, the
- * reply goes that way whatever the toggle was: always private and paid for.
+ * How the user answers a contact's request, from **Accept** on Requests and from
+ * Add Contact's collision dialog. This is the one place that says whether an
+ * answer is paid from the shielded balance, and so whether the user is asked
+ * first: no screen looks at the kind of a request for that.
+ *
+ * It repeats what the wallet says ([of]). Which reply a request takes stays the
+ * wallet's: an accept made as [PublicReply], about which nobody was asked, is
+ * refused with nothing sent (`PrivateContactRequestNeedsPrivateReply`) where the
+ * wallet finds that it needs a private one after all.
  * ← Swift `CollisionAccept` (`ContactRequestOutcomes.swift`).
  */
 enum class CollisionAccept {
-    /** Reply privately, paid from the shielded balance. */
+    /** Reply with one of the older private requests, paid from the shielded balance. */
     PrivateReply,
 
-    /** Reply the way the request came. */
-    ReplyInKind,
+    /** Reply with a `contactRequest` document, for an ordinary document fee. */
+    PublicReply,
 
     /** Reply through a key exchange, paid from the shielded balance (protocol version 16). */
     ThroughKeyExchange,
     ;
 
+    /** Whether the reply is paid from the shielded balance. The user agrees to that before it goes out. */
+    val isPaidFromShieldedBalance: Boolean get() = this != PublicReply
+
+    /** The route it goes out on. */
+    val route: Dashpay.ContactRequestRoute
+        get() = if (this == ThroughKeyExchange) {
+            Dashpay.ContactRequestRoute.KEY_EXCHANGE
+        } else {
+            Dashpay.ContactRequestRoute.CLASSICAL
+        }
+
     /** How the reply goes out. */
     internal val way: ContactRequestCoordinator.Way
         get() = when (this) {
             PrivateReply -> ContactRequestCoordinator.Way.PRIVATE
-            ReplyInKind -> ContactRequestCoordinator.Way.IN_KIND
+            PublicReply -> ContactRequestCoordinator.Way.PUBLIC
             ThroughKeyExchange -> ContactRequestCoordinator.Way.KEY_EXCHANGE
         }
 
     /** The dialog's accept button. */
-    val buttonTitle: String
-        get() = when (this) {
-            PrivateReply, ThroughKeyExchange -> "Accept privately"
-            ReplyInKind -> "Accept"
-        }
+    val buttonTitle: String get() = if (isPaidFromShieldedBalance) "Accept privately" else "Accept"
 
     /** The dialog's message. */
     val message: String
-        get() = when (this) {
-            PrivateReply, ThroughKeyExchange ->
-                "This person already sent you a request. Accept it with a private reply " +
-                    "instead? The reply is paid from this wallet's shielded balance, and no " +
-                    "public request names you as its sender."
-            ReplyInKind -> "This person already sent you a request. Accept it instead?"
+        get() = if (isPaidFromShieldedBalance) {
+            "This person already sent you a request. Accept it with a private reply " +
+                "instead? The reply is paid from this wallet's shielded balance, and no " +
+                "public request names you as its sender."
+        } else {
+            "This person already sent you a request. Accept it instead?"
         }
 
     companion object {
-        fun of(route: Dashpay.ContactRequestRoute, sendPrivately: Boolean): CollisionAccept = when {
+        /**
+         * The accept on [route]. [repliesPrivately]: the wallet answers their request
+         * privately on the older route, as it came privately ([walletRepliesPrivately]).
+         * [sendPrivately]: the user chose a private request in Add Contact, so the
+         * reply is private even to a request that came publicly: a public one would
+         * publish this user as its owner and the contact as its recipient, against
+         * that choice.
+         */
+        fun of(
+            route: Dashpay.ContactRequestRoute,
+            repliesPrivately: Boolean,
+            sendPrivately: Boolean = false,
+        ): CollisionAccept = when {
             route == Dashpay.ContactRequestRoute.KEY_EXCHANGE -> ThroughKeyExchange
-            sendPrivately -> PrivateReply
-            else -> ReplyInKind
+            repliesPrivately || sendPrivately -> PrivateReply
+            else -> PublicReply
         }
     }
 }
@@ -827,9 +864,15 @@ class ContactRequestSubmission(
     val sendPrivately: Boolean,
     val accountLabel: String?,
     val dpnsLabel: String?,
+    /** Whether the wallet answers the request the recipient already sent privately ([answering]). */
+    val repliesPrivately: Boolean = false,
 ) {
+    /** This submission, where the recipient's own request waits and the wallet answers it [privately] or not. */
+    fun answering(privately: Boolean) =
+        ContactRequestSubmission(recipient, route, sendPrivately, accountLabel, dpnsLabel, repliesPrivately = privately)
+
     /** How the collision dialog accepts the request the recipient already sent. */
-    val collisionAccept: CollisionAccept get() = CollisionAccept.of(route, sendPrivately)
+    val collisionAccept: CollisionAccept get() = CollisionAccept.of(route, repliesPrivately, sendPrivately)
 
     /** How the request goes out. */
     internal val way: ContactRequestCoordinator.Way
@@ -842,11 +885,7 @@ class ContactRequestSubmission(
     /** The Submitted notice for a send that may have gone through. */
     val mayHaveGoneThroughMessage: String get() = way.mayHaveGoneThroughMessage
 
-    /**
-     * The Submitted notice for the collision dialog's accept that may have
-     * gone through. An in-kind accept may reply privately (the wallet decides),
-     * so neither accept points at the public sync alone.
-     */
+    /** The Submitted notice for the collision dialog's accept that may have gone through. */
     val acceptMayHaveGoneThroughMessage: String get() = collisionAccept.way.mayHaveGoneThroughMessage
 
     companion object {

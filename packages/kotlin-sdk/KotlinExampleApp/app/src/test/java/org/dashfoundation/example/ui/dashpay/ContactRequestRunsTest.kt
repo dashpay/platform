@@ -918,13 +918,13 @@ class ContactRequestRunsTest {
     /** The user knew of the older one alone, so this is the first they hear of the one through a key exchange. */
     @Test
     fun `should say that a request was sent where the contact had only an older one before`() = runTest {
-        for (way in olderWays) {
+        for (older in olderRequests) {
             val coordinator = coordinator()
-            coordinator.start(key, older(way)) { ContactRequestEnd.Sent }
+            coordinator.start(key, older) { ContactRequestEnd.Sent }
             coordinator.told(key)
             coordinator.start(key, first) { refusedAsPending(delivery = 1) }
             coordinator.settleLanded("aa") { true }
-            assertEquals("$way", "Your private request to bob was sent.", coordinator.state.value.ended[key]?.message)
+            assertEquals("$older", "Your private request to bob was sent.", coordinator.state.value.ended[key]?.message)
         }
     }
 
@@ -998,8 +998,9 @@ class ContactRequestRunsTest {
     private suspend fun acceptedAndNotClosed() = runRequest { called ->
         acceptOnRoute(
             route = ContactRequestRouteState.Loaded(KEY_EXCHANGE),
-            agreedTo = KEY_EXCHANGE,
+            agreedTo = CollisionAccept.ThroughKeyExchange,
             find = { RequestToAccept.Waiting(PaidResult()) },
+            repliesPrivately = { false },
             accept = { _, _ -> called(); PaidResult() },
         ).asContactRequestEnd()
     }
@@ -1018,6 +1019,106 @@ class ContactRequestRunsTest {
         assertTrue("it is settled, so another one may follow", state.offersRotation(key, POSSIBLE))
     }
 
+    private val scanned = Request(Kind.FIRST, "bob", code = "dash:?du=bob&dapk=x")
+
+    /** The plain send would carry no proof that the request came from the code. */
+    @Test
+    fun `should send from the code that was scanned, and otherwise as before`() = runTest {
+        for (request in listOf(scanned, first.copy(accountLabel = "Main"))) {
+            val sends = mutableListOf<String?>()
+            val end = request.sendFirst(
+                fromCode = { sends += it; ContactRequestEnd.SentFromCode(true) },
+                plain = { sends += it; ContactRequestEnd.Sent },
+            )
+            assertEquals(listOf(request.code ?: "Main"), sends)
+            assertEquals(request.code != null, end is ContactRequestEnd.SentFromCode)
+        }
+    }
+
+    /** Only what the wallet says of the proof is told. One that it could not be asked about was sent all the same. */
+    @Test
+    fun `should say what the wallet says of the proof of a request from a code`() {
+        val withProof = KeyExchangeRequestOutcome.SENT.asEndFromCode { true }
+        val without = KeyExchangeRequestOutcome.SENT.asEndFromCode { false }
+        assertEquals(
+            ContactRequestClosingNotice(
+                "Request sent",
+                "Sent, with the proof that it came from their code. They have to accept it.",
+            ),
+            withProof.closingNotice,
+        )
+        assertEquals(
+            ContactRequestClosingNotice("Request sent", "Sent. They will see it as an ordinary request."),
+            without.closingNotice,
+        )
+        assertEquals(
+            "Your private request to bob was sent, with the proof that it came from their code. " +
+                "They have to accept it.",
+            ended(scanned, withProof).message,
+        )
+        assertEquals(
+            "Your private request to bob was sent. They will see it as an ordinary request.",
+            ended(scanned, without).message,
+        )
+        assertEquals(ContactRequestEnd.Sent, KeyExchangeRequestOutcome.SENT.asEndFromCode { error("no such handle") })
+        assertEquals(
+            "it was sent before, and nothing is said of a proof",
+            ContactRequestEnd.AlreadySent,
+            KeyExchangeRequestOutcome.ALREADY_SENT.asEndFromCode { error("not asked") },
+        )
+    }
+
+    /** It is sent, with or without the proof: nothing waits, nothing is held, and nobody is asked again. */
+    @Test
+    fun `should treat a request from a code that was sent as any other that was`() = runTest {
+        for (hasProof in listOf(true, false)) {
+            val coordinator = coordinator()
+            val end = ContactRequestEnd.SentFromCode(hasProof)
+            assertTrue(end.isDelivered && end.isWithContact)
+            assertNull(end.failure)
+            coordinator.start(key, scanned) { sentUnsettled }
+            assertTrue(key in coordinator.state.value.unsettled)
+            coordinator.start(key, scanned.copy(isRetry = true)) { end }
+            val state = coordinator.state.value
+            assertTrue(state.unsettled.isEmpty() && state.unconfirmed.isEmpty())
+            assertTrue(state.offers(key, free, false).submit)
+            assertNull(state.stillToSay(key, free, false) { it.messageBesideHolds("01", free) })
+            assertTrue(state.notices(setOf("aa")).single().isDelivered)
+        }
+    }
+
+    /** The same request once more, so from the same code. */
+    @Test
+    fun `should ask the wallet again about a request from the code it was sent from`() = runTest {
+        val coordinator = coordinator()
+        coordinator.start(key, scanned) { sentUnsettled }
+        assertEquals(scanned.copy(isRetry = true), coordinator.state.value.retryOf(key))
+    }
+
+    /** The wallet looks the username up again. A refusal for that sent nothing, and says nothing of a send before it. */
+    @Test
+    fun `should keep a request that may have been sent where the code's username has a new owner`() = runTest {
+        val moved = DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch(
+            "86",
+            DashSDKException(1086, "86", null, paymentDelivery = PaymentDelivery.NOT_SENT),
+        )
+        val refused = runRequest { called -> called(); throw moved }
+        val why = "The username of this code belongs to somebody else now. " +
+            "Scan the code again to see whom a request would go to."
+        assertEquals("Nothing was sent. $why", refused.failure)
+        assertFalse(refused.isWithContact)
+
+        val coordinator = coordinator()
+        coordinator.start(key, scanned) { refused }
+        assertTrue("nothing is held for it", coordinator.state.value.offers(key, free, false).submit)
+        coordinator.start(key, scanned) { sentUnsettled }
+        coordinator.start(key, scanned.copy(isRetry = true)) { refused }
+        val state = coordinator.state.value
+        assertEquals(scanned, state.unsettled[key])
+        assertFalse(state.offers(key, free, false).submit)
+        assertEquals("Nothing new was sent. $why", state.ended[key]?.messageBesideHolds("01", free))
+    }
+
     /** Nor does the release hide what the wallet said of a call it refused. */
     @Test
     fun `should keep the wallet's refusal when their request cannot be closed`() = runTest {
@@ -1028,8 +1129,9 @@ class ContactRequestRunsTest {
         val end = runRequest { called ->
             acceptOnRoute(
                 route = ContactRequestRouteState.Loaded(KEY_EXCHANGE),
-                agreedTo = KEY_EXCHANGE,
+                agreedTo = CollisionAccept.ThroughKeyExchange,
                 find = { RequestToAccept.Waiting(PaidResult()) },
+                repliesPrivately = { false },
                 accept = { _, _ -> called(); throw refusal },
             ).asContactRequestEnd()
         }
@@ -1117,7 +1219,7 @@ class ContactRequestRunsTest {
     fun `should follow what an accept came to`() {
         assertEquals(ContactRequestEnd.Sent, AcceptResult.Accepted.asContactRequestEnd())
         assertEquals(ContactRequestEnd.AlreadySent, AcceptResult.AlreadyAnswered.asContactRequestEnd())
-        for (result in listOf(AcceptResult.Missing, AcceptResult.Stopped("why"), AcceptResult.AskFirst)) {
+        for (result in listOf(AcceptResult.Missing, AcceptResult.Stopped("why"), AcceptResult.AskFirst(CollisionAccept.PrivateReply))) {
             assertTrue("$result", result.asContactRequestEnd() is ContactRequestEnd.NotSent)
         }
     }
@@ -1163,7 +1265,7 @@ class ContactRequestRunsTest {
             ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored to
                 ContactRequestSubmissionOutcome.SETTING_UP_PRIVATE_PAYMENTS_MESSAGE,
         )) {
-            for (request in listOf(first) + olderWays.map(::older)) {
+            for (request in listOf(first) + olderRequests) {
                 val coordinator = coordinator()
                 coordinator.start(key, request) { ContactRequestEnd.Failed(outcome, "text", isHeld = false) }
                 val state = coordinator.state.value
@@ -1224,7 +1326,7 @@ class ContactRequestRunsTest {
     @Test
     fun `should say how a scanned public request ended where the form is about nobody`() = runTest {
         val coordinator = coordinator()
-        coordinator.start(key, older(Way.PUBLIC)) {
+        coordinator.start(key, Request(Kind.FIRST, "bob", Way.PUBLIC)) {
             ContactRequestEnd.Failed(ContactRequestSubmissionOutcome.PublicRequestUnconfirmed, "why", isHeld = true)
         }
         assertEquals(
@@ -1287,7 +1389,7 @@ class ContactRequestRunsTest {
         assertNull(coordinator.state.value.unseenFor(key))
         for ((request, sent) in mapOf(
             first to "Your private request to bob was sent.",
-            reply.copy(way = Way.IN_KIND) to "Your reply to bob was sent.",
+            reply.copy(way = Way.PUBLIC) to "Your reply to bob was sent.",
         )) {
             coordinator.told(key)
             coordinator.mayHaveSent(key, request)
@@ -1351,7 +1453,7 @@ class ContactRequestRunsTest {
     fun `should offer no second rotation until the first is settled`() = runTest {
         val coordinator = coordinator()
         assertTrue(coordinator.state.value.offersRotation(key, POSSIBLE))
-        for (running in listOf(rotation, first, reply) + olderWays.map(::older)) {
+        for (running in listOf(rotation, first, reply) + olderRequests) {
             val holder = coordinator()
             holder.start(key, running) { CompletableDeferred<ContactRequestEnd>().await() }
             assertFalse("$running", holder.state.value.offersRotation(key, POSSIBLE))
@@ -1670,8 +1772,9 @@ class ContactRequestRunsTest {
     // endregion
     // region The older kinds
 
-    private val olderWays = listOf(Way.PRIVATE, Way.PUBLIC, Way.IN_KIND)
-    private fun older(way: Way) = Request(if (way == Way.IN_KIND) Kind.REPLY else Kind.FIRST, "bob", way)
+    private val olderRequests = listOf(Kind.FIRST, Kind.REPLY).flatMap { kind ->
+        listOf(Way.PRIVATE, Way.PUBLIC).map { way -> Request(kind, "bob", way) }
+    }
 
     /** The holds the wallet has for a private request, and for a public one whose outcome is not known. */
     private val olderHolds = listOf(
@@ -1681,20 +1784,20 @@ class ContactRequestRunsTest {
 
     @Test
     fun `should offer nothing and tell no hold while an older request runs`() = runTest {
-        for (way in olderWays) {
+        for (older in olderRequests) {
             val coordinator = coordinator()
             val proof = CompletableDeferred<ContactRequestEnd>()
-            assertTrue(coordinator.start(key, older(way)) { proof.await() })
-            for (again in listOf(older(way), first, reply, rotation)) {
-                assertFalse("$way, $again", coordinator.start(key, again) { error("must not be sent") })
+            assertTrue(coordinator.start(key, older) { proof.await() })
+            for (again in listOf(older, first, reply, rotation)) {
+                assertFalse("$older, $again", coordinator.start(key, again) { error("must not be sent") })
             }
 
             val state = coordinator.state.value
             for (read in olderHolds + ContactRequestHolds()) {
                 val holds = PrivateRepliesPendingSnapshot().recorded(read, listOf("01"))
                     .during(state.busyContacts("aa", readAfter = state.ends))
-                assertEquals("$way", ContactRequestOffers(submit = false, retry = false), state.offers(key, holds, false))
-                assertNull("$way", rowMessage(holds))
+                assertEquals("$older", ContactRequestOffers(submit = false, retry = false), state.offers(key, holds, false))
+                assertNull("$older", rowMessage(holds))
             }
             proof.complete(ContactRequestEnd.Sent)
         }
@@ -1707,9 +1810,9 @@ class ContactRequestRunsTest {
      */
     @Test
     fun `should leave an older request that may have gone through to the wallet's hold`() = runTest {
-        for (way in olderWays) {
+        for (older in olderRequests) {
             val coordinator = coordinator()
-            coordinator.start(key, older(way)) { sentUnsettled.copy(text = way.mayHaveGoneThroughMessage) }
+            coordinator.start(key, older) { sentUnsettled.copy(text = older.way.mayHaveGoneThroughMessage) }
             val state = coordinator.state.value
             assertFalse(key in state.unsettled)
             assertEquals("Submitted", state.ended.getValue(key).end.closingNotice?.title)
@@ -1718,7 +1821,7 @@ class ContactRequestRunsTest {
                 val holds = state.markOutcomes(free, "aa", readAfter = 0).recorded(read, listOf("01"))
                     .during(state.busyContacts("aa", readAfter = state.ends))
                 assertEquals(ContactRequestOffers(submit = false, retry = false), state.offers(key, holds, false))
-                assertTrue("$way", rowMessage(holds) != null)
+                assertTrue("$older", rowMessage(holds) != null)
                 assertNull("the hold says it", state.ended.getValue(key).messageBesideHolds("01", holds))
             }
             assertEquals("settled", ContactRequestOffers(submit = true, retry = false), state.offers(key, free, false))
@@ -1729,32 +1832,32 @@ class ContactRequestRunsTest {
     @Test
     fun `should offer nothing after an older request that was refused for an earlier one, until a sync`() = runTest {
         val earlier = ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE
-        for (way in olderWays) for (hasLanded in listOf(false, true)) {
+        for (older in olderRequests) for (hasLanded in listOf(false, true)) {
             val coordinator = coordinator()
-            coordinator.start(key, older(way)) { refusedAsPending(delivery = 1) }
+            coordinator.start(key, older) { refusedAsPending(delivery = 1) }
             coordinator.settleAfterSync("aa", listOf("01"), hasReadAll = false) { false }
             var state = coordinator.state.value
-            assertEquals("$way", ContactRequestOffers(submit = false, retry = false), state.offers(key, free, false))
-            assertTrue("$way", earlier in state.said(free, sent = false))
+            assertEquals("$older", ContactRequestOffers(submit = false, retry = false), state.offers(key, free, false))
+            assertTrue("$older", earlier in state.said(free, sent = false))
 
             coordinator.settleAfterSync("aa", listOf("01"), hasReadAll = true) { hasLanded }
             state = coordinator.state.value
-            val what = if (way == Way.IN_KIND) "reply" else "request"
+            val what = if (older.kind == Kind.REPLY) "reply" else "request"
             val sent = listOf("Your private $what to bob was sent.").filter { hasLanded }
-            assertEquals("$way", sent, state.said(free, sent = hasLanded))
-            assertEquals("$way", ContactRequestOffers(submit = !hasLanded, retry = false), state.offers(key, free, hasLanded))
+            assertEquals("$older", sent, state.said(free, sent = hasLanded))
+            assertEquals("$older", ContactRequestOffers(submit = !hasLanded, retry = false), state.offers(key, free, hasLanded))
         }
     }
 
     @Test
     fun `should say that nothing was sent when an older request stops before the send`() = runTest {
         val never: suspend (() -> Unit) -> ContactRequestEnd = { error("must not be sent") }
-        for (way in olderWays) {
+        for (older in olderRequests) {
             val ends = listOf(
-                runRequest(way = way, send = never),
-                runRequest(route = { ContactRequestRouteState.Failed("no node answered") }, way = way, send = never),
-                runRequest(route = { throw CancellationException("gone") }, way = way, send = never),
-                runRequest(route = { olderRoute }, way = way) { AcceptResult.Missing.asContactRequestEnd() },
+                runRequest(way = older.way, send = never),
+                runRequest(route = { ContactRequestRouteState.Failed("no node answered") }, way = older.way, send = never),
+                runRequest(route = { throw CancellationException("gone") }, way = older.way, send = never),
+                runRequest(route = { olderRoute }, way = older.way) { AcceptResult.Missing.asContactRequestEnd() },
             )
             for (end in ends) {
                 val text = (end as ContactRequestEnd.NotSent).text
@@ -1775,7 +1878,6 @@ class ContactRequestRunsTest {
         for ((way, text) in mapOf(
             Way.PRIVATE to ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
             Way.PUBLIC to ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE,
-            Way.IN_KIND to ContactRequestSubmissionOutcome.IN_KIND_MAY_HAVE_GONE_THROUGH_MESSAGE,
         )) {
             for (error in listOf(unconfirmed, CancellationException("gone"), OutOfMemoryError("heap"))) {
                 val end = runRequest(route = { olderRoute }, way = way) { called -> called(); throw error }
@@ -1786,18 +1888,19 @@ class ContactRequestRunsTest {
         val unclassified = DashSdkError.PlatformWallet.WalletOperation("no class", DashSDKException(1006, "no class"))
         val refused = runRequest(route = { olderRoute }, way = Way.PUBLIC) { called -> called(); throw unclassified }
         assertEquals("a public request without a class failed, as before", null, refused.closingNotice)
-        assertEquals("no class", ended(older(Way.PUBLIC), refused).messageBesideHolds("01", free))
+        assertEquals("no class", ended(Request(Kind.FIRST, "bob", Way.PUBLIC), refused).messageBesideHolds("01", free))
     }
 
     /** In Add Contact, on a Requests row and in the lines elsewhere, as for a request through a key exchange. */
     @Test
     fun `should say first that nothing was sent when an older request was refused`() = runTest {
-        for (way in olderWays) {
+        for (older in olderRequests) {
             for (retryable in listOf(true, false)) {
-                val refused = ended(older(way), refusedByTheNetwork(retryable, way))
-                val prefix = if (way == Way.IN_KIND) "Accept failed: " else ""
+                val refused = ended(older, refusedByTheNetwork(retryable, older.way))
+                val prefix = if (older.kind == Kind.REPLY) "Accept failed: " else ""
                 assertEquals("${prefix}Nothing was sent. $RAW_TEXT", refused.messageBesideHolds("01", free))
-                val what = mapOf(Way.PRIVATE to "private request", Way.PUBLIC to "request", Way.IN_KIND to "reply")[way]
+                val what = (if (older.way == Way.PRIVATE) "private " else "") +
+                    if (older.kind == Kind.REPLY) "reply" else "request"
                 assertEquals("Your $what to bob was not sent. $RAW_TEXT", refused.message)
             }
         }
@@ -1807,9 +1910,9 @@ class ContactRequestRunsTest {
     @Test
     fun `should not say that nothing was sent where that is not known`() = runTest {
         val unclassified = DashSdkError.PlatformWallet.WalletOperation("no class", DashSDKException(1006, "no class"))
-        for (way in olderWays) {
-            val end = runRequest(route = { olderRoute }, way = way) { called -> called(); throw unclassified }
-            for (text in listOf(ended(older(way), end).messageBesideHolds("01", free)!!, ended(older(way), end).message)) {
+        for (older in olderRequests) {
+            val end = runRequest(route = { olderRoute }, way = older.way) { called -> called(); throw unclassified }
+            for (text in listOf(ended(older, end).messageBesideHolds("01", free)!!, ended(older, end).message)) {
                 assertFalse(text, text.contains("not sent") || text.contains("nothing was sent", ignoreCase = true))
                 assertTrue(text, text.endsWith("no class"))
             }
@@ -1818,13 +1921,15 @@ class ContactRequestRunsTest {
 
     @Test
     fun `should tell an older request by its kind`() = runTest {
-        fun running(way: Way) = older(way).runningMessage
-        assertTrue(running(Way.PRIVATE), running(Way.PRIVATE).startsWith("Sending your private request to bob."))
-        assertTrue(running(Way.PUBLIC), running(Way.PUBLIC).startsWith("Sending your request to bob."))
-        assertTrue(running(Way.IN_KIND), running(Way.IN_KIND).startsWith("Sending your reply to bob."))
-        for (way in olderWays) assertTrue(running(way), running(way).endsWith("goes on if you leave this page."))
-
-        assertEquals("Your reply to bob was sent.", ended(older(Way.IN_KIND), ContactRequestEnd.Sent).message)
+        val names = listOf("private request", "request", "private reply", "reply")
+        for ((older, name) in olderRequests.zip(names)) {
+            val time = if (older.way == Way.PUBLIC) "can take a minute" else "takes a minute or two"
+            assertEquals(
+                "Sending your $name to bob. This $time, and goes on if you leave this page.",
+                older.runningMessage,
+            )
+            assertEquals("Your $name to bob was sent.", ended(older, ContactRequestEnd.Sent).message)
+        }
     }
 
     private val olderRoute = ContactRequestRouteState.Loaded(CLASSICAL)

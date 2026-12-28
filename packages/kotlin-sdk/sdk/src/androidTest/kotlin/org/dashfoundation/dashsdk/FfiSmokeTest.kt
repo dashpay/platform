@@ -57,6 +57,7 @@ import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
+import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
 import org.dashfoundation.dashsdk.tokens.Dashpay
@@ -577,9 +578,9 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
         // ML_DSA_65_HASH256, ECDSA_P384 (from its 48-byte scalar),
-        // ML_DSA_65_ECDSA_P384 (from its 80-byte seed and scalar) and
-        // ML_DSA_44.
-        for (keyType in listOf(0, 2, 5, 8, 9, 10, 11, 12)) {
+        // ML_DSA_65_ECDSA_P384 (from its 80-byte seed and scalar), ML_DSA_44
+        // and ML_DSA_65_ECDSA_P384_HASH256 (from the same 80 bytes).
+        for (keyType in listOf(0, 2, 5, 8, 9, 10, 11, 12, 14)) {
             assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
@@ -823,6 +824,9 @@ class FfiSmokeTest {
 
         assertEquals(1, code { IdentityKeyLimitsNative.latestKeyExpiry(1L, ByteArray(31), 2) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.latestKeyExpiry(unknownWallet, id, 2) })
+
+        assertEquals(1, code { TransactionsNative.identityKeyDisableRefusal(1L, ByteArray(31), 2) })
+        assertEquals(1000 + 98, code { TransactionsNative.identityKeyDisableRefusal(unknownWallet, id, 2) })
     }
 
     /**
@@ -1003,7 +1007,33 @@ class FfiSmokeTest {
         }
     }
 
-    /** The two payments of [keyExchangeSymbolsBindAndRejectInvalidInput], on a manager Rust does not know. */
+    /** Which kind of request a code holds a key for. The second code is the book's example. */
+    @Test
+    fun contactCodeKindIsReadByTheWallet() {
+        val older = "111Pb2N2pVA4Sx1kzBmXDkMG8baEwv3aGSFaLQAMaaqxqYFK3v"
+        val throughKeyExchange = "Kzp4YSCoMM7Kw5FaHefUG6QoygkWs4pQfaQi69SG9a2TkmJDr1re"
+        fun kind(key: String) = Dashpay.contactCodeKind("dash:?du=bobspizza&dapk=$key")
+        assertEquals(ContactCodeKind.OLDER_REQUEST, kind(older))
+        assertEquals(ContactCodeKind.KEY_EXCHANGE_REQUEST, kind(throughKeyExchange))
+        assertThrows(DashSdkError.PlatformWallet::class.java) { kind(older.take(20)) }
+    }
+
+    /** The contact code's natives that ask a wallet or a request bind, and take their arguments in order. */
+    @Test
+    fun contactCodeSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknown = Long.MAX_VALUE
+        val id = ByteArray(32)
+        val shortId = ByteArray(31)
+        assertEquals(1, code { DashpayNative.showContactCode(unknown, shortId, "bob", 0L) })
+        assertEquals("no resolver", 1000 + 3, code { DashpayNative.showContactCode(unknown, id, "bob", 0L) })
+        assertEquals(1, code { TokensNative.contactRequestsFromCode(unknown, shortId) })
+        assertEquals(1000 + 98, code { TokensNative.contactRequestsFromCode(unknown, id) })
+        assertEquals(1000 + 98, code { TokensNative.contactRequestHasContactCodeProof(unknown) })
+    }
+
+    /** The payments of [keyExchangeSymbolsBindAndRejectInvalidInput], on a manager Rust does not know. */
     private fun assertKeyExchangePaymentsRejectInvalidInput(resolver: Long, store: Long) {
         val unknown = Long.MAX_VALUE
         val id = ByteArray(32)
@@ -1036,6 +1066,31 @@ class FfiSmokeTest {
             send(intent = 1, label = "Main") to 1,
         )
         for ((failure, code) in refused) {
+            assertEquals(1000 + code, failure.code)
+            assertEquals("refused before any payment", PaymentDelivery.NOT_SENT, failure.paymentDelivery)
+        }
+
+        fun sendFromCode(
+            walletId: ByteArray = id,
+            resolverHandle: Long = resolver,
+            storeHandle: Long = store,
+            account: Int = 0,
+            sender: ByteArray = id,
+            recipient: ByteArray = id,
+        ) = failure {
+            KeyExchangesNative.sendContactRequestFromCode(
+                unknown, walletId, resolverHandle, storeHandle, account, sender, recipient, "dash:?du=bob&dapk=x",
+            )
+        }
+        assertEquals(1, sendFromCode(walletId = shortId).code)
+        assertEquals(1, sendFromCode(account = -1).code)
+        assertEquals(1, sendFromCode(sender = shortId).code)
+        assertEquals(1, sendFromCode(recipient = shortId).code)
+        for ((failure, code) in listOf(
+            sendFromCode(resolverHandle = 0L) to 3,
+            sendFromCode(storeHandle = 0L) to 3,
+            sendFromCode() to 1,
+        )) {
             assertEquals(1000 + code, failure.code)
             assertEquals("refused before any payment", PaymentDelivery.NOT_SENT, failure.paymentDelivery)
         }
@@ -1509,6 +1564,7 @@ class FfiSmokeTest {
         assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, shortId, 0, "alice", null) })
         assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, -1, "alice", null) })
         assertEquals(1, code { FundingNative.shieldedIdentityBalance(1L, id, shortId) })
+        assertEquals(1, code { FundingNative.receivedShieldedPayments(1L, id, shortId) })
         // A contact identity of the wrong size is refused at the boundary too.
         assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "alice", shortId) })
         assertEquals(1, code {
@@ -1538,6 +1594,7 @@ class FfiSmokeTest {
         // a null resolver, which Rust refuses first.
         assertTrue(code { FundingNative.reviewShieldedTip(unknownManager, id, id, 0, "alice", id) } >= 1000)
         assertTrue(code { FundingNative.shieldedIdentityBalance(unknownManager, id, id) } >= 1000)
+        assertTrue(code { FundingNative.receivedShieldedPayments(unknownManager, id, id) } >= 1000)
         assertTrue(code {
             FundingNative.sendShieldedTip(
                 unknownManager, id, 0L, id, 0, "alice", id, address, id, 1L, "thanks",

@@ -185,12 +185,61 @@ final class ContactRequestRoutesTests: XCTestCase {
     /// exchange route, whatever the toggle of the older kinds says.
     func testShouldSayThatACollisionAcceptThroughAKeyExchangeIsPaid() {
         for sendPrivately in [true, false] {
-            XCTAssertEqual(
-                CollisionAccept.of(route: .keyExchange, sendPrivately: sendPrivately), .privateReply)
-            XCTAssertEqual(
-                CollisionAccept.of(route: .classical, sendPrivately: sendPrivately),
-                CollisionAccept.of(sendPrivately: sendPrivately))
+            let accept = CollisionAccept.of(
+                route: .keyExchange, repliesPrivately: false, sendPrivately: sendPrivately)
+            XCTAssertEqual(accept, .throughKeyExchange)
+            XCTAssertTrue(accept.isPaidFromShieldedBalance)
+            XCTAssertEqual(accept.buttonTitle, CollisionAccept.privateReply.buttonTitle)
+            XCTAssertEqual(accept.message, CollisionAccept.privateReply.message)
         }
+    }
+
+    /// Whichever private kind the request is: an older one is paid for as one
+    /// through a key exchange is.
+    func testShouldAskBeforeEveryAcceptThatIsPaidFromTheShieldedBalance() {
+        for (route, accept) in [
+            (ContactRequestRoute.keyExchange, CollisionAccept.throughKeyExchange),
+            (.classical, .privateReply),
+        ] {
+            XCTAssertEqual(AcceptStep.next(on: route, agreedTo: nil) { true }, .ask(accept))
+            XCTAssertEqual(AcceptStep.next(on: route, agreedTo: accept) { true }, .send(accept))
+        }
+        XCTAssertEqual(
+            AcceptStep.next(on: .classical, agreedTo: nil) { false }, .send(.publicReply),
+            "an ordinary document fee needs no question")
+    }
+
+    /// The wallet found a private request only during a public accept, about which
+    /// nobody was asked: it sends and pays nothing, and the next tap asks.
+    func testShouldSayWhyAPublicAcceptOfAPrivateRequestSentNothing() {
+        let refused = PlatformWalletError.privateContactRequestNeedsPrivateReply("raw", payment: notSent)
+        XCTAssertEqual(
+            ContactRequestSubmissionOutcome.of(refused, sentOn: .classical),
+            .failed("Nothing was sent. " + ContactRequestSubmissionOutcome.needsPrivateReplyMessage))
+    }
+
+    /// A private send that found the earlier public request delivered sent and
+    /// paid nothing: the app says the connection is public already.
+    func testShouldSayThatTheEarlierPublicRequestArrivedWhenAPrivateSendIsRefusedForIt() {
+        let refused = PlatformWalletError.publicContactRequestAlreadyDelivered("raw", payment: notSent)
+        XCTAssertEqual(
+            ContactRequestSubmissionOutcome.of(refused, sentOn: .classical),
+            .failed("Nothing was sent. " + ContactRequestSubmissionOutcome.publicRequestDeliveredMessage))
+    }
+
+    func testShouldSendNoReplyThatTheUserDidNotAgreeTo() {
+        let changed = AcceptStep.stop(ContactRequestRoute.changedMessage)
+        XCTAssertEqual(AcceptStep.next(on: .classical, agreedTo: .throughKeyExchange) { true }, changed)
+        XCTAssertEqual(AcceptStep.next(on: .keyExchange, agreedTo: .privateReply) { true }, changed)
+        for route in [ContactRequestRoute.keyExchangeKeysMissing, .classicalKeysMissing] {
+            XCTAssertEqual(
+                AcceptStep.next(on: route, agreedTo: nil) { true }, .stop(route.note ?? "no note"))
+        }
+        XCTAssertThrowsError(
+            try AcceptStep.next(on: .classical, agreedTo: nil) {
+                throw PlatformWalletError.walletOperation("closed")
+            },
+            "it is not known whether it is paid for")
     }
 
     /// A rotation pays every time, which only its warning says.
@@ -517,6 +566,7 @@ final class ContactRequestRoutesTests: XCTestCase {
 
     func testShouldWordEveryRefusalOfAKeyExchangeInPlainWords() {
         let refusals: [PlatformWalletError] = [
+            .shieldedBalanceHeld("raw", payment: notSent),
             .keyExchangeNoShieldedFunds("raw", payment: notSent),
             .keyExchangeShieldedBalanceNotKnown("raw", payment: notSent),
             .keyExchangeSigningKeyMissing("raw", payment: notSent),
@@ -666,15 +716,24 @@ final class ContactRequestRoutesTests: XCTestCase {
     /// A look that failed says nothing about their request: no first request,
     /// which may be paid for, goes out past it.
     func testShouldSendNothingWhenItCannotBeReadWhetherTheirRequestWaits() {
-        XCTAssertEqual(FirstRequestStep.after { true }, .askFirst)
-        XCTAssertEqual(FirstRequestStep.after { false }, .send)
-        let step = FirstRequestStep.after { throw PlatformWalletError.walletOperation("store closed") }
-        guard case .stop(let message) = step else { return XCTFail("\(step)") }
-        XCTAssertTrue(
-            message.hasPrefix(
-                "It could not be read whether this contact sent you a request, so nothing was sent. Try again. "),
-            message)
-        XCTAssertTrue(message.contains("store closed"), message)
+        for accept in [CollisionAccept.privateReply, .publicReply] {
+            XCTAssertEqual(
+                FirstRequestStep.after(theirRequestWaits: { true }, accept: { accept }), .askFirst(accept))
+        }
+        func closed<T>() throws -> T { throw PlatformWalletError.walletOperation("store closed") }
+        XCTAssertEqual(FirstRequestStep.after(theirRequestWaits: { false }, accept: closed), .send)
+        for step in [
+            FirstRequestStep.after(theirRequestWaits: closed, accept: { .publicReply }),
+            // The alert would not say that the answer is paid for
+            FirstRequestStep.after(theirRequestWaits: { true }, accept: closed),
+        ] {
+            guard case .stop(let message) = step else { return XCTFail("\(step)") }
+            XCTAssertTrue(
+                message.hasPrefix(
+                    "It could not be read whether this contact sent you a request, so nothing was sent. Try again. "),
+                message)
+            XCTAssertTrue(message.contains("store closed"), message)
+        }
     }
 
     // MARK: - Asking the wallet again about a held request

@@ -1704,9 +1704,9 @@ fn document_transition_of(transition: &StateTransition) -> DocumentTransition {
 }
 
 /// Two additions in one batch are counted together: with one slot left, the first is accepted
-/// and the second refused, though neither is in state when the other is judged. Driven through
-/// the transformer and the batch state validation directly: `max_transitions_in_documents_batch`
-/// is 1 at every protocol version, so no such batch reaches them from the network today.
+/// and the second refused, though neither is in state when the other is judged. This test
+/// drives the transformer and state validation directly because V0 only admits one item.
+/// PV16 executes multi-item V1 batches one item at a time.
 #[tokio::test]
 async fn should_count_the_additions_an_earlier_create_of_the_same_batch_was_accepted_for() {
     let team = Team::new(InterimModerators::ContractOwner).await;

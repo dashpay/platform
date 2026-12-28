@@ -1184,7 +1184,9 @@ pub struct AssetLockEntry {
         serde(with = "crate::changeset::serde_adapters::asset_lock_funding_type")
     )]
     pub funding_type: AssetLockFundingType,
-    /// Identity index used during creation.
+    /// Identity index used during creation, or
+    /// [`UNKNOWN_REGISTRATION_SLOT`](crate::UNKNOWN_REGISTRATION_SLOT) for a registration lock
+    /// rebuilt from the chain that no resume took a slot for yet.
     pub identity_index: u32,
     /// The amount locked (in duffs).
     pub amount_duffs: u64,

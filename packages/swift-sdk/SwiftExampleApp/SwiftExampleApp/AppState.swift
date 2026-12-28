@@ -56,8 +56,8 @@ class AppState: ObservableObject {
     @Published private(set) var isRebuildingSdk = false
 
     /// Why a funding (a shield, a Max or its Resume, a Platform address
-    /// top-up, or an identity registration from any source, fresh or
-    /// resumed) may not start now, or `nil` when it may. A rebuild reserves
+    /// top-up, a Core-funded identity top-up, or an identity registration
+    /// from any source, fresh or resumed) may not start now, or `nil` when it may. A rebuild reserves
     /// `isRebuildingSdk` before it checks for running fundings and
     /// registrations and then stops SPV, so one started after that
     /// reservation would run beside the shutdown it was not counted in.

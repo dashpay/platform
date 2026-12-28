@@ -48,8 +48,9 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN;
 use platform_wallet::{
-    contact_code_username, ContactRequest, KeyExchangeCryptoProvider, KeyExchangeDecapsulation,
-    KeyExchangeWrappingKey, PlatformWalletError, PrivateDocumentKeyPaths,
+    contact_code_kind, contact_code_username, ContactCodeKind, ContactRequest,
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeWrappingKey,
+    PlatformWalletError, PrivateDocumentKeyPaths,
 };
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
@@ -63,7 +64,9 @@ use crate::error::*;
 use crate::established_contact::ESTABLISHED_CONTACT_STORAGE;
 use crate::handle::*;
 use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
-use crate::runtime::{block_on_worker, keeping_other_tasks_running, runtime};
+use crate::runtime::{
+    block_on_worker, ensure_not_on_runtime, keeping_other_tasks_running, runtime,
+};
 use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
@@ -308,8 +311,11 @@ pub unsafe extern "C" fn platform_wallet_sync_contact_requests(
 /// `core_signer_handle` is the wallet-HD resolver signer (the same handle the
 /// drain takes): the Rust side derives the friendship xpub, the ECDH shared
 /// secret, and the DIP-15 `accountReference` through it, so no resident seed is
-/// needed and watch-only / external-signable wallets work. Caller retains
-/// ownership of both handles for the duration of the call.
+/// needed and watch-only / external-signable wallets work. Where the wallet's
+/// shielded side is bound and the sender's shielded account is not, as for an
+/// identity registered or found since, the account is bound first with the
+/// viewing key derived through it, so the request carries the shielded address.
+/// Caller retains ownership of both handles for the duration of the call.
 ///
 /// # Safety
 /// - `core_signer_handle` must be a valid, non-destroyed
@@ -405,11 +411,18 @@ pub(crate) unsafe fn read_auto_accept_proof(
     Ok(Some(std::slice::from_raw_parts(ptr, len).to_vec()))
 }
 
-/// Send a contact request from a scanned DIP-15 auto-accept QR
-/// (`dash:?du=<username>&dapk=<key_blob>`). Resolves the QR's username to the
-/// owner's identity, decodes the handed auto-accept key, signs the proof over
-/// this send's `accountReference`, and broadcasts — so the owner can auto-accept
-/// it. Inserts the resulting request at `*out_request_handle`.
+/// Send a public contact request from a scanned contact code
+/// (`dash:?du=<username>&dapk=<key_blob>`), where the route names DashPay's older
+/// types for it (`CONTACT_REQUEST_ROUTE_CLASSICAL`). Resolves the code's
+/// username to the owner's identity and asks the route again. A request that has
+/// to go another way is refused (`ErrorInvalidParameter`, `NotSent`):
+/// `platform_wallet_manager_send_private_contact_request_v2_from_code` sends the
+/// one through a key exchange.
+///
+/// From a code that holds a key for the older types the request carries a proof
+/// that it came from the code. From one that holds a key for requests through a
+/// key exchange it is sent without: `contact_request_has_contact_code_proof`
+/// tells which it was. Inserts the resulting request at `*out_request_handle`.
 ///
 /// # Safety
 /// - `sender_identity_id` must point to 32 readable bytes.
@@ -491,6 +504,40 @@ pub unsafe extern "C" fn platform_wallet_contact_code_username(
     // Read from a C string, it holds no NUL
     let username = unwrap_result_or_return!(CString::new(username));
     unsafe { *out_username = username.into_raw() };
+    PlatformWalletFFIResult::ok()
+}
+
+/// [`platform_wallet_contact_code_kind`]: the code holds a key for DashPay's
+/// older request types, as those of every release before 5.2 do.
+pub const CONTACT_CODE_KIND_OLDER_REQUEST: u8 = 1;
+/// [`platform_wallet_contact_code_kind`]: the code holds a key for a request
+/// through a key exchange.
+pub const CONTACT_CODE_KIND_KEY_EXCHANGE_REQUEST: u8 = 2;
+
+/// Write to `out_kind` which kind of contact request a scanned contact code holds
+/// a key for (`contact_code_kind`): one of the `CONTACT_CODE_KIND_*` values. It
+/// does not say which kind a request to its owner goes as: that is
+/// [`platform_wallet_get_contact_request_route`](crate::platform_wallet_get_contact_request_route)'s.
+/// Where the two differ, the request carries no proof that it came from the code.
+///
+/// It reads the code as [`platform_wallet_contact_code_username`] does, with the
+/// same errors, and needs no wallet. `out_kind` is reset to 0 first, which is
+/// neither value.
+///
+/// # Safety
+/// - `code` must be a valid NUL-terminated UTF-8 C string.
+/// - `out_kind` must be a valid, writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_contact_code_kind(
+    code: *const c_char,
+    out_kind: *mut u8,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_kind);
+    unsafe { *out_kind = 0 };
+    check_ptr!(code);
+    let code = unwrap_result_or_return!(unsafe { CStr::from_ptr(code) }.to_str());
+    let kind = unwrap_result_or_return!(contact_code_kind(code));
+    unsafe { *out_kind = code_kind_number(kind) };
     PlatformWalletFFIResult::ok()
 }
 
@@ -1160,6 +1207,12 @@ pub(crate) struct ResolverContactCryptoProvider {
     /// wrapping key without a store, the provider refuses rather than invent
     /// one.
     key_exchange_secret_store: Option<KeyExchangeSecretStoreRef>,
+    /// The signer's resolver, by its address as the signer keeps it, for the Orchard keys, which
+    /// this crate derives and `rs-sdk-ffi` does not.
+    #[cfg(feature = "shielded")]
+    resolver_addr: usize,
+    #[cfg(feature = "shielded")]
+    wallet_id: [u8; 32],
 }
 
 /// A caller-owned store handle and the wallet it answers for.
@@ -1201,6 +1254,10 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
     ResolverContactCryptoProvider {
         signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
         key_exchange_secret_store: None,
+        #[cfg(feature = "shielded")]
+        resolver_addr: core_signer_handle as usize,
+        #[cfg(feature = "shielded")]
+        wallet_id,
     }
 }
 
@@ -1219,11 +1276,11 @@ pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
     secret_store: *const KeyExchangeSecretStoreHandle,
 ) -> ResolverContactCryptoProvider {
     ResolverContactCryptoProvider {
-        signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
         key_exchange_secret_store: (!secret_store.is_null()).then_some(KeyExchangeSecretStoreRef {
             handle: secret_store,
             wallet_id,
         }),
+        ..resolver_contact_crypto_provider(core_signer_handle, wallet_id, network)
     }
 }
 
@@ -1396,7 +1453,46 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
         // from protocol version 16 has no extended key to derive it from.
         self.signer
             .identity_master_key_hash(network, key_type, identity_index)
-            .map_err(private_document_signer_error)
+            .map_err(|error| match error {
+                // The seed was read and gives no key of the type
+                MnemonicResolverSignerError::DerivationFailed(reason) => {
+                    PlatformWalletError::KeyDerivation(reason)
+                }
+                error => private_document_signer_error(error),
+            })
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn shielded_viewing_keys(
+        &self,
+        network: key_wallet::Network,
+        accounts: &[u32],
+    ) -> Result<Vec<[u8; 96]>, PlatformWalletError> {
+        use platform_wallet::{seed_for_mnemonic, wallet::shielded::OrchardKeySet};
+        if self.resolver_addr == 0 {
+            return Err(private_document_signer_error(
+                MnemonicResolverSignerError::NullHandle,
+            ));
+        }
+        // SAFETY: not null, and the caller pins the resolver for the provider's use, as for the
+        // signer
+        unsafe {
+            rs_sdk_ffi::resolve_mnemonic_and_passphrase(
+                self.resolver_addr as *const MnemonicResolverHandle,
+                &self.wallet_id,
+                |mnemonic, passphrase| {
+                    let seed = seed_for_mnemonic(mnemonic, passphrase)?;
+                    accounts
+                        .iter()
+                        .map(|&account| {
+                            let keys = OrchardKeySet::from_seed(&seed[..], network, account)?;
+                            Ok(keys.viewing_keys().to_fvk_bytes())
+                        })
+                        .collect()
+                },
+            )
+        }
+        .map_err(|error| private_document_signer_error(error.into()))?
     }
 
     async fn ecdh_shared_secret(
@@ -1421,6 +1517,16 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
             })?;
         EcdsaSecretKey::from_bytes(&scalar)
             .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
+    }
+
+    async fn auto_accept_key(
+        &self,
+        path: &key_wallet::bip32::DerivationPath,
+        owner_id: &Identifier,
+    ) -> Result<platform_encryption::AutoAcceptKey, PlatformWalletError> {
+        self.signer
+            .auto_accept_key(path, owner_id.as_bytes())
+            .map_err(private_document_signer_error)
     }
 
     async fn export_invitation_private_key(
@@ -1768,25 +1874,14 @@ pub unsafe extern "C" fn platform_wallet_pending_contact_crypto_count(
     PlatformWalletFFIResult::ok()
 }
 
-/// Build a DIP-15 auto-accept QR URI (`dash:?du=<username>&dapk=<key_blob>`) for
-/// the identity `owner_identity_id`, valid for 1 hour. The QR's `du` is the
-/// owner's DPNS name (a scanner resolves it back to the owner's identity).
-/// `username` is the locally-cached name when available; pass an **empty** C
-/// string (or one resolving to empty) to resolve the name on-chain instead —
-/// needed for imported/restored identities whose name isn't cached locally.
+/// The text of the contact code of
+/// [`platform_wallet_show_contact_code`], without what else that says of it.
 /// Writes a heap C string to `*out_uri`; the caller frees it with
 /// `platform_wallet_string_free`.
 ///
-/// Derives the wallet's auto-accept private key through the resolver (the one
-/// deliberate raw-key export — the key is a bearer credential the QR shares) and
-/// encodes the `dapk` blob + URI Rust-side.
-///
 /// # Safety
-/// - `owner_identity_id` must point to 32 readable bytes.
-/// - `username` must be a valid NUL-terminated UTF-8 C string.
-/// - `core_signer_handle` must be a valid, non-destroyed `*mut MnemonicResolverHandle`
-///   (the caller pins it for the duration of this call).
-/// - `out_uri` must be a valid `*mut *mut c_char`.
+/// As [`platform_wallet_show_contact_code`]; `out_uri` must be a valid
+/// `*mut *mut c_char`.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_build_auto_accept_qr(
     wallet_handle: Handle,
@@ -1795,53 +1890,204 @@ pub unsafe extern "C" fn platform_wallet_build_auto_accept_qr(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_uri: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    check_ptr!(out_uri);
+    unsafe { *out_uri = std::ptr::null_mut() };
+    let mut shown = ShownContactCodeFFI::empty();
+    let result = unsafe {
+        platform_wallet_show_contact_code(
+            wallet_handle,
+            owner_identity_id,
+            username,
+            core_signer_handle,
+            &mut shown,
+        )
+    };
+    unsafe { *out_uri = shown.code };
+    result
+}
+
+/// A contact code to show (`ShownContactCode`), as
+/// [`platform_wallet_show_contact_code`] gives it.
+#[repr(C)]
+#[derive(Debug)]
+pub struct ShownContactCodeFFI {
+    /// What the QR code holds (`dash:?du=<username>&dapk=<key_blob>`). Release it
+    /// with `platform_wallet_string_free`. Null when the call failed.
+    pub code: *mut c_char,
+    /// When it expires, in Unix seconds.
+    pub valid_until: u32,
+    /// Which kind of request it holds a key for: one of the
+    /// `CONTACT_CODE_KIND_*` values. 0 when the call failed.
+    pub kind: u8,
+    /// Whether this device has a record of the code, by which
+    /// [`platform_wallet_get_contact_requests_from_code`] tells the requests that
+    /// came from it. False for `CONTACT_CODE_KIND_OLDER_REQUEST`, which has none,
+    /// and where the record could not be kept. The code works all the same:
+    /// requests from it are ordinary ones then.
+    pub recorded: bool,
+}
+
+// Expected `ShownContactCodeFFI` layout on 64-bit targets:
+//
+//   0..=7    code         *mut c_char
+//   8..=11   valid_until  u32
+//   12       kind         u8
+//   13       recorded     bool
+//   14..=15  (tail padding to 8)
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<ShownContactCodeFFI>() == 16);
+    assert!(std::mem::offset_of!(ShownContactCodeFFI, valid_until) == 8);
+    assert!(std::mem::offset_of!(ShownContactCodeFFI, kind) == 12);
+    assert!(std::mem::offset_of!(ShownContactCodeFFI, recorded) == 13);
+};
+
+impl ShownContactCodeFFI {
+    /// What a call that failed leaves.
+    pub const fn empty() -> Self {
+        Self {
+            code: std::ptr::null_mut(),
+            valid_until: 0,
+            kind: 0,
+            recorded: false,
+        }
+    }
+}
+
+fn code_kind_number(kind: ContactCodeKind) -> u8 {
+    match kind {
+        ContactCodeKind::OlderRequest => CONTACT_CODE_KIND_OLDER_REQUEST,
+        ContactCodeKind::KeyExchangeRequest => CONTACT_CODE_KIND_KEY_EXCHANGE_REQUEST,
+    }
+}
+
+/// Write to `out_code` the contact code the identity `owner_identity_id` shows to
+/// be added as a contact, valid for one hour (`DashPayView::show_contact_code`).
+/// Its `du` is the owner's DPNS name (a scanner resolves it back to the owner's
+/// identity). `username` is the locally-cached name when available; pass an
+/// **empty** C string to resolve the name on-chain instead, which is needed for
+/// imported/restored identities whose name isn't cached locally.
+///
+/// For an identity that can use key exchanges the code holds a key for a request
+/// through one. It belongs to that identity, is recorded on this device before it
+/// is given, and no private key leaves the resolver. Wallets released before 5.2
+/// refuse such a code. For any other identity it holds the wallet's DIP-15
+/// auto-accept private key, a bearer credential the code shares, which is derived
+/// through the resolver. Which one it is, the wallet decides from the network, or
+/// from its own copy of the identity where the network does not answer within some
+/// seconds. It may also wait for the shielded store, which a scan can hold for a
+/// while: do not call it on a main thread.
+///
+/// `out_code` is reset first, and stays so on an error: `ErrorIdentityNotFound` for
+/// an identity that is not one of the wallet's own, and `ErrorWalletOperation` from
+/// inside a callback of the wallet, where this cannot wait.
+///
+/// # Safety
+/// - `owner_identity_id` must point to 32 readable bytes.
+/// - `username` must be a valid NUL-terminated UTF-8 C string.
+/// - `core_signer_handle` must be a valid, non-destroyed `*mut MnemonicResolverHandle`
+///   (the caller pins it for the duration of this call).
+/// - `out_code` must be a valid, writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_show_contact_code(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    username: *const c_char,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_code: *mut ShownContactCodeFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_code);
+    unsafe { *out_code = ShownContactCodeFFI::empty() };
     check_ptr!(username);
     check_ptr!(core_signer_handle);
-    check_ptr!(out_uri);
-    // Zero-init the out-param before any fallible work so an early return
-    // (bad id, bad UTF-8, missing wallet, async failure, interior-NUL URI)
-    // leaves a safe null rather than uninitialized memory the caller might
-    // free — same discipline as the profile getters.
-    unsafe { *out_uri = std::ptr::null_mut() };
 
     // `read_identifier` null-checks the pointer (matches the sibling QR FFIs).
     let owner = unwrap_result_or_return!(read_identifier(owner_identity_id));
     let username = unwrap_result_or_return!(CStr::from_ptr(username).to_str()).to_string();
-    let core_signer_addr = core_signer_handle as usize;
+    unwrap_result_or_return!(ensure_not_on_runtime("showing a contact code"));
 
+    // Looked up under the registry guard, waited on outside it: a guard held across the wait would
+    // stall `platform_wallet_destroy`
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity = wallet.identity().clone();
-        let wallet_id = wallet.wallet_id();
-        let network = wallet.network();
-        // SAFETY: same lifetime contract as the send/drain FFIs — the caller
-        // pins the resolver handle for the duration of this call.
-        let provider = unsafe {
-            resolver_contact_crypto_provider(
-                core_signer_addr as *mut MnemonicResolverHandle,
-                wallet_id,
-                network,
-            )
-        };
-        block_on_worker(async move {
-            identity
-                .dashpay()
-                .build_auto_accept_qr(&owner, &username, &provider)
-                .await
-        })
+        (
+            wallet.identity().clone(),
+            wallet.wallet_id(),
+            wallet.network(),
+        )
     });
-    let result = unwrap_option_or_return!(option);
-    let uri = unwrap_result_or_return!(result);
-    let c_uri = match std::ffi::CString::new(uri) {
-        Ok(c) => c,
-        Err(_) => {
-            return PlatformWalletFFIResult::from(
-                "auto-accept URI contained an interior NUL".to_string(),
-            )
-        }
+    let (identity, wallet_id, network) = unwrap_option_or_return!(option);
+    // SAFETY: same lifetime contract as the send/drain FFIs: the caller pins the resolver handle for
+    // the duration of this call, which blocks until the task completes.
+    let provider =
+        unsafe { resolver_contact_crypto_provider(core_signer_handle, wallet_id, network) };
+    let result = block_on_worker(async move {
+        identity
+            .dashpay()
+            .show_contact_code(&owner, &username, &provider)
+            .await
+    });
+    let shown = unwrap_result_or_return!(result);
+    let Ok(code) = CString::new(shown.code) else {
+        return PlatformWalletFFIResult::from("contact code contained an interior NUL".to_string());
     };
     unsafe {
-        *out_uri = c_uri.into_raw();
+        *out_code = ShownContactCodeFFI {
+            code: code.into_raw(),
+            valid_until: shown.valid_until,
+            kind: code_kind_number(shown.kind),
+            recorded: shown.recorded,
+        };
     }
+    PlatformWalletFFIResult::ok()
+}
+
+/// Write to `out_senders` the senders of the pending contact requests to
+/// `identity_id` that came from a contact code it showed on this device
+/// (`DashPayView::requests_from_contact_code`), for a host to show those first.
+/// Each is a pending request like any other: it waits for the user, who accepts it
+/// as any other, and nothing is paid without a tap.
+///
+/// A request counts where its proof verifies for a code this device has a record
+/// of, for this identity, and it was sent while that code was valid. A record is
+/// made when the code is shown, and kept for 30 days after the code expired. A
+/// request from a code shown on another device is not among them.
+///
+/// Ask after [`platform_wallet_sync_private_contact_requests_v2`](crate::platform_wallet_sync_private_contact_requests_v2)
+/// and whenever the list of requests is shown: the answer is made from what the
+/// wallet tracks now. It asks neither the network nor the signer, but may wait for
+/// the shielded store, which a scan can hold for a while, so do not call it on a
+/// main thread. Empty where the wallet has no shielded store.
+///
+/// Release the array with `platform_wallet_identifier_array_free`. It is reset to
+/// empty first. `ErrorIdentityNotFound` for an identity the wallet does not
+/// manage, and `ErrorWalletOperation` from inside a callback of the wallet, where
+/// this cannot wait.
+///
+/// # Safety
+/// - `identity_id` must point to 32 readable bytes.
+/// - `out_senders` must be a valid, writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_get_contact_requests_from_code(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    out_senders: *mut IdentifierArray,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_senders);
+    unsafe { *out_senders = IdentifierArray::empty() };
+    let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+    unwrap_result_or_return!(ensure_not_on_runtime(
+        "reading the requests from a contact code"
+    ));
+    let option =
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
+    let identity = unwrap_option_or_return!(option);
+    let senders = unwrap_result_or_return!(block_on_worker(async move {
+        identity
+            .dashpay()
+            .requests_from_contact_code(&identity_id)
+            .await
+    }));
+    unsafe { *out_senders = IdentifierArray::new(senders) };
     PlatformWalletFFIResult::ok()
 }
 
@@ -2060,7 +2306,334 @@ pub unsafe extern "C" fn platform_wallet_drainable_contact_crypto_count(
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
+    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::v0::IdentityV0;
+    use dpp::identity::{Purpose, SecurityLevel};
+    use dpp::system_data_contracts::key_exchange_contract;
+    use key_wallet::bip32::DerivationPath;
+    use platform_encryption::AutoAcceptKey;
+    use platform_wallet::master_key_for_mnemonic;
+    use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
+    use platform_wallet::wallet::identity::crypto::auto_accept::parse_dashpay_contact_uri;
+
     use super::*;
+    use crate::handle::NULL_HANDLE;
+    use crate::test_fixtures::{message, stored_wallet, test_mnemonic_resolver};
+
+    const OWNER: [u8; 32] = [0x5a; 32];
+
+    /// An identity without keys for key exchanges, where the network does not answer: the code is the
+    /// one of the older types, with nothing recorded. The function that gives the text alone gives a
+    /// code of the same owner.
+    #[test]
+    fn should_give_a_contact_code_with_its_kind_and_its_expiry() {
+        let (_manager, wallet) = stored_wallet(Some(OWNER));
+        let resolver = test_mnemonic_resolver();
+        let mut shown = ShownContactCodeFFI {
+            kind: 9,
+            valid_until: 9,
+            ..ShownContactCodeFFI::empty()
+        };
+        let result = unsafe {
+            platform_wallet_show_contact_code(
+                wallet,
+                OWNER.as_ptr(),
+                c"alice".as_ptr(),
+                resolver,
+                &mut shown,
+            )
+        };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::Success,
+            "{}",
+            message(&result)
+        );
+        assert_eq!(shown.kind, CONTACT_CODE_KIND_OLDER_REQUEST);
+        assert!(!shown.recorded);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_secs();
+        assert!((now + 3_500..=now + 3_600).contains(&u64::from(shown.valid_until)));
+        let mut text = std::ptr::null_mut();
+        let alone = unsafe {
+            platform_wallet_build_auto_accept_qr(
+                wallet,
+                OWNER.as_ptr(),
+                c"alice".as_ptr(),
+                resolver,
+                &mut text,
+            )
+        };
+        assert_eq!(alone.code, PlatformWalletFFIResultCode::Success);
+        for code in [shown.code, text] {
+            let read = unsafe { CStr::from_ptr(code) }.to_str().expect("UTF-8");
+            assert_eq!(contact_code_username(read).expect("a code"), "alice");
+            unsafe { crate::platform_wallet_string_free(code) };
+        }
+
+        for (wallet, owner, username, resolver) in [
+            (NULL_HANDLE, OWNER.as_ptr(), c"alice".as_ptr(), resolver),
+            (wallet, std::ptr::null(), c"alice".as_ptr(), resolver),
+            (wallet, OWNER.as_ptr(), std::ptr::null(), resolver),
+            (wallet, OWNER.as_ptr(), c"\xff".as_ptr(), resolver),
+            (
+                wallet,
+                OWNER.as_ptr(),
+                c"alice".as_ptr(),
+                std::ptr::null_mut(),
+            ),
+        ] {
+            let mut shown = ShownContactCodeFFI {
+                kind: 9,
+                valid_until: 9,
+                recorded: true,
+                ..ShownContactCodeFFI::empty()
+            };
+            let mut text = std::ptr::NonNull::<c_char>::dangling().as_ptr();
+            let refused = unsafe {
+                [
+                    platform_wallet_show_contact_code(
+                        wallet, owner, username, resolver, &mut shown,
+                    ),
+                    platform_wallet_build_auto_accept_qr(
+                        wallet, owner, username, resolver, &mut text,
+                    ),
+                ]
+            };
+            for refused in refused {
+                assert_ne!(refused.code, PlatformWalletFFIResultCode::Success);
+            }
+            assert!(shown.code.is_null() && text.is_null());
+            assert_eq!(
+                (shown.kind, shown.valid_until, shown.recorded),
+                (0, 0, false)
+            );
+        }
+        PLATFORM_WALLET_STORAGE.remove(wallet);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The code of an identity that can use key exchanges, from the host's resolver on: its key is made
+    /// at the path of its own. The private key at the older code's path leads to another.
+    #[test]
+    fn should_make_the_key_of_a_new_contact_code_at_its_own_path() {
+        let (_manager, wallet) = stored_wallet(Some(OWNER));
+        let resolver = test_mnemonic_resolver();
+        let key = |id, key_type, purpose, contract_bounds| {
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id,
+                purpose,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds,
+                key_type,
+                ..Default::default()
+            })
+        };
+        let for_exchanges = ContractBounds::SingleContractDocumentType {
+            id: key_exchange_contract::ID,
+            document_type_name: "keyExchange".to_string(),
+        };
+        PLATFORM_WALLET_STORAGE
+            .with_item(wallet, |wallet| {
+                let mut manager = runtime().block_on(wallet.wallet_manager().write());
+                let identity = &mut manager
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager
+                    .managed_identity_mut(&Identifier::from(OWNER))
+                    .expect("the identity")
+                    .identity;
+                identity.add_public_keys([
+                    key(1, KeyType::ECDSA_P384, Purpose::AUTHENTICATION, None),
+                    key(
+                        2,
+                        KeyType::ML_KEM_768_ECDH_P384,
+                        Purpose::DECRYPTION,
+                        Some(for_exchanges),
+                    ),
+                ]);
+            })
+            .expect("the wallet");
+
+        let mut shown = ShownContactCodeFFI::empty();
+        let result = unsafe {
+            platform_wallet_show_contact_code(
+                wallet,
+                OWNER.as_ptr(),
+                c"alice".as_ptr(),
+                resolver,
+                &mut shown,
+            )
+        };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::Success,
+            "{}",
+            message(&result)
+        );
+        assert_eq!(shown.kind, CONTACT_CODE_KIND_KEY_EXCHANGE_REQUEST);
+        let text = unsafe { CStr::from_ptr(shown.code) }
+            .to_str()
+            .expect("UTF-8");
+        let (_, code) = parse_dashpay_contact_uri(text).expect("a code");
+
+        let expiry = shown.valid_until;
+        let network = key_wallet::Network::Testnet;
+        let master = master_key_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "", network);
+        let master = master.expect("the master key");
+        for (path, is_its_own) in [
+            (format!("m/9'/1'/16'/{expiry}'/0'"), true),
+            (format!("m/9'/1'/16'/{expiry}'"), false),
+        ] {
+            let path = DerivationPath::from_str(&path).expect("a path");
+            let derived = master.derive_priv(&path).expect("a key");
+            let key = AutoAcceptKey::derive(&derived.private_key.to_bytes(), &OWNER);
+            assert_eq!(code == key.to_code(expiry).to_vec(), is_its_own, "{path}");
+        }
+        unsafe { crate::platform_wallet_string_free(shown.code) };
+        PLATFORM_WALLET_STORAGE.remove(wallet);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// A wallet gives the code of its own identities only, by either function: not of one it observes,
+    /// nor of one it does not know.
+    #[test]
+    fn should_give_no_contact_code_of_an_identity_that_is_not_the_wallets_own() {
+        const OBSERVED: [u8; 32] = [0x5b; 32];
+        let (_manager, wallet) = stored_wallet(Some(OWNER));
+        let resolver = test_mnemonic_resolver();
+        PLATFORM_WALLET_STORAGE
+            .with_item(wallet, |wallet| {
+                let observed = Identity::V0(IdentityV0 {
+                    id: Identifier::from(OBSERVED),
+                    ..Default::default()
+                });
+                let mut manager = runtime().block_on(wallet.wallet_manager().write());
+                manager
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager
+                    .add_out_of_wallet_identity(observed, wallet.persister())
+                    .expect("observed");
+            })
+            .expect("the wallet");
+        for identity in [OBSERVED, [0xEE; 32]] {
+            let mut shown = ShownContactCodeFFI {
+                kind: 9,
+                ..ShownContactCodeFFI::empty()
+            };
+            let mut text = std::ptr::NonNull::<c_char>::dangling().as_ptr();
+            let (owner, alice) = (identity.as_ptr(), c"alice".as_ptr());
+            let refused = unsafe {
+                [
+                    platform_wallet_show_contact_code(wallet, owner, alice, resolver, &mut shown),
+                    platform_wallet_build_auto_accept_qr(wallet, owner, alice, resolver, &mut text),
+                ]
+            };
+            for refused in refused {
+                assert_eq!(
+                    refused.code,
+                    PlatformWalletFFIResultCode::ErrorIdentityNotFound,
+                    "{}",
+                    message(&refused)
+                );
+            }
+            assert!(shown.code.is_null() && shown.kind == 0 && text.is_null());
+        }
+        PLATFORM_WALLET_STORAGE.remove(wallet);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// Called from inside a Tokio runtime, as from a callback of the wallet, the calls that block are
+    /// refused with their outputs reset. The two that only read what they are given answer there too.
+    #[test]
+    fn should_refuse_the_blocking_contact_code_calls_inside_a_runtime() {
+        let resolver = test_mnemonic_resolver();
+        let code = CString::new(format!(
+            "dash:?du=bob&dapk={}",
+            bs58::encode([&[0x80, 1, 2, 3, 4, 0x20][..], &[1; 32]].concat()).into_string()
+        ))
+        .expect("no NUL");
+        let mut shown = ShownContactCodeFFI {
+            kind: 9,
+            valid_until: 9,
+            recorded: true,
+            ..ShownContactCodeFFI::empty()
+        };
+        let mut text = std::ptr::NonNull::<c_char>::dangling().as_ptr();
+        let mut senders = IdentifierArray {
+            items: std::ptr::NonNull::dangling().as_ptr(),
+            count: 3,
+        };
+        let mut kind = 0;
+        let (refused, read) = runtime().block_on(async {
+            let (wallet, owner, alice) = (NULL_HANDLE, OWNER.as_ptr(), c"alice".as_ptr());
+            unsafe {
+                let refused = [
+                    platform_wallet_show_contact_code(wallet, owner, alice, resolver, &mut shown),
+                    platform_wallet_build_auto_accept_qr(wallet, owner, alice, resolver, &mut text),
+                    platform_wallet_get_contact_requests_from_code(wallet, owner, &mut senders),
+                ];
+                let read = platform_wallet_contact_code_kind(code.as_ptr(), &mut kind);
+                (refused, read)
+            }
+        });
+        for refused in refused {
+            assert_eq!(
+                refused.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            let message = message(&refused);
+            assert!(message.contains("outside any Tokio runtime"), "{message}");
+        }
+        assert!(shown.code.is_null() && text.is_null() && senders.items.is_null());
+        assert_eq!(
+            (shown.kind, shown.valid_until, shown.recorded, senders.count),
+            (0, 0, false, 0)
+        );
+        assert_eq!(read.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(kind, CONTACT_CODE_KIND_KEY_EXCHANGE_REQUEST);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    #[test]
+    fn should_give_no_request_from_a_code_where_there_is_none() {
+        let (_manager, wallet) = stored_wallet(Some(OWNER));
+        let ask = |wallet, identity: *const u8| {
+            let mut senders = IdentifierArray {
+                items: std::ptr::NonNull::dangling().as_ptr(),
+                count: 3,
+            };
+            let result = unsafe {
+                platform_wallet_get_contact_requests_from_code(wallet, identity, &mut senders)
+            };
+            assert!(senders.items.is_null() && senders.count == 0);
+            result.code
+        };
+        assert_eq!(
+            ask(wallet, OWNER.as_ptr()),
+            PlatformWalletFFIResultCode::Success
+        );
+        assert_eq!(
+            ask(wallet, [0xEE; 32].as_ptr()),
+            PlatformWalletFFIResultCode::ErrorIdentityNotFound
+        );
+        assert_ne!(
+            ask(wallet, std::ptr::null()),
+            PlatformWalletFFIResultCode::Success
+        );
+        assert_eq!(
+            ask(NULL_HANDLE, OWNER.as_ptr()),
+            PlatformWalletFFIResultCode::NotFound
+        );
+        PLATFORM_WALLET_STORAGE.remove(wallet);
+    }
 
     /// The username of a code the wallet's own encoder makes, and the wallet's refusal of a text
     /// that is none, without the key the code holds.
@@ -2102,6 +2675,30 @@ mod tests {
             assert!(username.is_null());
             assert!(!crate::test_fixtures::message(&result).contains(&key[..20]));
         }
+        // The same key read as the kind it is, and one of the other kind
+        let kind_of = |code: *const c_char| {
+            let mut kind = 9;
+            let result = unsafe { platform_wallet_contact_code_kind(code, &mut kind) };
+            (result.code == PlatformWalletFFIResultCode::Success, kind)
+        };
+        blob[0] = 0x80;
+        let other = bs58::encode(&blob).into_string();
+        let other = CString::new(format!("dash:?du=bobspizza&dapk={other}")).expect("no NUL");
+        assert_eq!(CONTACT_CODE_KIND_OLDER_REQUEST, 1);
+        assert_eq!(CONTACT_CODE_KIND_KEY_EXCHANGE_REQUEST, 2);
+        assert_eq!(kind_of(code.as_ptr()), (true, 1));
+        assert_eq!(kind_of(other.as_ptr()), (true, 2));
+        for refused in [cut.as_ptr(), c"\xff".as_ptr(), std::ptr::null()] {
+            assert_eq!(kind_of(refused), (false, 0));
+        }
+        assert_eq!(
+            unsafe { platform_wallet_contact_code_kind(code.as_ptr(), std::ptr::null_mut()) }.code,
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        let (result, username) = read(other.as_ptr());
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        unsafe { crate::platform_wallet_string_free(username) };
+
         let no_output =
             unsafe { platform_wallet_contact_code_username(code.as_ptr(), std::ptr::null_mut()) };
         assert_eq!(
@@ -2393,6 +2990,76 @@ mod tests {
         assert!(
             matches!(refused, Err(PlatformWalletError::Sdk(_))),
             "the key is unavailable: {refused:?}"
+        );
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(missing) };
+    }
+
+    /// The provider both apps send contact requests through gives the viewing keys the wallet binds
+    /// a new identity's shielded account with: those of the wallet's seed, all from one resolve. A
+    /// missing mnemonic is the key-unavailable error, and a key type the seed derives none of is
+    /// told apart from it.
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_derive_shielded_viewing_keys_from_one_resolved_seed() {
+        use platform_wallet::wallet::shielded::OrchardKeySet;
+        use platform_wallet::ContactCryptoProvider;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                              abandon abandon abandon about";
+        let network = key_wallet::Network::Testnet;
+        let seed = key_wallet::Mnemonic::from_phrase(PHRASE)
+            .expect("a valid mnemonic")
+            .to_seed("");
+        let accounts = [0, platform_wallet::SHIELDED_IDENTITY_ACCOUNT_BASE + 3];
+        let resolves = AtomicUsize::new(0);
+        let resolver = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                &resolves as *const AtomicUsize as *mut std::ffi::c_void,
+                counting_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe { resolver_contact_crypto_provider(resolver, [0u8; 32], network) };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+
+        let keys = runtime
+            .block_on(provider.shielded_viewing_keys(network, &accounts))
+            .expect("the viewing keys");
+        assert_eq!(
+            keys,
+            accounts.map(|account| {
+                OrchardKeySet::from_seed(&seed[..], network, account)
+                    .expect("derives")
+                    .viewing_keys()
+                    .to_fvk_bytes()
+            })
+        );
+        assert_eq!(resolves.load(Ordering::SeqCst), 1);
+        let underivable =
+            runtime.block_on(provider.master_key_hash(network, KeyType::BIP13_SCRIPT_HASH, 3));
+        assert!(
+            matches!(underivable, Err(PlatformWalletError::KeyDerivation(_))),
+            "{underivable:?}"
+        );
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+
+        let missing = unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                std::ptr::null_mut(),
+                missing_resolve,
+                noop_destroy,
+            )
+        };
+        let provider = unsafe { resolver_contact_crypto_provider(missing, [0u8; 32], network) };
+        let refused = runtime
+            .block_on(provider.shielded_viewing_keys(network, &accounts))
+            .expect_err("no mnemonic");
+        assert_eq!(
+            PlatformWalletFFIResult::from(refused).code,
+            PlatformWalletFFIResultCode::ErrorSigningKeyUnavailable
         );
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(missing) };
     }

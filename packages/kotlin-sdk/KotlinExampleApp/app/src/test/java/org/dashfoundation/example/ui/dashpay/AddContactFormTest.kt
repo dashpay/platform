@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -34,7 +35,7 @@ class AddContactFormTest {
             val form = AddContactForm()
             val look = CompletableDeferred<Boolean>()
             val screen = launch(start = CoroutineStart.UNDISPATCHED) {
-                form.submit(submission(route), theirRequestWaits = { look.await() }, send = { sent += it })
+                form.submit(submission(route), theirRequestWaits = { look.await() }, repliesPrivately = { false }, send = { sent += it })
             }
             screen.cancelAndJoin()
 
@@ -48,10 +49,14 @@ class AddContactFormTest {
     fun `should send nothing when it cannot tell whether theirs waits`() = runTest {
         for (failure in listOf(IOException("disk"), CancellationException("the database closed"))) {
             val form = AddContactForm()
-            val message = form.submit(submission(), theirRequestWaits = { throw failure }, send = { sent += it })
+            val messages = listOf(
+                form.submit(submission(), { throw failure }, repliesPrivately = { false }, send = { sent += it }),
+                form.submit(submission(), { true }, repliesPrivately = { throw failure }, send = { sent += it }),
+            )
 
             assertEquals("$failure", emptyList<ContactRequestSubmission>(), sent)
-            assertTrue("$message", message!!.contains("nothing was sent"))
+            assertNull("nor is the user asked without the cost", form.collision)
+            for (message in messages) assertTrue("$message", message!!.contains("nothing was sent"))
         }
     }
 
@@ -93,13 +98,27 @@ class AddContactFormTest {
     fun `should ask where theirs waits, and send where none does`() = runTest {
         val form = AddContactForm()
         val asked = submission()
-        assertNull(form.submit(asked, theirRequestWaits = { true }, send = { sent += it }))
-        assertSame(asked, form.collision)
+        assertNull(form.submit(asked, theirRequestWaits = { true }, repliesPrivately = { false }, send = { sent += it }))
+        assertSame(asked.recipient, form.collision!!.recipient)
         assertEquals(emptyList<ContactRequestSubmission>(), sent)
 
         val free = AddContactForm()
-        assertNull(free.submit(asked, theirRequestWaits = { false }, send = { sent += it }))
+        assertNull(free.submit(asked, theirRequestWaits = { false }, repliesPrivately = { error("nothing waits") }, send = { sent += it }))
         assertNull(free.collision)
         assertSame(asked, sent.single())
+    }
+
+    /** Theirs came privately: the one question says that the answer is paid for, with "Send privately" off too. */
+    @Test
+    fun `should say in the question whether the answer is paid for`() = runTest {
+        for (repliesPrivately in listOf(true, false)) {
+            val form = AddContactForm()
+            form.submit(submission(CLASSICAL), { true }, repliesPrivately = { repliesPrivately }, send = { sent += it })
+            val accept = form.collision!!.collisionAccept
+            assertEquals(repliesPrivately, accept.isPaidFromShieldedBalance)
+            assertEquals(repliesPrivately, "shielded balance" in accept.message)
+            assertFalse("a new request is still the user's choice", form.collision!!.sendPrivately)
+        }
+        assertEquals(emptyList<ContactRequestSubmission>(), sent)
     }
 }

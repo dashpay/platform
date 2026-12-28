@@ -319,10 +319,7 @@ async fn should_review_and_sign_the_vector_as_published() {
     .into();
     let owner = identity(owner_id, [master.clone(), auth(1, SecurityLevel::CRITICAL)]);
     let mut signer = SimpleSigner::default();
-    signer.add_identity_public_key(
-        master,
-        hex::decode(MASTER_PRIVATE_KEY).unwrap().try_into().unwrap(),
-    );
+    signer.add_identity_public_key(master, hex::decode(MASTER_PRIVATE_KEY).unwrap());
     let mut sdk = fixtures::latest_sdk();
     sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
         .unwrap();
@@ -481,6 +478,24 @@ fn adds(key: IdentityPublicKey) -> StateTransition {
     .into()
 }
 
+fn disables(key_id: KeyID) -> StateTransition {
+    IdentityUpdateTransitionV0 {
+        identity_id: identifier(1),
+        revision: 1,
+        nonce: 1,
+        disable_public_keys: vec![key_id],
+        ..Default::default()
+    }
+    .into()
+}
+
+fn at_revision(mut update: StateTransition, revision: u64) -> StateTransition {
+    if let StateTransition::IdentityUpdate(update) = &mut update {
+        update.set_revision(revision);
+    }
+    update
+}
+
 fn raises(
     key_id: KeyID,
     total_budget: Option<Credits>,
@@ -562,6 +577,9 @@ async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key()
             adds(temporary_key(most, latest + 1)),
             "expiry may be at most",
         ),
+        (disables(1), "last transfer key"),
+        (at_revision(disables(5), 0), "identity is at revision 0"),
+        (at_revision(disables(5), 2), "identity is at revision 0"),
         (raises(9, Some(2_000), None), "no key 9"),
         (raises(5, Some(2_000), None), "is disabled"),
         (

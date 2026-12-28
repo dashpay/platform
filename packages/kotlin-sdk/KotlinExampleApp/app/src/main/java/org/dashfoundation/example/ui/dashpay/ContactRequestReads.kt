@@ -69,7 +69,7 @@ internal sealed interface ContactRequestReadState {
         Complete -> null
     }
 
-    /** Why some may be missing, for a form, which shows no list. Null for a read that went to the end. */
+    /** Why some may be missing, where no list is shown. Null for a read that went to the end. */
     val textOnAForm: String?
         get() = when (this) {
             Complete -> null

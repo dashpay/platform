@@ -534,6 +534,7 @@ mod contract_owner_requirement_tests {
                 &mut Vec::new(),
                 None,
                 &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
                 None,
                 &mut execution_context,
                 platform_version,
@@ -647,6 +648,54 @@ mod contract_owner_requirement_tests {
             execution_context.operations_slice(),
             [ValidationOperation::PrecalculatedOperation(_)],
             "the re-check is billed whoever writes"
+        );
+    }
+
+    /// Two references of one write naming the same contract, a property and an
+    /// element of a typed array, are each billed the read of it, as when each
+    /// made its own: the contract is read and built for the first alone.
+    #[test]
+    fn should_bill_each_reference_naming_the_same_contract_the_read_of_it() {
+        let (platform, contract) = platform_with(CONTRACT_PATH, true);
+        // Cleared, so that each read through Drive builds the contract
+        platform.drive.cache.data_contracts.clear();
+        let (read_fee, _) = platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                contract.id().to_buffer(),
+                Some(&BlockInfo::default().epoch),
+                false,
+                None,
+                PlatformVersion::latest(),
+            )
+            .expect("expected to read the contract");
+        let read_fee = read_fee.expect("expected a fee");
+        let data = BTreeMap::from([
+            (
+                "selfContractId".to_string(),
+                Value::Identifier(contract.id().to_buffer()),
+            ),
+            (
+                "selfContracts".to_string(),
+                identifier_list(&[contract.id()]),
+            ),
+        ]);
+
+        let (result, execution_context) = validate_replace_directly(
+            &platform,
+            &contract,
+            FIXTURE_OWNER,
+            &data,
+            &["selfContractId", "selfContracts"],
+            PlatformVersion::latest(),
+        );
+        assert!(result.is_valid(), "{:?}", result.errors);
+        assert_eq!(
+            execution_context.operations_slice(),
+            [
+                ValidationOperation::PrecalculatedOperation(read_fee.clone()),
+                ValidationOperation::PrecalculatedOperation(read_fee),
+            ]
         );
     }
 

@@ -43,6 +43,7 @@ impl Drive {
         let genesis_time_ms = config.default_genesis_time;
         let data_contracts_global_cache_size = config.data_contracts_global_cache_size;
         let data_contracts_block_cache_size = config.data_contracts_block_cache_size;
+        let data_contracts_cache_memory_bytes = config.data_contracts_cache_memory_bytes;
 
         let maybe_protocol_version =
             Drive::fetch_current_protocol_version_with_grovedb(&grove, None)?;
@@ -59,9 +60,10 @@ impl Drive {
             grove,
             config,
             cache: DriveCache {
-                data_contracts: DataContractCache::new(
+                data_contracts: DataContractCache::with_memory_budget(
                     data_contracts_global_cache_size,
                     data_contracts_block_cache_size,
+                    data_contracts_cache_memory_bytes,
                 ),
                 genesis_time_ms: parking_lot::RwLock::new(genesis_time_ms),
                 protocol_versions_counter: parking_lot::RwLock::new(ProtocolVersionsCache::new()),

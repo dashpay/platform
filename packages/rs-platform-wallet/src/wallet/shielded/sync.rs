@@ -278,6 +278,11 @@ impl EpochWatch<'_> {
         self.tree_kept() && self.not_purged(id)
     }
 
+    /// Which tree the watch observed. It changes whenever the tree is emptied.
+    pub(super) fn tree_generation(&self) -> u64 {
+        self.observed.tree
+    }
+
     pub(super) fn tree_kept(&self) -> bool {
         self.epoch.lock().tree == self.observed.tree
     }

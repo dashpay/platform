@@ -141,11 +141,12 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
     private func row(
         _ account: UInt32,
         credits: UInt64 = 0,
+        reserved: UInt64 = 0,
         index: UInt64? = nil,
         source: ShieldedBalanceSourceFFI = SHIELDED_BALANCE_SOURCE_FFI_RESTORED
     ) -> ShieldedLocalAccountBalanceFFI {
         ShieldedLocalAccountBalanceFFI(
-            account_index: account, spendable_credits: credits,
+            account_index: account, spendable_credits: credits, reserved_credits: reserved,
             last_scanned_index: index ?? 0, has_last_scanned_index: index != nil,
             source: source)
     }
@@ -163,7 +164,8 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
             row(0, source: SHIELDED_BALANCE_SOURCE_FFI_NO_HISTORY),
             row(1, index: 0),
             row(2, credits: UInt64.max),
-            row(9, credits: 400, index: 71, source: SHIELDED_BALANCE_SOURCE_FFI_SCANNED_THIS_SESSION)
+            row(9, credits: 400, reserved: 60, index: 71,
+                source: SHIELDED_BALANCE_SOURCE_FFI_SCANNED_THIS_SESSION)
         ])
         let manager = makeManager(fixture)
         let state = try await manager.localShieldedBalanceSnapshot(walletId: Self.walletId)
@@ -171,7 +173,8 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
             0: ShieldedLocalAccountBalance(spendableCredits: 0, lastScannedIndex: nil, source: .noHistory),
             1: ShieldedLocalAccountBalance(spendableCredits: 0, lastScannedIndex: 0, source: .restored),
             2: ShieldedLocalAccountBalance(spendableCredits: UInt64.max, lastScannedIndex: nil, source: .restored),
-            9: ShieldedLocalAccountBalance(spendableCredits: 400, lastScannedIndex: 71, source: .scannedThisSession)
+            9: ShieldedLocalAccountBalance(
+                spendableCredits: 400, reservedCredits: 60, lastScannedIndex: 71, source: .scannedThisSession)
         ])))
         XCTAssertEqual(fixture.walletIds, [Self.walletId])
         XCTAssertEqual(fixture.offMain, [true])

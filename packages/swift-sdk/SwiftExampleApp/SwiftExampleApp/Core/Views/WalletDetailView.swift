@@ -1225,6 +1225,12 @@ struct BalanceCardView: View {
         walletManager.ordinaryShieldedBalance(walletId: wallet.walletId)
     }
 
+    /// Shielded credits held by payments that are not settled yet, which
+    /// `shieldedBalance` leaves out.
+    private var heldShieldedCredits: UInt64 {
+        walletManager.heldShieldedCredits(walletId: wallet.walletId)
+    }
+
     /// Core-chain balance summed from one Rust in-memory account snapshot.
     /// Reading every component from the same FFI result keeps the card
     /// internally consistent while sync updates account state.
@@ -1452,6 +1458,20 @@ struct BalanceCardView: View {
                         )
                     }
                 )
+                if heldShieldedCredits > 0 {
+                    WalletBalanceRow(
+                        label: "Shielded, Held",
+                        amount: heldShieldedCredits,
+                        color: .orange,
+                        unit: .credits,
+                        showSyncIndicator: false
+                    )
+                    .accessibilityIdentifier("balanceCard.shieldedHeld")
+                    Text("Held by a payment that is not settled yet. The shielded sync settles it. "
+                         + "Do not pay it again.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             }
         }
         .padding()

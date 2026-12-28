@@ -1,0 +1,67 @@
+// Android library of @dashevo/react-native-shielded: the module
+// DashShielded over libdashshielded, the native library that
+// scripts/build-android.sh places under src/main/jniLibs.
+
+buildscript {
+  ext.dashShieldedExt = { name, fallback ->
+    rootProject.ext.has(name) ? rootProject.ext.get(name) : fallback
+  }
+
+  repositories {
+    google()
+    mavenCentral()
+  }
+
+  dependencies {
+    classpath "com.android.tools.build:gradle:${dashShieldedExt('androidGradlePluginVersion', '8.9.2')}"
+    classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:${dashShieldedExt('kotlinVersion', '2.1.20')}"
+  }
+}
+
+apply plugin: "com.android.library"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+android {
+  namespace "org.dashfoundation.shielded.reactnative"
+  compileSdkVersion dashShieldedExt("compileSdkVersion", 35)
+
+  defaultConfig {
+    // Android 9, the oldest system libdashshielded is built for.
+    minSdkVersion 28
+    targetSdkVersion dashShieldedExt("targetSdkVersion", 35)
+    ndk {
+      abiFilters "arm64-v8a", "armeabi-v7a"
+    }
+    // What a host's R8 must keep for the library's calls to be found by name.
+    consumerProguardFiles "src/main/consumer-rules.pro"
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  kotlinOptions {
+    jvmTarget = "17"
+  }
+}
+
+repositories {
+  google()
+  mavenCentral()
+}
+
+react {
+  root = file("..")
+  jsRootDir = file("../src")
+  libraryName = "DashShieldedSpec"
+  codegenJavaPackageName = "org.dashfoundation.shielded.reactnative"
+}
+
+dependencies {
+  implementation "com.facebook.react:react-android"
+  implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2"
+
+  testImplementation "junit:junit:4.13.2"
+}

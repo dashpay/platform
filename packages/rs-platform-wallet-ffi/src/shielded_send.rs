@@ -716,7 +716,8 @@ unsafe fn shielded_transfer_inner(
                 &prover,
                 expected_plan.as_ref(),
             )
-            .await;
+            .await
+            .map(drop);
         poke_sync_on_unconfirmed(&r, handle);
         r
     });
@@ -1140,6 +1141,10 @@ fn spend_result_code(
         // privately, which the in-kind accept can raise.
         Err(e @ PlatformWalletError::PrivateContactRequestPending(..))
         | Err(e @ PlatformWalletError::PublicContactRequestUnconfirmed(..))
+        // A public request the send found delivered: recorded, and nothing
+        // signed or paid, with its own code so a host can say the pair is
+        // linked on chain already.
+        | Err(e @ PlatformWalletError::PublicContactRequestAlreadyDelivered(..))
         | Err(e @ PlatformWalletError::PrivateContactStoreNotRead(..))
         | Err(e @ PlatformWalletError::PrivateContactRequestNeedsPrivateReply(..))
         | Err(e @ PlatformWalletError::PrivateContactPaymentsNotRestored)
@@ -1162,7 +1167,8 @@ fn spend_result_code(
         // (`platform_wallet_manager_send_key_exchange`): it keeps the code the
         // blanket conversion gives it, with its own class, rather than the
         // generic `ErrorWalletOperation` below.
-        Err(e @ PlatformWalletError::KeyExchangeNoShieldedFunds { .. })
+        Err(e @ PlatformWalletError::ContactCodeRecipientMismatch { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeNoShieldedFunds { .. })
         | Err(e @ PlatformWalletError::IdentityLookupFailed { .. })
         | Err(e @ PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. })
         | Err(e @ PlatformWalletError::KeyExchangeSigningKeyMissing { .. })
@@ -1188,6 +1194,9 @@ fn spend_result_code(
         // the limit it was given: nothing was signed, proved or sent; the
         // host shows the fee in the JSON detail and shields again with it.
         Err(e @ PlatformWalletError::AddressFeeAboveLimit { .. }) => e.into(),
+        // Notes of the account are held by a payment that is not settled yet:
+        // nothing was reserved or built; a shielded sync settles that payment.
+        Err(e @ PlatformWalletError::ShieldedBalanceHeld { .. }) => e.into(),
         // More notes than one transition spends: nothing was reserved or
         // built; a smaller amount fits.
         Err(e @ PlatformWalletError::ShieldedSpendTooManyNotes { .. }) => e.into(),

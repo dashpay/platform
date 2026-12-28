@@ -85,9 +85,8 @@ pub(crate) struct TrackedBroadcast {
     /// spends stays held.
     ///
     /// `None` after an earlier dispatch that may have been delivered: the later refusal can be
-    /// its effect (the nullifiers it spent), so the result is still to be waited for and the
-    /// refusal must not be shown as the reason.
-    #[cfg_attr(not(feature = "shielded"), allow(dead_code))]
+    /// its effect (the nullifiers it spent, the address nonce it used), so the result is still
+    /// to be waited for and the refusal must not be shown as the reason.
     pub(crate) refusal: Option<Box<ConsensusError>>,
 }
 
@@ -171,13 +170,27 @@ pub(crate) async fn broadcast_stored_checked<E>(
     check: impl FnMut() -> Result<(), E>,
     platform_version: &PlatformVersion,
 ) -> Result<BroadcastDelivery, DispatchStopped<E>> {
+    broadcast_stored_tracked(sdk, transition, raw, settings, check, platform_version)
+        .await
+        .map(|broadcast| broadcast.delivery)
+}
+
+/// [`broadcast_stored_checked`], with the refusal that ended the dispatches when it is their
+/// reason ([`TrackedBroadcast::refusal`]).
+pub(crate) async fn broadcast_stored_tracked<E>(
+    sdk: &dash_sdk::Sdk,
+    transition: &StateTransition,
+    raw: &RawStateTransition,
+    settings: Option<PutSettings>,
+    check: impl FnMut() -> Result<(), E>,
+    platform_version: &PlatformVersion,
+) -> Result<TrackedBroadcast, DispatchStopped<E>> {
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
     track_delivery_checked(transition, dispatches, check, || {
         sdk.broadcast_raw_in_version(raw, Some(single_dispatch), platform_version)
     })
     .await
-    .map(|broadcast| broadcast.delivery)
 }
 
 /// Track the admitting node while checking the creation fee schedule before each attempt.
@@ -268,6 +281,22 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
 {
+    track_broadcast(state_transition, dispatches, dispatch)
+        .await
+        .delivery
+}
+
+/// [`track_delivery`], with the refusal that is the reason ([`TrackedBroadcast::refusal`]).
+#[cfg(test)]
+pub(crate) async fn track_broadcast<F, Fut>(
+    state_transition: &dpp::state_transition::StateTransition,
+    dispatches: usize,
+    dispatch: F,
+) -> TrackedBroadcast
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
     track_delivery_checked(
         state_transition,
         dispatches,
@@ -275,10 +304,7 @@ where
         dispatch,
     )
     .await
-    .map_or_else(
-        |stopped| match stopped.error {},
-        |broadcast| broadcast.delivery,
-    )
+    .unwrap_or_else(|stopped| match stopped.error {})
 }
 
 async fn track_delivery_checked<E, C, F, Fut>(
@@ -419,7 +445,9 @@ pub(crate) mod test_sdks {
     use {
         dash_sdk::dapi_client::{
             transport::TransportError, DapiClientError, DumpData, ExecutionError,
+            ExecutionResponse, ExecutionResult,
         },
+        dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionResponse,
         dash_sdk::dapi_grpc::tonic::{
             metadata::{MetadataMap, MetadataValue},
             Code, Status,
@@ -514,13 +542,29 @@ pub(crate) mod test_sdks {
             MetadataValue::from_bytes(&bytes),
         );
         let status = Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata);
+        sdk_answering(
+            transition,
+            Err(ExecutionError {
+                inner: DapiClientError::Transport(TransportError::Grpc(status)),
+                possibly_accepted: false,
+                retries: 0,
+                address: None,
+            }),
+        )
+    }
+
+    /// A mock SDK whose node takes `transition`, and answers nothing else.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn sdk_accepting(transition: &StateTransition) -> dash_sdk::Sdk {
+        sdk_answering(transition, Ok(ExecutionResponse::default()))
+    }
+
+    #[cfg(feature = "shielded")]
+    fn sdk_answering(
+        transition: &StateTransition,
+        answer: ExecutionResult<BroadcastStateTransitionResponse, DapiClientError>,
+    ) -> dash_sdk::Sdk {
         let request = transition.broadcast_request_for_state_transition().unwrap();
-        let answer = Err(ExecutionError {
-            inner: DapiClientError::Transport(TransportError::Grpc(status)),
-            possibly_accepted: false,
-            retries: 0,
-            address: None,
-        });
         let dump = DumpData::new(&request, &answer);
         let directory = tempfile::tempdir().unwrap();
         dump.save(&directory.path().join(dump.filename().unwrap()))
