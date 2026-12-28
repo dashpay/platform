@@ -14,11 +14,13 @@ import React, { useMemo, useState } from 'react';
 import {
   contactPaymentSpendableBalance,
   dashPayPayments,
+  receivedShieldedPayments,
   refreshDashPayPayments,
   sendDashPayPayment,
   setContactInfo,
 } from '@dashevo/react-native-sdk';
 import type {
+  ReceivedShieldedPayments,
   SendDashPayPaymentArgs,
   SetContactInfoArgs,
   StoredDashPayPayment,
@@ -32,8 +34,15 @@ import {
 } from '../../components/fields';
 import { optionalText, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
+import {
+  creditsToDash,
+  NEEDS_OTHERS_NOTE,
+  paymentsOfContact,
+} from '../shielded/receivedPayments';
 import { StartSpv } from '../sync/StartSpv';
+import { Flow } from '../wallet/parts';
 import { RotationSection, useContactCheck } from './RotationSection';
 import { Buttons } from './ContactRequestParts';
 import { Rows } from './Rows';
@@ -58,6 +67,14 @@ export function ContactDetailScreen({ params }: ScreenProps) {
         payment => payment.counterpartyIdentityId === contactId.toLowerCase(),
       ),
     [payments, contactId],
+  );
+
+  const [received, setReceived] = useScoped<ReceivedShieldedPayments>(
+    `${managerId}\n${walletId}\n${identityId}`,
+  );
+  const receivedPrivately = useMemo(
+    () => paymentsOfContact(received, contactId),
+    [received, contactId],
   );
 
   const pair = { managerId, walletId, identityId, contactId: contactId.trim() };
@@ -159,6 +176,46 @@ export function ContactDetailScreen({ params }: ScreenProps) {
           empty="No payments with this contact."
         />
       </Action>
+
+      <Section
+        title="Private payments"
+        note="To the address this contact was given (receivedShieldedPayments, with managerId, walletId and identityId). That does not prove who paid. Those you sent are in the shielded activity only (Wallets > Shielded)."
+      >
+        <Flow
+          name="dashpay.detail.privatePayments.read"
+          title="Read"
+          run={async () => {
+            setReceived(
+              await receivedShieldedPayments(managerId, walletId, identityId),
+            );
+          }}
+        />
+        <Rows
+          testID="dashpay.detail.privatePayments"
+          title="Received privately"
+          rows={receivedPrivately.map(payment => ({
+            key: payment.noteCommitment,
+            title: `received ${creditsToDash(payment.credits)}, ${
+              payment.isSpent ? 'spent' : 'not spent'
+            }`,
+            detail: [
+              payment.firstSeenMs === null
+                ? 'Date not known'
+                : `Seen ${new Date(Number(payment.firstSeenMs)).toISOString()}`,
+              payment.needsOthersToSpend && !payment.isSpent
+                ? NEEDS_OTHERS_NOTE
+                : null,
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          }))}
+          empty={
+            received === null || !received.isEstablished
+              ? null
+              : 'No private payments to the address of this contact.'
+          }
+        />
+      </Section>
 
       <Action
         call="contactPaymentSpendableBalance"

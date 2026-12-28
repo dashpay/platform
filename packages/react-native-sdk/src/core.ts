@@ -39,6 +39,7 @@ import type {
   SendContactRequestArgs,
   SendPrivateContactRequestArgs,
   SendShieldedTipArgs,
+  ReceivedShieldedPayments,
   ShieldedActivityEntry,
   ShieldedAddress,
   ShieldedBalanceUpdate,
@@ -458,6 +459,29 @@ export function shieldedIdentityBalance(
 ): Promise<ShieldedIdentityBalance> {
   return call(
     () => NativeDashSdk.shieldedIdentityBalance(managerId, walletId, identityId) as Promise<ShieldedIdentityBalance>,
+  );
+}
+
+/**
+ * The shielded payments the identity received in its own account, spent ones
+ * included, each with the contact whose address was paid, which does not prove
+ * who paid. Reads local state only.
+ * `receivedShieldedPayments(walletId, identityId)` in both SDKs.
+ *
+ * After an app start the wallet knows the address of the newest request to each
+ * contact, and those of earlier requests through a key exchange once those were
+ * read (`syncKeyExchangeContactRequests`). To use the money in the wallet's
+ * shielded balance, {@link shieldedTransfer} `movableCredits` from the `account`
+ * {@link shieldedIdentityBalance} names to the wallet's own
+ * {@link shieldedDefaultAddress}: it spends the same notes for the same fee.
+ */
+export function receivedShieldedPayments(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<ReceivedShieldedPayments> {
+  return call(
+    () => NativeDashSdk.receivedShieldedPayments(managerId, walletId, identityId) as Promise<ReceivedShieldedPayments>,
   );
 }
 

@@ -346,6 +346,79 @@ export type ShieldedIdentityBalance =
   | { kind: 'available'; account: number; credits: Credits };
 
 /**
+ * Whom an identity gave the address a payment was paid to. It names who was
+ * given the address, not who paid: anyone who has learned an address can pay it.
+ *
+ * - `other`: no contact request carried it, as the address the identity's
+ *   profile publishes: a tip.
+ * - `contact`: the identity gave it this contact.
+ * - `unknownContact`: the identity gave it a contact, which the wallet cannot
+ *   name: the requests the identity sent were not all read since the app
+ *   started, or a newer request took the place of the one that carried it.
+ */
+export type PaidShieldedAddress =
+  | { kind: 'other' }
+  | { kind: 'contact'; contactId: IdentityId }
+  | { kind: 'unknownContact' };
+
+/** One payment an identity received in its own shielded account. */
+export interface ReceivedShieldedPayment {
+  /** 32 bytes: one of the `noteCommitments` of its {@link ShieldedActivityEntry}. */
+  noteCommitment: Hex;
+  /** Whom the address it was paid to was given to. */
+  paidTo: PaidShieldedAddress;
+  credits: Credits;
+  /**
+   * The height the scan had reached when it found the payment. The payment is in
+   * that block or an earlier one: not the height it was made at.
+   */
+  seenAtHeight: UInt64String;
+  /**
+   * When the wallet first saw it, in milliseconds since the Unix epoch, or
+   * `null` when it does not know, as for what a restored wallet's first scan
+   * finds.
+   */
+  firstSeenMs: UInt64String | null;
+  /** Whether the scan saw it spent. */
+  isSpent: boolean;
+  /**
+   * Whether it cannot be spent on its own: a shielded transfer of it alone would
+   * cost at least what it holds.
+   */
+  needsOthersToSpend: boolean;
+}
+
+/** The result of {@link receivedShieldedPayments}. */
+export interface ReceivedShieldedPayments {
+  /**
+   * Whether the account was scanned or restored. Until it was, an empty list does
+   * not mean that nothing was received.
+   */
+  isEstablished: boolean;
+  /**
+   * Whether the seed proved in this session that the account is the identity's
+   * ({@link prepareShieldedIdentityAddress}). Until it did, only the payments to a
+   * known contact's address are listed.
+   */
+  isAccountProved: boolean;
+  /**
+   * The fee of a shielded transfer that spends one payment: what
+   * `needsOthersToSpend` compares with.
+   */
+  loneTransferFee: Credits;
+  /**
+   * What a shielded transfer of all the account can send now would deliver, its
+   * fee taken: `"0"` when the fee takes all of it, when pending spends hold the
+   * notes, and while the account is not proved.
+   */
+  movableCredits: Credits;
+  /** The listed payments to an address given to a contact that are not spent. */
+  unspentFromContacts: Credits;
+  /** The one found last in the note tree first. */
+  payments: ReceivedShieldedPayment[];
+}
+
+/**
  * One entry of a wallet's shielded activity: the record both SDKs keep of a
  * shielded operation (a shield, a payment sent or received, a tip, a private
  * contact request). The numbers are the ones Rust writes; this package does
@@ -405,6 +478,11 @@ export interface ShieldedActivityEntry {
    * then holds its bytes.
    */
   memoText: string | null;
+  /**
+   * The commitments of the notes the entry made that the wallet can see. A
+   * received payment's says which entry a {@link ReceivedShieldedPayment} is.
+   */
+  noteCommitments: Hex[];
 }
 
 /**

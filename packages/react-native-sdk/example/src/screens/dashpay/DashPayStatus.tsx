@@ -13,11 +13,12 @@
  *
  * testIDs: the flows `dashpayStatus-read` and `dashpayStatus-unlock` (shown
  * with the banner that offers it), `dashpayStatus-banner`,
- * `dashpayStatus-received`.
+ * `dashpayStatus-received`, `dashpay.receivedPrivately`.
  */
 import React from 'react';
 import {
   accountBalances,
+  receivedShieldedPayments,
   unlockWallet,
   walletUnlockStatus,
 } from '@dashevo/react-native-sdk';
@@ -29,6 +30,7 @@ import { Section } from '../../components/fields';
 import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import { Flow, Line, rowsOf } from '../wallet/parts';
+import { creditsToDash } from '../shielded/receivedPayments';
 import { duffsToDash } from '../wallet/walletLogic';
 
 /** The account type of the funds a contact's payments arrive in (`AccountTypeTagFFI`). */
@@ -93,6 +95,9 @@ export function DashPayStatus() {
   const [received, setReceived] = useScoped<string>(
     `${managerId}\n${walletId}\n${identityId}`,
   );
+  const [receivedPrivately, setReceivedPrivately] = useScoped<string>(
+    `${managerId}\n${walletId}\n${identityId}`,
+  );
   const banner = unlockBanner(status);
 
   return (
@@ -138,14 +143,30 @@ export function DashPayStatus() {
         label="Received from contacts"
         value={received === null ? '-' : `${duffsToDash(received)} DASH`}
       />
+      {/* Credits in the identity's own shielded account, never coins: not added
+          to the line above. */}
+      <Line
+        testID="dashpay.receivedPrivately"
+        label="Received privately from contacts"
+        value={receivedPrivately ?? '-'}
+      />
       <Flow
         name="dashpayStatus-read"
         title="Read"
         run={async () => {
-          const [unlock, balances] = await Promise.all([
+          const [unlock, balances, privately] = await Promise.all([
             walletUnlockStatus(managerId, walletId),
             accountBalances(managerId, walletId),
+            // A wallet with no shielded side still has the rest to show
+            receivedShieldedPayments(managerId, walletId, identityId).then(
+              payments =>
+                payments?.isEstablished === true
+                  ? creditsToDash(payments.unspentFromContacts)
+                  : 'Not known yet',
+              error => `Not known: ${error.message}`,
+            ),
           ]);
+          setReceivedPrivately(privately);
           setStatus(unlock ?? null);
           setReceived(
             receivedFromContacts(rowsOf<AccountBalance>(balances), identityId),

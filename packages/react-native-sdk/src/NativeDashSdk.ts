@@ -108,6 +108,33 @@ export type NativeShieldedIdentityBalance = {
   credits?: string;
 };
 
+/** Plain shape of `PaidShieldedAddress`: `kind` is `other`, `contact` (with `contactId`) or `unknownContact`. */
+export type NativePaidShieldedAddress = {
+  kind: string;
+  contactId?: string;
+};
+
+/** Plain shape of `ReceivedShieldedPayment`. */
+export type NativeReceivedShieldedPayment = {
+  noteCommitment: string;
+  paidTo: NativePaidShieldedAddress;
+  credits: string;
+  seenAtHeight: string;
+  firstSeenMs: string | null;
+  isSpent: boolean;
+  needsOthersToSpend: boolean;
+};
+
+/** Plain shape of `ReceivedShieldedPayments`. */
+export type NativeReceivedShieldedPayments = {
+  isEstablished: boolean;
+  isAccountProved: boolean;
+  loneTransferFee: string;
+  movableCredits: string;
+  unspentFromContacts: string;
+  payments: Array<NativeReceivedShieldedPayment>;
+};
+
 /** Plain shape of `ShieldedActivityEntry`. */
 export type NativeShieldedActivityEntry = {
   account: number;
@@ -123,6 +150,7 @@ export type NativeShieldedActivityEntry = {
   counterparty: string | null;
   memo: string | null;
   memoText: string | null;
+  noteCommitments: Array<string>;
 };
 
 /** Plain shape of `ContactLists`. */
@@ -230,6 +258,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     identityId: string,
   ): Promise<NativeShieldedIdentityBalance>;
+  receivedShieldedPayments(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<NativeReceivedShieldedPayments>;
   parseShieldedTipAmount(managerId: string, text: string): Promise<string>;
   reviewShieldedTip(
     managerId: string,

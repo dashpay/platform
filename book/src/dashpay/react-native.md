@@ -550,8 +550,22 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
   `prepareShieldedIdentityAddress` has proved in this session which account is the
   identity's, `unavailable` (not a zero) while that account's ledger is not established, and
   `available` with its `account` and `credits`.
+- `receivedShieldedPayments(manager, walletId, identityId)` lists what the identity was paid
+  in that account, tips and contacts' payments alike, from the SDK's own store. Each payment
+  has its `credits`, its `noteCommitment` and `paidTo`: `contact` with a `contactId`,
+  `unknownContact`, or `other` for the address in the profile. A contact is the one the paid
+  address was **given to**, which does not prove who paid. An entry of `shieldedActivity`
+  with the same commitment in `noteCommitments` is the same payment.
+- `movableCredits` of that answer is what arrives when the whole balance is moved to the
+  wallet's ordinary shielded balance: `shieldedTransfer` of exactly that amount, from the
+  `account` of `shieldedIdentityBalance` to `shieldedDefaultAddress(manager, walletId, 0)`. It
+  is `"0"` when the fee would take everything, and `loneTransferFee` is then the amount to
+  name. Do not offer an unshield or a withdrawal for this: both make the amount public.
 - `shieldedDefaultAddress(manager, walletId, account)` is the default address of a bound
   account, or `null` when the account is not bound.
+
+What these answers do and do not promise is in
+[Shielded payments](shielded-payments.md).
 
 ## Contacts
 

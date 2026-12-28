@@ -8,6 +8,7 @@ import {
   bindShielded,
   parseShieldedTipAmount,
   prepareShieldedIdentityAddress,
+  receivedShieldedPayments,
   reviewShieldedTip,
   sendShieldedTip,
   setShieldedSyncInterval,
@@ -23,6 +24,7 @@ import {
   syncShieldedNow,
 } from '@dashevo/react-native-sdk';
 import type {
+  ReceivedShieldedPayments,
   SendShieldedTipArgs,
   ShieldedActivityEntry,
   ShieldedTipRecipient,
@@ -38,12 +40,25 @@ import {
   requiredNumberArg,
   withoutOmitted,
 } from '../../inputs';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
+import { PrivateBalance } from './PrivateBalance';
+import { originText, paymentOfEntry } from './receivedPayments';
 import { Rows, rowsOf, short } from './Rows';
 
-/** An activity entry's line: status, direction and kind as the SDK numbers them. */
-function activityLabel(entry: ShieldedActivityEntry): string {
-  return `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${entry.kind}, direction ${entry.direction}, ${short(entry.entryId)}`;
+/**
+ * An activity entry's line: status, direction and kind as the SDK numbers them,
+ * and for a private payment the session identity received whose address was paid.
+ */
+function activityLabel(
+  entry: ShieldedActivityEntry,
+  received: ReceivedShieldedPayments | null,
+): string {
+  const payment = paymentOfEntry(received, entry);
+  return [
+    `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${entry.kind}, direction ${entry.direction}, ${short(entry.entryId)}`,
+    ...(payment === undefined ? [] : [originText(payment.paidTo)]),
+  ].join(', ');
 }
 
 const SOURCE_KINDS = ['account', 'identity'] as const;
@@ -55,6 +70,9 @@ export function ShieldedScreen() {
   const [syncSeconds, setSyncSeconds] = useState('');
   const [defaultAddressAccount, setDefaultAddressAccount] = useState('');
   const [activity, setActivity] = useState<ShieldedActivityEntry[]>([]);
+  const [received, setReceived] = useScoped<ReceivedShieldedPayments>(
+    `${managerId}\n${walletId}\n${identityId}`,
+  );
 
   const [amountText, setAmountText] = useState('');
   const [reviewUsername, setReviewUsername] = useState('');
@@ -180,7 +198,7 @@ export function ShieldedScreen() {
         list="shieldedActivity"
         title="Activity entry"
         rows={activity}
-        label={activityLabel}
+        label={entry => activityLabel(entry, received)}
       />
 
       <Action
@@ -214,6 +232,29 @@ export function ShieldedScreen() {
         call="shieldedIdentityBalance"
         note="Uses managerId, walletId and identityId."
         run={() => shieldedIdentityBalance(managerId, walletId, identityId)}
+      />
+
+      <Action
+        call="receivedShieldedPayments"
+        note="Uses managerId, walletId and identityId. What the identity was paid in its own shielded account. The activity entries above then say whose address was paid, which does not prove who paid."
+        run={() => receivedShieldedPayments(managerId, walletId, identityId)}
+        onSuccess={setReceived}
+      />
+      <Rows
+        list="receivedShieldedPayments"
+        title="Private payment"
+        rows={received?.payments ?? []}
+        label={payment =>
+          `${payment.credits} credits ${originText(payment.paidTo)}, ${
+            payment.isSpent ? 'spent' : 'not spent'
+          }`
+        }
+      />
+
+      <PrivateBalance
+        managerId={managerId}
+        walletId={walletId}
+        identityId={identityId}
       />
 
       <Section
