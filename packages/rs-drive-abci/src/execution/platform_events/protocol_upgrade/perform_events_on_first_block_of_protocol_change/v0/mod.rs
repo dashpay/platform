@@ -5657,6 +5657,22 @@ mod tests {
              an in-place-upgraded v16 node.\n{}",
             diffs.join("\n"),
         );
+
+        // The walk compares decoded keys and elements, not the Merk hash of `[Misc]`, which
+        // also depends on the order its keys went in. GroveDB proves only committed state, so
+        // the upgrade is committed first.
+        platform_b
+            .drive
+            .grove
+            .commit_transaction(txn_b)
+            .unwrap()
+            .expect("expected to commit the upgrade");
+        assert_eq!(
+            committed_subtree_hash(&platform_a, root, platform_version_16),
+            committed_subtree_hash(&platform_b, root, platform_version_16),
+            "CONSENSUS FORK: [Misc] authenticates to a different hash on a fresh genesis-v16 \
+             node and an in-place-upgraded one"
+        );
     }
 
     /// A node that read its contracts while protocol version 15 was active holds them in its
