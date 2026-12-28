@@ -193,7 +193,9 @@ What the list does not say:
   newest request it sent to each contact. The addresses of earlier requests sent through a key
   exchange are known once those requests were read again
   (`syncKeyExchangeContactRequests`). Of the older kinds of request only the newest is kept, so a
-  payment to the address of an earlier one stays without a name.
+  payment to the address of an earlier one stays without a name. `isEveryContactKnown` says whether
+  there is such a payment, also while the list leaves it out. While it is false, do not say that a
+  contact paid nothing.
 
 ### Use what was received
 
