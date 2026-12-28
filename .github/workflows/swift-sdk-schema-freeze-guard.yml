@@ -15,6 +15,11 @@ on:
     types: [opened, synchronize, reopened, edited, closed]
     branches:
       - 'v*-dev'
+    # The guard passes any pull request that changes nothing here, so only
+    # these need a run. A freeze PR changes this directory, and its events
+    # still evaluate every open pull request.
+    paths:
+      - 'packages/swift-sdk/**'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -52,7 +57,7 @@ jobs:
     if: >-
       ${{ github.repository == 'dashpay/platform'
       && (github.event.action != 'edited' || github.event.changes.base) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - name: Check out the reviewed base

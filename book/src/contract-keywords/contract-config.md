@@ -87,7 +87,13 @@ The keyword search system contract indexes each contract by its keywords and des
 - At most 50 keywords (10262).
 - Each keyword is 3 to 50 bytes of UTF-8 (10270) and contains no whitespace or control character (10269).
 - No keyword appears twice (10263).
-- A description is 3 to 100 bytes of UTF-8 (10264).
+- A description is 3 to 100 characters (10264). Before protocol version 16 a new contract's description is counted in bytes of UTF-8 instead, which differs for text that is not ASCII; an update counts characters at every version.
+
+An update that lists keywords sets the whole list: keywords it leaves out are removed from the search index. Before protocol version 16 the only keyword of a contract cannot be replaced in one update: add one of the new keywords beside the old one, then set the whole new list in a second update. From protocol version 16 one update does it.
+
+From protocol version 16 an update that lists no keywords removes the contract's keywords from the search index, and one without a description removes its description. This also removes what an earlier update left there. Before protocol version 16 both stay in the search index. The search contract holds a description twice, as `shortDescription` and `fullDescription`. Both are written when the contract is registered and removed together. An update that changes or adds a description writes the `shortDescription` alone.
+
+A document of another contract may refer to a search entry, which can disappear this way. From protocol version 16 the reference has to say so: it is a [`deletableDocument`](refers-to.md#deletabledocument) one, and a `permanentDocument` reference to a `contractKeywords`, `shortDescription` or `fullDescription` document is refused (40122). Before protocol version 16 the search contract declared its documents permanent, though dropping a keyword already deleted its document.
 
 ## `config`
 

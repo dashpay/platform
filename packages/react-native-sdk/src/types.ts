@@ -16,8 +16,12 @@
  * SDKs do, and their errors reach JavaScript as {@link DashSdkErrorInfo}.
  */
 
-/** The networks this version supports. Devnets and regtest are left out. */
-export type Network = 'mainnet' | 'testnet';
+/**
+ * The networks this version supports. Which devnet a manager opens is said by
+ * {@link OpenManagerOptions.devnet}; the calls that take a network for an
+ * address format need no more than `devnet`. Regtest is left out.
+ */
+export type Network = 'mainnet' | 'testnet' | 'devnet';
 
 /**
  * Bytes as a hexadecimal string, two characters per byte. Native always
@@ -79,10 +83,43 @@ export type ContextProvider = 'trusted' | 'adaptive';
  */
 export type AndroidKeySecurityPolicy = 'authGated' | 'deviceBound';
 
+/**
+ * The devnet {@link openManager} opens. The SDKs keep their stored rows by
+ * network, and every devnet is the one network `devnet` there: rows of one
+ * devnet show up when another is opened over the same store. So before
+ * opening another devnet, delete this one's wallets and clear the app's data.
+ * Give each devnet its own shielded store (`configureShielded`) and SPV folder
+ * (`startSpv`).
+ *
+ * A separate `iosStorePath` per devnet does not separate the Keychain. A
+ * phrase has the same wallet id on every devnet, so deleting the wallet on one
+ * deletes its mnemonic and keys for the others: never use one phrase on two
+ * devnets in the same app.
+ */
+export interface DevnetOptions {
+  /**
+   * The devnet's name, for example `mezcal` (dashd's `-devnet=<name>`). SPV
+   * announces it to the devnet's peers, which refuse a client without it. The
+   * SDK refuses a name that cannot be one, such as `mainnet`.
+   */
+  name: string;
+  /**
+   * The base URL of the devnet's quorum service, without a trailing slash. The
+   * SDK reads the quorum keys and the DAPI nodes from it. Omitted: the SDK's
+   * own URL for the name, `https://quorums.<name>.networks.dash.org`.
+   */
+  quorumUrl?: string;
+}
+
 /** Options for {@link openManager}. */
 export interface OpenManagerOptions {
   /** The network the manager is locked to. */
   network: Network;
+  /**
+   * Which devnet to open. Required with `network: 'devnet'`, refused with a
+   * `bridge` error on the other networks.
+   */
+  devnet?: DevnetOptions;
   /** Omitted: the SDK's own default, `adaptive` in both SDKs. */
   contextProvider?: ContextProvider;
   /**
@@ -198,6 +235,13 @@ export interface ShieldedAccountBalance {
   account: number;
   /** Credits a send from this account can select now. A balance only when `established`. */
   spendableCredits: Credits;
+  /**
+   * Credits of the account's unspent notes held by payments that are not settled yet: one in
+   * progress, or one that may have been sent and is sent again by later syncs. Not in
+   * `spendableCredits`, and not gone: a shielded sync spends them or makes them spendable again.
+   * Show them next to the balance when not zero.
+   */
+  reservedCredits: Credits;
   /** Whether `spendableCredits` is a known amount. Rust decides it. */
   established: boolean;
   /** The account's scan coverage; `null` when no completed scan is known. */
@@ -221,6 +265,8 @@ export type ShieldedBalanceState =
     kind: 'ready';
     /** Spendable credits of the ordinary accounts; identity accounts are not included. */
     ordinarySpendableCredits: Credits;
+    /** Credits of the ordinary accounts held by payments that are not settled yet; not in the spendable credits. */
+    ordinaryReservedCredits: Credits;
     ordinaryBalanceEstablished: boolean;
     /** Every bound account, identity accounts included. */
     accounts: ShieldedAccountBalance[];
@@ -242,17 +288,24 @@ export interface ShieldedTipRecipient {
 
 /**
  * How the recipient {@link reviewShieldedTip} found compares with the one this
- * wallet last confirmed for the name.
+ * wallet last confirmed for the name from the same payer.
  *
- * - `new`: none was confirmed before.
+ * - `new`: none was confirmed before, and no earlier tip to it may have been paid.
  * - `unchanged`: the same identity and address.
  * - `changed`: the name now resolves to another identity, or its profile
- *   publishes another address. `previous` is the one confirmed before.
+ *   publishes another address. `previous` is the one confirmed before, or the
+ *   one an earlier tip may have been paid to when the wallet cannot tell
+ *   whether it was; do not call it confirmed.
+ * - `maybePaid`: an earlier tip from this payer may have been paid to
+ *   `recipient`, the one the name pays now, and the wallet can no longer tell
+ *   whether it was. Show that it may have gone, and send again only on the
+ *   user's confirmation.
  */
 export type ShieldedTipRecipientChange =
   | { kind: 'new' }
   | { kind: 'unchanged' }
-  | { kind: 'changed'; previous: ShieldedTipRecipient };
+  | { kind: 'changed'; previous: ShieldedTipRecipient }
+  | { kind: 'maybePaid'; recipient: ShieldedTipRecipient };
 
 /** The result of {@link reviewShieldedTip}. */
 export interface ShieldedTipReview {
@@ -341,8 +394,17 @@ export interface ShieldedActivityEntry {
    * data contract for 13, the recipient identity for 14).
    */
   counterparty: Hex | null;
-  /** The 36-byte memo, or `null`. */
+  /**
+   * The 36-byte memo as stored, or `null` when the entry has none. Show
+   * `memoText` instead when it is not `null`.
+   */
   memo: Hex | null;
+  /**
+   * The memo's text, read by the wallet: the text of a text memo, or of a
+   * payment reference that is text; `null` when there is none, and `memo`
+   * then holds its bytes.
+   */
+  memoText: string | null;
 }
 
 /**
@@ -562,6 +624,17 @@ export interface HeldAssetLock {
   outPointHex: string;
 }
 
+export type DocumentActionRefusal = 'FieldsNotGranted' | 'NotPermitted';
+
+/** The document permission refusal behind consensus code 40156. Both ids are lowercase hex. */
+export interface DocumentActionNotPermitted {
+  documentId: Hex;
+  documentTypeName: string;
+  action: string;
+  actorId: IdentityId;
+  reason: DocumentActionRefusal;
+}
+
 /** The fields native puts on every rejection, taken unchanged from the SDK error. */
 export interface DashSdkErrorInfo {
   domain: DashSdkErrorDomain;
@@ -581,6 +654,8 @@ export interface DashSdkErrorInfo {
   consensusCode: number | null;
   /** The family of `consensusCode`; `null` when `consensusCode` is. */
   consensusKind: ConsensusErrorKind | null;
+  /** Optional for callers constructing errors. DashSdkError reads a missing detail as null. */
+  documentActionNotPermitted?: DocumentActionNotPermitted | null;
   /**
    * The payment delivery class, forwarded unchanged from the SDK error. A
    * wallet error Rust classified carries one whether or not the call pays,
@@ -589,7 +664,9 @@ export interface DashSdkErrorInfo {
    * and is ignored. `null` when the error carries no class: every `keystore`
    * and `bridge` error, a `wallet` error that nothing classified, and `sdk`
    * errors on both platforms (on iOS every one, as `SDKError` has no class;
-   * on Android those the native layer reported no class for).
+   * on Android those the native layer reported no class for). The modules give
+   * one for every rejection of the calls that pay for a contact request
+   * through a key exchange.
    */
   delivery: PaymentDelivery | null;
   /**
@@ -603,6 +680,26 @@ export interface DashSdkErrorInfo {
   heldAssetLock?: HeldAssetLock | null;
   /** Whether the SDK says the same call may be retried. Always `false` for `keystore` and `bridge` errors. */
   retryable: boolean;
+  /**
+   * Whether to show this rejection as Platform's refusal, forwarded unchanged
+   * from the SDK error (iOS `PlatformWalletError.isPlatformRefusal`, Android
+   * `DashSdkError.isPlatformRefusal`); Rust's wallet decides it. `true` only
+   * when Platform's consensus rules refused the call (`consensusCode` says
+   * which, when the error carries it) and `delivery` is `maybeSent`. The
+   * `maybeSent` stays, and so does every hold that goes with it: nothing
+   * proves the signed transition never reached the network (a node's refusal
+   * as it was sent is that node's word only; a refusal Platform made in a
+   * block was proved and paid its fee). Show "Platform refused this" with the
+   * code, and ask the user to check before trying again. An outcome nothing
+   * settled (`wallet` code 20) is never marked, and the SDK's own checks of
+   * the same rules before sending read as a refusal too. `false` for every
+   * other error, `sdk`, `keystore` and `bridge` errors included. Both native
+   * modules always set it; it is optional here only so that an error object
+   * built without it (code written before the field existed) still
+   * type-checks: read a missing value as `false`.
+   * `DashSdkError.platformRefusal` is never missing.
+   */
+  platformRefusal?: boolean;
   message: string;
   /**
    * The signed batch a failed batch call names (`executeBatch`,

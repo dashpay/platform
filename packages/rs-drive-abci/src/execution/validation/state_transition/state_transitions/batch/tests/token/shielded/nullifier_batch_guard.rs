@@ -762,7 +762,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "f22fdb2c42b180c32aa1221222b7ebda33b33caf6646ca987e6e0cee024475ea"
+        "68a54d6b490324c57264d6be58dcdd100f9068c4a8bda8c6a865bc3bef04d4f8"
     );
     assert_eq!(
         pool.platform
@@ -1811,8 +1811,10 @@ async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_an
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
         // With the hash of the signable bytes (+15_100, and +650_100 with the bundle)
-        3_885_540,
-        93_389_660,
+        // The queue of time range windows, which protocol version 16 genesis creates in
+        // `Misc` below the token supplies tree (+1_480)
+        3_887_020,
+        93_391_140,
     )
     .await;
 }
@@ -2254,6 +2256,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", bar: None", "")
         // The editor a revision records, which no write on a type without permissions records
         .replace(", editor_id: None", "")
+        // The token of another contract a cost is paid in, which no case here pays
+        .replace(", external_token_payment: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
@@ -2345,42 +2349,53 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // signable bytes. The charge is added where the signature is checked, which the
         // validation hashes do not cover: it changes the fees and the balances, and so
         // every settled hash, and no validation hash.
+        // DashPay v4 no longer closing `contactRequest` and `privateContactRequest` to new
+        // ones (no `creationRestrictionMode` in either definition), in the contract genesis
+        // stores, moved every root again, and so every settled hash, and no validation hash.
+        // The key exchange contract's entries of 1,371 bytes (a P-384 signature and no
+        // padding, for 5,120), in the contract genesis stores, moved every root again, and
+        // so every settled hash, and no validation hash.
+        // The keyword search contract v2, the contract a chain born at protocol version 16
+        // stores at genesis, moved every root again, and so every settled hash, and no
+        // validation hash.
+        // The queue of time range windows, which protocol version 16 genesis creates in
+        // `Misc`, moved every root again, and so every settled hash, and no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "f732a3647e2707be573da61c5bf1829ddad004668afaa503af5d2a7554f0f8a8",
+                "098113cf5e0cb3bd9fcf5f6e687eebda24bafd001129cf81077c2098bde9d2b0",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "df14608bfcb447d48d28fb5d2d834df39042a4b38f5133ec86c626d742fbbe8a",
+                "8ef223d70aff7f8a9dfc59577484dbb6bf83801b849ed1dea89380d9e1f0f7fc",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "6e0b86609d77e64a31ca98329f30659e2cf53fe702124d191c6db19d5bd17fb0",
+                "44c585bf0a2b589f9bdeda59dd3b9b9ad3c91341d1a2ee9e20e8baf8fad466f7",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "cca061a24f815a39847f656e01137f9ac2796fdd7ac7aac0abca9e9fa855b1e5",
+                "fcd6cef7da26a5fac25b955d579d4d023c657eea55330f27e86ba8b7e3d608d0",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "e7255ec142e2fd0143ebb767d2c83a372d4c84d0ac37ed932d691daf79258d7e",
+                "b81e71f8ca29fc984d22eedd0400080faf904e08bec1b8bc252499f04e0bd86a",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "c90804923f2cb18e6b18a76cbaaaf057218db2a08132504e54eda73ffd6e5498",
+                "7d7b74e855a0b6c7dd2b096d364a850ef13490c621bf6f827a21cd4990e81617",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "f7da94244e7334ba335bbb485c847b7f181f30bbec586bb84196ac42fd9facf8",
+                "1a9c9c01b49819de5d207817b553177a7abbc0559409bcfc47754ab5797522ab",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "2f8ce1229233f46bfe2c3d39fa6f4f1184749530e763368cd0b9285f3f033561",
+                "e6e3b5585de308608dc4d6683a61bff0f2b505fa1329aabdfb2b4ed9b750664b",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "f51bc8c428a3b83985c5089a05b935a019b1d584b6a30aa68ab6fe79dfee5d8c",
+                "c09793e47c7977aba83ad5060eb1439897410dd7f7d6ec39f144c31c8917acab",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

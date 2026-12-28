@@ -1,5 +1,7 @@
+use super::super::key_selection::SigningScope;
 use super::super::test_versions::batch_version;
-use super::super::signing_key::tests::wallet_with_identity_on;
+use crate::test_support::signing::wallet_with_identity_on;
+use crate::test_support::scenario::WalletScenario;
 use super::submit::BatchKeyRequirement;
 use super::*;
 use crate::error::{PaymentDelivery, PlatformWalletError};
@@ -14,9 +16,6 @@ use dash_sdk::query_types::ExtendedEpochInfos;
 use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
 use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError, ExecutionResponse};
-use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
-    Version as WaitRequestVersion, WaitForStateTransitionResultRequestV1,
-};
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     wait_for_state_transition_result_response_v1::{
         Error as WaitError, Result as WaitResult, TransactionReceipt,
@@ -38,13 +37,14 @@ use dash_sdk::dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetBlocksRequest,
     GetBlocksResponse, GetRecentStateTransitionStatusRequest,
     GetRecentStateTransitionStatusResponse, ResponseMetadata,
-    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+    WaitForStateTransitionResultResponse,
 };
 use dash_sdk::dapi_grpc::tonic::{Code, Status};
 use dash_sdk::platform::transition::batch::{
     BatchAttempt, BatchBuilder, BatchBundleSigner, BatchError, BatchItem, BundleSignatures,
     DocumentAction, SplitBatchTransport, VerifiedTransactionReceipt,
 };
+use dash_sdk::platform::transition::broadcast::default_wait_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dash_sdk::{Error, Sdk, SdkBuilder};
@@ -57,6 +57,7 @@ use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::factory::DataContractFactory;
 use dpp::data_contract::DataContract;
 use dpp::group::GroupStateTransitionInfo;
+use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::signer::Signer;
@@ -78,12 +79,16 @@ use dpp::state_transition::batch_transition::token_unshield_transition::TokenUns
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::tokens::calculate_token_id;
+use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
 use secp256k1::{PublicKey, SecretKey};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+#[cfg(feature = "shielded")]
+mod configured_store;
 
 const OWNER: Identifier = Identifier::new([2; 32]);
 const CONTRACT: Identifier = Identifier::new([3; 32]);
@@ -142,10 +147,11 @@ fn owner(keys: Vec<IdentityPublicKey>) -> Identity {
 }
 
 async fn batch_sdk(stored: u64) -> Sdk {
-    let mut sdk = SdkBuilder::new_mock()
-        .with_version(batch_version())
-        .build()
-        .unwrap();
+    batch_sdk_from(SdkBuilder::new_mock(), stored).await
+}
+
+async fn batch_sdk_from(builder: SdkBuilder, stored: u64) -> Sdk {
+    let mut sdk = builder.with_version(batch_version()).build().unwrap();
     sdk.set_context_provider(TestQuorum::new()).unwrap();
     sdk.mock()
         .expect_fetch(
@@ -351,16 +357,9 @@ impl Answers {
         attempt: &RawStateTransition,
         answer: WaitForStateTransitionResultResponseV1,
     ) -> &Self {
-        let request = WaitForStateTransitionResultRequest {
-            version: Some(WaitRequestVersion::V1(
-                WaitForStateTransitionResultRequestV1 {
-                    state_transition_hash: attempt.id().to_vec(),
-                    prove: true,
-                    request_user_balance: false,
-                    prove_state_before_block: false,
-                },
-            )),
-        };
+        // The wait the SDK sends for the batch's version, so this fixture follows the SDK's
+        // request and not a copy of it
+        let request = default_wait_request(attempt.id(), batch_version());
         let answer: WaitForStateTransitionResultResponse = answer.into();
         self.save(&request, &Ok(response(answer)));
         self
@@ -1017,6 +1016,87 @@ fn should_take_the_highest_level_any_item_demands() {
     let mixed = [document_item(medium_type), mint(OTHER)];
     let requirement = BatchKeyRequirement::of(&mixed);
     assert_eq!(requirement.levels, vec![SecurityLevel::CRITICAL]);
+}
+
+/// `document_item` paying its token cost in the token at position 1 of `token_contract_id`
+fn paying_item(
+    document_type: DocumentTypeRef<'_>,
+    token_contract_id: Option<Identifier>,
+) -> BatchItem<'_> {
+    let mut item = document_item(document_type);
+    if let BatchItem::Document { payment, .. } = &mut item {
+        *payment = Some(
+            TokenPaymentInfoV0 {
+                payment_token_contract_id: token_contract_id,
+                token_contract_position: 1,
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    item
+}
+
+#[test]
+fn should_ask_for_a_key_that_could_transfer_another_contracts_token_an_item_pays_in() {
+    let medium = contract_requiring(SecurityLevel::MEDIUM);
+    let note = medium.document_type_for_name("note").unwrap();
+
+    let external = [document_item(note), paying_item(note, Some(OTHER))];
+    let requirement = BatchKeyRequirement::of(&external);
+    assert_eq!(requirement.levels, vec![SecurityLevel::CRITICAL]);
+    assert_eq!(requirement.scopes.len(), 3);
+    assert_eq!(
+        requirement.scopes[2],
+        SigningScope::Token {
+            contract_id: OTHER,
+            position: 1
+        }
+    );
+
+    for own_contract in [None, Some(medium.id())] {
+        let own = [document_item(note), paying_item(note, own_contract)];
+        let requirement = BatchKeyRequirement::of(&own);
+        assert_eq!(
+            requirement.levels,
+            SecurityLevel::MEDIUM.document_signing_levels()
+        );
+        assert_eq!(requirement.scopes.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn should_pass_over_a_key_bound_to_the_documents_contract_when_an_item_pays_in_another_token()
+{
+    let medium = contract_requiring(SecurityLevel::MEDIUM);
+    let note = medium.document_type_for_name("note").unwrap();
+    let mut bound = key(2, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL);
+    let IdentityPublicKey::V0(ref mut bound_key) = bound else {
+        panic!("expected a version 0 key")
+    };
+    bound_key.contract_bounds = Some(ContractBounds::SingleContract { id: medium.id() });
+    let identity = owner(vec![
+        key(1, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        bound.clone(),
+        key(3, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+    ]);
+    let wallet = wallet_with_identity_on(Sdk::new_mock(), identity).await;
+    let external = [document_item(note), paying_item(note, Some(OTHER))];
+    assert_eq!(selected(&wallet, &external).await.unwrap(), 3);
+    // A cost in a token of the documents' own contract leaves the choice to the documents.
+    let own = [document_item(note), paying_item(note, None)];
+    assert_eq!(
+        selected(&wallet, &own).await.unwrap(),
+        selected(&wallet, &[document_item(note), document_item(note)])
+            .await
+            .unwrap()
+    );
+
+    let only_bound = wallet_with_identity_on(Sdk::new_mock(), owner(vec![bound])).await;
+    assert!(matches!(
+        selected(&only_bound, &external).await,
+        Err(PlatformWalletError::NoUsableSigningKey { .. })
+    ));
 }
 
 async fn selected(
@@ -1683,6 +1763,60 @@ async fn should_sign_no_batch_without_a_durable_store() {
 }
 
 #[tokio::test]
+async fn should_keep_no_new_batch_in_a_store_other_than_the_attached_one() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let attached = Arc::new(DurableStore::default());
+    wallet
+        .set_pending_batch_store(attached.clone())
+        .await
+        .unwrap();
+    // A store the wallet never kept its batches in, so no replacement moved them away from it.
+    let other = DurableStore::default();
+
+    let error = wallet
+        .identity()
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &other)
+        .await
+        .err()
+        .expect("only the attached store keeps the wallet's new batches");
+
+    // Refused before anything is reserved or signed.
+    assert!(matches!(
+        error,
+        WalletBatchError::Wallet(PlatformWalletError::InvalidParameter(_))
+    ));
+    assert!(other.unresolved_batches().await.unwrap().is_empty());
+    assert_eq!(next_singleton_nonce(&sdk).await, 1, "nothing was reserved");
+}
+
+/// Without the `shielded` feature no manager configures a store, and with it none has yet: a
+/// wallet whose manager is alive keeps no batch until a store is configured or attached.
+#[tokio::test]
+async fn should_keep_no_batch_for_a_wallet_whose_manager_configured_no_store() {
+    let (_manager, wallet) = WalletScenario::on(batch_sdk(0).await)
+        .managing(owner(vec![key(
+            17,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+        )]))
+        .build()
+        .await;
+    assert!(matches!(
+        wallet.pending_batch_store(),
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    ));
+    assert!(matches!(
+        wallet.pending_batches(OWNER).await,
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    ));
+    assert!(matches!(
+        wallet.resolve_pending_batch(OWNER, [0; 32]).await,
+        Err(PendingBatchRecoveryError::StoreUnavailable)
+    ));
+}
+
+#[tokio::test]
 async fn should_hand_out_no_nonce_once_a_store_closed_unread() {
     let sdk = batch_sdk(0).await;
     let wallet = wallet_on(&sdk).await;
@@ -2005,7 +2139,7 @@ async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
     let intent_id = saved.intent_id;
     let raw = saved.attempts[0].raw();
     let mut sdk = SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::latest())
+        .with_initial_version(PlatformVersion::get(15).unwrap())
         .build()
         .unwrap();
     let network_at = batch_version().protocol_version;

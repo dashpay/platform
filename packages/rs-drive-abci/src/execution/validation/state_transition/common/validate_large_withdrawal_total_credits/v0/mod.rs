@@ -7,13 +7,10 @@ use dpp::prelude::ConsensusValidationResult;
 use dpp::system_data_contracts::withdrawals_contract::v1::document_types::withdrawal;
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::large_withdrawal_requirement;
-use drive::drive::balances::TOTAL_SYSTEM_CREDITS_STORAGE_KEY;
-use drive::drive::system::misc_path;
 use drive::drive::Drive;
 use drive::error::drive::DriveError;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::StateTransitionAction;
-use drive::util::grove_operations::DirectQueryType;
 
 pub(super) fn validate_large_withdrawal_total_credits_v0(
     action_result: ConsensusValidationResult<StateTransitionAction>,
@@ -52,14 +49,7 @@ pub(super) fn validate_large_withdrawal_total_credits_v0(
     // accepted, so the withdrawals accepted before this one are already out of them, the
     // ones earlier in the same block included.
     let total_credits = drive
-        .grove_get_raw_value_u64_from_encoded_var_vec(
-            (&misc_path()).into(),
-            TOTAL_SYSTEM_CREDITS_STORAGE_KEY,
-            DirectQueryType::StatefulDirectQuery,
-            transaction,
-            &mut vec![],
-            &platform_version.drive,
-        )?
+        .fetch_total_system_credits(transaction, platform_version)?
         .ok_or(Error::Drive(drive::error::Error::Drive(
             DriveError::CriticalCorruptedState("Credits not found in Platform"),
         )))?;

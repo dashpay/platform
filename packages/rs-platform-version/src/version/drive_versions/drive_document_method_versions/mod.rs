@@ -21,6 +21,7 @@ pub struct DriveDocumentMethodVersions {
     /// cost estimation, layout descriptions and primary-key query lowering.
     pub document_history_storage_layout: FeatureVersion,
     pub expiration: DriveDocumentExpirationMethodVersions,
+    pub time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions,
     /// `Drive::fetch_property_constraint_aggregate`: a `countOf` or `sumOf` total a
     /// `propertyConstraints` rule reads, from the count or sum tree keeping it. Reachable
     /// from protocol version 14 only, the first version whose parser reads a rule; the slot
@@ -48,6 +49,22 @@ pub struct DriveDocumentMethodVersions {
     pub append_private_document_entries_operations: OptionalFeatureVersion,
 }
 
+/// Drive methods of the removal of expired windows of `timeRange` indexes with a `ttl` after
+/// a block's state transitions: the queue of windows under `Misc`, what a write adds for the
+/// trees and windows it creates, and the removal itself. `None` before protocol version 16,
+/// where expired windows are removed inside the writes that follow.
+#[derive(Clone, Debug, Default)]
+pub struct DriveDocumentTimeRangeTtlMethodVersions {
+    /// `Drive::insert_time_range_ttl_windows_tree`: creates the queue of windows.
+    pub insert_time_range_ttl_windows_tree: OptionalFeatureVersion,
+    /// `Drive::add_time_range_ttl_write_operations`: what a document write adds for the
+    /// trees it creates under such an index, their prepaid removal and the queue entry of
+    /// each window it creates.
+    pub add_time_range_ttl_write_operations: OptionalFeatureVersion,
+    /// `Drive::drain_due_time_range_windows`: removes expired windows, oldest first.
+    pub drain_due_time_range_windows: OptionalFeatureVersion,
+}
+
 /// Drive methods of document expiry: the expirations tree under `Misc` that indexes every
 /// document of a type declaring a `ttl` by the time it expires, and the cleanup that
 /// deletes expired documents after each block's state transitions. Reachable from protocol
@@ -65,10 +82,15 @@ pub struct DriveDocumentExpirationMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveDocumentQueryMethodVersions {
+    /// Additional index shape check for count, sum and average query planning.
+    pub aggregate_index_shape: OptionalFeatureVersion,
     pub fetch_document_lifecycle: OptionalFeatureVersion,
     /// Reads the total a document type keeps of its summed property, which document create
     /// and replace state validation hold in range from protocol version 15.
     pub fetch_document_type_sum: OptionalFeatureVersion,
+    /// Tells whether revisions are kept under a document's id, in the per-type revision layout
+    /// protocol version 15 introduced. `None` (not active) before it.
+    pub has_document_history: OptionalFeatureVersion,
 
     pub query_documents: FeatureVersion,
     /// Chained document queries (provable semi-join): the version slot

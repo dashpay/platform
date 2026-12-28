@@ -20,6 +20,9 @@ use crate::state_transition::identity_top_up_from_shielded_pool_transition::{
     methods::IdentityTopUpFromShieldedPoolTransitionMethodsV0,
     IdentityTopUpFromShieldedPoolTransition,
 };
+use crate::state_transition::private_document_create_from_shielded_pool_transition::{
+    v1::PrivateDocumentEntriesTarget, PrivateDocumentCreateFromShieldedPoolTransition,
+};
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::state_transition::shielded_transfer_transition::{
     methods::ShieldedTransferTransitionMethodsV0, ShieldedTransferTransition,
@@ -69,6 +72,8 @@ pub enum PoolSpend<'a> {
         bucket: Option<u16>,
         entries: &'a [BinaryData],
     },
+    /// A private document create of version 1 appending to these targets.
+    DocumentTargets(&'a [PrivateDocumentEntriesTarget]),
     TokenTransfer {
         actions: usize,
         position: TokenContractPosition,
@@ -196,6 +201,17 @@ impl PoolSpend<'_> {
                 sb.binding_signature,
                 pv,
             ),
+            Self::DocumentTargets(targets) => {
+                PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+                    targets.to_vec(),
+                    sb.actions,
+                    gross,
+                    sb.anchor,
+                    sb.proof,
+                    sb.binding_signature,
+                    pv,
+                )
+            }
             Self::TokenTransfer { actions, position } => {
                 token_transfer_transition(id, position, id, bundle(actions, 0), sb, gross, pv)
             }
@@ -294,6 +310,9 @@ mod tests {
     use crate::shielded::archive_fee::private_document_create_fee;
     use crate::shielded::compute_private_document_create_from_shielded_pool_fee;
 
+    /// A document that names its bucket is a transition of version 1, which lists its targets:
+    /// beside version 0's bytes it carries the number of targets and the target's bucket, one
+    /// byte each for one target at bucket 0, and pays the archive charge of both.
     #[test]
     fn should_price_the_bucket_only_when_the_document_names_one() {
         let pv = PlatformVersion::latest();
@@ -317,10 +336,28 @@ mod tests {
         };
         let preview = private_document_create_fee(2, "note", 1, 1024, pv).unwrap();
         assert_eq!(quote(None), preview);
-        // Explicit bucket zero adds one byte even though both writes target bucket zero.
+        // Explicit bucket zero adds two bytes even though both writes target bucket zero.
         assert_eq!(
             quote(Some(0)),
-            preview + pv.fee_version.archive.transaction_credit_per_byte
+            preview + 2 * pv.fee_version.archive.transaction_credit_per_byte
         );
+        // The same one target, given as a list of targets, is the same transition and fee
+        let targets = [PrivateDocumentEntriesTarget {
+            data_contract_id: Identifier::default(),
+            document_type_name: "note".to_string(),
+            bucket: 0,
+            entries: entries.to_vec(),
+        }];
+        let for_targets = PoolSpend::DocumentTargets(&targets)
+            .quote(
+                2,
+                flat,
+                SpendAmount::Net(0),
+                StateTransitionForm::Legacy,
+                pv,
+            )
+            .unwrap()
+            .fee;
+        assert_eq!(for_targets, quote(Some(0)));
     }
 }

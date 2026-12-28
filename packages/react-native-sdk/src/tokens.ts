@@ -51,9 +51,9 @@
  * list on and leaves the refusal to the SDK.
  *
  * The three batch calls need the wallet's durable pending-batch store,
- * which a wallet takes from its shielded binding: call `configureShielded`
- * (once per manager, before `loadWallets`) and `bindShielded` for the wallet
- * first, in every process. See `executeBatch`.
+ * which every wallet of a manager has once `configureShielded` has run on
+ * that manager (once per manager, in every process, before `loadWallets`).
+ * No `bindShielded` and no seed is needed. See `executeBatch`.
  */
 import NativeDashSdkTokens from './NativeDashSdkTokens';
 import { call } from './internal/call';
@@ -94,8 +94,8 @@ export interface IdentityTokenSyncSnapshot {
 
 /**
  * A token row the SDK stores (iOS `PersistentToken`, Android `TokenEntity`),
- * read as it is. The SDKs write these rows when a contract with tokens is
- * stored; capability flags are true when the token has the rule.
+ * read as it is. `saveDataContract` writes these rows when it saves a contract
+ * with tokens; capability flags are true when the token has the rule.
  */
 export interface StoredToken {
   /**
@@ -414,7 +414,8 @@ export type TokenConfigUpdateOutcome =
 /**
  * Proof-verified balances a token action's broadcast carried, by identity:
  * raw token units. Empty for an action that moved nothing yet (a group
- * proposal, a token that keeps history).
+ * proposal, a token that keeps history); a proposed mint or burn of a token
+ * that keeps no history of it can carry the unchanged balance.
  */
 export type TokenBalances = Record<IdentityId, UInt64String>;
 
@@ -1580,6 +1581,11 @@ export type BatchStateKey =
     }
   | { type: 'groupActionStatus'; contractId: Hex; groupPosition: number; actionId: Hex }
   | { type: 'identityCreditBalance'; identityId: IdentityId }
+  | { type: 'identityRevision'; identityId: IdentityId }
+  /** A Platform address in its storage form: the type byte, then the hash, hex. */
+  | { type: 'addressBalance'; address: Hex }
+  /** A nullifier of the shielded credit pool: present once its note is spent. */
+  | { type: 'creditPoolNullifier'; nullifier: Hex }
   | BatchOtherValue;
 
 /** A token's direct purchase price as the proof shows it. */
@@ -1600,6 +1606,9 @@ export type BatchStateValue =
   | { type: 'groupSignerPower'; memberPower: number; totalPower: number | null }
   | { type: 'groupActionStatus'; status: BatchGroupActionStatus }
   | { type: 'rawBytes'; bytes: Hex }
+  | { type: 'revision'; revision: UInt64String }
+  /** What a Platform address holds: the nonce of its last spend and its credits. */
+  | { type: 'addressFunds'; nonce: number; balance: UInt64String }
   | BatchOtherValue;
 
 /** What the proof shows at an entry's key (`EntryState`). */
@@ -1624,7 +1633,11 @@ export interface BatchItemResult {
   entries: BatchStateEntry[];
 }
 
-/** The response metadata the quorum signature binds. */
+/**
+ * The response metadata of a proof. The quorum signature binds its height,
+ * time, protocol version, Core chain locked height and chain id; `epoch` is
+ * reported by the node and is not covered by it.
+ */
 export interface BatchResponseMetadata {
   /** The height the final state speaks for. */
   height: UInt64String;
@@ -1636,12 +1649,100 @@ export interface BatchResponseMetadata {
 }
 
 /**
+ * An identity's balance and revision at the block before, as the state
+ * before a credit transfer, a top-up or a credit withdrawal holds them;
+ * `null` when the identity had no balance yet, or the kind does not read its
+ * revision.
+ */
+export interface BatchIdentityStateBeforeBlock {
+  identityId: IdentityId;
+  balance: UInt64String | null;
+  revision: UInt64String | null;
+}
+
+/**
+ * What the node's answer says of the state the transition's keys held at
+ * the block before the one the outcome's `metadata` names
+ * (`StateBeforeBlockVerification`). The native SDK verified it; a missing or
+ * unread before side is an ordinary result.
+ *
+ * - `notInResponse`: the node did not prove it (the wait reached the node
+ *   after the block was finalized, the node was at its limits, it was not
+ *   asked for, or the protocol version is before 16).
+ * - `notReadable`: the answer carried a proof the native SDK has no reader
+ *   for; nothing of it was verified.
+ * - `verified`: a batch of document and token items, in the shape of the
+ *   batch outcome's final state.
+ * - `verifiedBalanceTransfer`: a credit transfer between two identities.
+ * - `verifiedIdentity`: a top-up or a credit withdrawal of an identity.
+ * - `verifiedEntries`: every other kind read, one entry per key the proof
+ *   names.
+ *
+ * Each verified shape is verified against its own block's quorum
+ * signature; its `metadata` is of that block, whose height is one below the
+ * outcome's.
+ */
+export type BatchStateBeforeBlock =
+  | { type: 'notInResponse' }
+  | { type: 'notReadable' }
+  | {
+      type: 'verified';
+      items: BatchItemResult[];
+      batchEntries: BatchStateEntry[];
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | {
+      type: 'verifiedBalanceTransfer';
+      sender: BatchIdentityStateBeforeBlock;
+      recipient: BatchIdentityStateBeforeBlock;
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | {
+      type: 'verifiedIdentity';
+      identity: BatchIdentityStateBeforeBlock;
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | {
+      type: 'verifiedEntries';
+      entries: BatchStateEntry[];
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | BatchOtherValue;
+
+/**
+ * The evidence of a typed write's wait (`WaitEvidence`): what the native SDK
+ * established beside the value the write returns. The proofs and the receipt
+ * are verified; the metadata's `epoch` is reported by the node and is not
+ * covered by the quorum signature. The `...WithWaitResult` calls return it.
+ */
+export interface WaitEvidence {
+  /** What the proof of the write's value establishes. */
+  guarantee: { type: 'executionProved' } | { type: 'affectedState' } | BatchOtherValue;
+  /** The proof binds the execution, or a verified receipt reports code 0. */
+  executionProved: boolean;
+  /** The owner's credit balance at `metadata`'s block, when the proof carries it. */
+  ownerBalance: UInt64String | null;
+  /** The block the proof of the write's value authenticates. */
+  metadata: BatchResponseMetadata;
+  /** The receipt of the block holding the transition, `null` when the node sent none. */
+  receipt: BatchReceipt | null;
+  /** What the transition's keys held at the block before `metadata`'s. */
+  stateBeforeBlock: BatchStateBeforeBlock;
+}
+
+/**
  * The verified outcome of an executed batch (`BatchResult`), in two parts
  * that are never folded into one: the final state the merged proof shows at
  * `metadata.height` (one result per item in wire order, the batch's own
  * entries, the proof's guarantee and the signer's balance), which by itself
  * does not show that this batch executed; and the `receipt` that proves the
  * block holding it and its result code, `null` when the answer carried none.
+ * Beside them, `stateBeforeBlock` holds what the same keys held at the block
+ * before, when the node proved it.
  */
 export interface BatchResult {
   items: BatchItemResult[];
@@ -1658,6 +1759,8 @@ export interface BatchResult {
    * call; `null` only where the SDK's result has none.
    */
   intent: BatchIntent | null;
+  /** What the batch's keys held at the block before `metadata.height`, when the node proved it. */
+  stateBeforeBlock: BatchStateBeforeBlock;
 }
 
 /**
@@ -1695,13 +1798,16 @@ export interface BatchResult {
  * version accepts batches.
  *
  * **The wallet needs a durable pending-batch store**, where it keeps a
- * signed batch until a proof resolves it. A wallet takes it from its
- * shielded binding: call `configureShielded` (once per manager, before
- * `loadWallets`) and then `bindShielded` for this wallet, in every process
- * (the stored batches outlive a restart, the binding does not). Rust can
- * also attach a store directly, but neither SDK exposes that, so on both
- * platforms the shielded binding is the only way. Without it the wallet
- * signs nothing and the call rejects as above.
+ * signed batch until a proof resolves it. It is the shielded store the
+ * manager opens: call `configureShielded` once per manager, in every
+ * process (the stored batches outlive a restart, the open store does not),
+ * before `loadWallets`. Every wallet of the manager then has the store,
+ * whether it was created or loaded before or after that call, with no
+ * `bindShielded` and no seed. A wallet that later binds its shielded
+ * account keeps its batches in the same store. Rust can also attach a store
+ * directly, in any build, but neither SDK exposes that, so on both
+ * platforms `configureShielded` is the only way. While the wallet has no
+ * store available it signs nothing and the call rejects as above.
  *
  * **A batch that may still execute must never be signed again**, its items
  * neither together nor one by one. A failure rejects with the signed batch
@@ -1743,9 +1849,9 @@ export function executeBatch(managerId: ManagerId, walletId: WalletId, args: Exe
  * Reading the list signs and sends nothing. Read it before signing a new
  * batch, as the reference apps do.
  *
- * It reads the wallet's durable pending-batch store, which the wallet takes
- * from its shielded binding: call `configureShielded` and `bindShielded`
- * for this wallet first, in every process (see {@link executeBatch}).
+ * It reads the wallet's durable pending-batch store, which the wallet has
+ * once `configureShielded` has run on its manager, in every process, with
+ * no `bindShielded` (see {@link executeBatch}).
  * Without it the call rejects with wallet code 110
  * (`PendingBatchStoreUnavailable`) on both platforms. While no protocol
  * version accepts a batch (see {@link executeBatch}), this wallet can have
@@ -1779,8 +1885,8 @@ export function listPendingBatches(
  * returned it.
  *
  * It needs the same durable pending-batch store as {@link listPendingBatches}
- * (`configureShielded` and `bindShielded` for this wallet first, in every
- * process). Without it the call rejects with wallet code 110
+ * (`configureShielded` on the manager first, in every process, and no
+ * `bindShielded`). Without it the call rejects with wallet code 110
  * (`PendingBatchStoreUnavailable`) on both platforms, and with
  * `batchMayStillExecute` `true` like every failed resolution.
  *

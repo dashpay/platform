@@ -1,7 +1,12 @@
 use super::*;
 use crate::wallet::shielded::{
-    note_selection::{ShieldedSpendAmount, ShieldedSpendPlan},
-    operations, SubwalletId,
+    note_selection::{ShieldedSpendAmount, ShieldedSpendKind, ShieldedSpendPlan},
+    operations,
+    proposals::{
+        ProposedTransfer, SentShieldedTransfer, ShieldedProposalRefusal, ShieldedTransferProposal,
+    },
+    store::TipStage,
+    SubwalletId,
 };
 use crate::WalletResult;
 use dashcore::address::NetworkUnchecked;
@@ -18,12 +23,11 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
     /// since it was taken is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and one
-    /// whose keys are not bound on `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], before anything is read, signed or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
-    /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
-    /// would deadlock it.
+    /// whose keys are not bound on `coordinator` with [`PlatformWalletError::ShieldedNotBound`],
+    /// before anything is read, signed or sent. The call takes the wallet generation's lifecycle
+    /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
+    /// lock for its binding check, so a caller must hold neither: a removal queued in between would
+    /// deadlock it.
     ///
     /// [`PlatformWalletError::RefusedBeforeDispatch`]: match the diagnostic
     #[allow(clippy::too_many_arguments)]
@@ -48,6 +52,78 @@ impl PlatformWallet {
             None,
         )
         .await
+        .map(drop)
+    }
+
+    /// Quote a transfer for the user to confirm, and keep it for
+    /// [`send_proposed_shielded_transfer`](Self::send_proposed_shielded_transfer). Nothing is
+    /// reserved. A proposal lives as long as this wallet stays loaded.
+    pub async fn propose_shielded_transfer(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        recipient_raw_43: &[u8; 43],
+        amount: u64,
+        memo: [u8; 36],
+    ) -> WalletResult<ShieldedTransferProposal> {
+        let plan = self
+            .shielded_plan_spend(
+                coordinator,
+                account,
+                ShieldedSpendKind::Transfer,
+                ShieldedSpendAmount::Exact(amount),
+            )
+            .await?;
+        self.shielded().proposals.add(ProposedTransfer {
+            account,
+            recipient: *recipient_raw_43,
+            amount,
+            memo,
+            fee: plan.fee,
+            plan_digest: plan.digest,
+        })
+    }
+
+    /// Send the proposal `id`, with the notes and the fee it quoted or not at all. `seed` gives the
+    /// wallet's seed and is asked only for a proposal that can be sent.
+    ///
+    /// The refusal says what a host may conclude: whether the transfer may have been sent, by this
+    /// call or an earlier one of the same id, and whether the same id can still be sent.
+    pub async fn send_proposed_shielded_transfer<P, K, E>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        id: &str,
+        seed: impl FnOnce() -> Result<K, E>,
+        prover: P,
+    ) -> Result<SentShieldedTransfer, ShieldedProposalRefusal>
+    where
+        P: dpp::shielded::builder::OrchardProver,
+        K: AsRef<[u8]>,
+        E: ToString,
+    {
+        let proposals = &self.shielded().proposals;
+        let (transfer, seed) = proposals.take(id, seed)?;
+        let sent = self
+            .shielded_transfer_to_with_plan(
+                coordinator,
+                seed.as_ref(),
+                transfer.account,
+                &transfer.recipient,
+                transfer.amount,
+                transfer.memo,
+                prover,
+                Some(&transfer.plan_digest),
+            )
+            .await;
+        match sent {
+            Ok(activity_id) => Ok(SentShieldedTransfer {
+                activity_id,
+                recipient: transfer.recipient,
+                amount: transfer.amount,
+                fee: transfer.fee,
+            }),
+            Err(error) => Err(proposals.failed(id, transfer, &error)),
+        }
     }
 
     /// Plan a shielded spend of `kind` from `account`'s notes: the notes the spend would select
@@ -154,6 +230,9 @@ impl PlatformWallet {
     /// [`shielded_plan_spend`](Self::shielded_plan_spend): with `expected_plan`, a selection that
     /// no longer matches it is refused with [`PlatformWalletError::ShieldedPlanChanged`] before
     /// anything is reserved or built.
+    ///
+    /// Returns the id of the transfer's history entry
+    /// ([`ShieldedActivityEntry::id`](super::super::shielded::ShieldedActivityEntry::id)).
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_transfer_to_with_plan<P: dpp::shielded::builder::OrchardProver>(
         &self,
@@ -165,7 +244,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<[u8; 32]> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.shielded_transfer_once_claimed(
@@ -178,10 +257,16 @@ impl PlatformWallet {
             prover,
             expected_plan,
             || async { Ok(()) },
+            None,
         )
         .await
     }
 
+    /// The transfer behind [`shielded_transfer_to_with_plan`](Self::shielded_transfer_to_with_plan)
+    /// and a tip. `once_claimed` runs right after the transfer's notes are reserved and before
+    /// anything is built or sent (`operations::transfer_once_claimed`): an `Err` from it releases
+    /// the notes and is returned, with nothing sent. `tip`, for a tip, is staged with the
+    /// transfer's saved record.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn shielded_transfer_once_claimed<P, C, CFut>(
         &self,
@@ -194,7 +279,8 @@ impl PlatformWallet {
         prover: P,
         expected_plan: Option<&[u8; 32]>,
         once_claimed: C,
-    ) -> WalletResult<()>
+        tip: Option<&TipStage>,
+    ) -> WalletResult<[u8; 32]>
     where
         P: OrchardProver,
         C: FnOnce() -> CFut,
@@ -223,6 +309,7 @@ impl PlatformWallet {
             &prover,
             expected_plan,
             once_claimed,
+            tip,
         )
         .await
     }
@@ -234,12 +321,11 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
     /// since it was taken is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and one
-    /// whose keys are not bound on `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], before anything is read, signed or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
-    /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
-    /// would deadlock it.
+    /// whose keys are not bound on `coordinator` with [`PlatformWalletError::ShieldedNotBound`],
+    /// before anything is read, signed or sent. The call takes the wallet generation's lifecycle
+    /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
+    /// lock for its binding check, so a caller must hold neither: a removal queued in between would
+    /// deadlock it.
     pub async fn shielded_unshield_to<P: dpp::shielded::builder::OrchardProver>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
@@ -276,10 +362,12 @@ impl PlatformWallet {
     ) -> WalletResult<()> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        check_recipient_hrp(to_platform_addr_bech32m, self.sdk().network)?;
+        check_recipient_hrp(to_platform_addr_bech32m, self.sdk().network)
+            .map_err(PlatformWalletError::before_dispatch)?;
         let to = dpp::address_funds::PlatformAddress::from_bech32m_string(to_platform_addr_bech32m)
             .map_err(|e| {
                 PlatformWalletError::ShieldedBuildError(format!("invalid platform address: {e}"))
+                    .before_dispatch()
             })?;
         super::super::shielded::operations::unshield_with_plan(
             &self.core().sdk,
@@ -305,12 +393,11 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
     /// since it was taken is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and one
-    /// whose keys are not bound on `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], before anything is read, signed or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
-    /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
-    /// would deadlock it.
+    /// whose keys are not bound on `coordinator` with [`PlatformWalletError::ShieldedNotBound`],
+    /// before anything is read, signed or sent. The call takes the wallet generation's lifecycle
+    /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
+    /// lock for its binding check, so a caller must hold neither: a removal queued in between would
+    /// deadlock it.
     pub async fn shielded_identity_top_up_from_pool<P: dpp::shielded::builder::OrchardProver>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
@@ -349,7 +436,7 @@ impl PlatformWallet {
         expected_plan: Option<&[u8; 32]>,
     ) -> WalletResult<Option<Credits>> {
         // A zero amount must not queue behind a long-running shielded operation.
-        ensure_positive_amount(amount)?;
+        ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
 
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
@@ -372,9 +459,10 @@ impl PlatformWallet {
             .await?;
 
         if let Some(balance) = proven_balance {
-            let mut wm = self.wallet_manager().write().await;
-            let managed = wm
-                .get_wallet_info_mut(&self.wallet_id())
+            let mut state = self.ledger().write().await;
+            let managed = state
+                .as_mut()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity_mut(identity_id));
             if let Some(managed) = managed {
                 proven_balance = Some(managed.persist_confirmed_balance(
@@ -394,13 +482,11 @@ impl PlatformWallet {
     /// minted as a note to the account's own default address in the token's shielded pool.
     ///
     /// Admitted for its whole run, through its settlement ([`Self::admit_shielded_payment`]): a
-    /// removal of the wallet waits for a purchase in flight and a Clear is refused meanwhile. A
-    /// handle to a wallet removed, or re-created under the same id, since it was taken is refused
+    /// removal of the wallet waits for a purchase in flight. A handle to a wallet removed, or re-created under the same id, since it was taken is refused
     /// with [`PlatformWalletError::WalletRemovedBeforeSend`], and one whose keys are not bound on
-    /// `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], with nothing reserved, recorded or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, so a caller must hold neither.
+    /// `coordinator` with [`PlatformWalletError::ShieldedNotBound`], with nothing reserved,
+    /// recorded or sent. The call takes the wallet generation's lifecycle gate itself and holds it
+    /// until it returns, so a caller must not hold it.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_token_purchase_from_pool<P: OrchardProver>(
         &self,
@@ -447,13 +533,7 @@ impl PlatformWallet {
         amount: TokenAmount,
         prover: P,
     ) -> WalletResult<ShieldedTokenSpendOutcome> {
-        let _lifecycle = self.core().generation_payment_guard().await;
-        if !self.core().is_current_generation().await {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id(),
-            )));
-        }
-        let _operation = coordinator.operation_guard().await;
+        let _lifecycle = self.admit_current_generation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
@@ -507,13 +587,7 @@ impl PlatformWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
     {
-        let _lifecycle = self.core().generation_payment_guard().await;
-        if !self.core().is_current_generation().await {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id(),
-            )));
-        }
-        let _operation = coordinator.operation_guard().await;
+        let _lifecycle = self.admit_current_generation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -577,13 +651,7 @@ impl PlatformWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
     {
-        let _lifecycle = self.core().generation_payment_guard().await;
-        if !self.core().is_current_generation().await {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id(),
-            )));
-        }
-        let _operation = coordinator.operation_guard().await;
+        let _lifecycle = self.admit_current_generation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -644,7 +712,7 @@ impl PlatformWallet {
     /// notes stay reserved until a shielded sync has seen them spent or has shown that the burn
     /// can no longer execute. No shielded activity entry is written.
     ///
-    /// The lifecycle gate, the coordinator's operation guard and the configuration lock are held
+    /// The lifecycle gate and the configuration lock are held
     /// as [`Self::shielded_token_transfer_from_identity`] holds them.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_token_burn_from_pool_from_identity<S, P>(
@@ -663,13 +731,7 @@ impl PlatformWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
     {
-        let _lifecycle = self.core().generation_payment_guard().await;
-        if !self.core().is_current_generation().await {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id(),
-            )));
-        }
-        let _operation = coordinator.operation_guard().await;
+        let _lifecycle = self.admit_current_generation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -722,13 +784,7 @@ impl PlatformWallet {
         amount: TokenAmount,
         prover: P,
     ) -> WalletResult<ShieldedTokenSpendOutcome> {
-        let _lifecycle = self.core().generation_payment_guard().await;
-        if !self.core().is_current_generation().await {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id(),
-            )));
-        }
-        let _operation = coordinator.operation_guard().await;
+        let _lifecycle = self.admit_current_generation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
@@ -757,8 +813,8 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run and one at a time on a wallet, as
     /// [`Self::shielded_shield_from_identity`] is: the identity contract nonce is read inside the
-    /// operation, and two builds would race it. A caller must hold neither the wallet generation's
-    /// lifecycle gate nor `coordinator`'s operation admission.
+    /// operation, and two builds would race it. A caller must not hold the wallet
+    /// generation's lifecycle gate.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_token_shield_from_identity<S, P>(
         &self,
@@ -961,12 +1017,11 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
     /// since it was taken is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and one
-    /// whose keys are not bound on `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], before anything is read, signed or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
-    /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
-    /// would deadlock it.
+    /// whose keys are not bound on `coordinator` with [`PlatformWalletError::ShieldedNotBound`],
+    /// before anything is read, signed or sent. The call takes the wallet generation's lifecycle
+    /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
+    /// lock for its binding check, so a caller must hold neither: a removal queued in between would
+    /// deadlock it.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_withdraw_to<P: dpp::shielded::builder::OrchardProver>(
         &self,
@@ -1007,7 +1062,9 @@ impl PlatformWallet {
     ) -> WalletResult<()> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        let parsed = self.withdrawal_address(to_core_address)?;
+        let parsed = self
+            .withdrawal_address(to_core_address)
+            .map_err(PlatformWalletError::before_dispatch)?;
         super::super::shielded::operations::withdraw_with_plan(
             &self.core().sdk,
             coordinator.store(),
@@ -1034,14 +1091,54 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
     /// since it was taken is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and one
-    /// whose keys are not bound on `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], before anything is read, signed or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
-    /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
-    /// would deadlock it.
+    /// whose keys are not bound on `coordinator` with [`PlatformWalletError::ShieldedNotBound`],
+    /// before anything is read, signed or sent. The call takes the wallet generation's lifecycle
+    /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
+    /// lock for its binding check, so a caller must hold neither: a removal queued in between would
+    /// deadlock it.
+    ///
+    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
+    /// ([`IdentityWallet::provision_new_identity_keys`]), so the slot can be provisioned again.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_identity_create_from_pool<P, IS>(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        identity_index: u32,
+        public_keys: Vec<(
+            dpp::identity::IdentityPublicKey,
+            dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation,
+        )>,
+        denomination: u64,
+        send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
+        identity_signer: &IS,
+        prover: P,
+    ) -> WalletResult<dpp::prelude::Identifier>
+    where
+        P: dpp::shielded::builder::OrchardProver,
+        IS: dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> + Send + Sync,
+    {
+        let created = self
+            .shielded_identity_create_from_pool_at_slot(
+                coordinator,
+                seed,
+                account,
+                identity_index,
+                public_keys,
+                denomination,
+                send_to_address_on_creation_failure,
+                identity_signer,
+                prover,
+            )
+            .await;
+        self.identity()
+            .settle_identity_slot(identity_index, &created);
+        created
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn shielded_identity_create_from_pool_at_slot<P, IS>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         seed: &[u8],
@@ -1091,9 +1188,8 @@ impl PlatformWallet {
             Err(_) => BTreeSet::new(),
         };
         {
-            let mut wm = self.wallet_manager().write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id()) {
-                Some(info) => info.identity_manager.record_new_identity(
+            match self.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity,
                     identity_index,
                     self.wallet_id(),
@@ -1101,7 +1197,7 @@ impl PlatformWallet {
                     "shielded_identity_create_from_pool",
                     self.persister(),
                 ),
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         identity_index,
                         "IdentityCreateFromShieldedPool broadcast succeeded but the wallet info was \

@@ -10,7 +10,8 @@ service DriveInternal {
   // block that executes it. The proof of the state before a block can only be
   // made before that block is committed, so this has to arrive before the
   // transition's block is finalized. Drive proves from protocol version 16 on,
-  // for every kind of state transition but a batch of several items. Each
+  // for every kind of state transition, a batch of several items included
+  // where the block's protocol version takes more than one item in a batch. Each
   // registration holds a lease the caller releases with
   // unregisterStateTransitionExecutionProof when it stops
   // waiting. A lease is sent in one registration only: a caller that does not

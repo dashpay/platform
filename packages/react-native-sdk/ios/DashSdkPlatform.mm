@@ -1,5 +1,7 @@
 #import "DashSdkPlatform.h"
 
+#import "DashSdkEmitGate.h"
+
 // The Swift half of the module, compiled in the same pod (module SwiftDashSDK).
 #if __has_include(<SwiftDashSDK/SwiftDashSDK-Swift.h>)
 #import <SwiftDashSDK/SwiftDashSDK-Swift.h>
@@ -13,6 +15,10 @@
 
 @implementation DashSdkPlatform {
   DashSdkPlatformImpl *_impl;
+  /// Every use of the emitter callback goes through it, so no event
+  /// subscription's event reaches the callback before it is set or once
+  /// `invalidate` has returned.
+  DashSdkEmitGate *_events;
 }
 
 RCT_EXPORT_MODULE(DashSdkPlatform)
@@ -25,9 +31,28 @@ RCT_EXPORT_MODULE(DashSdkPlatform)
 - (instancetype)init
 {
   if (self = [super init]) {
-    _impl = [DashSdkPlatformImpl new];
+    _events = [DashSdkEmitGate new];
+    __weak DashSdkPlatform *weakSelf = self;
+    _impl = [[DashSdkPlatformImpl alloc] initWithEmit:^(NSDictionary *event) {
+      [weakSelf emitEvent:event];
+    }];
   }
   return self;
+}
+
+- (void)setEventEmitterCallback:(EventEmitterCallbackWrapper *)eventEmitterCallbackWrapper
+{
+  [_events setCallback:^{
+    [super setEventEmitterCallback:eventEmitterCallbackWrapper];
+  }];
+}
+
+/// Emits one `NativeSubscriptionEvent` through the gate (see DashSdkEmitGate.h).
+- (void)emitEvent:(NSDictionary *)event
+{
+  [_events emit:^{
+    [self emitOnEvent:event];
+  }];
 }
 
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
@@ -38,6 +63,7 @@ RCT_EXPORT_MODULE(DashSdkPlatform)
 
 - (void)invalidate
 {
+  [_events close];
   [_impl invalidate];
 }
 
@@ -268,6 +294,33 @@ RCT_EXPORT_MODULE(DashSdkPlatform)
 - (void)identityManagerWalletIdentities:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl identityManagerWalletIdentities:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+// MARK: - Event subscriptions
+
+- (void)subscribeToEvents:(NSString *)managerId
+           subscriptionId:(NSString *)subscriptionId
+                  filters:(NSArray *)filters
+                  options:(NSDictionary *)options
+                  resolve:(RCTPromiseResolveBlock)resolve
+                   reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl subscribeToEvents:managerId
+            subscriptionId:subscriptionId
+                   filters:filters
+                   options:options
+                   resolve:resolve
+                    reject:reject];
+}
+
+- (void)acknowledgeSubscriptionEvent:(NSString *)subscriptionId
+{
+  [_impl acknowledgeSubscriptionEvent:subscriptionId];
+}
+
+- (void)cancelSubscription:(NSString *)subscriptionId
+{
+  [_impl cancelSubscription:subscriptionId];
 }
 
 @end

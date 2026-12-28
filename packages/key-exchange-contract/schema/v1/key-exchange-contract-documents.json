@@ -3,7 +3,7 @@
     "type": "object",
     "description": "A private exchange of one secret between two identities",
     "private": {
-      "entrySize": 5120,
+      "entrySize": 1371,
       "buckets": 256
     },
     "documentsMutable": false,

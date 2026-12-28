@@ -294,7 +294,7 @@ where
 /// [`build_shield_from_asset_lock_transition`], and `asset_lock_private_key` is the key of the
 /// asset lock's credit output. The signed part declares the hash of the proof, so the bundle is
 /// proved first; it then signs the split sighash of its slot, which binds the asset lock proof
-/// and the surplus output, and the asset lock key signs the signed part. The split form must be
+/// and the surplus output, and the asset lock key signs its slot message. The split form must be
 /// available at `platform_version`; that is checked before proving.
 #[allow(clippy::too_many_arguments)]
 pub fn build_split_shield_from_asset_lock_transition<P: OrchardProver>(

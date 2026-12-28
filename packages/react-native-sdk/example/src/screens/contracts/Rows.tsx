@@ -8,6 +8,7 @@ import React, { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Section } from '../../components/fields';
 import { monospace, usePalette } from '../../theme';
+import { IdText, IdView } from '../../components/identified';
 
 export interface RowItem {
   key: string;
@@ -35,9 +36,9 @@ export function Rows({
   return (
     <Section title={title} note={note} testID={testID}>
       {rows.length === 0 ? (
-        <Text testID={`${testID}-empty`} style={{ color: palette.muted }}>
+        <IdText testID={`${testID}-empty`} style={{ color: palette.muted }}>
           {empty}
-        </Text>
+        </IdText>
       ) : null}
       {rows.map((row, index) => {
         const body = (
@@ -58,9 +59,9 @@ export function Rows({
             style={[styles.row, { borderColor: palette.border }]}
           >
             {row.onPress === undefined ? (
-              <View testID={`${testID}-row-${index}`} style={styles.press}>
+              <IdView testID={`${testID}-row-${index}`} style={styles.press}>
                 {body}
-              </View>
+              </IdView>
             ) : (
               <Pressable
                 testID={`${testID}-row-${index}`}
@@ -94,13 +95,13 @@ export function Field({
   return (
     <View style={styles.field}>
       <Text style={[styles.label, { color: palette.muted }]}>{label}</Text>
-      <Text
+      <IdText
         testID={testID}
         selectable
         style={[styles.value, { color: palette.text }]}
       >
         {value}
-      </Text>
+      </IdText>
     </View>
   );
 }

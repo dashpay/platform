@@ -346,6 +346,8 @@ pub struct NetworkStrategy {
     pub strategy: Strategy,
     pub total_hpmns: u16,
     pub extra_normal_mns: u16,
+    /// Additional regular masternodes with a deterministic Core history, starting at genesis.
+    pub scheduled_masternodes: Vec<MasternodeListItemWithUpdates>,
     pub validator_quorum_count: u16,
     pub chain_lock_quorum_count: u16,
     pub instant_lock_quorum_count: u16,
@@ -378,6 +380,7 @@ impl Default for NetworkStrategy {
             strategy: Default::default(),
             total_hpmns: 100,
             extra_normal_mns: 0,
+            scheduled_masternodes: vec![],
             validator_quorum_count: 24,
             chain_lock_quorum_count: 24,
             instant_lock_quorum_count: 24,

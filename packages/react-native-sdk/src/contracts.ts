@@ -51,6 +51,45 @@ export interface KnownContract {
   serialization: Hex;
 }
 
+/** Options of {@link saveDataContract}. */
+export interface SaveDataContractOptions {
+  /**
+   * The name to store a new contract under. Left out or blank, the SDK makes
+   * one from its first document type, its token or its id. A contract that is
+   * already stored keeps its name.
+   */
+  name?: string;
+  /**
+   * The version the caller knows Platform holds, such as the new version of
+   * an update just confirmed. An older answer, from a node that is behind, is
+   * refused and nothing is written.
+   */
+  minimumVersion?: number;
+}
+
+/**
+ * What {@link saveDataContract} did to the stored contract:
+ *
+ * - `added`: it was not stored; it is now.
+ * - `updated`: a newer version replaced the stored one.
+ * - `unchanged`: the stored version is the fetched one. Its rows were written
+ *   again, which repairs rows an older build stored incompletely.
+ * - `keptNewer`: the stored version is newer than the fetched one (the node
+ *   is behind) and was kept.
+ */
+export type DataContractSaveChange = 'added' | 'updated' | 'unchanged' | 'keptNewer';
+
+/** The contract {@link saveDataContract} left in the SDK's store. */
+export interface SavedDataContract {
+  /** The contract id, hex: the `contractId` of its `storedTokens` rows. */
+  contractId: Hex;
+  /** The name it is stored under. */
+  name: string;
+  /** The version stored now. */
+  version: number;
+  change: DataContractSaveChange;
+}
+
 /** Options of {@link fetchDataContractHistory}; each one left out is left to the SDK. */
 export interface DataContractHistoryOptions {
   /**
@@ -466,7 +505,11 @@ export interface ContractModerationEntry {
 /** One page of a moderation list. */
 export interface ContractModerationEntriesPage {
   entries: ContractModerationEntry[];
-  /** Pass as `startAfter` for the next page; `null` on the last. */
+  /**
+   * Pass as `startAfter` for the next page; `null` after a page shorter than
+   * the limit. A full last page still carries one, and the page after it is
+   * empty.
+   */
   nextStartAfter: string | null;
 }
 
@@ -512,6 +555,10 @@ export interface ContractDocumentRemovalEntry {
 /** One page of removal records. */
 export interface ContractDocumentRemovalsPage {
   removals: ContractDocumentRemovalEntry[];
+  /**
+   * As in {@link ContractModerationEntriesPage}. Always `null` for
+   * {@link contractDocumentRemovalsByIds}, which has no next page.
+   */
   nextStartAfter: string | null;
 }
 
@@ -827,7 +874,8 @@ export interface PrivateDocumentEntryCreated {
 
 /**
  * Fetches a data contract by its base58 id and returns its JSON text, or
- * `null` when Android finds none (iOS rejects instead).
+ * `null` on Android when Platform has no such contract (iOS rejects with the
+ * SDK's not-found error).
  *
  * iOS: `SDK.dataContractGetOffMain(id:)`, written back as JSON text.
  * Android: `Sdk.contracts.fetchJson(contractId)`.
@@ -855,7 +903,16 @@ export function fetchDataContractWithSerialization(
 
 /**
  * Puts contracts in the SDK's context, so proofs that need them verify
- * without fetching them again. In memory only; nothing is stored.
+ * without fetching them again. In memory only; nothing is stored. A newer
+ * version of a contract the context already holds is kept.
+ *
+ * Works right after the start, before the SDK knows its network's protocol
+ * version, and offline: a contract the SDK's version cannot read is read at
+ * the first later version that can. Call it again once that version is known,
+ * so the contracts are read as it reads them.
+ *
+ * Rejects when a contract cannot be read. The message names each such contract
+ * with the reason, and every other one is loaded all the same.
  *
  * iOS: `SDK.loadKnownContracts(_:)`. Android:
  * `Sdk.contracts.loadKnownContracts(contracts)`, which skips an entry with
@@ -863,6 +920,42 @@ export function fetchDataContractWithSerialization(
  */
 export function loadKnownContracts(managerId: ManagerId, contracts: KnownContract[]): Promise<void> {
   return call(() => NativeDashSdkContracts.loadKnownContracts(managerId, contracts));
+}
+
+/**
+ * Fetches a data contract by its base58 id and saves it on the device with
+ * its token rows, for the manager's network. `storedTokens` then returns its
+ * tokens.
+ *
+ * Saving a contract again brings it up to date and adds no second row. The
+ * stored contract keeps its name, and its tokens keep their paused status,
+ * balances and history. The contract is also put in the SDK's context, as
+ * {@link loadKnownContracts} does; for `keptNewer`, the stored version is,
+ * unless it was stored without its serialization: then nothing is, until a save
+ * fetches that version or a newer one.
+ *
+ * A failure stores nothing, with one exception on iOS: the contract was saved
+ * but could not be read back. The error's message says so, and saving again
+ * reads it.
+ *
+ * Rejects with the SDK's not-found error for a contract Platform does not
+ * hold, and as an invalid parameter for an answer older than
+ * `options.minimumVersion` or a contract already stored for another network:
+ * the store keeps one row per contract id, and a system contract has the same
+ * id on every network.
+ *
+ * iOS: `SDK.saveDataContract(id:name:minimumVersion:in:)`, in the manager's
+ * model container. Android:
+ * `Sdk.saveDataContract(database, contractId, name, minimumVersion)`.
+ */
+export function saveDataContract(
+  managerId: ManagerId,
+  contractId: string,
+  options?: SaveDataContractOptions,
+): Promise<SavedDataContract> {
+  return call(
+    () => NativeDashSdkContracts.saveDataContract(managerId, contractId, options ?? null) as Promise<SavedDataContract>,
+  );
 }
 
 /**
@@ -1043,8 +1136,9 @@ export function queryDocuments(managerId: ManagerId, args: QueryDocumentsArgs): 
 /**
  * One document by base58 ids, as JSON text, or `null` when Android finds
  * none (iOS rejects). The two SDKs give different JSON: iOS a flat object of
- * its fields with `$id`, `$ownerId`, `$revision`, ...; Android the document
- * as a query returns it.
+ * its fields with `$id`, `$ownerId`, `$type`, ..., without `$revision`,
+ * `$createdAt` or `$updatedAt` when the document has none; Android the
+ * document as a query returns it.
  *
  * iOS: `SDK.documentGet(dataContractId:documentType:documentId:)`. Android:
  * `Sdk.contracts.fetch(contractId)`, then

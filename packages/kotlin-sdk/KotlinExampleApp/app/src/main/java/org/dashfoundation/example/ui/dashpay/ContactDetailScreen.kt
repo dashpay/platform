@@ -14,20 +14,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,7 +47,9 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.DashPaySendShieldedTip
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.LocalFieldEditor
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.theme.appStatusColors
 import org.dashfoundation.example.util.Base58
@@ -67,6 +64,9 @@ import org.dashfoundation.example.util.toHex
  * device-synced alias / note / hide controls backed by
  * `dashpay.setContactInfo` — surfacing the DIP-15 deferred / watch-only
  * publish outcomes as notices.
+ *
+ * A contact this identity's request went to through a key exchange can be given
+ * a new shielded address ([KeyExchangeRotationSection]).
  *
  * Below the header, the contact's last known payment addresses from its
  * cached profile row (`DashPayPublishedPaymentAddressesSection`, hidden when
@@ -214,6 +214,24 @@ fun ContactDetailScreen(
     val isSyncing by syncingFlow.collectAsStateWithLifecycle(false)
     LaunchedEffect(isSyncing) { if (!isSyncing) refreshPayments() }
 
+    // Whether our latest request to the contact went through a key exchange, as
+    // the wallet knows it: read again when a sync ends, a stored row changes or the
+    // shielded store is there, which the answer needs. A read that fails keeps the
+    // last answer, null where there is none yet.
+    val contactWallet = remember(manager, walletId) {
+        walletId?.let { manager?.wallet(forWalletId = it) }
+    }
+    var sentThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf<Boolean?>(null) }
+    var hasReadFailed by remember(contactWallet, contactIdHex) { mutableStateOf(false) }
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, isShieldedBound) {
+        if (contactWallet == null) return@LaunchedEffect
+        val answer = sentThroughKeyExchange(manager, contactWallet, idBytes, contactBytes)
+        // A build without shielded support has no such requests, and no answer.
+        hasReadFailed = answer == null && container.shieldedService.isAvailable
+        if (answer != null) sentThroughKeyExchange = answer
+    }
+
     var paymentSending by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -345,6 +363,29 @@ fun ContactDetailScreen(
                 }
             }
 
+            // Another request through a key exchange follows one that went that
+            // way, so it is offered only then.
+            val hasSentRequest = pairRows.any { it.isOutgoing && it.contactIdentityId.contentEquals(contactBytes) }
+            if (contactWallet != null && showsRotationSection(sentThroughKeyExchange, hasSentRequest, hasReadFailed)) {
+                KeyExchangeRotationSection(
+                    manager = manager!!,
+                    wallet = contactWallet,
+                    identityId = idBytes,
+                    contactId = contactBytes,
+                    contactName = dashPayContactNameInText(
+                        contactId = contactBytes,
+                        alias = localAlias,
+                        profileDisplayName = contactProfile?.displayName,
+                        dpnsLabel = dpnsHint,
+                    ),
+                    hasPrivateAddress = sentThroughKeyExchange == true,
+                    lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange == true),
+                    coordinator = container.contactRequestCoordinator,
+                    hasShielded = container.shieldedService.isAvailable,
+                    isShieldedBound = isShieldedBound,
+                )
+            }
+
             // Payments
             FormSection(title = "Payments (${sortedPayments.size})") {
                 Row(
@@ -425,11 +466,7 @@ fun ContactDetailScreen(
         // Block interactive dismissal (swipe / scrim / back) while a send is
         // in flight, so the sheet can't be torn down mid-broadcast (the send
         // itself is also NonCancellable — defense in depth).
-        val sheetState = rememberModalBottomSheetState(confirmValueChange = { !paymentSending })
-        ModalBottomSheet(
-            onDismissRequest = { if (!paymentSending) showPaymentSheet = false },
-            sheetState = sheetState,
-        ) {
+        GatedBottomSheet(busy = { paymentSending }, onDismiss = { showPaymentSheet = false }) {
             SendDashPayPaymentSheet(
                 manager = manager!!,
                 walletId = walletId!!,
@@ -517,40 +554,4 @@ private fun statusLabel(statusRaw: Int) = when (statusRaw) {
     1 -> "Confirmed"
     2 -> "Failed"
     else -> "Pending"
-}
-
-@Composable
-private fun LocalFieldEditor(
-    title: String,
-    prompt: String,
-    initialValue: String,
-    identifierPrefix: String,
-    onDismiss: () -> Unit,
-    onSave: (String?) -> Unit,
-) {
-    var value by remember { mutableStateOf(initialValue) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                modifier = Modifier.fillMaxWidth().testTag("$identifierPrefix.field"),
-                placeholder = { Text(prompt) },
-                singleLine = true,
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onSave(value.trim().ifEmpty { null }) },
-                modifier = Modifier.testTag("$identifierPrefix.save"),
-            ) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("$identifierPrefix.cancel")) {
-                Text("Cancel")
-            }
-        },
-    )
 }

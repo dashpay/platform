@@ -66,7 +66,7 @@ import java.util.UUID
 /**
  * Shield funds from an asset lock — port of `ShieldedFundFromAssetLockView.swift`.
  * Gated on shielded support ([ShieldedGate]). Shows the Halo 2 prover
- * readiness (via [ShieldedProver.isReady], warming it on entry) and the
+ * readiness (via [rememberProverReady], warming it on entry) and the
  * consensus-pinned shield fee
  * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.estimateShieldedFee],
  * computed at the manager's network-tracked platform version).
@@ -159,10 +159,7 @@ fun ShieldedFundScreen(
         }
 
         // Prover status + fee estimate (bridged, single-note-with-change = 2 actions).
-        val proverReady by produceState(initialValue = false) {
-            runCatching { ShieldedProver.warmUp() }
-            value = runCatching { ShieldedProver.isReady() }.getOrDefault(false)
-        }
+        val proverReady by rememberProverReady()
         // Re-keyed on the published protocol version: the SDK learns the
         // network's version on a background refresh after the manager
         // exists, so an estimate produced before the ratchet completed was

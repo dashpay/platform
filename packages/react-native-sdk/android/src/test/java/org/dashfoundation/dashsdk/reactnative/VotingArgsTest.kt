@@ -66,6 +66,17 @@ class VotingArgsTest {
     }
 
     @Test
+    fun shouldRefuseAnOffsetAboveZeroAndSayHowToPage() {
+        args().refuseOffset("page by startAfter")
+        args("offset", null).refuseOffset("page by startAfter")
+        args("offset", 0.0).refuseOffset("page by startAfter")
+        assertEquals(
+            "args.offset is not supported; page by startAfter",
+            refusal { args("offset", 1.0).refuseOffset("page by startAfter") },
+        )
+    }
+
+    @Test
     fun shouldReadPercentagesFromZeroTo255AndRefuseTheRestByName() {
         assertEquals(0, args("passPercent", 0.0).percent("passPercent"))
         assertEquals(60, args("passPercent", 60.0).percent("passPercent"))
@@ -126,21 +137,16 @@ class VotingArgsTest {
     }
 
     @Test
-    fun shouldReadAVoterAndRequireItsIdentifierOnlyToSign() {
+    fun shouldReadAVoterByItsIdentityIdAsIosDoes() {
         val identityId = "bb".repeat(32)
         val proTxHash = "ee".repeat(32)
-        val identifier = "mnvoting.$identityId.${"ff".repeat(20)}"
-        val voter = VotingMarshal.voter(
-            args("identityId", identityId, "proTxHash", proTxHash, "votingKeyIdentifier", identifier),
-        )
+        val voter = VotingMarshal.voter(args("identityId", identityId, "proTxHash", proTxHash))
         assertEquals(identityId, Marshal.hex(voter.identityId))
         assertEquals(proTxHash, Marshal.hex(voter.proTxHash))
-        assertEquals(identifier, voter.requireIdentifier())
 
-        val withoutIdentifier = VotingMarshal.voter(args("identityId", identityId, "proTxHash", proTxHash))
         assertEquals(
-            "voter.votingKeyIdentifier is missing: Android signs with the stored voting key it names",
-            refusal { withoutIdentifier.requireIdentifier() },
+            "args.identityId must be 32 bytes, got 20",
+            refusal { VotingMarshal.voter(args("identityId", "bb".repeat(20), "proTxHash", proTxHash)) },
         )
         assertEquals(
             "args.proTxHash must be 32 bytes, got 20",

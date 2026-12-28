@@ -169,11 +169,22 @@ struct StorageExplorerView: View {
             modelRow("Pending Inputs", icon: "hourglass", type: PersistentPendingInput.self) {
                 PendingInputStorageListView(network: network)
             }
+            modelRow(
+                "Transaction Accounting", icon: "plusminus.circle", type: PersistentTransactionAccounting.self
+            ) {
+                TransactionAccountingStorageListView(network: network)
+            }
             modelRow("Asset Locks", icon: "lock.shield", type: PersistentAssetLock.self) {
                 AssetLockStorageListView(network: network)
             }
             modelRow("Locked Outpoints", icon: "lock", type: PersistentLockedOutpoint.self) {
                 LockedOutpointStorageListView(network: network)
+            }
+            modelRow("Pending Operations", icon: "clock.arrow.circlepath", type: PersistentPendingOperation.self) {
+                PendingOperationStorageListView(network: network)
+            }
+            modelRow("Pending Operation Gates", icon: "lock.rectangle", type: PersistentPendingOperationGate.self) {
+                PendingOperationGateStorageListView(network: network)
             }
             modelRow("Masternodes", icon: "server.rack", type: PersistentMasternode.self) {
                 MasternodeStorageListView(network: network)
@@ -328,12 +339,14 @@ struct StorageExplorerView: View {
         directCount(PersistentWallet.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentWalletManagerMetadata.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentLockedOutpoint.self, predicate: #Predicate { $0.networkRaw == raw })
+        directCount(PersistentPendingOperation.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentPlatformP2pqkhAddress.self, predicate: #Predicate { $0.networkRaw == raw })
 
         // Models that derive their network through a relationship —
         // SwiftData's predicate compiler can't follow optional
         // chains into these without crashing, so we count in memory.
         filteredCount(PersistentToken.self) { $0.dataContract?.networkRaw == raw }
+        filteredCount(PersistentPendingOperationGate.self) { $0.operation?.networkRaw == raw }
         filteredCount(PersistentTokenHistoryEvent.self) {
             $0.token?.dataContract?.networkRaw == raw
         }
@@ -358,6 +371,9 @@ struct StorageExplorerView: View {
         }
         filteredCount(PersistentTxo.self) { walletsOnNetwork.contains($0.walletId) }
         filteredCount(PersistentPendingInput.self) {
+            walletsOnNetwork.contains($0.walletId)
+        }
+        filteredCount(PersistentTransactionAccounting.self) {
             walletsOnNetwork.contains($0.walletId)
         }
         filteredCount(PersistentShieldedNote.self) {

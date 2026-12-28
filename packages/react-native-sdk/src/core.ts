@@ -44,6 +44,7 @@ import type {
   ShieldedBalanceUpdate,
   ShieldedIdentityBalance,
   ShieldedTipReview,
+  ShieldedTipSource,
   ShieldedTransferArgs,
   ShieldFromIdentityArgs,
   ShieldFromPlatformAddressArgs,
@@ -74,12 +75,22 @@ export interface DashSdkSubscription {
  * reload, the call waits for the shutdown to end, which has no upper bound
  * (see {@link closeManager}).
  *
- * iOS: `SDK(network:contextProvider:)`, the SwiftData container
+ * A devnet is opened with `network: 'devnet'` and its name:
+ *
+ * ```ts
+ * await openManager({ network: 'devnet', devnet: { name: 'mezcal' } });
+ * ```
+ *
+ * All devnets are one network here, so only one of them is open at a time.
+ *
+ * iOS: `SDK(network:contextProvider:)`, on a devnet with the `quorumURL` of
+ * `SDK.devnetQuorumBaseURL(name:)` or the one given, the SwiftData container
  * (`DashModelContainer.create(url:)` or `create()`), then
  * `PlatformWalletManager()` and `configure(sdk:modelContainer:)`, or
  * `configure(sdk:modelContainer:storesP2pqkhAddresses:)` when
  * `storesPostQuantumAddresses` is given.
- * Android: `Sdk.create(config, contextProvider)`, `DashDatabase.create(context)`,
+ * Android: `Sdk.create(config, contextProvider)`, on a devnet with the
+ * `quorumUrl` of `Sdk.devnetQuorumBaseUrl(name)` or the one given, `DashDatabase.create(context)`,
  * `WalletStorage(context, policy)`, then `PlatformWalletManager(...)`, with
  * `storesP2pqkhAddresses` when `storesPostQuantumAddresses` is given.
  */
@@ -115,7 +126,9 @@ export function configureShielded(managerId: ManagerId, dbPath: string): Promise
 }
 
 /**
- * Loads the wallets stored on the device and returns their ids.
+ * Loads the wallets stored on the device and returns their ids. It also
+ * reads the stored tracked masternodes back (`trackedMasternodes` in
+ * `sync.ts`), whether or not a wallet is stored.
  * iOS: `loadFromPersistor()`. Android: `loadPersistedWallets()`, which, when
  * it restores at least one wallet, also starts the once-a-second read of the
  * DashPay syncing flag that `dashPaySyncing` events come from (see
@@ -395,9 +408,13 @@ export function shieldedBalance(managerId: ManagerId, walletId: WalletId): Promi
  * particular order. A payment is stored as pending before it is broadcast and
  * the same entry later becomes confirmed, failed or unknown, so read this
  * after a sync to learn what became of an earlier payment. This reads the
- * SDK's own store and makes no network request.
- * iOS: the `PersistentShieldedActivity` rows of the wallet.
- * Android: `ShieldedDao.observeActivityByWallet(walletId)`, its current value.
+ * SDK's own store and makes no network request. Each entry's `memoText` is
+ * its memo's text as the wallet reads it; show it, and the `memo` bytes only
+ * when it is `null`.
+ * iOS: the `PersistentShieldedActivity` rows of the wallet, with
+ * `PlatformWalletManager.shieldedMemoText(_:)` of each memo.
+ * Android: `ShieldedDao.observeActivityByWallet(walletId)`, its current value,
+ * with `PlatformWalletManager.shieldedMemoText(memo)` of each memo.
  */
 export function shieldedActivity(managerId: ManagerId, walletId: WalletId): Promise<ShieldedActivityEntry[]> {
   return call(() => NativeDashSdk.shieldedActivity(managerId, walletId) as Promise<ShieldedActivityEntry[]>);
@@ -418,8 +435,7 @@ export function shieldedDefaultAddress(
 /**
  * Prepares the identity's dedicated shielded account, adds it to the scan and
  * returns the 43-byte address to publish in its profile. Reads the stored
- * mnemonic. Refuses identities created at protocol version 16 until
- * dashpay/platform#6651 is resolved.
+ * mnemonic.
  * iOS: `prepareShieldedIdentityAddress(walletId:identityId:resolver:)`.
  * Android: `prepareShieldedIdentityAddress(walletId, identityId)`.
  */
@@ -460,13 +476,20 @@ export function parseShieldedTipAmount(managerId: ManagerId, text: string): Prom
 /**
  * Resolves `username` with proof for the user to confirm a shielded tip:
  * whom it pays, how that compares with the recipient last confirmed for the
- * name, and whether an earlier payment to it is unresolved. Moves no funds.
- * Pass `contactIdentityId` when the tip starts from a saved contact.
- * `reviewShieldedTip(walletId, username, contactIdentityId)` in both SDKs.
+ * name from `source`, and whether an earlier payment to it is unresolved.
+ * Moves no funds. Pass the `source` the tip will be sent from: each payer has
+ * its own history, so another payer's review reads the wrong one. Pass
+ * `contactIdentityId` when the tip starts from a saved contact.
+ * Rejects with wallet code 95 (`shieldedTipNameNotFound`) for a name that does
+ * not exist, 96 (`shieldedTipNoShieldedAddress`) when no valid shielded address
+ * is published for it, and 86 (`shieldedTipRecipientMismatch`) when it belongs
+ * to another identity than `contactIdentityId`.
+ * `reviewShieldedTip(walletId, source, username, contactIdentityId)` in both SDKs.
  */
 export function reviewShieldedTip(
   managerId: ManagerId,
   walletId: WalletId,
+  source: ShieldedTipSource,
   username: string,
   contactIdentityId?: IdentityId,
 ): Promise<ShieldedTipReview> {
@@ -474,6 +497,7 @@ export function reviewShieldedTip(
     () => NativeDashSdk.reviewShieldedTip(
       managerId,
       walletId,
+      source,
       username,
       contactIdentityId ?? null,
     ) as Promise<ShieldedTipReview>,
@@ -482,7 +506,9 @@ export function reviewShieldedTip(
 
 /**
  * Sends a shielded tip to the recipient {@link reviewShieldedTip} returned.
- * The SDK resolves the name again and refuses if the recipient changed.
+ * The SDK resolves the name again and refuses if the recipient changed, with
+ * wallet code 97 (`shieldedTipRecipientChanged`) and nothing sent: review
+ * again. It refuses a name as {@link reviewShieldedTip} does (86, 95, 96).
  * A rejection with `delivery: 'maybeSent'` (for example
  * `shieldedSpendUnconfirmed`) means the tip may still execute: never send it
  * again. A rejection with wallet code 85 (`shieldedTipPending`) sent nothing.
@@ -513,9 +539,17 @@ export function shieldedTransfer(managerId: ManagerId, args: ShieldedTransferArg
 
 /**
  * Moves credits from the wallet's Platform addresses of `paymentAccount`
- * into the shielded account `shieldedAccount`.
- * iOS: `shieldedShield(walletId:shieldedAccount:paymentAccount:amount:addressSigner:)`.
- * Android: `shieldedShield(walletId, amount, shieldedAccount, paymentAccount)`.
+ * into the shielded account `shieldedAccount`. Rust chooses the inputs among
+ * the account's P2PKH and post-quantum addresses from the balances the last
+ * Platform address sync left, so run `syncPlatformAddressNow` before it, and
+ * again after it to see the new balances. The wallet has post-quantum
+ * addresses only on a manager opened with `storesPostQuantumAddresses: true`;
+ * on any other, credits received at one are not found. It reads the wallet's
+ * mnemonic when a post-quantum address may pay: without it (a `hostHeld`
+ * wallet before {@link unlockWalletWithMnemonic}) the call rejects with
+ * `domain` `wallet`, `code` 6, and nothing is sent.
+ * iOS: `shieldedShieldWithP2pqkh(walletId:shieldedAccount:paymentAccount:amount:addressSigner:)`.
+ * Android: `shieldedShieldWithP2pqkh(walletId, amount, shieldedAccount, paymentAccount)`.
  */
 export function shieldFromPlatformAddress(managerId: ManagerId, args: ShieldFromPlatformAddressArgs): Promise<void> {
   return call(() => NativeDashSdk.shieldFromPlatformAddress(managerId, args));
@@ -583,8 +617,9 @@ export function dashPaySyncNow(managerId: ManagerId): Promise<DashPaySyncSummary
 
 /**
  * Sends a public `contactRequest` from one of the wallet's identities. Needs
- * the sender's classical DashPay keys, which identities created at protocol
- * version 16 do not have.
+ * the sender's and the recipient's classical DashPay keys. An identity created
+ * at protocol version 16 has none until it adds them
+ * (`prepareClassicalDashPayKeys`, then `updateIdentity`).
  * iOS: `ManagedPlatformWallet.sendContactRequest(senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
  * Android: `dashpay.sendContactRequest(...)` with the manager's signer and
  * mnemonic resolver.

@@ -28,9 +28,8 @@ so far:
   Release APK built without R8): all 42 calls, every event, a JavaScript
   reload, `closeManager` while a sync runs, the error fields, both
   `androidKeySecurityPolicy` values, and calls on a locked device. A Release
-  build with R8 on needs a keep rule (see
-  [Android: R8 minification](#android-r8-minification), tracked in
-  [#7197](https://github.com/dashpay/platform/issues/7197)).
+  build with R8 on has not been run live since the Kotlin SDK gained the keep
+  rule it needs (see [Android: R8 minification](#android-r8-minification)).
 - **iOS: built, not run yet.** Debug and Release build for the iOS
   Simulator, with static libraries and with both `use_frameworks!` linkages;
   a Debug build with `:static` linkage needs React Native built from source
@@ -42,10 +41,21 @@ so far:
   testnet on Android (API 35, `arm64-v8a`, Debug), through a manager close
   and an app restart. On iOS they are covered by the Swift
   SDK's unit tests only, like the rest of the iOS module.
+- **Tracked masternodes** (`locateMasternode`, `trackMasternode`,
+  `trackedMasternodeWithdraw` and the rest; see
+  [Tracked masternodes](#tracked-masternodes)): not run yet on either
+  platform. The TypeScript layer and the example's screens have Jest tests.
+  The Android module compiles against the Kotlin SDK and its JVM tests
+  pass. The iOS module has not been built with these calls yet.
+- **Event subscriptions** (`subscribeToEvents`) and the state transition
+  watch calls: not run yet on either platform. The TypeScript layer and the
+  example's screens have Jest tests, and the iOS module builds in the
+  example's Debug build for the iOS Simulator. The Android module compiles
+  against the Kotlin SDK and its JVM tests pass.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
-  ([#7193](https://github.com/dashpay/platform/pull/7193)); no 5.2 prerelease
-  has shipped since, so the package is not on npm yet. The Kotlin SDK's Maven
+  ([#7193](https://github.com/dashpay/platform/pull/7193)); the 5.2
+  prereleases are there under the tag `5.2-dev`. The Kotlin SDK's Maven
   Central publishing waits on
   [#7159](https://github.com/dashpay/platform/issues/7159).
 
@@ -81,11 +91,14 @@ const subscription = addListener((event) => {
 });
 
 const amount = await parseShieldedTipAmount(manager, '0.5');
-const review = await reviewShieldedTip(manager, walletId, 'alice');
-// Show review.recipient and review.change to the user, then:
+const source = { kind: 'account', account: 0 } as const;
+// Review from the payer that will send: each payer has its own history.
+const review = await reviewShieldedTip(manager, walletId, source, 'alice');
+// Show review.recipient and review.change to the user (`maybePaid`: an
+// earlier tip from this payer may have gone; send only if the user confirms), then:
 try {
   await sendShieldedTip(manager, {
-    walletId, source: { kind: 'account', account: 0 }, username: 'alice',
+    walletId, source, username: 'alice',
     expectedRecipient: review.recipient, amount,
   });
 } catch (error) {
@@ -142,19 +155,9 @@ them instead. See `packages/kotlin-sdk/sdk/src/main/res/xml/`.
 
 ### Android: R8 minification
 
-The Kotlin SDK's library does not ship a keep rule for the DataStore classes
-its secret store uses yet
-([#7197](https://github.com/dashpay/platform/issues/7197)). With R8 on
-(`minifyEnabled = true`), R8 renames their fields, and `createWallet` and
-every mnemonic read fail. Until a release of `org.dashj:dash-sdk-android`
-ships the rule, a host that minifies adds it to its own ProGuard rules
-(`android/app/proguard-rules.pro`):
-
-```proguard
--keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
-    <fields>;
-}
-```
+From version 5.2.0 the Kotlin SDK's library ships the keep rules a host that
+minifies (`minifyEnabled = true`) needs, including the one for the DataStore
+classes its secret store uses. The host adds none of its own.
 
 ### Android: `androidKeySecurityPolicy`
 
@@ -232,7 +235,7 @@ repository (`~/.m2`) under a version of your own:
 
 ```bash
 cd packages/kotlin-sdk
-./build_android.sh   # libdash_sdk_jni.so for arm64-v8a and x86_64, see BUILD_GUIDE_FOR_AI.md
+./build_android.sh   # libdash_sdk_jni.so for arm64-v8a and x86_64
 ./gradlew :sdk:publishToMavenLocal -PsdkVersion=5.2.0-local
 ```
 
@@ -336,9 +339,53 @@ control or remove those paths by hand.
 
 The Swift SDK reads `useDockerSetup`, `platformDAPIAddresses` and
 `platformQuorumURL` from `UserDefaults.standard` when it is created, to point
-itself at a local network. In a host app those are the app's own defaults: do
+itself at a local network. (A devnet manager does not use them: it takes its
+quorum service from `openManager`.) In a host app those are the app's own defaults: do
 not use these three keys for anything else, or `openManager` connects
 elsewhere than the network it was given.
+
+## Devnets
+
+A devnet is opened by its name:
+
+```ts
+const manager = await openManager({ network: 'devnet', devnet: { name: 'mezcal' } });
+await startSpv(manager, {
+  dataDir: `${documentsDir}/SPV/devnet-mezcal`,
+  peers: [],
+  restrictToConfiguredPeers: false,
+});
+```
+
+- The SDK turns the name into the URL of the devnet's quorum service,
+  `https://quorums.<name>.networks.dash.org`, and takes the quorum keys and
+  the DAPI nodes from there. `devnet.quorumUrl` names another service. The
+  SDK checks the name in either case.
+- `startSpv` announces the devnet's name to its peers. With `peers` empty and
+  `restrictToConfiguredPeers: false` it connects to the active masternodes the
+  quorum service lists, since a devnet has no seeds; it rejects with a
+  `bridge` error when none are listed, or when `stopSpv` is called during the
+  lookup. With `peers` empty and `restrictToConfiguredPeers: true` nothing is
+  looked up and SPV starts offline.
+- `network: 'devnet'` without `devnet`, or `devnet` with another network, is
+  refused with a `bridge` error.
+- The calls that take a network for an address format
+  (`validateCoreAddress`, `paymentAddressString`, `paymentAddressBytes`) take
+  `'devnet'` without a name.
+- **All devnets are one network to the SDKs' stores.** One devnet manager can
+  be open at a time, and the rows stored for one devnet show up when another is
+  opened. Delete the devnet's wallets with `deleteWallet`, then clear the app's
+  data, before opening another devnet.
+- **A separate `iosStorePath` per devnet is not enough.** The Keychain is
+  shared, and a phrase has the same wallet id on every devnet: deleting the
+  wallet on one devnet deletes its mnemonic and keys for the others too. Never
+  use one phrase on two devnets in the same app.
+- Name the shielded store and the SPV folder after the devnet, as above.
+- Opening a devnet looks its nodes up over the network, so `openManager` can
+  take several seconds, and rejects when the quorum service does not answer.
+- A `quorumUrl` with `http://` works only if the app allows cleartext traffic
+  (App Transport Security on iOS, the network security configuration on
+  Android).
 
 ## Where the mnemonic lives
 
@@ -380,6 +427,9 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
 - Identity private keys are not covered. The SDKs derive them from the
   mnemonic and store them in the Keychain and in Keystore-wrapped storage
   under either value; `deleteWallet` removes them.
+- Nor is the key `syncKeyExchangeContactRequests` keeps in the same store: one
+  random key per wallet, never derived from the mnemonic, that the secrets of
+  the wallet's key exchanges are wrapped under. `deleteWallet` removes it too.
 - `unlockWalletWithMnemonic` also works on a `stored` wallet: its calls then
   read the held phrase until `lockWallet`, and the stored copy stays.
 - `unlockWallet`, without a mnemonic, is a different call: it verifies the
@@ -500,7 +550,9 @@ names its manager. The events are `shieldedBalance`, `shieldedSyncProgress`,
 that sends events (see [Package layout](#package-layout)): an area module's
 events arrive on the same listener, and `remove()` ends them all. Events emitted while no listener is attached
 are not kept: after attaching, read the current state with `shieldedBalance`.
-`remove()` on the returned subscription stops delivery.
+`remove()` on the returned subscription stops delivery. The events of an
+event subscription (`subscribeToEvents`) do not come here: each goes to its
+own subscription's listener (see [Event subscriptions](#event-subscriptions)).
 
 A `shieldedBalance` event carries the latest state, and a revision can be
 skipped. `dashPaySyncing` mirrors a flag both SDKs read about once a second,
@@ -525,7 +577,78 @@ sends them. On Android the read starts only with `startDashPaySync`, or with
 `dashPaySyncNow` pass before either sends no event (see [Events](#events)).
 
 Neither SDK announces an incoming contact request. Run `syncContactRequests`
-or `dashPaySyncNow` and read `contactLists`.
+or `dashPaySyncNow` and read `contactLists`. Neither of the two reads the
+private requests: `syncPrivateContactRequests` (`core.ts`) reads those of
+protocol version 15, and `syncKeyExchangeContactRequests` (`dashpay.ts`) those
+that came through a key exchange (protocol version 16). An app that shows
+requests runs both when the user refreshes the list.
+
+### Contact requests at protocol version 16
+
+Rust says which kind of request goes to a contact. The order, for every send and
+every accept:
+
+```typescript
+await syncKeyExchangeContactRequests(manager, walletId); // once more before each
+const route = await contactRequestRoute(manager, walletId, identityId, contactId);
+if (route === 'keyExchange') {
+  // Private, and paid from the shielded balance: tell the user first.
+  const outcome = await sendKeyExchangeContactRequest(manager, walletId, {
+    account: 0, senderId: identityId, recipientId: contactId, intent: 'first',
+  }); // 'sent', or 'alreadySent': then nothing was sent or paid
+}
+```
+
+- `classical` names the older calls: `sendContactRequest`,
+  `sendPrivateContactRequest`, `acceptContactRequest`, `acceptPublicContactRequest`,
+  `acceptPrivateContactRequest`. `keyExchangeKeysMissing`
+  and `classicalKeysMissing` name keys the identity has to add first
+  (`prepareKeyExchangeKeys`, `prepareClassicalDashPayKeys`). Pass the prepared
+  rows to `updateIdentity` unchanged, one kind at a time: until one update has
+  landed both kinds are given the same key ids.
+- To accept, call `acceptContactRequestThroughKeyExchange` where the route is
+  `keyExchange`. Look at `contactLists` after the sync first: a sender who is
+  `established` by then was answered before, and there is nothing to pay.
+- Where the route is `classical`, the answer to a request that came privately is
+  paid from the shielded balance too: `privateContact` says so
+  (`receivedPrivately`). Ask the user, then call `acceptPrivateContactRequest`.
+  Else call `acceptPublicContactRequest`, which never pays from the shielded
+  balance: it rejects with `wallet` code 68 and nothing sent where the wallet finds
+  a private request only then. `acceptContactRequest` picks the reply itself, and
+  pays for a private one.
+- `intent: 'rotation'` gives a contact a new shielded address. Offer it only
+  where `latestContactRequests` says `rotation: 'possible'`. `notReadYet` asks for
+  a sync first; the other values name why none can follow. Every call can pay, a
+  repeated one included, so send it only on the user's explicit wish.
+- A contact code belongs to the identity that showed it. `showContactCode` gives the
+  one to show, with its kind and until when it is valid. Who scans one reads its
+  username (`contactCodeUsername`), resolves it (`resolveName`), asks the user about
+  its owner and follows the route: where that is `keyExchange`,
+  `sendKeyExchangeContactRequestFromCode` sends the first request, and
+  `hasContactCodeProof` of its answer says whether it carries the proof that it came
+  from the code. `contactRequestsFromCode` names the senders whose pending requests
+  came from a code the identity showed on this device: show those first. They wait for
+  the user like any other, and nothing is paid without a tap. A code has a key in it:
+  never log it.
+- A reply or rotation uses the newest key exchange between the two identities,
+  whichever of them wrote it, whose recipient still holds the key it was written
+  to, neither disabled nor expired. Only when there is none does it also pay for a
+  new key exchange (58,027,200 credits more). Count payments by entries, not by
+  amount.
+- A send or an accept takes a minute or two. Keep its promise outside the
+  screen that started it, and offer no second one for the pair while it runs: the
+  wallet holds the pair of a request that is being sent as it holds one that is
+  not settled (`privatePairHeld`, `keyExchangeRequestPending`), so its hold alone
+  does not tell the two apart.
+- A sync can end without an error and still leave requests for a later one. The
+  report's `disposition` says so, and its counts do not: `complete` left none,
+  `readAgain` left some that another read may reach, and `blocked` some that
+  another read right now would not reach either (the device's secret store is
+  locked, or a node is behind). Rust reads a second time itself where that helps.
+- `syncContactRequestsReporting` reads the public requests and names the
+  identities it did not cover. It resolves also when Platform answered for none
+  (`reachedNone`). `dashPaySyncNow` counts a wallet as fine when only some of its
+  identities were read.
 
 Core SPV sync (`startSpv`, `stopSpv`) and the Platform address balance sync
 (`startPlatformAddressSync`, `syncPlatformAddressNow`) are started from
@@ -534,12 +657,12 @@ DashPay syncs. Their events (`spvProgress`, `spvTip`,
 `platformAddressSyncWalletResult`, `platformAddressSyncCompleted`; see
 `SyncEvent`) come from the native module `DashSdkSync`, which forwards a
 manager's events from the first call of `sync.ts` that names that manager.
-`resetPlatformAddressSyncState` and `clearShielded` reset what the SDK holds
-in memory and leave the SDK's stored rows as they are: both SDKs leave those
-to the host, and this package never writes the SDKs' stores (on Android the
-Kotlin SDK forgets the stored post-quantum addresses' proven state in its own
-`PlatformBalanceSyncService.clearLocalState`, which this package does not
-call). The Platform address sync events and `syncPlatformAddressNow`'s result
+`resyncWallet` is the recovery for a wallet whose synced data is wrong or
+stuck: it reads the chain again and deletes nothing.
+`resetPlatformAddressSyncState` resets what the SDK holds in memory and leaves
+the SDK's stored rows as they are: both SDKs leave those to the host, and this
+package never writes the SDKs' stores.
+The Platform address sync events and `syncPlatformAddressNow`'s result
 carry a pass id: after a reset, drop every event whose id is below the one
 `syncPlatformAddressNow` resolved, which came from a pass that began before
 the reset.
@@ -555,7 +678,195 @@ broadcasts the lock through the manager's SPV client: start it with
 
 The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
 opened with `storesPostQuantumAddresses: true`; without it neither SDK
-stores such addresses.
+stores such addresses. From protocol version 16 they are the only addresses
+of the wallet that can receive credits.
+
+`transferPlatformCreditsToDestinations`, `withdrawPlatformCredits`,
+`withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the
+account's P2PKH and post-quantum addresses alike. To sign for a post-quantum
+address Rust reads the wallet's mnemonic, so a `hostHeld` wallet must be
+unlocked first; otherwise the call rejects as described in
+[Where the mnemonic lives](#where-the-mnemonic-lives), with nothing sent. The
+balances these calls resolve with are those of P2PKH addresses: the list is
+empty when only post-quantum addresses changed, and `postQuantumAddresses`
+has the new balances.
+
+`registerIdentityFromAddresses`, `topUpIdentityFromAccountAddresses`
+(`identities.ts`) and `shieldFromPlatformAddress` (`core.ts`) do the same, and
+need the mnemonic in the same way. `topUpIdentityFromAddresses` is the older
+top-up: its caller names the inputs, which can be P2PKH addresses only.
+
+## Tracked masternodes
+
+A tracked masternode is one the user follows without a wallet that owns it.
+The calls are in `src/sync.ts`, beside the ones for a wallet's own
+masternodes (`masternodes`, `masternodeWithdrawalKeys`,
+`masternodeWithdraw`), and return the same `Masternode` record with `source`
+`tracked`. Rust reads the search text, keeps the set and decides what a key
+is and what it may sign; the package copies values.
+
+| Call | What it does |
+|---|---|
+| `locateMasternode(manager, query, searchPlatform)` | Finds the masternodes an IP, a proTxHash (as explorers print it) or a private key names. For a key each match lists the roles it fills (`matchedKeys`). `searchPlatform` also asks Platform for the owner and payout roles, which shows a node the key's hash: pass `true` only when the user asked for it. |
+| `trackMasternode(manager, proTxHash, label?)` | Starts tracking; resolves the new record. Rejects when it is tracked already. |
+| `trackedMasternodes(manager)` | The tracked set, in the order tracked. |
+| `refreshTrackedMasternode(manager, proTxHash)` | Asks the network for the list entry, the Platform identities and, once, the registration. An owner-key withdrawal needs one refresh first, which learns the owner key hash. |
+| `setTrackedMasternodeLabel(manager, proTxHash, label)` | Renames; `null` or a blank label clears it. |
+| `untrackMasternode(manager, proTxHash)` | Stops tracking; resolves whether a record existed. |
+| `trackedMasternodesAreDurable(manager)` | Whether the set is still there after a restart. |
+| `masternodeCapabilities(roles)` | What a host that holds the keys of `roles` can do (`canWithdraw`, `canVote`, `canUpdateService`, `identifiesPlatformNode`). Rust decides: never derive a capability from a role in JavaScript. No manager, no network. |
+| `verifyMasternodeKey(manager, proTxHash, role, key)` | Checks a private key against a role's key of a masternode, locally: `matches`, `doesNotMatch`, or `unverifiable` (the reference is not known; not a pass). |
+| `trackedMasternodeWithdraw(manager, { proTxHash, amountCredits, role, key, destinationAddress? })` | Withdraws credits of an evonode's Platform identity to Core, signed with the owner key (`role` `owner`: pays the registered payout address) or the payout address key (`ownerPayout`: pays `destinationAddress`, or the payout address). Resolves the remaining balance. |
+
+A `proTxHash` is 32 bytes of hex in wire order, as a match and a record
+carry it (see [Encoding](#encoding)); the claimable balance is the balance
+of the identity whose id is those bytes reversed (`getIdentityBalance`).
+
+The tracked set is stored per network where `trackedMasternodesAreDurable`
+resolves `true`, and `loadWallets` reads it back, with or without a stored
+wallet. Call `loadWallets` on a newly opened manager before the first
+change to the set: each change stores the whole set the manager holds in
+place of the stored one.
+
+**The withdrawal pays.** Only after a rejection whose `delivery` is `notSent`
+may a withdrawal be submitted again without a check: nothing left the wallet.
+Once the withdrawal may have reached a node, any outcome
+short of the proved balance rejects with wallet code 42
+(`masternodeWithdrawalUnconfirmed`): it may have executed. After that error,
+after a rejection whose `delivery` is `maybeSent`, and after one with no
+`delivery` at all, do not withdraw again before checking whether the
+withdrawal went through, for example that the payout arrived on Core. The
+claimable balance alone does not prove it: the evonode's rewards, another
+withdrawal or a transfer change it too.
+
+A key that is not the chosen role's key of this masternode is refused as
+`notSent`, with `retryable` `false`: repeating the same call is no use, and a
+new attempt with the right key can be made at once. Text that is not a key, or a WIF of another network, is refused
+before anything is sent as well, but without a `delivery`. Call
+`verifyMasternodeKey` first: it rejects for such text and sends nothing. Use
+only that it rejects, not its verdict: it prefers a loaded wallet's record of
+the masternode over the tracked one, and the withdrawal checks the key
+against the tracked record itself.
+
+**The key and the search text are secrets.** An owner or payout key is used
+for the one call it is passed to and stored nowhere, on either platform, and
+`locateMasternode`'s `query` can be a private key. Neither native module logs
+such a text, puts it in an error message, caches it or stores it; a rejection
+names the argument, never its value. What the copies are:
+
+- **JavaScript.** A string cannot be zeroed. Hold it in memory only for the
+  one call (not in navigation state, a store, a log or the clipboard) and
+  drop every reference when the call returns.
+- **Android.** The text crosses React Native as a `java.lang.String`, which
+  cannot be zeroed either. The Kotlin SDK copies it to UTF-8 bytes, which it
+  zeroes before the call returns, and the JNI layer reads those bytes into a
+  buffer it zeroes after the one C call. The wallet function behind it makes
+  one more copy for the call and does not zero it.
+- **iOS.** The text crosses React Native as an `NSString` and reaches the
+  wallet function as a C string. The Swift SDK zeroes nothing, and the wallet
+  function's own copy is not zeroed either.
+
+Platform differences: a failed read of `trackedMasternodes` rejects on both
+platforms (unlike `masternodes`, which returns an empty list on iOS). On iOS a `query`,
+`key`, `label` or `destinationAddress` that contains a NUL character is a
+`bridge` error before the SDK call. Both native modules refuse a role name
+they do not know with a `bridge` error; which roles a call takes is Rust's
+to say.
+
+Not in this package: the Swift SDK's calls that update a tracked
+masternode's service (`trackedMasternodeUpdateService` and its prepare
+call), which the Kotlin SDK does not have either.
+
+## Event subscriptions
+
+`subscribeToEvents(manager, filters, options, listener)` (`src/platform.ts`)
+streams the committed state transitions that match any of `filters`, from
+protocol version 16. It wraps the Swift SDK's `SDK.subscribeToEvents` and its
+`PlatformEventSubscription`, and the Kotlin SDK's `Sdk.subscribeToEvents` and
+its `EventSubscription`, over the Rust SDK's `subscribe_to_events`, which
+decides everything: the sources, reconnects, proofs, what a checkpoint means
+and when the subscription is interrupted.
+
+```typescript
+import { subscribeToEvents, isDashSdkError } from '@dashevo/react-native-sdk';
+
+const subscription = await subscribeToEvents(
+  manager,
+  [{ type: 'documents', dataContractId: contractId, documentTypeName: 'note' }],
+  { fromBlockHeight: saved }, // a decimal string; leave it out for a live start
+  (event) => {
+    if (event.type === 'stateTransition') show(event.blockHeight, event.stateTransitionHash);
+    if (event.type === 'checkpoint') save(subscription.resumeHeight);
+    if (event.type === 'interrupted') pollAnotherWay();
+  },
+);
+
+const end = await subscription.ended; // after subscription.remove(), its manager's close, or an SDK error
+save(end.resumeHeight);
+if (end.kind === 'failed') report(end.error); // a DashSdkError, as every call rejects with
+```
+
+- **Types.** The filters, options and events have the web SDKs' names and
+  tags (`StateTransitionFilter`, `SubscribeToEventsOptions`,
+  `SubscriptionEvent`), with this package's encodings: heights, times and
+  durations are decimal strings, hashes and the transition bytes hex, and
+  where and price clauses JSON text in the form `queryDocuments` takes its
+  `where` (`[{"field": …, "operator": …, "value": …}]`; a price clause is one
+  clause without its field). An option left out keeps the Rust SDK's
+  default; this package has no defaults of its own and checks no count,
+  size or combination: the Rust SDK refuses what it does not take.
+- **Opening.** The promise resolves once the subscription is open, with
+  its first resume height in `subscription.resumeHeight`. A refused open
+  rejects it, as every call rejects: below protocol version 16 the Rust SDK
+  refuses with `ProtocolVersionNotActive`.
+- **The end.** `subscription.ended` resolves, and never rejects, with
+  `{ kind: 'removed' }` after `remove()`, `{ kind: 'managerClosed' }` when
+  the manager closes, or `{ kind: 'failed', error }` when an SDK error ended
+  it, `error` a `DashSdkError` with the same fields as a rejection. Each
+  carries the final `resumeHeight`: save it and pass it as `fromBlockHeight`
+  to continue. The SDK's errors are terminal: open a new subscription.
+- **One event at a time.** The native module reads the next event from the
+  SDK only after the listener has returned for the one before (JavaScript
+  acknowledges each event), so a slow listener slows the read and at most
+  one event waits between the SDK and the listener. The resume height
+  therefore never passes an event the listener did not receive. The listener
+  is never called before `subscribeToEvents` resolves, nor after `remove()`;
+  one that throws still gets the next event.
+- **Lifecycle.** `remove()` cancels the subscription natively and stops
+  delivery at once; calling it again does nothing. Closing its manager ends
+  it (`managerClosed`), and so does a JavaScript reload, which cancels every
+  subscription of the torn-down module and reports nothing. No native
+  subscription outlives the JavaScript instance that opened it.
+- **What the events mean** is the Rust SDK's: a `checkpoint` at height h
+  says every match through h was delivered, and the resume height is h + 1;
+  delivery is at least once; a transition that failed is never delivered;
+  `matchedFilters` and `matchedBatchPositions` are the node's word, not
+  proved; `interrupted` means no source can stream until `resumed`.
+
+Where the platforms differ:
+
+- A price clause that is not a JSON object of exactly a string `operator`
+  and a `value` is a `bridge` error on Android, where the Kotlin SDK takes
+  the two apart (`PriceClause`), and the Rust SDK's `sdk` error on iOS,
+  where the Swift SDK passes the text whole.
+- A manager that closes while a subscription opens: the open rejects with a
+  `bridge` error, or, when the open had already been reported, the
+  subscription ends `managerClosed` at once. On Android which of the two
+  happens depends on timing; on iOS the second only when the close comes
+  after the open returned.
+- The resume height `subscribeToEvents` resolves with is the one the SDK
+  reports at the open on iOS. On Android it can already be one checkpoint
+  later, when that checkpoint was read before the open was reported; the
+  checkpoint is then the first event delivered.
+
+The manager's own subscription, the state transition watch, which wakes the
+Platform address and DashPay syncs on a match, is read and set with
+`isStateTransitionWatchRunning`, `isStateTransitionWatchStreaming`,
+`setStreamPlatformAddresses` and `streamsPlatformAddresses` (`src/sync.ts`).
+`setStreamPlatformAddresses` is off on every new manager, and turning it on
+tells the nodes streamed from which addresses belong together (see its doc
+comment): a host that keeps the choice sets it again on each manager it
+opens.
 
 ## Errors
 
@@ -567,15 +878,20 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise. For an error an SDK raised itself before calling Rust, `null` on Android and the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
+| `documentActionNotPermitted` | For code 40156 with a typed refusal, `documentId` and `actorId` in lowercase hex, `documentTypeName`, `action` and `reason` (`FieldsNotGranted` or `NotPermitted`). Otherwise `null`, including when either ID cannot be decoded as 32 bytes. |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
+| `platformRefusal` | Whether to show the rejection as Platform's refusal, as Rust's wallet marked it: `true` only for a `maybeSent` rejection Platform's consensus rules refused (`consensusCode` names the rule). It stays `maybeSent`, with its hold: show "Platform refused this" with the code and ask the user to check before trying again. `false` for every other error |
 | `message` | For people, not for branching |
 | `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |
 | `batchMayStillExecute` | For a failed batch call: whether the batch may still execute, as the SDK error says (iOS `BatchError.mayStillExecute`, Android `BatchException.mayStillExecute`); `null` for every other error |
 
 A `maybeSent` payment may still execute: show it as pending and never send it
-again. The codes are the SDKs' own; this package does not map them.
+again. One with `platformRefusal` `true` keeps that hold: nothing proves the
+signed transition never reached the network, so show it as Platform's refusal
+and ask the user to check before trying again. The codes are the SDKs' own;
+this package does not map them.
 
 `delivery` is passed on as the SDK error carries it; the module does not clear
 it for calls that do not pay. Rust classifies the wallet errors it raises,
@@ -583,7 +899,8 @@ so a call that moves no money can reject with `notSent` or `maybeSent`.
 Branch on `delivery` only after a call that pays, and ignore it otherwise. It
 is `null` when the error carries no class:
 
-- every `keystore` and `bridge` error;
+- every `keystore` and `bridge` error, but for the calls that pay for a
+  contact request through a key exchange (see below);
 - a `wallet` error that nothing classified;
 - `sdk` errors, on both platforms: on iOS every one (the Swift SDK's
   `SDKError` has no class), on Android those the native layer reported no
@@ -609,9 +926,70 @@ recipient:
   refusal came from a different tip being sent, and this one can be tried when
   that one has ended.
 
-`reviewShieldedTip`'s `unresolved` is not part of that rule. `true` means a
-saved payment to the recipient may still execute. `false` does not mean an
-earlier payment failed, and it does not cover a tip that is still being sent.
+Four more wallet codes refuse a tip with `notSent` and are not retried as they
+are:
+
+- 86 (`shieldedTipRecipientMismatch`): the `contactIdentityId` was given and
+  the name now belongs to another identity.
+- 95 (`shieldedTipNameNotFound`): the name does not exist.
+- 96 (`shieldedTipNoShieldedAddress`): no valid shielded address is published
+  for the name: its identity has no DashPay profile, or the profile has none.
+- 97 (`shieldedTipRecipientChanged`): the name now resolves to another identity
+  or address than `expectedRecipient`. Review and confirm again.
+
+`reviewShieldedTip` rejects with the first three, `sendShieldedTip` with all
+four.
+
+Wallet codes 120 to 128 say why a key exchange, or a contact request through
+one, was not written, each with `notSent`. `sendKeyExchangeContactRequest`,
+`sendKeyExchangeContactRequestFromCode` and
+`acceptContactRequestThroughKeyExchange` give them, and
+`KEY_EXCHANGE_ERROR_CODES` names them:
+
+| Code | Name | What to do |
+|---|---|---|
+| 120 | `noShieldedFunds` | Shield funds into the account |
+| 121 | `shieldedBalanceNotKnown` | Run the shielded sync, then call again |
+| 122 | `signingKeyMissing` | Add the keys: `prepareKeyExchangeKeys`, then `updateIdentity` |
+| 123 | `recipientUnavailable` | Nothing: the recipient holds no key for key exchanges, or does not exist |
+| 124 | `pending` | Show the pair as pending; the shielded sync settles it |
+| 125 | `alreadyEstablished` | Use the exchange the wallet keeps |
+| 126 | `readNotSettled` | Call again when `retryable` is `true` |
+| 127 | `signingTurnedOff` | Nothing: the network turned ECDSA P-384 off |
+| 128 | `requestsUsedUp` | Nothing: the identity can send this contact no further request. The contact stays as it is |
+
+Every payment from the shielded pool, these calls included, can also give code
+130 (`SHIELDED_BALANCE_HELD_ERROR_CODE`) with `notSent`: the free notes of the
+account do not cover it, and others are held by an earlier payment that is not
+settled yet. The held amount is not gone. `shieldedBalance` gives it as
+`ordinaryReservedCredits`, and per account as `reservedCredits`. A shielded sync
+settles the earlier payment. Never offer to pay that one again.
+
+The three calls also give code 71, which `delivery` tells apart. With `notSent`
+another private request to the contact is being sent, or may already be paid
+for: run `syncKeyExchangeContactRequests` before trying again. With `maybeSent`
+it is this request, paid for and not read back yet: the same sync reads it. After
+a `maybeSent` (71, or 18 when the payment itself is unconfirmed) never offer a
+new send. A `first` request, or an accept, may be asked for once more when the
+user says so: Rust finds one that arrived, refuses while its payment may still
+land, and pays only once it cannot. A `rotation` must never be repeated so.
+`sendKeyExchangeContactRequestFromCode` gives code 86 with `notSent` where the
+username of the code belongs to another identity than `recipientId` by now:
+resolve it again and ask the user about the new owner.
+Every rejection of these three calls by the module carries a `delivery`, `bridge`
+errors included. What fails before the call that pays (an argument, an unknown
+manager, a request the wallet does not hold) is `notSent`; an error without a
+class of its own from then on is `maybeSent`. On Android the Kotlin SDK says when
+it starts to pay. The Swift SDK does not, so on iOS what it refuses itself, such
+as a call while its manager shuts down, is `maybeSent` too. An error with no
+`delivery`, such as one React Native raises for an argument of the wrong type,
+is still to be read as `maybeSent`: only `notSent` says that nothing went out.
+`syncKeyExchangeContactRequests` rejects with code 70 on a network below
+protocol version 16.
+
+`reviewShieldedTip`'s `unresolved` is not part of the rule for code 85. `true`
+means a saved payment to the recipient may still execute. `false` does not mean
+an earlier payment failed, and it does not cover a tip that is still being sent.
 
 A batch (`executeBatch`) whose `batchMayStillExecute` is `true` must never
 be signed again, its items neither together nor one by one, until
@@ -635,9 +1013,10 @@ parser's refusal, for one item the two-item minimum, for two or more without
 a pending-batch store wallet code 110, and otherwise `consensusCode` 10412
 (`MaxDocumentsTransitionsExceededError`). The package passes the list on and
 checks neither count. The three batch calls also need the wallet's durable
-pending-batch store, which a wallet takes from its shielded binding: call
-`configureShielded` and `bindShielded` for the wallet first, in every
-process; without it they reject with wallet code 110
+pending-batch store, which every wallet of a manager has once
+`configureShielded` has run on that manager: call it once per manager, in
+every process. No `bindShielded` and no seed is needed. Without the store
+they reject with wallet code 110
 (`PendingBatchStoreUnavailable`; on iOS `executeBatch` reports it with a
 `null` code). The doc comment of `executeBatch` lists every refusal.
 
@@ -647,10 +1026,12 @@ is passed on unchanged.
 
 Where the two SDKs differ, the difference is passed on, not hidden:
 
-- For an identity the wallet does not hold, `getOwnProfile`, `contactLists`
-  and `privateContact` reject on iOS and resolve `null` or empty lists on
-  Android. `acceptContactRequest` rejects on both, with the SDK's `wallet`
-  error on iOS and a `bridge` error on Android.
+- For an identity the wallet does not hold, `getOwnProfile`, `contactLists`,
+  `privateContact` and `keyExchangeRequestPending` reject on iOS and resolve
+  `null`, `false` or empty lists on Android. `acceptContactRequest`,
+  `acceptPublicContactRequest` and
+  `acceptContactRequestThroughKeyExchange` reject on both, with the SDK's
+  `wallet` error on iOS and a `bridge` error on Android.
 - An argument an SDK refuses before it calls Rust is a `wallet` error on iOS
   and a `bridge` error on Android, and the two SDKs do not refuse the same
   values: a sync interval of `"0"`, an amount of `"0"`, and a page count or
@@ -673,7 +1054,7 @@ The module itself rejects, as `bridge` errors: an unknown manager id, a second
 `openManager` for a network that already has an open manager, an argument or
 field that is missing, `null` or of the wrong type, a number that is not a
 whole number in range, a value that is not hex of the length its type has or
-not a decimal number, and `acceptContactRequest` when the wallet holds no
+not a decimal number, and the accept calls when the wallet holds no
 incoming request from that sender.
 
 On iOS:
@@ -706,25 +1087,27 @@ On iOS:
   `seedShieldedPoolNotes` in `src/shielded.ts`) spend from the Core wallet
   the SDK holds for the wallet id, not from Core funds the host keeps
   elsewhere.
-- **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
-  DAPI configuration at construction yet.
-- **Stored-key masternode votes on Android, from React Native alone.** The
-  Kotlin SDK signs a masternode vote only with a voting key recorded on the
-  loaded identity's stored row. `storeMasternodeKey` stores a voting key on
-  Android only for an identity whose row is already stored on the manager's
-  network (`MasternodeVotingKeyStore.storeIfAbsent`), and rejects otherwise.
-  The Kotlin SDK call that writes the row of a loaded masternode identity
-  with its voting key (`MasternodeVotingKeyStore.storeLoadedIdentity`) has
-  no call in this package yet, so on Android the stored-key votes of
-  `voting.ts` sign only for rows the host app stored natively. On iOS a
-  React Native host can load the masternode, store its voting key with
-  `storeMasternodeKey` and vote. Owner and payout keys are stored on iOS
-  only.
-- Contacts for identities created at protocol version 16 need the
-  post-quantum contact flow, which is not built in the SDKs yet (see
-  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).
-  `prepareShieldedIdentityAddress` refuses such identities until
-  [#6651](https://github.com/dashpay/platform/issues/6651).
+- **Regtest and explicit DAPI addresses.** A manager opens on mainnet, on
+  testnet or on a named devnet (see [Devnets](#devnets)).
+- **Storing a masternode's owner and payout keys on Android.** The Kotlin
+  SDK has no slot for them, so `storeMasternodeKey('owner' | 'payout')`
+  rejects on Android and stores them on iOS only. This is decided, not
+  pending (decision D-48): Android keeps only the voting key, the iOS slots
+  and the `owner` and `payout` key kinds of this package stay, and
+  SwiftExampleApp no longer imports those two keys
+  ([#7680](https://github.com/dashpay/platform/pull/7680)). Stored-key votes
+  need only the voting key, which `loadAndStoreMasternodeIdentity` stores on
+  both platforms, and a withdrawal with an owner or payout key takes the key
+  for that one call, on both platforms, without storing it
+  (`trackedMasternodeWithdraw`, see
+  [Tracked masternodes](#tracked-masternodes)).
+- **The contact step of an invitation.** No call sends the request to the inviter. A
+  host resolves the name the invitation gives (`resolveName`), asks
+  `contactRequestRoute`, and sends to the identity.
+- **Paying a contact made through a key exchange on Core.** Such a request gives
+  no Core address, so `reserveContactPaymentAddress` and `sendDashPayPayment`
+  are refused before anything is sent. Pay
+  `privateContact(...).shieldedAddress` with `shieldedTransfer`.
 
 ## Packaging
 
@@ -770,7 +1153,7 @@ the public API is the same whichever file a call lives in.
 |---|---|---|
 | First calls: managers, wallets, names, profiles, shielded pool, DashPay sync, contacts, `addListener` | `src/core.ts` | `DashSdk` |
 | Wallets: mnemonics, wallets, accounts, balances, transactions, Core payments | `src/wallet.ts` | `DashSdkWallet` |
-| Sync: Core SPV and Platform sync | `src/sync.ts` | `DashSdkSync` |
+| Sync: Core SPV and Platform sync, a wallet's masternodes, tracked masternodes | `src/sync.ts` | `DashSdkSync` |
 | Platform addresses | `src/addresses.ts` | `DashSdkAddresses` |
 | Identities | `src/identities.ts` | `DashSdkIdentities` |
 | Names (DPNS) | `src/names.ts` | `DashSdkNames` |
@@ -779,7 +1162,7 @@ the public API is the same whichever file a call lives in.
 | Shielded pool | `src/shielded.ts` | `DashSdkShielded` |
 | Contracts, documents, moderation | `src/contracts.ts` | `DashSdkContracts` |
 | Tokens | `src/tokens.ts` | `DashSdkTokens` |
-| Platform queries, blocks, state transitions, diagnostics, settings | `src/platform.ts` | `DashSdkPlatform` |
+| Platform queries, blocks, state transitions, event subscriptions, diagnostics, settings | `src/platform.ts` | `DashSdkPlatform` |
 
 An area's module is added with its first call; until then its
 `src/<area>.ts` is an empty stub, except voting's, which that first call
@@ -804,11 +1187,14 @@ Shared plumbing, which areas use and do not edit:
   own file (see `types.ts`).
 - iOS: `DashSdkCalls` (read every argument first, then run one SDK call on
   the main actor; find a manager by id in any module, process-wide, and a
-  loaded wallet); `DashSdkArguments`, `DashSdkMarshal` and `DashSdkErrors`;
+  loaded wallet); `DashSdkPayments` (the same for a call that pays, whose
+  rejection says whether something may have been sent); `DashSdkArguments`,
+  `DashSdkMarshal` and `DashSdkErrors`;
   a manager entry's `onClose` hooks; `DashSdkEmitGate` for a module that
   emits events.
 - Android: `ModuleCalls` (the coroutine scope, settling promises, the
   manager and wallet lookups, an `EventGate` for a module's own emitter);
+  `PaidResults` (what a call that pays needs, `launchPayingOnce` among it);
   `Args`, `Marshal`, `Results` and `ErrorInfo`; `ManagerEntry.onClose`.
 
 An area's own converters go in its own files (a Swift extension, a Kotlin

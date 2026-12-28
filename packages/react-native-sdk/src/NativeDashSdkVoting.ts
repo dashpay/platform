@@ -250,6 +250,23 @@ export type NativeMasternodeKeyStoreOutcome = {
   storedKeyDigest?: string;
 };
 
+/**
+ * Plain shape of `MasternodeIdentityStore`: `kind` is `saved` (with `role`,
+ * `identityId`, `votingKeyCheck`, `key` and `checkRecorded`), `keyRefused`
+ * (with `role`, `identityId`, `message` and `checkRecorded`) or `refused`
+ * (with `message`, `votingKeyRefusedFor` and `checkRecorded`).
+ */
+export type NativeMasternodeIdentityStore = {
+  kind: string;
+  role?: string;
+  identityId?: string;
+  votingKeyCheck?: NativeMasternodeVotingKeyCheck | null;
+  key?: NativeMasternodeKeyStoreOutcome;
+  checkRecorded?: boolean;
+  message?: string;
+  votingKeyRefusedFor?: string | null;
+};
+
 export interface Spec extends TurboModule {
   // Emergency switches
   fetchEmergencySwitches(managerId: string): Promise<NativeEmergencySwitchSnapshot>;
@@ -296,6 +313,12 @@ export interface Spec extends TurboModule {
     choice: string,
     voter: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  castDecisionProposalVoteWithWaitResult(
+    managerId: string,
+    proposalId: string,
+    choice: string,
+    voter: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Multiple choice proposals
   fetchMultipleChoiceProposal(managerId: string, proposalId: string): Promise<NativeMultipleChoiceProposal | null>;
@@ -343,6 +366,12 @@ export interface Spec extends TurboModule {
     choice: CodegenTypes.UnsafeObject,
     voter: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  castMultipleChoiceProposalVoteWithWaitResult(
+    managerId: string,
+    proposalId: string,
+    choice: CodegenTypes.UnsafeObject,
+    voter: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Contested resources (DPNS contests)
   normalizeDpnsLabel(managerId: string, label: string): Promise<string>;
@@ -354,6 +383,10 @@ export interface Spec extends TurboModule {
     label: string,
   ): Promise<NativeContestVoteState | null>;
   castContestedResourceVote(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  castContestedResourceVoteWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   castMasternodeContestedResourceVote(
     managerId: string,
     walletId: string,
@@ -372,6 +405,10 @@ export interface Spec extends TurboModule {
     proTxHash: string,
     votingAddress: string,
   ): Promise<NativeMasternodeVotingKeyCheck>;
+  loadAndStoreMasternodeIdentity(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeMasternodeIdentityStore>;
   storedMasternodeVoters(managerId: string): Promise<Array<NativeStoredMasternodeVoter>>;
   storedMasternodeVotingAddress(managerId: string, voter: CodegenTypes.UnsafeObject): Promise<string>;
   storeMasternodeKey(

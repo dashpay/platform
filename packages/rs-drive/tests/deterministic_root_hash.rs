@@ -324,7 +324,8 @@ mod tests {
             // contract is DashPay v4, whose profile holds a post-quantum Platform address in a
             // new property, with a rule for it and one for the address of the earlier types,
             // and the private `privateContactRequestV2` type, whose 256 stores (one per bucket)
-            // the insert creates.
+            // the insert creates. Its `contactRequest` and `privateContactRequest` types are as
+            // DashPay v3 has them.
             _ => "0c6d391d3831b20a477d9715706e2ada274f3582f877f1d5df4b3c1c1d723733",
         };
 

@@ -39,9 +39,12 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.RecipientPicker
+import org.dashfoundation.example.ui.components.RecipientSelectionSaver
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.toHex
 
 /**
  * Transfer credits from one identity to another — port of
@@ -65,18 +68,18 @@ fun TransferCreditsScreen(identityIdHex: String, navController: NavHostControlle
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val wallet = rememberManagedWalletFor(identity?.walletId)
 
-    var recipientHex by rememberSaveable { mutableStateOf("") }
+    var recipient by rememberSaveable(stateSaver = RecipientSelectionSaver) { mutableStateOf(null) }
     var amountText by rememberSaveable { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     var submitGeneration by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
-    var done by remember { mutableStateOf(false) }
+    // Whom the last transfer went to, as shown when it was submitted.
+    var submittedTo by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val amount = amountText.toLongOrNull()
-    val recipientValid = runCatching { recipientHex.trim().hexToBytes().size == 32 }.getOrDefault(false)
     val balance = identity?.balance ?: 0L
-    val canSubmit = wallet != null && recipientValid && amount != null && amount > 0 && amount <= balance
+    val canSubmit = wallet != null && recipient != null && amount != null && amount > 0 && amount <= balance
 
     Scaffold(
         topBar = {
@@ -105,14 +108,14 @@ fun TransferCreditsScreen(identityIdHex: String, navController: NavHostControlle
             }
 
             FormSection(title = "Recipient") {
-                OutlinedTextField(
-                    value = recipientHex,
-                    onValueChange = { recipientHex = it },
-                    label = { Text("Recipient identity ID (hex)") },
-                    singleLine = true,
-                    isError = recipientHex.isNotBlank() && !recipientValid,
-                    modifier = Modifier.fillMaxWidth().testTag("transferCredits.recipient"),
-                )
+                identity?.let {
+                    RecipientPicker(
+                        selection = recipient,
+                        onSelectionChange = { picked -> recipient = picked },
+                        networkRaw = it.networkRaw,
+                        excludeIdentityIdHex = idBytes.toHex(),
+                    )
+                }
             }
 
             FormSection(title = "Amount") {
@@ -126,9 +129,9 @@ fun TransferCreditsScreen(identityIdHex: String, navController: NavHostControlle
                 )
             }
 
-            if (done) {
+            submittedTo?.let {
                 Text(
-                    "Transfer submitted.",
+                    "Transfer to $it submitted.",
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("transferCredits.done"),
                 )
@@ -143,8 +146,10 @@ fun TransferCreditsScreen(identityIdHex: String, navController: NavHostControlle
                 val mgr = manager ?: return@SubmitButton
                 val w = wallet ?: return@SubmitButton
                 val amt = amount ?: return@SubmitButton
-                val toId = recipientHex.trim().hexToBytes()
+                val to = recipient ?: return@SubmitButton
+                val toId = to.identityIdHex.hexToBytes()
                 isSubmitting = true
+                submittedTo = null
                 val generation = ++submitGeneration
                 scope.launch {
                     try {
@@ -163,7 +168,7 @@ fun TransferCreditsScreen(identityIdHex: String, navController: NavHostControlle
                             amount = amt,
                             signerHandle = mgr.signerHandle,
                         )
-                        if (generation == submitGeneration) done = true
+                        if (generation == submitGeneration) submittedTo = to.label
                     } catch (e: Exception) {
                         if (generation == submitGeneration) error = e.message ?: "Transfer failed"
                     } finally {

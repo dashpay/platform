@@ -31,8 +31,8 @@
  *
  * Every promise rejects with code `NATIVE_ERROR_CODE` (`errors.ts`) and
  * `userInfo` holding `domain`, `code`, `consensusCode`, `consensusKind`,
- * `delivery`, `heldAssetLock`, `retryable` and `message` (see `DashSdkErrorInfo` in
- * `types.ts`).
+ * `documentActionNotPermitted`, `delivery`, `heldAssetLock`, `retryable`, `platformRefusal` and `message`
+ * (see `DashSdkErrorInfo` in `types.ts`).
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -59,6 +59,7 @@ export type NativeDashPayProfile = {
 export type NativeShieldedAccountBalance = {
   account: number;
   spendableCredits: string;
+  reservedCredits: string;
   established: boolean;
   lastScannedIndex: string | null;
   source: string;
@@ -68,6 +69,7 @@ export type NativeShieldedAccountBalance = {
 export type NativeShieldedBalanceState = {
   kind: string;
   ordinarySpendableCredits?: string;
+  ordinaryReservedCredits?: string;
   ordinaryBalanceEstablished?: boolean;
   accounts?: Array<NativeShieldedAccountBalance>;
 };
@@ -85,10 +87,11 @@ export type NativeShieldedTipRecipient = {
   address: string;
 };
 
-/** Plain shape of `ShieldedTipRecipientChange`: `kind` is `new`, `unchanged` or `changed`; `previous` only for `changed`. */
+/** Plain shape of `ShieldedTipRecipientChange`: `kind` is `new`, `unchanged`, `changed` or `maybePaid`; `previous` only for `changed`, `recipient` only for `maybePaid`. */
 export type NativeShieldedTipRecipientChange = {
   kind: string;
   previous?: NativeShieldedTipRecipient;
+  recipient?: NativeShieldedTipRecipient;
 };
 
 /** Plain shape of `ShieldedTipReview`. */
@@ -119,6 +122,7 @@ export type NativeShieldedActivityEntry = {
   identityId: string | null;
   counterparty: string | null;
   memo: string | null;
+  memoText: string | null;
 };
 
 /** Plain shape of `ContactLists`. */
@@ -230,6 +234,7 @@ export interface Spec extends TurboModule {
   reviewShieldedTip(
     managerId: string,
     walletId: string,
+    source: CodegenTypes.UnsafeObject,
     username: string,
     contactIdentityId: string | null,
   ): Promise<NativeShieldedTipReview>;

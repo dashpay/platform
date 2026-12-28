@@ -223,6 +223,7 @@ impl TenderdashStatus {
                     st_error,
                 )),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
 

@@ -28,6 +28,7 @@ use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::{AddressInfo, Utxo};
 use platform_wallet::changeset::{
     AccountAddressPoolEntry, CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -92,8 +93,8 @@ fn used_set(persister: &SqlitePersister, w: &WalletId) -> Vec<Address> {
 }
 
 fn external_infos(seed_byte: u8) -> Vec<AddressInfo> {
-    let wallet = Wallet::from_seed_bytes(
-        [seed_byte; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed_byte; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

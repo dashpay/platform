@@ -11,6 +11,7 @@ describe('getServicesScopeFactory', () => {
 
     beforeEach(async function it() {
       mockDockerCompose = { inspectService: this.sinon.stub() };
+      mockDockerCompose.inspectServiceReplicas = async () => [await mockDockerCompose.inspectService()];
 
       config = getConfigMock(this.sinon);
 
@@ -39,6 +40,19 @@ describe('getServicesScopeFactory', () => {
         expect(service.image).to.be.equal('fakeImageId');
         expect(service.status).to.be.equal('running');
       }
+    });
+
+    it('should report a stale second replica when the first is already running the prepared image', async () => {
+      const instances = ['current', 'stale'].map((Image) => ({ Image, State: { Status: 'running' } }));
+      mockDockerCompose.imageState = () => ({ pins: { mock: { imageId: 'current' } }, floors: {} });
+      mockDockerCompose.inspectService.resolves(instances[0]);
+      mockDockerCompose.inspectServiceReplicas = async () => instances;
+      mockDockerCompose.getServiceReplicas = async () => ({ mock: 2 });
+      const { mock } = await getServicesScope(config);
+      expect(mock.restartNeeded).to.equal(true);
+      expect(mock.runningImageIds).to.deep.equal(['current', 'stale']);
+      instances.pop();
+      expect((await getServicesScope(config)).mock.restartNeeded).to.equal(true);
     });
 
     it('should work if docker throws', async () => {

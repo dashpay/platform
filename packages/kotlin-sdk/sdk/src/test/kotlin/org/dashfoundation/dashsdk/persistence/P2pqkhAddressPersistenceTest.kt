@@ -11,7 +11,6 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -158,16 +157,8 @@ class P2pqkhAddressPersistenceTest {
     }
 
     @Test
-    fun shouldClearTheProvenStateOnAResetAndPurgeTheRowsWithTheWallet() = runTest {
+    fun shouldPurgeTheRowsWithTheWallet() = runTest {
         assertEquals(0, round(entry(0, hash = 1, used = true, funds = Triple(500L, 3L, 77L))))
-        db.platformP2pqkhAddressDao().clearProvenState(listOf(walletId), 1L)
-        val row = db.platformP2pqkhAddressDao().byWallet(walletId).single()
-        assertNull(row.balance)
-        assertNull(row.nonce)
-        assertNull(row.asOfHeight)
-        assertTrue("the used marker outlives the reset", row.isUsed)
-        assertFalse(loaded().single().hasFunds)
-
         handler.deleteWalletData(walletId)
         assertTrue(db.platformP2pqkhAddressDao().byWallet(walletId).isEmpty())
     }

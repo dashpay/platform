@@ -16,6 +16,13 @@ extension ManagedPlatformWallet {
     /// nothing. It takes at least two items: one item keeps the typed result
     /// of its own call.
     ///
+    /// The wallet keeps that record in the shielded store its manager opens:
+    /// call `PlatformWalletManager.configureShielded(dbPath:)` once per
+    /// manager, in every process. Every wallet of the manager then has the
+    /// store, with no `bindShielded` and no seed. Before that call the wallet
+    /// signs nothing and this throws with the wallet's
+    /// `.pendingBatchStoreUnavailable` (code 110).
+    ///
     /// The result's `intent` is the wallet's record. On failure the error's
     /// `intent` is that record whenever it could be read, and the error's
     /// `mayStillExecute`, not whether it has an intent, says whether the
@@ -83,7 +90,9 @@ extension ManagedPlatformWallet {
     /// The batches `identityId` signed that no proof has resolved yet, oldest
     /// first, read from the wallet's durable store
     /// (`platform_wallet_batch_list_pending`). They outlive the process: after
-    /// a restart, a loaded wallet bound to its store lists the same records.
+    /// a restart, a wallet of a manager on which
+    /// `PlatformWalletManager.configureShielded(dbPath:)` has run with the
+    /// same file lists the same records, with no `bindShielded`.
     ///
     /// A listed batch is one no proof has resolved: it may still execute, its
     /// nonces stay reserved, and its items must not be signed again until
@@ -97,7 +106,8 @@ extension ManagedPlatformWallet {
     /// - Returns: The wallet's records, each with its `wallet` fields.
     /// - Throws: `PlatformWalletError.invalidParameter` for an id that is not
     ///   32 bytes; `.pendingBatchStoreUnavailable` when the wallet has no
-    ///   durable store; `.pendingBatchLookup` when the store could not be
+    ///   durable store (`configureShielded` has not run on its manager in
+    ///   this process); `.pendingBatchLookup` when the store could not be
     ///   read; `.notFound` when the wallet is not loaded;
     ///   `.deserialization` when the list could not be read.
     public func listPendingBatches(identityId: Identifier) async throws -> [BatchIntent] {

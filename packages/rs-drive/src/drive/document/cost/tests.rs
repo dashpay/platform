@@ -7,6 +7,7 @@ use crate::drive::document::fixture_contracts::{
 };
 use crate::drive::document::{make_document_reference, uses_current_document_history_layout};
 use crate::drive::{Drive, RootTree};
+use crate::fees::op::LowLevelDriveOperation;
 use crate::util::grove_operations::DirectQueryType;
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
@@ -22,7 +23,7 @@ use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::platform_value::{platform_value, Identifier};
-use dpp::serialization::PlatformSerializable;
+use dpp::serialization::{PlatformSerializable, Signable};
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{
     DocumentTransition, DocumentTransitionV0Methods,
 };
@@ -602,6 +603,7 @@ fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
         (KeyType::ECDSA_SECP256K1, 65),
         (KeyType::ML_DSA_65, 3309),
         (KeyType::ML_DSA_65_HASH256, 3309 + 1952),
+        (KeyType::ML_DSA_65_ECDSA_P384_HASH256, 3405 + 2001),
         (KeyType::SLH_DSA_SHA2_128S, 7856),
     ] {
         let signed: StateTransition = BatchTransitionV1 {
@@ -614,6 +616,83 @@ fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
         let bytes = signed.serialize_to_bytes().expect("signed legacy batch");
         assert_eq!(quote_archive(key_type, latest), bytes.len() as u64 * 6_750);
     }
+}
+
+/// From protocol version 16 the node charges an identity signature for hashing the signable
+/// bytes it is checked over: a double SHA-256 of their whole 64-byte blocks. The estimate
+/// prices it exactly, from the batch it builds, and a fee increase raises it with the rest of
+/// the processing. Protocol version 15 charges no such hash.
+#[test]
+fn should_price_the_hash_of_the_signed_bytes_from_protocol_version_16() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote = |user_fee_increase, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.user_fee_increase = user_fee_increase;
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::new(),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost
+    };
+    let hash_part = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "signedBytesHash")
+            .cloned()
+    };
+
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(hash_part(&quote(0, version_15)), None);
+
+    let latest = PlatformVersion::latest();
+    let (document, _) =
+        sized_document(&contract, note, &BTreeMap::new(), latest).expect("sized document");
+    let create = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        None,
+        1,
+        latest,
+        None,
+        None,
+    )
+    .expect("document create transition");
+    let signable_len = StateTransition::from(BatchTransitionV1 {
+        owner_id: document.owner_id(),
+        transitions: vec![BatchedTransition::Document(create.into())],
+        ..Default::default()
+    })
+    .signable_bytes()
+    .expect("signable bytes")
+    .len() as u64;
+    let hashing = &latest.fee_version.hashing;
+    let expected = hashing.single_sha256_base + hashing.sha256_per_block * (signable_len / 64);
+    assert!(signable_len >= 64);
+
+    let plain = quote(0, latest);
+    let part = hash_part(&plain).expect("the hash of the signed bytes");
+    assert!(part.exact);
+    assert_eq!(part.credits.new_values, expected);
+    assert_eq!(part.credits.known_values, expected);
+
+    // A 100% fee increase adds the same again, in the fee increase part.
+    let doubled = quote(100, latest);
+    assert_eq!(hash_part(&doubled), Some(part));
+    let increase = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "feeIncrease")
+            .expect("the fee increase")
+            .credits
+            .new_values
+    };
+    assert_eq!(increase(&doubled), plain.processing_credits().new_values);
 }
 
 #[test]
@@ -1515,6 +1594,95 @@ fn should_price_a_time_window_with_a_ttl_without_flags_as_processing() {
         .processing
         .iter()
         .any(|part| part.code == "timeWindowTtl" && part.credits.new_values > 0));
+    // The removal of every tree the first document of its windows creates, and of each
+    // window's queue entry, is prepaid, exactly as Drive charges it; a document whose
+    // values are stored creates none.
+    let prepaid: Credits = drive
+        .add_document_for_contract_operations(
+            DocumentAndContractInfo {
+                owned_document_info: OwnedDocumentInfo {
+                    document_info: DocumentRefInfo((&document, None)),
+                    owner_id: None,
+                },
+                contract: &contract,
+                document_type: ping,
+            },
+            false,
+            &BlockInfo::default_with_time(document.created_at().expect("created at")),
+            &mut None,
+            &mut None,
+            Some(&drive.grove.start_transaction()),
+            platform_version,
+        )
+        .expect("expected the operations")
+        .into_iter()
+        .map(|operation| match operation {
+            LowLevelDriveOperation::PreCalculatedFeeResult(fee) => fee.processing_fee,
+            _ => 0,
+        })
+        .sum();
+    let cleanup = cost
+        .processing
+        .iter()
+        .find(|part| part.code == "timeWindowCleanup")
+        .expect("expected the prepaid removal");
+    assert!(prepaid > 0);
+    assert_eq!(cleanup.credits.new_values, prepaid);
+    assert_eq!(cleanup.credits.known_values, 0);
+    assert!(cleanup.exact);
+    // Protocol version 15 charges nobody for the removal and keeps no queue.
+    let before = PlatformVersion::get(15).expect("protocol version 15 exists");
+    let cost_before = document_create_cost(
+        &contract,
+        ping,
+        &document,
+        &CostAssumptions::new(before),
+        before,
+    )
+    .expect("expected a cost");
+    assert!(cost_before
+        .processing
+        .iter()
+        .all(|part| part.code != "timeWindowCleanup"));
+    // From protocol version 16 each of the four windows also writes its queue entry: a key
+    // of the expiry time, the contract id, `ping`, a zero byte and the index's level key,
+    // and an empty item, priced like the windows' other elements.
+    let window_bytes = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "timeWindowTtl")
+            .expect("expected the time window part")
+            .credits
+    };
+    let level_key = ping.indexes()["recent"]
+        .time_range
+        .as_ref()
+        .expect("a window")
+        .storage_key("$createdAt");
+    let entry_key_len = (8 + 32 + "ping".len() + 1 + level_key.len()) as u32;
+    let entry_value_len = grovedb::Element::Item(vec![], None)
+        .serialized_size(&platform_version.drive.grove_version)
+        .expect("expected the entry's size") as u32;
+    let entry_bytes = u64::from(new_element_bytes(
+        entry_key_len,
+        PricedElement::Serialized {
+            serialized_len: entry_value_len,
+        },
+        NodeKind::Normal,
+    ));
+    assert_eq!(
+        window_bytes(&cost).new_values - window_bytes(&cost_before).new_values,
+        4 * entry_bytes
+            * platform_version
+                .fee_version
+                .storage
+                .ttl_ephemeral_disk_usage_credit_per_byte
+    );
+    assert_eq!(
+        window_bytes(&cost).known_values,
+        window_bytes(&cost_before).known_values,
+        "a document whose windows stand writes no entry"
+    );
     // What is not ephemeral is storage, exactly as Drive charges it.
     let fee = insert_at(
         &drive,

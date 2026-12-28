@@ -99,7 +99,10 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
                 if consensus_validation_result.is_valid_with_data() {
                     let validation_result = credit_withdrawal
                         .validate_signature_purpose_matches_requirements(
-                            consensus_validation_result.data.as_ref().unwrap(),
+                            consensus_validation_result
+                                .data
+                                .as_ref()
+                                .expect("is_valid_with_data just above checks it is present"),
                             platform_version,
                         )?;
                     if !validation_result.is_valid() {

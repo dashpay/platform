@@ -2,7 +2,7 @@
 
 use dash_sdk::dpp::document::{Document, DocumentV0Getters};
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
-use dash_sdk::dpp::platform_value::Value;
+use dash_sdk::dpp::platform_value::{Identifier, Value};
 use std::ffi::CString;
 
 use crate::types::{
@@ -10,6 +10,9 @@ use crate::types::{
 };
 
 /// Get document information
+///
+/// A document names neither its data contract nor its document type, so the info does not
+/// either: both are what the caller fetched the document with.
 ///
 /// # Safety
 /// - `document_handle` must be a valid, non-null pointer to a `DocumentHandle` that remains valid for the duration of the call.
@@ -33,27 +36,6 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
         Ok(s) => s.into_raw(),
         Err(_) => {
             crate::types::dash_sdk_string_free(id_str);
-            return std::ptr::null_mut();
-        }
-    };
-
-    // Document doesn't have data_contract_id, use placeholder
-    let data_contract_id_str = match CString::new("unknown") {
-        Ok(s) => s.into_raw(),
-        Err(_) => {
-            crate::types::dash_sdk_string_free(id_str);
-            crate::types::dash_sdk_string_free(owner_id_str);
-            return std::ptr::null_mut();
-        }
-    };
-
-    // Document doesn't have document_type_name, use placeholder
-    let document_type_str = match CString::new("unknown") {
-        Ok(s) => s.into_raw(),
-        Err(_) => {
-            crate::types::dash_sdk_string_free(id_str);
-            crate::types::dash_sdk_string_free(owner_id_str);
-            crate::types::dash_sdk_string_free(data_contract_id_str);
             return std::ptr::null_mut();
         }
     };
@@ -277,9 +259,9 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
                     false,
                 )
             }
-            Value::Bytes(bytes) => {
-                let hex_str = hex::encode(bytes.as_slice());
-                let val_str = match CString::new(hex_str) {
+            Value::Identifier(bytes) => {
+                let identifier = Identifier::new(*bytes).to_string(Encoding::Base58);
+                let val_str = match CString::new(identifier) {
                     Ok(s) => s.into_raw(),
                     Err(_) => {
                         crate::types::dash_sdk_string_free(field_name);
@@ -287,8 +269,26 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
                     }
                 };
                 (
-                    DashSDKDocumentFieldType::FieldBytes,
+                    DashSDKDocumentFieldType::FieldString,
                     val_str,
+                    0i64,
+                    0.0f64,
+                    false,
+                )
+            }
+            Value::Bytes(_) | Value::Bytes20(_) | Value::Bytes32(_) | Value::Bytes36(_) => {
+                // Swift returns the FieldBytes string directly, so all byte lengths use hex.
+                let Some(val_str) = value
+                    .as_bytes_slice()
+                    .ok()
+                    .and_then(|bytes| CString::new(hex::encode(bytes)).ok())
+                else {
+                    crate::types::dash_sdk_string_free(field_name);
+                    continue;
+                };
+                (
+                    DashSDKDocumentFieldType::FieldBytes,
+                    val_str.into_raw(),
                     0i64,
                     0.0f64,
                     false,
@@ -385,11 +385,12 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
     let info = DashSDKDocumentInfo {
         id: id_str,
         owner_id: owner_id_str,
-        data_contract_id: data_contract_id_str,
-        document_type: document_type_str,
-        revision: document.revision().unwrap_or(0),
-        created_at: document.created_at().map(|t| t as i64).unwrap_or(0),
-        updated_at: document.updated_at().map(|t| t as i64).unwrap_or(0),
+        has_revision: document.revision().is_some(),
+        revision: document.revision().unwrap_or_default(),
+        has_created_at: document.created_at().is_some(),
+        created_at: document.created_at().unwrap_or_default() as i64,
+        has_updated_at: document.updated_at().is_some(),
+        updated_at: document.updated_at().unwrap_or_default() as i64,
         data_fields_count,
         data_fields: data_fields_ptr,
         editor_id: editor_id_str,
@@ -403,7 +404,6 @@ mod tests {
     use super::*;
     use crate::types::dash_sdk_document_info_free;
     use dash_sdk::dpp::document::DocumentV0;
-    use dash_sdk::dpp::platform_value::Identifier;
     use std::collections::BTreeMap;
     use std::ffi::CStr;
 
@@ -418,6 +418,55 @@ mod tests {
 
     unsafe fn document_info(document: &Document) -> *mut DashSDKDocumentInfo {
         dash_sdk_document_get_info(document as *const Document as *const DocumentHandle)
+    }
+
+    #[test]
+    fn should_export_identifiers_as_base58_and_byte_arrays_as_hex() {
+        let identifier = [0x33; 32];
+        let document = document_with_properties(BTreeMap::from([
+            ("blob".to_string(), Value::Bytes(vec![0x00, 0xab, 0xff])),
+            ("bytes20".to_string(), Value::Bytes20([0xab; 20])),
+            ("bytes32".to_string(), Value::Bytes32([0xcd; 32])),
+            ("bytes36".to_string(), Value::Bytes36([0xef; 36])),
+            ("identifier".to_string(), Value::Identifier(identifier)),
+        ]));
+
+        let fields = unsafe {
+            let info = document_info(&document);
+            assert!(!info.is_null());
+            let fields: Vec<_> = (0..(*info).data_fields_count)
+                .map(|index| {
+                    let field = &*(*info).data_fields.add(index);
+                    let kind = match field.field_type {
+                        DashSDKDocumentFieldType::FieldString => "string",
+                        DashSDKDocumentFieldType::FieldBytes => "bytes",
+                        _ => "other",
+                    };
+                    (
+                        CStr::from_ptr(field.name).to_str().unwrap().to_owned(),
+                        kind,
+                        CStr::from_ptr(field.value).to_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            dash_sdk_document_info_free(info);
+            fields
+        };
+
+        assert_eq!(
+            fields,
+            [
+                ("blob".to_string(), "bytes", "00abff".to_string()),
+                ("bytes20".to_string(), "bytes", "ab".repeat(20)),
+                ("bytes32".to_string(), "bytes", "cd".repeat(32)),
+                ("bytes36".to_string(), "bytes", "ef".repeat(36)),
+                (
+                    "identifier".to_string(),
+                    "string",
+                    bs58::encode(identifier).into_string(),
+                ),
+            ],
+        );
     }
 
     #[test]
@@ -508,6 +557,36 @@ mod tests {
                 CStr::from_ptr((*(*info).data_fields).name).to_bytes(),
                 b"m-kept"
             );
+            dash_sdk_document_info_free(info);
+        }
+    }
+
+    #[test]
+    fn should_tell_an_absent_revision_or_timestamp_from_zero() {
+        let absent = document_with_properties(BTreeMap::new());
+        let present = Document::V0(DocumentV0 {
+            revision: Some(3),
+            created_at: Some(0),
+            updated_at: Some(1_800_000_000_000),
+            ..Default::default()
+        });
+
+        unsafe {
+            let info = document_info(&absent);
+            assert!(!info.is_null());
+            assert!(!(*info).has_revision);
+            assert!(!(*info).has_created_at);
+            assert!(!(*info).has_updated_at);
+            dash_sdk_document_info_free(info);
+
+            let info = document_info(&present);
+            assert!(!info.is_null());
+            assert!((*info).has_revision);
+            assert_eq!((*info).revision, 3);
+            assert!((*info).has_created_at);
+            assert_eq!((*info).created_at, 0);
+            assert!((*info).has_updated_at);
+            assert_eq!((*info).updated_at, 1_800_000_000_000);
             dash_sdk_document_info_free(info);
         }
     }

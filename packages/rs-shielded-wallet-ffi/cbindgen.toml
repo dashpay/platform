@@ -1,0 +1,7 @@
+language = "C"
+include_guard = "DASH_SHIELDED_H"
+autogen_warning = "/* Generated from src/c_api.rs of shielded-wallet-ffi. Do not edit. */"
+sys_includes = ["stdint.h"]
+no_includes = true
+cpp_compat = true
+documentation_style = "c99"

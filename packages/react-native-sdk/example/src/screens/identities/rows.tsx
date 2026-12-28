@@ -11,6 +11,7 @@ import { Button, Section } from '../../components/fields';
 import { useNavigation } from '../../navigation/Navigator';
 import type { ScreenParams } from '../../navigation/types';
 import { monospace, usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 export interface Row {
   title: string;
@@ -46,16 +47,16 @@ export function RowList({
           style={[styles.row, { borderColor: palette.border }]}
         >
           <View style={styles.rowText}>
-            <Text testID={`${list}-row-${index}-title`} style={{ color: palette.text }}>
+            <IdText testID={`${list}-row-${index}-title`} style={{ color: palette.text }}>
               {row.title}
-            </Text>
+            </IdText>
             {row.detail === undefined ? null : (
-              <Text
+              <IdText
                 testID={`${list}-row-${index}-detail`}
                 style={[styles.detail, { color: palette.muted }]}
               >
                 {row.detail}
-              </Text>
+              </IdText>
             )}
           </View>
           {row.onPress === undefined ? null : (

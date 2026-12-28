@@ -53,6 +53,7 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 
@@ -564,5 +565,5 @@ internal object GiveUpNameUi {
         else -> GiveUpNameSubmitFailure.Failed(error.messageOrType())
     }
 
-    private fun Throwable.messageOrType(): String = message ?: javaClass.simpleName
+    private fun Throwable.messageOrType(): String = errorMessageWithCode(this) ?: javaClass.simpleName
 }

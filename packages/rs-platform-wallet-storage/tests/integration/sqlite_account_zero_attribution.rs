@@ -13,6 +13,7 @@ use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoIn
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::AddressInfo;
+use key_wallet::Seed;
 use platform_wallet::changeset::AccountRegistrationEntry;
 use platform_wallet::changeset::{
     CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -40,8 +41,8 @@ fn wallet_and_gap_limit_edge_address(seed_byte: u8) -> (Wallet, AddressInfo) {
     use key_wallet::account::AccountType;
     use key_wallet::managed_account::address_pool::AddressPoolType;
 
-    let wallet = Wallet::from_seed_bytes(
-        [seed_byte; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed_byte; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

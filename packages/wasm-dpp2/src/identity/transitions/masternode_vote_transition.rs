@@ -305,7 +305,8 @@ impl_wasm_conversions_inner!(
     MasternodeVoteTransition,
     MasternodeVoteTransition,
     MasternodeVoteTransitionObjectJs,
-    MasternodeVoteTransitionJSONJs
+    MasternodeVoteTransitionJSONJs;
+    holds property values
 );
 
 impl_wasm_type_info!(MasternodeVoteTransitionWasm, MasternodeVoteTransition);

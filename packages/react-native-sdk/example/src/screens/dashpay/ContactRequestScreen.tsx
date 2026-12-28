@@ -6,13 +6,18 @@
  * ignore are not offered for an outgoing request, as in the reference apps:
  * it waits for the contact, and there is no incoming request to accept.
  *
- * The accept the reference apps use, replying the way the request came, is
- * `acceptContactRequest` on DashPay > Contacts.
+ * `AcceptRequest` accepts the way Rust says the sender is reached, as the
+ * reference apps do. The older accept that replies the way the request came is
+ * `acceptContactRequest` on DashPay > Contacts. While a request through a key
+ * exchange of the pair runs, or may be paid for, the other buttons here make no
+ * call, and their output says so. Both accepts are paid from the shielded balance
+ * and ask first.
  */
 import React, { useState } from 'react';
 import {
   acceptPrivateContactRequest,
   ignoreContactSender,
+  keyExchangeRequestPending,
   privatePairHeld,
   publicContactRequestUnconfirmed,
 } from '@dashevo/react-native-sdk';
@@ -21,6 +26,9 @@ import { Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { useAcceptQuestion } from './AcceptQuestion';
+import { AcceptRequest } from './AcceptRequest';
+import { contactRequests } from './contactRequests';
 
 export function ContactRequestScreen({ params }: ScreenProps) {
   const { managerId, walletId, identityId } = useSession();
@@ -69,10 +77,23 @@ export function ContactRequestScreen({ params }: ScreenProps) {
       />
 
       <Action
+        call="keyExchangeRequestPending"
+        note="Uses managerId, walletId and identityId (senderIdentityId); contactId is the recipient. Tells a hold for a request through a key exchange from one for an older private request."
+        run={() =>
+          keyExchangeRequestPending(managerId, walletId, identityId, contactId)
+        }
+      />
+
+      <Action
         call="publicContactRequestUnconfirmed"
         note="Uses managerId, walletId and identityId (senderIdentityId); contactId is the recipient. The DashPay sync settles it."
         run={() =>
-          publicContactRequestUnconfirmed(managerId, walletId, identityId, contactId)
+          publicContactRequestUnconfirmed(
+            managerId,
+            walletId,
+            identityId,
+            contactId,
+          )
         }
       />
     </>
@@ -95,20 +116,27 @@ function IncomingRequestActions({
   account: string;
   setAccount: (value: string) => void;
 }) {
+  const pair = { managerId, walletId, identityId, contactId: contactId.trim() };
+  const accept = useAcceptQuestion('acceptPrivateContactRequest-question');
   return (
     <>
+      <AcceptRequest pair={pair} />
       <Action
         call="acceptPrivateContactRequest"
-        note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Replies privately, paid from the shielded account."
-        run={() =>
-          acceptPrivateContactRequest(
-            managerId,
-            walletId,
-            identityId,
-            contactId,
-            requiredNumberArg(account),
-          )
-        }
+        pays
+        note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Replies privately, paid from the shielded account. Asks first."
+        run={async () => {
+          await accept.ask(pair, async () => true);
+          return contactRequests.unlessBusy(pair, () =>
+            acceptPrivateContactRequest(
+              managerId,
+              walletId,
+              identityId,
+              contactId,
+              requiredNumberArg(account),
+            ),
+          );
+        }}
       >
         <TextField
           testID="acceptPrivateContactRequest-account-input"
@@ -117,11 +145,16 @@ function IncomingRequestActions({
           onChangeText={setAccount}
         />
       </Action>
+      {accept.question}
 
       <Action
         call="ignoreContactSender"
         note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Local only; undo on DashPay > Ignored senders."
-        run={() => ignoreContactSender(managerId, walletId, identityId, contactId)}
+        run={() =>
+          contactRequests.unlessBusy(pair, () =>
+            ignoreContactSender(managerId, walletId, identityId, contactId),
+          )
+        }
       />
     </>
   );

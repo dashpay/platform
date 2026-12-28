@@ -1,4 +1,6 @@
-use crate::drive::shielded::paths::shielded_credit_pool_nullifiers_path_vec;
+use crate::drive::shielded::paths::{
+    shielded_credit_pool_nullifiers_path_vec, shielded_pool_nullifiers_path_query,
+};
 use crate::drive::tokens::paths::token_shielded_pools_root_path_vec;
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
@@ -47,21 +49,7 @@ impl Drive {
         verify_subset_of_proof: bool,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, Vec<(Vec<u8>, bool)>), Error> {
-        let mut query = Query::new();
-        query.insert_keys(nullifiers.to_vec());
-
-        let path_query = PathQuery {
-            path: nullifiers_path,
-            query: SizedQuery {
-                query,
-                limit: Some(u16::try_from(nullifiers.len()).map_err(|_| {
-                    Error::Drive(crate::error::drive::DriveError::CorruptedDriveState(
-                        "nullifier count exceeds u16::MAX".to_string(),
-                    ))
-                })?),
-                offset: None,
-            },
-        };
+        let path_query = shielded_pool_nullifiers_path_query(nullifiers_path, nullifiers)?;
 
         let (root_hash, proved_key_values) = if verify_subset_of_proof {
             GroveDb::verify_subset_query_with_absence_proof(
@@ -156,9 +144,7 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drive::shielded::paths::{
-        shielded_credit_pool_nullifiers_path_vec, token_shielded_pool_nullifiers_path_vec,
-    };
+    use crate::drive::shielded::paths::token_shielded_pool_nullifiers_path_vec;
     use crate::error::proof::ProofError;
     use crate::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
     use crate::util::batch::GroveDbOpBatch;
@@ -211,21 +197,12 @@ mod tests {
         let nullifier = vec![0x11u8; 32];
         let nullifiers = vec![nullifier.clone()];
 
-        // The query handler's path query, reproduced: the pool's nullifiers path, the requested
-        // keys, no limit.
         let prove = |token_id: [u8; 32]| {
-            let path_query = PathQuery {
-                path: token_shielded_pool_nullifiers_path_vec(token_id),
-                query: SizedQuery {
-                    query: {
-                        let mut query = Query::new();
-                        query.insert_keys(nullifiers.clone());
-                        query
-                    },
-                    limit: None,
-                    offset: None,
-                },
-            };
+            let path_query = shielded_pool_nullifiers_path_query(
+                token_shielded_pool_nullifiers_path_vec(token_id),
+                &nullifiers,
+            )
+            .expect("expected the nullifiers query");
 
             drive.grove_get_proved_path_query(
                 &path_query,
@@ -312,19 +289,9 @@ mod tests {
             )
             .expect("should apply batch");
 
-        // Construct and prove the same path query as the verify function
         let nullifiers = vec![nullifier_spent.clone(), nullifier_unspent.clone()];
-        let mut query = Query::new();
-        query.insert_keys(nullifiers.clone());
-
-        let path_query = PathQuery {
-            path: nullifiers_path,
-            query: SizedQuery {
-                query,
-                limit: Some(2),
-                offset: None,
-            },
-        };
+        let path_query = shielded_pool_nullifiers_path_query(nullifiers_path, &nullifiers)
+            .expect("expected the nullifiers query");
 
         let proof = drive
             .grove_get_proved_path_query(&path_query, None, &mut vec![], &platform_version.drive)

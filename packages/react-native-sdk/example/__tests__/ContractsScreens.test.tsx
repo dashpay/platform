@@ -243,6 +243,21 @@ describe('contract screens', () => {
     expect(inputValue('loadKnownContracts-serialization-input')).toBe('00ff');
   });
 
+  test('should save the chosen contract under the name typed', async () => {
+    await open('contracts-load');
+    await press('contracts-known-row-0');
+    await press('saveDataContract-button');
+    await type('saveDataContract-name-input', 'Mine');
+    await type('saveDataContract-minimumVersion-input', '3');
+    await press('saveDataContract-button');
+    expect(nativeCalls()).toStrictEqual({
+      saveDataContract: [
+        ['m', DPNS, { name: undefined, minimumVersion: undefined }],
+        ['m', DPNS, { name: 'Mine', minimumVersion: 3 }],
+      ],
+    });
+  });
+
   test('should search the keyword contract and fill the contract id from a row', async () => {
     nativeModule.queryDocuments.mockResolvedValue(
       JSON.stringify({

@@ -15,7 +15,10 @@ use dpp::bls::SecretKey;
 use dpp::core_types::validator_set::{v0::ValidatorSetV0, ValidatorSet};
 use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock};
+use dpp::identity::accessors::IdentitySettersV0;
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
+use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::shielded::builder::build_split_shield_from_identity_transition;
 use dpp::state_transition::split_form::sign::AddressInput;
 use dpp::util::hash::hash_single;
@@ -572,7 +575,7 @@ async fn should_prepare_proposal_and_process_proposal_under_a_committed_pause() 
 
 #[tokio::test]
 async fn should_prepare_proposal_and_process_proposal_as_legacy_before_activation() {
-    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
+    for version in [PlatformVersion::get(15).unwrap(), &TEST_PLATFORM_V7] {
         let mut p = platform();
         let pairs = transfers(&mut p).await;
         ready(&mut p, version);
@@ -630,11 +633,12 @@ async fn should_prepare_proposal_and_process_proposal_only_after_checking_posses
 
 #[tokio::test]
 async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy_at_upgrade() {
-    let mut p = platform();
+    let mut p = platform().with_no_core_masternodes();
+    let activated = PlatformVersion::latest();
     let pairs = transfers(&mut p).await;
     // Height three starts the next epoch, six seconds after genesis.
     p.config.execution.epoch_time_length_s = 6;
-    let shipped = PlatformVersion::latest();
+    let shipped = PlatformVersion::get(15).unwrap();
     ready(&mut p, shipped);
     // The epoch payout reads the fees and proposer counts of the two skipped blocks.
     let epoch = Epoch::default();
@@ -646,14 +650,17 @@ async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy
         .unwrap();
     fast_forward_to_block(&p, 1_003_000, 2, 1, 0, false);
     let mut state = p.state.load().as_ref().clone();
-    state.set_next_epoch_protocol_version(VERSION.protocol_version);
+    state.set_next_epoch_protocol_version(activated.protocol_version);
     assert!(!state.split_form_active_at_height(3).unwrap());
     p.state.store(state.into());
 
     let app = FullAbciApplication::new(&p.platform);
-    let mixed = process(&pairs[..2]);
-    let prepared = app.prepare_proposal(prepare(&mixed, 1000)).unwrap();
-    assert_eq!(prepared.app_version, u64::from(VERSION.protocol_version));
+    let mixed = process_at(&pairs[..2], activated);
+    let mut request = prepare(&mixed, 1000);
+    // ABCI reports the last committed app version, before the epoch change.
+    request.version.as_mut().unwrap().app = shipped.protocol_version.into();
+    let prepared = app.prepare_proposal(request).unwrap();
+    assert_eq!(prepared.app_version, u64::from(activated.protocol_version));
     assert_eq!(prepared.tx_records[0].action(), TxAction::Unmodified);
     assert_eq!(prepared.tx_records[1].action(), TxAction::Removed);
     assert_eq!(
@@ -679,7 +686,7 @@ async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy
     );
     assert_eq!(p.state.load().last_committed_block_height(), 2);
 
-    let legacy = process(&pairs[..1]);
+    let legacy = process_at(&pairs[..1], activated);
     let accepted = app.process_proposal(legacy.clone()).unwrap();
     assert_eq!(accepted.status(), ProposalStatus::Accept);
     assert_eq!(accepted.app_hash, prepared.app_hash);
@@ -690,10 +697,84 @@ async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy
     replay
         .finalize_block(finalize(&p, &legacy, accepted.app_hash.clone()))
         .unwrap();
-    assert_eq!(root(&p, VERSION).to_vec(), accepted.app_hash);
+    assert_eq!(root(&p, activated).to_vec(), accepted.app_hash);
     assert_eq!(
         p.state.load().current_protocol_version_in_consensus(),
-        VERSION.protocol_version
+        activated.protocol_version
     );
     assert!(p.state.load().split_form_active_at_height(4).unwrap());
+}
+
+#[tokio::test]
+async fn should_exclude_a_split_transfer_signed_by_a_key_disabled_earlier_in_the_block() {
+    for disable_signer in [false, true] {
+        let mut p = platform();
+        let mut owner = sender(&mut p, 45, dash_to_credits!(5.0));
+        let recipient = sender(&mut p, 60, dash_to_credits!(1.0));
+        let other = setup_add_key_to_identity(
+            &mut p,
+            &mut owner.identity,
+            &mut owner.signer,
+            47,
+            3,
+            Purpose::TRANSFER,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+            None,
+        );
+        let key = &owner.transfer_key;
+        owner.identity.set_revision(1);
+        let update = IdentityUpdateTransition::try_from_identity_with_signer(
+            &owner.identity,
+            &0,
+            vec![],
+            vec![if disable_signer { key.id() } else { other.id() }],
+            1,
+            0,
+            &owner.signer,
+            VERSION,
+            None,
+        )
+        .await
+        .unwrap();
+        let payment = transfer(
+            owner.identity.id(),
+            recipient.identity.id(),
+            1_000_000,
+            2,
+            key.id(),
+            &owner.signer,
+            key,
+        )
+        .await;
+        let pairs = [
+            RawStateTransition {
+                transaction: update.serialize_to_bytes().unwrap(),
+                witness: None,
+            },
+            RawStateTransition::split(
+                &sign(payment, &owner.signer, key).await,
+                Some(key.key_type()),
+                VERSION,
+            )
+            .unwrap(),
+        ];
+        ready(&mut p, VERSION);
+        let app = FullAbciApplication::new(&p.platform);
+        let request = process(&pairs);
+        let result = app.prepare_proposal(prepare(&request, i64::MAX)).unwrap();
+        assert_eq!(result.tx_records[0].action(), TxAction::Unmodified);
+        assert_eq!(result.tx_results[0].code, 0);
+        let status = app.process_proposal(request).unwrap().status();
+        if disable_signer {
+            assert_eq!(result.tx_records[1].action(), TxAction::Removed);
+            assert!(result.tx_records[1].witness.is_empty());
+            assert_eq!(result.tx_results.len(), 1);
+            assert_eq!(status, ProposalStatus::Reject);
+        } else {
+            assert_eq!(result.tx_records[1].action(), TxAction::Unmodified);
+            assert_eq!(result.tx_results[1].code, 0);
+            assert_eq!(status, ProposalStatus::Accept);
+        }
+    }
 }

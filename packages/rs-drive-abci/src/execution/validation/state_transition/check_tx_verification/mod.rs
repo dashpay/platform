@@ -1,4 +1,5 @@
 mod split;
+mod sponsored_refusal;
 pub(crate) mod v0;
 mod v1;
 pub(in crate::execution) use split::split_check_tx_event;
@@ -11,6 +12,7 @@ use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 use dpp::fee::archive_fee::ArchiveBytes;
+use dpp::fee::Credits;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -31,6 +33,11 @@ pub(in crate::execution) struct CheckTxExecutionEvent<'a> {
     pub(in crate::execution) event: ExecutionEvent<'a>,
     /// The bounds reserved on top of the transition's estimate.
     pub(in crate::execution) reserved_bounds: Vec<ValidationOperation>,
+    /// Set for a batch a gas sponsor is asked to pay whose state was not validated: a bound on
+    /// the reads a block may bill that no reservation covers. The signer has to cover it with
+    /// the estimate for the state to be left to the block, see
+    /// `validate_state_unless_signer_covers_a_refusal`.
+    pub(in crate::execution) unreserved_reads: Option<Credits>,
 }
 
 /// === CHECK TX: NEW ====

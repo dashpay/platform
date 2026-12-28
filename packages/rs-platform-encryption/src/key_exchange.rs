@@ -1,18 +1,24 @@
 //! The private key exchange entry, format version 1, and what two identities build on it.
 //!
 //! A key exchange is an entry of the private `keyExchange` type of the key exchange system
-//! contract (protocol version 16): 5,120 bytes in one of its 256 stores, its buckets, that
+//! contract (protocol version 16): 1,371 bytes in one of its 256 stores, its buckets, that
 //! Platform never reads. One identity, the initiator, writes it to another, the recipient. The
 //! initiator encapsulates to the recipient's `ML_KEM_768_ECDH_P384` identity key, which gives a
 //! 1,137-byte ciphertext and a 32-byte shared secret `ss`; the recipient decapsulates the
 //! ciphertext to the same secret. The entry carries the ciphertext, `ss` sealed to the
 //! initiator, and a body sealed under `ss` that names both parties and holds the initiator's
-//! `ML_DSA_65_ECDSA_P384` signature. The exchange's id is derived from `ss`
+//! `ECDSA_P384` signature. The exchange's id is derived from `ss`
 //! ([`key_exchange_id`]) and stored nowhere: either party computes it once it has `ss`.
+//!
+//! The secret is post-quantum: it comes from the hybrid encapsulation. The signature, which
+//! says who wrote the entry, is classical, and 96 bytes where a post-quantum one takes 3,309
+//! or more. A signature cannot be forged into the past: an entry carries the time of the block
+//! that appended it, which its writer does not choose, so an entry appended while P-384 holds
+//! stays proved for good. A post-quantum signature takes a later format version.
 //!
 //! This module holds the bytes around the encapsulation and the signature, and neither
 //! operation: both come from `dashcore-crypto` through `dpp::util` (`ml_kem_768_ecdh_p384`,
-//! `ml_dsa_65_ecdsa_p384`), and the caller hands their results in.
+//! `ecdsa_p384`), and the caller hands their results in.
 //!
 //! An entry is (`H` is SHA-256, `||` concatenation, every key 32 bytes):
 //!
@@ -21,7 +27,7 @@
 //! 0       1       format version, 1, in clear
 //! 1       1,137   kem_ciphertext, in clear
 //! 1,138   48      recovery = ChaCha20-Poly1305(rk, nonce 0, aad entry[0..1,138], ss)
-//! 1,186   3,934   body     = ChaCha20-Poly1305(ek, nonce 0, aad entry[0..1,186], plaintext)
+//! 1,186   185     body     = ChaCha20-Poly1305(ek, nonce 0, aad entry[0..1,186], plaintext)
 //! ```
 //!
 //! with
@@ -33,17 +39,16 @@
 //!
 //! The recovery secret is 32 bytes a wallet derives from its seed by hardened derivation and
 //! publishes nothing of; the initiator opens `recovery` with it alone, without knowing the
-//! recipient. The plaintext of the body, 3,918 bytes, is
+//! recipient. The plaintext of the body, 169 bytes, is
 //!
 //! ```text
 //! offset  length  field
 //! 0       32      initiator identity id
 //! 32      32      recipient identity id
-//! 64      4       initiator key id, u32 little endian (its ML_DSA_65_ECDSA_P384 key)
+//! 64      4       initiator key id, u32 little endian (its ECDSA_P384 key)
 //! 68      4       recipient key id, u32 little endian (its ML_KEM_768_ECDH_P384 key)
 //! 72      1       bucket
-//! 73      3,405   signature over m
-//! 3,478   440     zero padding
+//! 73      96      signature over m
 //! ```
 //!
 //! The exchange's id is not in the entry. Both parties derive it from the secret:
@@ -104,8 +109,9 @@ use zeroize::Zeroizing;
 /// The format version this module writes and reads: the first byte of an entry, in clear.
 pub const KEY_EXCHANGE_FORMAT_VERSION: u8 = 1;
 
-/// The size of an entry, as the `keyExchange` type declares it (`entrySize`).
-pub const KEY_EXCHANGE_ENTRY_LEN: usize = 5120;
+/// The size of an entry, as the `keyExchange` type declares it (`entrySize`): the sum of its
+/// fields, each of one length, with no padding.
+pub const KEY_EXCHANGE_ENTRY_LEN: usize = 1371;
 
 /// The size of the ciphertext of an `ML_KEM_768_ECDH_P384` encapsulation.
 pub const KEY_EXCHANGE_KEM_CIPHERTEXT_LEN: usize = 1137;
@@ -113,8 +119,9 @@ pub const KEY_EXCHANGE_KEM_CIPHERTEXT_LEN: usize = 1137;
 /// The size of the secret an exchange establishes.
 pub const KEY_EXCHANGE_SHARED_SECRET_LEN: usize = 32;
 
-/// The size of an `ML_DSA_65_ECDSA_P384` signature, the only kind an entry carries.
-pub const KEY_EXCHANGE_SIGNATURE_LEN: usize = 3405;
+/// The size of an `ECDSA_P384` signature (`r || s`, 48 bytes each), the only kind an entry
+/// carries.
+pub const KEY_EXCHANGE_SIGNATURE_LEN: usize = 96;
 
 /// The number of buckets of the `keyExchange` type.
 pub const KEY_EXCHANGE_BUCKETS: usize = 256;
@@ -138,14 +145,15 @@ const INITIATOR_KEY_ID_AT: usize = RECIPIENT_ID_AT + ID_LEN;
 const RECIPIENT_KEY_ID_AT: usize = INITIATOR_KEY_ID_AT + 4;
 const BUCKET_AT: usize = RECIPIENT_KEY_ID_AT + 4;
 const SIGNATURE_AT: usize = BUCKET_AT + 1;
-const PADDING_AT: usize = SIGNATURE_AT + KEY_EXCHANGE_SIGNATURE_LEN;
+const SIGNATURE_END: usize = SIGNATURE_AT + KEY_EXCHANGE_SIGNATURE_LEN;
 
 const _: () = assert!(RECOVERY_OFFSET == 1138);
 const _: () = assert!(BODY_OFFSET == 1186);
-const _: () = assert!(BODY_CIPHERTEXT_LEN == 3934);
-const _: () = assert!(BODY_PLAINTEXT_LEN == 3918);
-const _: () = assert!(PADDING_AT == 3478);
-const _: () = assert!(BODY_PLAINTEXT_LEN - PADDING_AT == 440);
+const _: () = assert!(BODY_CIPHERTEXT_LEN == 185);
+const _: () = assert!(BODY_PLAINTEXT_LEN == 169);
+const _: () = assert!(SIGNATURE_AT == 73);
+// The signature is the body's last field: an entry has no padding
+const _: () = assert!(SIGNATURE_END == BODY_PLAINTEXT_LEN);
 
 const DOMAIN_ID: &[u8] = b"Dash/KeyExchange/v1/id";
 const DOMAIN_RECOVERY: &[u8] = b"Dash/KeyExchange/v1/recovery";
@@ -169,9 +177,6 @@ pub enum KeyExchangeEnvelopeError {
 
     #[error("the body does not open with this secret")]
     BodyDoesNotOpen,
-
-    #[error("the body's padding is not zero")]
-    NonZeroPadding,
 }
 
 /// What the body of an entry names, besides the signature.
@@ -181,7 +186,7 @@ pub struct KeyExchangeHeader {
     pub initiator_id: [u8; ID_LEN],
     /// The identity the entry is for.
     pub recipient_id: [u8; ID_LEN],
-    /// The initiator's `ML_DSA_65_ECDSA_P384` key that signs.
+    /// The initiator's `ECDSA_P384` key that signs.
     pub initiator_key_id: u32,
     /// The recipient's `ML_KEM_768_ECDH_P384` key the ciphertext is for.
     pub recipient_key_id: u32,
@@ -304,7 +309,7 @@ pub fn key_exchange_recovery(
         .expect("a sealed secret is the secret and a tag")
 }
 
-/// The 32-byte message the initiator's `ML_DSA_65_ECDSA_P384` key signs, as an identity key
+/// The 32-byte message the initiator's `ECDSA_P384` key signs, as an identity key
 /// signs data, for an entry of `document_type_name` of the contract `contract_id` (the key
 /// exchange contract and `keyExchange`). `exchange_id` is the id derived from the entry's
 /// secret ([`key_exchange_id`]), so the signature commits to the secret.
@@ -351,7 +356,7 @@ pub fn seal_key_exchange_entry(
     plaintext[RECIPIENT_KEY_ID_AT..BUCKET_AT]
         .copy_from_slice(&header.recipient_key_id.to_le_bytes());
     plaintext[BUCKET_AT] = header.bucket;
-    plaintext[SIGNATURE_AT..PADDING_AT].copy_from_slice(signature);
+    plaintext[SIGNATURE_AT..SIGNATURE_END].copy_from_slice(signature);
 
     let mut entry = clear_prefix(kem_ciphertext, Some(recovery));
     let body = seal(&entry_key(shared_secret), &entry, &plaintext);
@@ -418,9 +423,6 @@ pub fn open_key_exchange_body(
         &entry[BODY_OFFSET..],
     )
     .ok_or(KeyExchangeEnvelopeError::BodyDoesNotOpen)?;
-    if plaintext[PADDING_AT..].iter().any(|byte| *byte != 0) {
-        return Err(KeyExchangeEnvelopeError::NonZeroPadding);
-    }
     let id = |at: usize| -> [u8; ID_LEN] {
         plaintext[at..at + ID_LEN]
             .try_into()
@@ -438,7 +440,7 @@ pub fn open_key_exchange_body(
             bucket: plaintext[BUCKET_AT],
         },
         signature: Box::new(
-            plaintext[SIGNATURE_AT..PADDING_AT]
+            plaintext[SIGNATURE_AT..SIGNATURE_END]
                 .try_into()
                 .expect("the signature's range"),
         ),
@@ -573,7 +575,7 @@ mod tests {
     #[test]
     fn should_refuse_a_tampered_byte_in_each_part() {
         let (entry, _) = entry();
-        for at in [1, 600, 1137, 1138, 1185, 1186, 3000, 5119] {
+        for at in [1, 600, 1137, 1138, 1185, 1186, 1300, 1370] {
             let mut tampered = entry.clone();
             tampered[at] ^= 1;
             assert!(
@@ -595,8 +597,13 @@ mod tests {
             Err(KeyExchangeEnvelopeError::UnknownFormatVersion(2))
         );
         assert_eq!(
-            key_exchange_entry_parts(&entry[..5119]).map(|_| ()),
-            Err(KeyExchangeEnvelopeError::EntryLength(5119))
+            key_exchange_entry_parts(&entry[..1370]).map(|_| ()),
+            Err(KeyExchangeEnvelopeError::EntryLength(1370))
+        );
+        // An entry of the earlier, padded size is no entry of this format
+        assert_eq!(
+            key_exchange_entry_parts(&[1u8; 5120]).map(|_| ()),
+            Err(KeyExchangeEnvelopeError::EntryLength(5120))
         );
     }
 

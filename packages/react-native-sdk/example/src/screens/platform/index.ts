@@ -18,6 +18,7 @@ import {
 } from './DataScreens';
 import { DiagnosticsScreen } from './DiagnosticsScreen';
 import { EpochQueriesScreen } from './EpochQueriesScreen';
+import { LiveEventsScreen } from './LiveEventsScreen';
 import { MemoryExplorerScreen } from './MemoryExplorerScreen';
 import { ProtocolQueriesScreen } from './ProtocolQueriesScreen';
 import {
@@ -64,6 +65,13 @@ export const screens: readonly ScreenEntry[] = [
     key: 'platformTransitionStatus',
     title: 'Transition status checker',
     Component: TransitionStatusScreen,
+  },
+  {
+    tab: 'settings',
+    section: 'Platform queries',
+    key: 'platformLiveEvents',
+    title: 'Live events',
+    Component: LiveEventsScreen,
   },
 
   // Settings > Data

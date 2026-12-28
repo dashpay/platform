@@ -39,7 +39,10 @@ use platform_wallet_ffi::error::{
 };
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
-use platform_wallet_ffi::invitation::InvitationPreviewFFI;
+use platform_wallet_ffi::invitation::{
+    InvitationClaimStatusFFI, InvitationPreviewFFI, INVITATION_CLAIMED_BY_THIS_WALLET_NO,
+    INVITATION_CLAIMED_BY_THIS_WALLET_UNKNOWN, INVITATION_CLAIMED_BY_THIS_WALLET_YES,
+};
 use platform_wallet_ffi::PrivateContactReadinessFFI;
 use platform_wallet_ffi::{
     ContactRequestHandleArray, PrivateContactFFI, PrivateContactSyncReportFFI,
@@ -49,7 +52,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr;
 
-fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]> {
+pub(crate) fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]> {
     // throw_sdk_exception hits DashSDKException's (Int, String) ctor — a
     // bare throw_new would look for a (String) ctor that does not exist
     // and surface as NoSuchMethodError instead of a DashSdkError.
@@ -932,7 +935,9 @@ fn address_update(action: jint, bytes: Option<&[u8]>) -> PaymentAddressUpdateFFI
 }
 
 /// Set the owner-private contactInfo (alias / note / displayHidden) for
-/// `(identityId, contactId)`. Local state always updates; the encrypted
+/// `(identityId, contactId)`. On success local state updated; a refusal
+/// before the document to write is known (code 129, saved details the
+/// wallet cannot read in full) changes nothing locally. The encrypted
 /// on-chain publish is gated by DIP-15 (needs ≥ 2 established contacts)
 /// and by the wallet's signing capability. Returns the
 /// `CONTACT_INFO_*` outcome discriminant: 0 published, 1 deferred until
@@ -997,7 +1002,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_setCont
 /// pathological non-null input into a null pointer would wipe (contact
 /// info) or drop (profile merge) existing metadata instead of failing the
 /// write. `field` names the argument in the thrown message.
-fn opt_jstring_to_cstring(
+pub(crate) fn opt_jstring_to_cstring(
     env: &mut JNIEnv,
     field: &str,
     s: &JString,
@@ -1064,10 +1069,124 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_buildAu
     })
 }
 
-/// Scan-to-send: parse a DIP-15 auto-accept QR `uri` and send the
-/// contact request it describes from `senderIdentityId` (bridges
-/// `platform_wallet_send_contact_request_from_qr`) — the recipient's
-/// embedded proof key lets the owner auto-accept. Blocking (network).
+/// A shown contact code as [`Java_org_dashfoundation_dashsdk_ffi_DashpayNative_showContactCode`]
+/// returns it: `u8 kind` (`CONTACT_CODE_KIND_*`), `u8 recorded` (0 or 1), `u32 validUntil`
+/// big-endian in Unix seconds, then the code's text in UTF-8.
+fn shown_code_blob(kind: u8, recorded: bool, valid_until: u32, code: &str) -> Vec<u8> {
+    let mut blob = vec![kind, u8::from(recorded)];
+    blob.extend_from_slice(&valid_until.to_be_bytes());
+    blob.extend_from_slice(code.as_bytes());
+    blob
+}
+
+/// The contact code `identityId` shows to be added as a contact (bridges
+/// `platform_wallet_show_contact_code`), as [`shown_code_blob`] lays it out.
+/// `username` is as for `buildAutoAcceptQr`. Blocking (network). Null with an
+/// exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_showContactCode(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+    username: JString,
+    core_signer_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(id) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let Ok(username) = opt_jstring_to_cstring(env, "username", &username) else {
+            return ptr::null_mut();
+        };
+        let mut shown = platform_wallet_ffi::ShownContactCodeFFI::empty();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_show_contact_code(
+                wallet_handle as Handle,
+                id.as_ptr(),
+                username.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
+                core_signer_handle as *mut MnemonicResolverHandle,
+                &mut shown,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let code = unsafe { opt_cstr(shown.code) }.unwrap_or_default();
+        unsafe { platform_wallet_ffi::platform_wallet_string_free(shown.code) };
+        let blob = shown_code_blob(shown.kind, shown.recorded, shown.valid_until, &code);
+        env.byte_array_from_slice(&blob)
+            .map(|array| array.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// The username the scanned contact code `code` names (bridges
+/// `platform_wallet_contact_code_username`): it signs, sends and looks up
+/// nothing. Throws for a text that is no contact code.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contactCodeUsername(
+    mut env: JNIEnv,
+    _class: JClass,
+    code: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let code = match opt_jstring_to_cstring(env, "code", &code) {
+            Ok(Some(code)) => code,
+            Ok(None) => {
+                throw_sdk_exception(env, 1, "code must not be null");
+                return ptr::null_mut();
+            }
+            Err(()) => return ptr::null_mut(),
+        };
+        let mut username: *mut std::os::raw::c_char = ptr::null_mut();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_contact_code_username(code.as_ptr(), &mut username)
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let value = unsafe { opt_cstr(username) }.unwrap_or_default();
+        unsafe { platform_wallet_ffi::platform_wallet_string_free(username) };
+        new_jstring(env, value)
+    })
+}
+
+/// Which kind of contact request the scanned contact code `code` holds a key for,
+/// as one of the C interface's `CONTACT_CODE_KIND_*` numbers (bridges
+/// `platform_wallet_contact_code_kind`). Throws for a text that is no contact
+/// code. 0 with an exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contactCodeKind(
+    mut env: JNIEnv,
+    _class: JClass,
+    code: JString,
+) -> jint {
+    guard(&mut env, 0, |env| {
+        let code = match opt_jstring_to_cstring(env, "code", &code) {
+            Ok(Some(code)) => code,
+            Ok(None) => {
+                throw_sdk_exception(env, 1, "code must not be null");
+                return 0;
+            }
+            Err(()) => return 0,
+        };
+        let mut kind = 0u8;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_contact_code_kind(code.as_ptr(), &mut kind)
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        jint::from(kind)
+    })
+}
+
+/// Scan-to-send: read the contact code `uri` and send a public contact
+/// request to its owner from `senderIdentityId` (bridges
+/// `platform_wallet_send_contact_request_from_qr`). Whether it carries a proof
+/// that it came from the code is
+/// `TokensNative.contactRequestHasContactCodeProof`. Blocking (network).
 /// Returns the created `ContactRequest` handle (destroy via
 /// `TokensNative.contactRequestDestroy`).
 #[no_mangle]
@@ -1234,6 +1353,104 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_parseIn
             preview.expiry_unix,
         );
         new_jstring(env, json)
+    })
+}
+
+/// What an invitation holds and whether it was claimed, without claiming it (bridges
+/// `platform_wallet_invitation_claim_status_for_identity`). Blocks on the network. Returns a
+/// compact JSON object: `prospectiveIdentityId` (lower-hex 32 bytes), `amountDuffs`,
+/// `isInstant`, `isChainLocked`, `alreadyClaimed`, `claimedByThisWallet` (true, false, or null
+/// when unknown). The `uri` is a bearer credential: never logged or echoed in an error.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitationClaimStatusForThisWallet(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    uri: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let uri_c = match opt_jstring_to_cstring(env, "uri", &uri) {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                throw_sdk_exception(env, 1, "uri must not be null");
+                return ptr::null_mut();
+            }
+            Err(()) => return ptr::null_mut(),
+        };
+        let mut status = InvitationClaimStatusFFI {
+            prospective_identity_id: [0u8; 32],
+            amount_duffs: 0,
+            is_instant: false,
+            is_chain_locked: false,
+            already_claimed: false,
+            claimed_by_this_wallet: INVITATION_CLAIMED_BY_THIS_WALLET_UNKNOWN,
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_invitation_claim_status_for_identity(
+                wallet_handle as Handle,
+                uri_c.as_ptr(),
+                &mut status,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        new_jstring(env, claim_status_json(&status))
+    })
+}
+
+fn amount_check_json(estimated_duffs: u64, may_be_too_small: bool) -> String {
+    format!("{{\"estimatedDuffs\":{estimated_duffs},\"mayBeTooSmall\":{may_be_too_small}}}")
+}
+
+fn claim_status_json(status: &InvitationClaimStatusFFI) -> String {
+    let claimed_by_this_wallet = match status.claimed_by_this_wallet {
+        INVITATION_CLAIMED_BY_THIS_WALLET_NO => "false",
+        INVITATION_CLAIMED_BY_THIS_WALLET_YES => "true",
+        _ => "null",
+    };
+    format!(
+        "{{\"prospectiveIdentityId\":\"{}\",\"amountDuffs\":{},\"isInstant\":{},\
+         \"isChainLocked\":{},\"alreadyClaimed\":{},\"claimedByThisWallet\":{}}}",
+        hex32(&status.prospective_identity_id),
+        status.amount_duffs,
+        status.is_instant,
+        status.is_chain_locked,
+        status.already_claimed,
+        claimed_by_this_wallet,
+    )
+}
+
+/// Whether an invitation holding `amount_duffs` looks large enough to claim now (bridges
+/// `platform_wallet_invitation_amount_check`): advice for a screen, never a reason to refuse the
+/// claim. Blocks on the network. Returns a compact JSON object: `estimatedDuffs`,
+/// `mayBeTooSmall`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitationAmountCheck(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    amount_duffs: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Ok(amount_duffs) = u64::try_from(amount_duffs) else {
+            throw_sdk_exception(env, 1, "amountDuffs must not be negative");
+            return ptr::null_mut();
+        };
+        let mut estimated_duffs: u64 = 0;
+        let mut may_be_too_small = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_invitation_amount_check(
+                wallet_handle as Handle,
+                amount_duffs,
+                &mut estimated_duffs,
+                &mut may_be_too_small,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        new_jstring(env, amount_check_json(estimated_duffs, may_be_too_small))
     })
 }
 
@@ -1493,7 +1710,9 @@ fn private_contact_sync_longs(requests: usize, report: &PrivateContactSyncReport
 /// # Safety
 /// `array` must come from a platform-wallet-ffi enumerator and not yet be
 /// freed.
-unsafe fn release_contact_request_handles(array: &mut ContactRequestHandleArray) -> usize {
+pub(crate) unsafe fn release_contact_request_handles(
+    array: &mut ContactRequestHandleArray,
+) -> usize {
     let count = array.count;
     if !array.handles.is_null() && count > 0 {
         for handle in std::slice::from_raw_parts(array.handles, count) {
@@ -1617,8 +1836,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_managed
 /// Whether a contact request from `senderId`, one of the wallet's identities,
 /// to `recipientId`, public or private, is held for a private one, as a send
 /// decides it (bridges `platform_wallet_get_private_pair_held`): a private
-/// request in flight, paid and not yet read back, or kept by the shielded
-/// store's journal. A journal record discharged since is applied first.
+/// request, one through a key exchange included, in flight, paid and not yet
+/// read back, or kept by the shielded store's journal. A journal record
+/// discharged since is applied first.
 /// Throws on an unknown wallet or sender, returning false.
 /// ← Swift `ManagedPlatformWallet.privatePairHeld(senderId:recipientId:)`.
 #[no_mangle]
@@ -1985,6 +2205,41 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decision_proposals::tests::kotlin_signature_in;
+
+    const DASHPAY_NATIVE_KT: &str = include_str!(
+        "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/DashpayNative.kt"
+    );
+
+    /// JNI binds an export by its name alone: a Kotlin declaration whose parameters drifted would
+    /// pass the wrong values at run time.
+    #[test]
+    fn should_declare_the_contact_code_exports_in_kotlin_as_they_are_taken() {
+        let declared = |name| kotlin_signature_in(DASHPAY_NATIVE_KT, name);
+        assert_eq!(
+            declared("showContactCode"),
+            (
+                ["Long", "ByteArray", "String", "Long"]
+                    .map(String::from)
+                    .to_vec(),
+                "ByteArray?".to_string()
+            )
+        );
+        assert_eq!(
+            declared("contactCodeKind"),
+            (vec!["String".to_string()], "Int".to_string())
+        );
+    }
+
+    /// Kotlin reads the code from the seventh byte on.
+    #[test]
+    fn should_lay_out_a_shown_contact_code_as_kotlin_reads_it() {
+        assert_eq!(
+            shown_code_blob(2, true, 0x6B2F_0380, "dash:?du=a"),
+            [&[2, 1, 0x6B, 0x2F, 0x03, 0x80][..], b"dash:?du=a"].concat()
+        );
+        assert_eq!(shown_code_blob(1, false, 1, ""), [1, 0, 0, 0, 0, 1]);
+    }
 
     // The natives above need a JVM; the counter layout Kotlin decodes and the
     // handle release are pure and are pinned here.
@@ -2028,6 +2283,49 @@ mod tests {
             Ok(sender)
         } else {
             Err(code)
+        }
+    }
+
+    /// The JSON Kotlin's `InvitationAmountCheck` decodes.
+    #[test]
+    fn should_render_an_invitation_amount_check_as_json() {
+        assert_eq!(
+            amount_check_json(696_739, true),
+            "{\"estimatedDuffs\":696739,\"mayBeTooSmall\":true}"
+        );
+        assert_eq!(
+            amount_check_json(300_000, false),
+            "{\"estimatedDuffs\":300000,\"mayBeTooSmall\":false}"
+        );
+    }
+
+    /// The JSON Kotlin's `InvitationClaimStatus` decodes; an unknown claimant is null.
+    #[test]
+    fn should_render_an_invitation_claim_status_as_json() {
+        let json = |claimed_by_this_wallet| {
+            claim_status_json(&InvitationClaimStatusFFI {
+                prospective_identity_id: [7u8; 32],
+                amount_duffs: 480_000,
+                is_instant: true,
+                is_chain_locked: false,
+                already_claimed: true,
+                claimed_by_this_wallet,
+            })
+        };
+        for (claimed, text) in [
+            (INVITATION_CLAIMED_BY_THIS_WALLET_NO, "false"),
+            (INVITATION_CLAIMED_BY_THIS_WALLET_YES, "true"),
+            (INVITATION_CLAIMED_BY_THIS_WALLET_UNKNOWN, "null"),
+        ] {
+            assert_eq!(
+                json(claimed),
+                format!(
+                    "{{\"prospectiveIdentityId\":\"{}\",\"amountDuffs\":480000,\
+                     \"isInstant\":true,\"isChainLocked\":false,\"alreadyClaimed\":true,\
+                     \"claimedByThisWallet\":{text}}}",
+                    "07".repeat(32)
+                )
+            );
         }
     }
 

@@ -42,11 +42,8 @@ impl IdentityCreateTransitionMethodsV0 for IdentityCreateTransitionV0 {
         user_fee_increase: UserFeeIncrease,
         _platform_version: &PlatformVersion,
     ) -> Result<StateTransition, ProtocolError> {
-        let public_keys = identity
-            .public_keys()
-            .values()
-            .map(|public_key| public_key.clone().into())
-            .collect();
+        let public_keys =
+            IdentityPublicKeyInCreation::from_enabled_keys(identity.public_keys().values())?;
         let identity_id = asset_lock_proof.create_identifier()?;
 
         let mut identity_create_transition = IdentityCreateTransitionV0 {
@@ -101,11 +98,8 @@ impl IdentityCreateTransitionMethodsV0 for IdentityCreateTransitionV0 {
         IS: Signer<IdentityPublicKey>,
         AS: ::key_wallet::signer::Signer,
     {
-        let public_keys = identity
-            .public_keys()
-            .values()
-            .map(|public_key| public_key.clone().into())
-            .collect();
+        let public_keys =
+            IdentityPublicKeyInCreation::from_enabled_keys(identity.public_keys().values())?;
         let identity_id = asset_lock_proof.create_identifier()?;
 
         let mut identity_create_transition = IdentityCreateTransitionV0 {

@@ -1,8 +1,6 @@
 //! Event handling for the platform wallet.
 
-#[cfg(feature = "shielded")]
 use std::any::Any;
-#[cfg(feature = "shielded")]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
@@ -17,6 +15,7 @@ use crate::manager::dpns_sync::DpnsSyncPassSummary;
 use crate::manager::platform_address_sync::PlatformAddressSyncSummary;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncPassSummary;
+use crate::outbox::view::PendingOperationInfo;
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::ShieldedBalanceUpdate;
 
@@ -34,14 +33,23 @@ pub trait PlatformEventHandler: EventHandler {
     /// [`DpnsSyncManager`]: crate::manager::dpns_sync::DpnsSyncManager
     fn on_dpns_marketplace_sync_completed(&self, _summary: &DpnsSyncPassSummary) {}
 
+    /// Fired once a pending operation is closed: its outcome was found and written to the
+    /// wallet's state, or the user gave up on it. `operation` is the record as it was closed, so
+    /// its status is the outcome ([`PendingOperationStatus`](crate::PendingOperationStatus)).
+    ///
+    /// Fired by whichever found the outcome first: the resume loop, the operation's own sender,
+    /// or a later request that met the record. It may be called while the wallet's lifecycle
+    /// gate is held, from inside a pass a shutdown waits for: hand the event on and return, and
+    /// do not wait here for a wallet operation.
+    ///
+    /// Default impl is a no-op.
+    fn on_pending_operation_resolved(&self, _operation: &PendingOperationInfo) {}
+
     /// Fired after each [`ShieldedSyncManager`] pass completes, including passes that produced no
     /// updates or skipped every wallet because none had a bound shielded sub-wallet yet.
     ///
-    /// Called from inside the pass, before it counts as finished, so a stop or a Clear that drains
-    /// the pass waits for this to return: hand the event on and return. Do not wait here for a
-    /// shielded operation (a bind, an added account, a transfer): during a Clear it waits for the
-    /// Clear while the Clear waits for this handler, until `PlatformWalletManager::clear_shielded`
-    /// returns `ShutdownIncomplete` with the sync loop stopped.
+    /// Called from inside the pass, before it counts as finished, so a stop that drains the pass
+    /// waits for this to return: hand the event on and return.
     ///
     /// [`ShieldedSyncManager`]: crate::manager::shielded_sync::ShieldedSyncManager
     #[cfg(feature = "shielded")]
@@ -52,7 +60,7 @@ pub trait PlatformEventHandler: EventHandler {
     ///
     /// Called from inside the pass, like
     /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed): hand the event on and
-    /// return, and do not wait here for a shielded operation, for the reason given there.
+    /// return.
     #[cfg(feature = "shielded")]
     fn on_shielded_sync_progress(&self, _cumulative_scanned: u64, _block_height: u64) {}
 
@@ -61,7 +69,7 @@ pub trait PlatformEventHandler: EventHandler {
     ///
     /// Called from inside the pass, like
     /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed): hand the event on and
-    /// return, and do not wait here for a shielded operation, for the reason given there.
+    /// return.
     #[cfg(feature = "shielded")]
     fn on_shielded_tree_progress(&self, _leaves_committed: u64, _total_target: u64) {}
 
@@ -116,6 +124,31 @@ impl PlatformEventManager {
         let handlers = self.handlers.load();
         for h in handlers.iter() {
             h.on_dpns_marketplace_sync_completed(summary);
+        }
+    }
+
+    /// Dispatch a closed pending operation to every handler.
+    ///
+    /// A handler that panics is contained: the operation is closed in the
+    /// store before this is called and is announced once, so the other
+    /// handlers must still hear of it, and the resume loop that called must
+    /// go on to the next operation.
+    pub fn on_pending_operation_resolved(&self, operation: &PendingOperationInfo) {
+        let handlers = self.handlers.load();
+        for h in handlers.iter() {
+            let delivered = catch_unwind(AssertUnwindSafe(|| {
+                h.on_pending_operation_resolved(operation)
+            }));
+            if let Err(payload) = delivered {
+                tracing::error!(
+                    wallet_id = %hex::encode(operation.wallet_id),
+                    operation = %hex::encode(operation.id),
+                    panic = panic_message(payload.as_ref()),
+                    "a pending operation handler panicked; the other handlers still receive \
+                     this event"
+                );
+                dispose_panic_payload(payload);
+            }
         }
     }
 
@@ -175,7 +208,6 @@ impl PlatformEventManager {
     }
 }
 
-#[cfg(feature = "shielded")]
 fn panic_message(payload: &(dyn Any + Send)) -> &str {
     payload
         .downcast_ref::<&str>()
@@ -184,10 +216,9 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
         .unwrap_or("non-string panic payload")
 }
 
-#[cfg(feature = "shielded")]
 fn dispose_panic_payload(payload: Box<dyn Any + Send>) {
     if let Err(second) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
-        tracing::error!("a shielded balance handler's panic payload panicked when dropped");
+        tracing::error!("a handler's panic payload panicked when dropped");
         std::mem::forget(second);
     }
 }

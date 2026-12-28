@@ -3,7 +3,7 @@ use js_sys::Reflect;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_dpp2::serialization::conversions::{
     from_object, js_value_to_platform_value, platform_value_from_object,
 };
@@ -55,6 +55,29 @@ pub(crate) fn documents_map(
 pub(crate) fn parse_contract_id(id: IdentifierLikeJs) -> Result<Identifier, WasmSdkError> {
     id.try_into()
         .map_err(|err| WasmSdkError::invalid_argument(format!("Invalid contract id: {err}")))
+}
+
+/// Refuses a key of `object` that is not one of `known`: `serde_wasm_bindgen`
+/// reads only the keys a struct names, so a misspelled option would be
+/// silently ignored. A value that is not an object has no keys to refuse.
+pub(crate) fn refuse_unknown_keys(
+    object: &JsValue,
+    known: &[&str],
+    what: &str,
+) -> Result<(), WasmSdkError> {
+    let Some(object) = object.dyn_ref::<js_sys::Object>() else {
+        return Ok(());
+    };
+    for key in js_sys::Object::keys(object).iter() {
+        let key = key.as_string().unwrap_or_default();
+        if !known.contains(&key.as_str()) {
+            return Err(WasmSdkError::invalid_argument(format!(
+                "unknown {what} {key:?}; expected one of {}",
+                known.join(", ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn deserialize_required_query<T, Q>(

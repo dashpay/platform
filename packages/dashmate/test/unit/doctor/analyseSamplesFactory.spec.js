@@ -51,6 +51,13 @@ describe('analyseSamplesFactory', () => {
     );
   });
 
+  it('should advise Debian npm users how to enroll in verified updates at low severity', () => {
+    samples.setSystemInfo({ dashmateInstallMethod: 'npm' });
+    const [problem] = analyse();
+    expect(problem.getSolution()).to.include('npm uninstall -g dashmate');
+    expect(problem.getSeverity()).to.equal(SEVERITY.LOW);
+  });
+
   // The config file was written by a newer dashmate, and this one refuses to
   // change it - so a command that changes the node, printed by this one, fails
   // when it is run, or takes the node back to older services. The newer one is

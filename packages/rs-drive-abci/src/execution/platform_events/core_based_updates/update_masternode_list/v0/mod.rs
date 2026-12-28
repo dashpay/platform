@@ -60,13 +60,17 @@ where
             block_platform_state.last_committed_core_height()
         );
 
+        // In place: the version table selects the generation that was called here by name, 0 for
+        // every protocol version that selects this generation, so nothing changes.
         let update_state_masternode_list_outcome::v0::UpdateStateMasternodeListOutcome {
             masternode_list_diff,
             removed_masternodes,
-        } = self.update_state_masternode_list_v0(
+        } = self.update_state_masternode_list(
             block_platform_state,
             core_block_height,
             is_init_chain,
+            transaction,
+            platform_version,
         )?;
 
         self.update_masternode_identities(

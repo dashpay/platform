@@ -221,8 +221,10 @@ internal object DashpayNative {
 
     /**
      * Set owner-private contactInfo (alias / note / displayHidden) for
-     * `(identityId, contactId)`. Local state always updates; the
-     * encrypted on-chain publish is DIP-15-gated. Returns the outcome
+     * `(identityId, contactId)`. On success local state updated; the
+     * encrypted on-chain publish is DIP-15-gated. A refusal before the
+     * document to write is known (native code 129, saved details this
+     * wallet cannot read in full) changes nothing locally. Returns the outcome
      * discriminant: 0 published, 1 deferred until two contacts,
      * 2 skipped (watch-only). ← Swift `setDashPayContactInfo`.
      */
@@ -254,6 +256,36 @@ internal object DashpayNative {
         username: String,
         coreSignerHandle: Long,
     ): String?
+
+    /**
+     * The contact code [identityId] shows to be added as a contact, with what the
+     * wallet says of it (`platform_wallet_show_contact_code`), as
+     * [org.dashfoundation.dashsdk.tokens.ShownContactCode.of] reads it. [username]
+     * is as for [buildAutoAcceptQr]. Blocking (network), and it can wait for the
+     * shielded store.
+     */
+    external fun showContactCode(
+        walletHandle: Long,
+        identityId: ByteArray,
+        username: String,
+        coreSignerHandle: Long,
+    ): ByteArray?
+
+    /**
+     * Which kind of contact request the scanned contact [code] holds a key for
+     * (`platform_wallet_contact_code_kind`), a
+     * [org.dashfoundation.dashsdk.tokens.ContactCodeKind]'s number. Refuses the
+     * same texts as [contactCodeUsername].
+     */
+    external fun contactCodeKind(code: String): Int
+
+    /**
+     * The username the scanned contact [code] names
+     * (`platform_wallet_contact_code_username`). Signs, sends and looks up
+     * nothing. Throws for a text that is no contact code; the message holds
+     * nothing of its key.
+     */
+    external fun contactCodeUsername(code: String): String
 
     /**
      * Scan-to-send: parse a DIP-15 auto-accept QR [uri] and send the
@@ -313,6 +345,30 @@ internal object DashpayNative {
      * ← Swift `ManagedPlatformWallet.parseInvitation`.
      */
     external fun parseInvitation(uri: String): String?
+
+    /**
+     * What an invitation holds and whether it was claimed, without claiming
+     * it. JNI descriptor `(JLjava/lang/String;)Ljava/lang/String;`; thin
+     * marshaler over `platform_wallet_invitation_claim_status_for_identity`.
+     * Returns a JSON object: `prospectiveIdentityId` (lower-hex 32 bytes),
+     * `amountDuffs`, `isInstant`, `isChainLocked`, `alreadyClaimed`,
+     * `claimedByThisWallet` (true, false, or null when unknown). Blocks on
+     * the network (up to ~12 s of retries). The [uri] is a bearer credential:
+     * never log it. Throws [DashSDKException] with the platform-wallet code
+     * offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationClaimStatusForThisWallet(uri:)`.
+     */
+    external fun invitationClaimStatusForThisWallet(walletHandle: Long, uri: String): String?
+
+    /**
+     * Whether an invitation holding [amountDuffs] looks large enough to claim
+     * now. JNI descriptor `(JJ)Ljava/lang/String;`; thin marshaler over
+     * `platform_wallet_invitation_amount_check`. Returns a JSON object:
+     * `estimatedDuffs`, `mayBeTooSmall`. Blocks on the network. Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationAmountCheck(amountDuffs:)`.
+     */
+    external fun invitationAmountCheck(walletHandle: Long, amountDuffs: Long): String?
 
     /**
      * Create a DashPay invitation voucher and return the shareable

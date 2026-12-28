@@ -32,6 +32,8 @@ members = [
     "packages/dash-platform-queries",
     "packages/rs-sdk",
     "packages/rs-sdk-address-scan-tests",
+    "packages/rs-platform-e2e",
+    "packages/rs-platform-wallet-admission-tests",
     "packages/strategy-tests",
     "packages/simple-signer",
     "packages/rs-json-schema-compatibility-validator",
@@ -58,29 +60,30 @@ members = [
     "packages/wasm-sdk",
     "packages/rs-unified-sdk-ffi",
     "packages/rs-unified-sdk-jni",
+    "packages/rs-shielded-wallet-ffi",
     "packages/rs-scripts",
 ]
 
 [workspace.dependencies]
 secp256k1 = { version = "=0.33.1", features = ["rand", "serde", "recovery"] }
 bincode = { package = "grovedb-bincode", version = "=2.1.0" }
-grovedb = { git = "https://github.com/dashpay/grovedb", rev = "1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb", default-features = false }
-grovedb-costs = { git = "https://github.com/dashpay/grovedb", rev = "1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb" }
-grovedb-merk = { git = "https://github.com/dashpay/grovedb", rev = "1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb", default-features = false }
-grovedb-path = { git = "https://github.com/dashpay/grovedb", rev = "1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb" }
-grovedb-query = { git = "https://github.com/dashpay/grovedb", rev = "1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb" }
-grovedb-storage = { git = "https://github.com/dashpay/grovedb", rev = "1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb" }
-grovedb-version = { git = "https://github.com/dashpay/grovedb", rev = "1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb" }
-grovedb-epoch-based-storage-flags = { git = "https://github.com/dashpay/grovedb", rev = "1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb" }
-grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", rev = "1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb" }
-dashcore = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
-dash-network-seeds = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
-dash-spv = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
-key-wallet = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
-key-wallet-manager = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
-dash-network = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
-dashcore-rpc = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
-dashcore-crypto = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+grovedb = { git = "https://github.com/dashpay/grovedb", tag = "v7.1.0", default-features = false }
+grovedb-costs = { git = "https://github.com/dashpay/grovedb", tag = "v7.1.0" }
+grovedb-merk = { git = "https://github.com/dashpay/grovedb", tag = "v7.1.0", default-features = false }
+grovedb-path = { git = "https://github.com/dashpay/grovedb", tag = "v7.1.0" }
+grovedb-query = { git = "https://github.com/dashpay/grovedb", tag = "v7.1.0" }
+grovedb-storage = { git = "https://github.com/dashpay/grovedb", tag = "v7.1.0" }
+grovedb-version = { git = "https://github.com/dashpay/grovedb", tag = "v7.1.0" }
+grovedb-epoch-based-storage-flags = { git = "https://github.com/dashpay/grovedb", tag = "v7.1.0" }
+grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", tag = "v7.1.0" }
+dashcore = { git = "https://github.com/dashpay/rust-dashcore", rev = "89c4470017387208602c8affd95e814ac15403d5" }
+dash-network-seeds = { git = "https://github.com/dashpay/rust-dashcore", rev = "89c4470017387208602c8affd95e814ac15403d5" }
+dash-spv = { git = "https://github.com/dashpay/rust-dashcore", rev = "89c4470017387208602c8affd95e814ac15403d5" }
+key-wallet = { git = "https://github.com/dashpay/rust-dashcore", rev = "89c4470017387208602c8affd95e814ac15403d5" }
+key-wallet-manager = { git = "https://github.com/dashpay/rust-dashcore", rev = "89c4470017387208602c8affd95e814ac15403d5" }
+dash-network = { git = "https://github.com/dashpay/rust-dashcore", rev = "89c4470017387208602c8affd95e814ac15403d5" }
+dashcore-rpc = { git = "https://github.com/dashpay/rust-dashcore", rev = "89c4470017387208602c8affd95e814ac15403d5" }
+dashcore-crypto = { git = "https://github.com/dashpay/rust-dashcore", rev = "89c4470017387208602c8affd95e814ac15403d5" }
 tokio = { version = "1.54.1", default-features = false }
 tokio-metrics = "0.5"
 
@@ -117,6 +120,39 @@ opt-level = 3
 inherits = "dev"
 strip = "debuginfo"
 lto = "thin"
+
+# Size first, for `packages/rs-shielded-wallet-ffi` ONLY: the library a host
+# wallet with little room adds for shielded DASH. Measured on Android arm64,
+# these settings take a third off the compressed size of the default release
+# profile. Unwinding stays: a Rust panic becomes an error in the host, where
+# `panic = "abort"` would end the host's process.
+[profile.release-small]
+inherits = "release"
+strip = "symbols"
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+# The prover is the one hot path, so its crates keep full speed.
+[profile.release-small.package.halo2_proofs]
+opt-level = 3
+[profile.release-small.package.halo2_gadgets]
+opt-level = 3
+[profile.release-small.package.halo2_poseidon]
+opt-level = 3
+[profile.release-small.package.orchard]
+opt-level = 3
+[profile.release-small.package.pasta_curves]
+opt-level = 3
+[profile.release-small.package.grovedb-commitment-tree]
+opt-level = 3
+
+# Test builds optimize every dependency a little. The tests spend most of their
+# time in GroveDB, RocksDB and the hashing under them, and a dependency is built
+# once for many test runs. Workspace crates stay unoptimized, and overflow checks
+# and debug assertions stay on everywhere. `cargo build` and `cargo check` are
+# not affected. The overrides of `profile.dev` below still apply.
+[profile.test.package."*"]
+opt-level = 1
 
 # Optimize heavy crypto crates even in dev/test builds so that
 # Halo 2 proof generation and verification run at near-release speed.
@@ -211,5 +247,5 @@ opt-level = 3
 
 [workspace.package]
 
-version = "5.1.1"
+version = "5.2.0-dev.2"
 rust-version = "1.98"

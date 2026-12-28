@@ -4,5 +4,6 @@ pub mod v4_test;
 pub mod v6_test;
 pub mod v7_test;
 pub mod v8_test;
+pub mod v9_test;
 
 pub const TEST_PROTOCOL_VERSION_SHIFT_BYTES: u32 = 28;

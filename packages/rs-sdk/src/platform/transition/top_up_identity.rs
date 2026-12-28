@@ -1,4 +1,4 @@
-use super::broadcast::BroadcastStateTransition;
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
@@ -75,25 +75,14 @@ impl TopUpIdentity for Identity {
         asset_lock_proof_private_key: &PrivateKey,
         settings: Option<PutSettings>,
     ) -> Result<u64, Error> {
-        let user_fee_increase = settings
-            .and_then(|s| s.user_fee_increase)
-            .unwrap_or_default();
-        let state_transition = IdentityTopUpTransition::try_from_identity_with_private_key(
-            self,
+        self.top_up_identity_with_private_key_with_wait_result(
+            sdk,
             asset_lock_proof,
-            &asset_lock_proof_private_key.inner.to_bytes()[..],
-            user_fee_increase,
-            sdk.version(),
-            None,
-        )?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
-        let identity: PartialIdentity = state_transition
-            .broadcast_and_wait_for_affected_state(sdk, settings)
-            .await?;
-
-        identity
-            .balance
-            .ok_or(Error::Generic("expected an identity balance".to_string()))
+            asset_lock_proof_private_key,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
     }
 
     #[cfg(feature = "core_key_wallet")]
@@ -108,7 +97,7 @@ impl TopUpIdentity for Identity {
     where
         AS: dpp::key_wallet::signer::Signer + Send + Sync,
     {
-        self.top_up_identity_with_signer_with_metadata(
+        self.top_up_identity_with_signer_with_wait_result(
             sdk,
             asset_lock_proof,
             asset_lock_proof_path,
@@ -116,7 +105,7 @@ impl TopUpIdentity for Identity {
             settings,
         )
         .await
-        .map(|(balance, _)| balance)
+        .map(|waited| waited.value)
     }
 }
 
@@ -134,6 +123,88 @@ impl TopUpIdentityWithMetadata for Identity {
     where
         AS: dpp::key_wallet::signer::Signer + Send + Sync,
     {
+        self.top_up_identity_with_signer_with_wait_result(
+            sdk,
+            asset_lock_proof,
+            asset_lock_proof_path,
+            asset_lock_signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value, waited.metadata))
+    }
+}
+
+/// The [`TopUpIdentity`] writes that return the identity's balance with what their wait
+/// established. [`TopUpIdentityWithMetadata::top_up_identity_with_signer_with_metadata`]
+/// shares the twin of [`TopUpIdentity::top_up_identity_with_signer`].
+#[async_trait::async_trait]
+pub trait TopUpIdentityWithWaitResult: TopUpIdentity {
+    /// [`TopUpIdentity::top_up_identity_with_private_key`] that returns the identity's balance
+    /// after the top-up with the guarantee, the metadata, the receipt and the state before the
+    /// transition's block.
+    async fn top_up_identity_with_private_key_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_private_key: &PrivateKey,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<u64>, Error>;
+
+    /// [`TopUpIdentity::top_up_identity_with_signer`] that returns the identity's balance after
+    /// the top-up with what the wait established.
+    #[cfg(feature = "core_key_wallet")]
+    async fn top_up_identity_with_signer_with_wait_result<AS>(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_path: &dpp::key_wallet::bip32::DerivationPath,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<u64>, Error>
+    where
+        AS: dpp::key_wallet::signer::Signer + Send + Sync;
+}
+
+#[async_trait::async_trait]
+impl TopUpIdentityWithWaitResult for Identity {
+    async fn top_up_identity_with_private_key_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_private_key: &PrivateKey,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<u64>, Error> {
+        let user_fee_increase = settings
+            .and_then(|s| s.user_fee_increase)
+            .unwrap_or_default();
+        let state_transition = IdentityTopUpTransition::try_from_identity_with_private_key(
+            self,
+            asset_lock_proof,
+            &asset_lock_proof_private_key.inner.to_bytes()[..],
+            user_fee_increase,
+            sdk.version(),
+            None,
+        )?;
+        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+            .await?
+            .try_map(identity_balance)
+    }
+
+    #[cfg(feature = "core_key_wallet")]
+    async fn top_up_identity_with_signer_with_wait_result<AS>(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_path: &dpp::key_wallet::bip32::DerivationPath,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<u64>, Error>
+    where
+        AS: dpp::key_wallet::signer::Signer + Send + Sync,
+    {
         let user_fee_increase = settings
             .and_then(|s| s.user_fee_increase)
             .unwrap_or_default();
@@ -148,13 +219,16 @@ impl TopUpIdentityWithMetadata for Identity {
         )
         .await?;
         ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
-        let (identity, metadata): (PartialIdentity, _) = state_transition
-            .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)
-            .await?;
-
-        identity
-            .balance
-            .ok_or(Error::Generic("expected an identity balance".to_string()))
-            .map(|balance| (balance, metadata))
+        state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+            .await?
+            .try_map(identity_balance)
     }
+}
+
+/// The balance of the topped-up identity its proof shows.
+fn identity_balance(identity: PartialIdentity) -> Result<u64, Error> {
+    identity
+        .balance
+        .ok_or(Error::Generic("expected an identity balance".to_string()))
 }

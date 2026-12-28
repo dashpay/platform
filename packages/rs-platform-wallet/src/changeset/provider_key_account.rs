@@ -69,8 +69,10 @@ pub fn rebuild_provider_key_account(
 /// `ProviderPlatformKeys` account, for exercising [`rebuild_provider_key_account`].
 #[cfg(any(test, feature = "test-utils"))]
 pub fn provider_key_test_wallet() -> key_wallet::wallet::Wallet {
-    key_wallet::wallet::Wallet::from_seed_bytes(
-        [0x42; 64],
+    use key_wallet::Seed;
+
+    key_wallet::wallet::Wallet::from_seed(
+        Seed::new([0x42; 64]),
         Network::Testnet,
         key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
     )

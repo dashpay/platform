@@ -5,7 +5,7 @@
 //! ## Traits
 //! - `[FetchMany]`: An async trait that fetches multiple items of a specific type from Platform.
 
-use super::fetch::check_before_sending;
+use super::fetch::{check_before_sending, ensure_asks_for_proof};
 use super::{FetchUnproved, LimitQuery};
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::sdk::ProofResponseMetadata;
@@ -235,6 +235,10 @@ where
         let mut settings = sdk.query_settings();
         let mut owned_rich: <Self as FetchMany<K, O>>::Query =
             Self::prepare_query(query.query(&settings)?);
+        ensure_asks_for_proof::<_, <Self as FetchMany<K, O>>::Request, O>(
+            &owned_rich,
+            settings.protocol_version,
+        )?;
         let requirement = owned_rich.protocol_requirement(&settings)?;
         if requirement.is_some() {
             sdk.ensure_network_serves(requirement, request_settings)

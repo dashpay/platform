@@ -47,16 +47,17 @@ function storedName(label: string) {
   };
 }
 
-function rejection(delivery: string | null) {
+function rejection(delivery: string | null, platformRefusal = false) {
   return Object.assign(new Error('refused'), {
     code: NATIVE_ERROR_CODE,
     userInfo: {
       domain: 'wallet',
       code: 1,
-      consensusCode: null,
-      consensusKind: null,
+      consensusCode: platformRefusal ? 40706 : null,
+      consensusKind: platformRefusal ? 'state' : null,
       delivery,
       retryable: false,
+      platformRefusal,
       message: 'refused',
     },
   });
@@ -352,6 +353,25 @@ test('should hold trades after one that may still execute, refusing every trade 
   expect(shown('tradeHold-text')).toBe(false);
   await press('delistDpnsName-button');
   expect(nativeCalls().delistDpnsName).toStrictEqual([['m', 'w', 'i', 'alice']]);
+});
+
+test("should say Platform refused a held trade the package marked, and hold every trade the same way", async () => {
+  await open('dpns-marketplace-name', { name: 'alice', priceCredits: '5000' });
+
+  nativeModule.purchaseDpnsName.mockRejectedValueOnce(rejection('maybeSent', true));
+  await press('purchaseDpnsName-button');
+  expect(text('tradeHold-text')).toBe(
+    'purchaseDpnsName alice: Platform refused this (consensus error code 40706). Check before trying again. ' +
+      '(refused) Until the hold is released, every trade is refused.',
+  );
+  expect(text('tradeHold-text')).not.toMatch(/may still execute/);
+
+  await press('delistDpnsName-button');
+  expect(text('delistDpnsName-status')).toBe('error');
+  expect(nativeCalls().delistDpnsName).toBeUndefined();
+
+  await press('tradeHold-release-button');
+  expect(shown('tradeHold-text')).toBe(false);
 });
 
 test('should keep the trade hold across the marketplace screens, and drop it when the last one closes', async () => {

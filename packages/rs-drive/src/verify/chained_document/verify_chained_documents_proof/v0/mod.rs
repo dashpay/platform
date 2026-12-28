@@ -4,7 +4,7 @@ use crate::error::Error;
 use crate::query::index_only_synthesis::synthesize_index_only_document;
 use crate::query::moderated_join::decode_removals;
 use crate::query::{ChainedDocumentsResult, ChainedOuterDocuments, DriveDocumentQuery};
-use crate::verify::{with_proved_root_on_budget_exceeded, RootHash};
+use crate::verify::{with_proved_root_on_client_refusal, RootHash};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::document::Document;
@@ -137,7 +137,7 @@ impl DriveDocumentQuery<'_> {
                             platform_version,
                         )
                         .map_err(|error| {
-                            with_proved_root_on_budget_exceeded(
+                            with_proved_root_on_client_refusal(
                                 root_hash,
                                 Error::Protocol(Box::new(error)),
                             )

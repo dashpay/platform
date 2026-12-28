@@ -38,6 +38,7 @@ import {
   withoutOmitted,
 } from '../../inputs';
 import { useSession } from '../../session';
+import { StartSpv } from '../sync/StartSpv';
 import { Rows, rowsOf, short } from './Rows';
 import {
   drainStore,
@@ -137,6 +138,8 @@ export function ShieldedPendingScreen() {
 
   return (
     <>
+      <StartSpv name="shieldedPending" managerId={managerId} />
+
       <Section
         title="Stored shielded asset locks"
         note="Every lock the SDK stored for the wallet's shield fundings, drains and seeding. Statuses 1 to 3 and 5 are resumable. A row opens its detail; 'use' fills the resume below."

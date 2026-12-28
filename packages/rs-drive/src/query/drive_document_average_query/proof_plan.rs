@@ -9,9 +9,8 @@
 //! clause constrains it, not by sum's resolved mode, with its own refusals.
 //! The server's average dispatcher proves what the plan names, and the SDK's
 //! verifier rebuilds the path query from the same plan; a client refuses
-//! before sending what the plan refuses, in the server's words. The planner
-//! reads no version table, so every protocol version that serves a proved
-//! average plans the same proof for the same request.
+//! before sending what the plan refuses, in the server's words. Index
+//! selection uses the active platform version.
 
 use super::AverageMode;
 use crate::config::DEFAULT_QUERY_LIMIT;
@@ -27,6 +26,7 @@ use crate::query::drive_document_sum_query::{
 use crate::query::{OrderClause, ResolvedTimeRange, WhereClause};
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::version::PlatformVersion;
 
 impl DriveDocumentSumQuery<'_> {
     /// The [`SumProofPlan`] of a proved average of `sum_property` over
@@ -50,6 +50,7 @@ impl DriveDocumentSumQuery<'_> {
         order_clauses: &[OrderClause],
         limit: Option<u32>,
         max_query_limit: Option<u16>,
+        platform_version: &PlatformVersion,
     ) -> Result<SumProofPlan<'a>, Error> {
         let has_range = where_clauses
             .iter()
@@ -77,6 +78,7 @@ impl DriveDocumentSumQuery<'_> {
                     where_clauses,
                     sum_property,
                     resolved_time_ranges,
+                    platform_version,
                 )
                 .ok_or_else(|| {
                     Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(
@@ -126,6 +128,7 @@ impl DriveDocumentSumQuery<'_> {
                     where_clauses,
                     sum_property,
                     resolved_time_ranges,
+                    platform_version,
                 )
                 .ok_or_else(|| {
                     Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(
@@ -171,6 +174,7 @@ impl DriveDocumentSumQuery<'_> {
                     where_clauses,
                     sum_property,
                     resolved_time_ranges,
+                    platform_version,
                 )
                 .map(SumProofPlan::PointLookup)
                 .ok_or_else(|| {

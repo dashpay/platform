@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,18 +47,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.pendingOperations
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.FundFromAssetLock
+import org.dashfoundation.example.navigation.PendingOperations
 import org.dashfoundation.example.navigation.SeedShieldedPool
 import org.dashfoundation.example.navigation.SendTransaction
 import org.dashfoundation.example.navigation.ShieldedActivity
@@ -66,14 +75,18 @@ import org.dashfoundation.example.navigation.ShieldedFund
 import org.dashfoundation.example.navigation.TransferPlatformAddress
 import org.dashfoundation.example.navigation.WalletTransactions
 import org.dashfoundation.example.navigation.PlatformBalanceHistory
+import org.dashfoundation.example.navigation.PostQuantumAddresses
 import org.dashfoundation.example.navigation.WithdrawPlatformAddress
 import androidx.compose.ui.text.font.FontWeight
+import org.dashfoundation.example.services.tokens.IdentityTokenSync
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.credits.rememberOwnRecipient
 import org.dashfoundation.example.ui.shielded.UnfinishedWalletDrainsList
 import org.dashfoundation.example.ui.theme.appStatusColors
+import org.dashfoundation.example.util.PostQuantumBalance
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.formatDuffs
@@ -114,6 +127,32 @@ fun WalletDetailScreen(
     }.collectAsStateWithLifecycle()
     val managed = walletsMap[walletIdHex]
 
+    // How many of the wallet's pending operations Rust lists as open; null
+    // when they could not be listed, which is not the same as none. Read
+    // again whenever this screen is shown (a give-up on the Pending
+    // Operations screen raises no event) and when Rust reports one closed.
+    // Null until read for this manager and wallet: not read is not none, so
+    // Delete Wallet keeps its warning until the count is known.
+    var openPendingOperations by remember(manager, walletIdHex) { mutableStateOf<Int?>(null) }
+    // Reads can overlap (entering the screen, an event, Delete Wallet): only the one
+    // started last may set the count, so an older answer never replaces a newer question.
+    val countReads = remember(manager, walletIdHex) { LatestRead() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(manager, walletIdHex) {
+        val current = manager
+        if (current == null) {
+            openPendingOperations = null
+            return@LaunchedEffect
+        }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            current.lastResolvedPendingOperation.collectLatest {
+                val read = countReads.begin()
+                val count = openPendingOperationCount(current, walletId)
+                if (countReads.isLatest(read)) openPendingOperations = count
+            }
+        }
+    }
+
     var coreBalance by remember { mutableStateOf<ManagedPlatformWallet.Balance?>(null) }
     LaunchedEffect(managed) {
         while (managed != null && !managed.isClosed) {
@@ -129,6 +168,15 @@ fun WalletDetailScreen(
             .map { rows -> rows.sumOf { it.balance } }
     }.collectAsStateWithLifecycle(initialValue = 0L)
 
+    // Credits at the wallet's post-quantum addresses, null until the first
+    // read. Shown apart from the Platform Balance, as in Swift.
+    val postQuantum by remember(walletIdHex) {
+        container.database.platformP2pqkhAddressDao().observeByWallet(walletId).map(PostQuantumBalance::of)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    // Below protocol version 16 Rust says the network has no such addresses:
+    // they hold nothing, and the card stays without them.
+    val ownRecipient = rememberOwnRecipient(walletId).recipient
+
     // Shielded credits: the wallet's shielded balance as Rust computes it
     // (spendable credits of its ordinary accounts; identity accounts are
     // left out). Null until a local snapshot is known, and always null when
@@ -137,6 +185,12 @@ fun WalletDetailScreen(
     val shieldedBalance by remember(walletIdHex) {
         container.shieldedService.ordinaryBalance(walletId)
     }.collectAsStateWithLifecycle(initialValue = null)
+
+    // Shielded credits held by payments that are not settled yet, which the
+    // balance above leaves out.
+    val shieldedHeld by remember(walletIdHex) {
+        container.shieldedService.ordinaryReservedCredits(walletId)
+    }.collectAsStateWithLifecycle(initialValue = 0L)
 
     // Whether the wallet holds any unspent shielded note, in any account.
     // Only the empty-wallet check reads it: notes in an identity's shielded
@@ -152,18 +206,9 @@ fun WalletDetailScreen(
         // Null until the first query result: not yet known to hold none.
     }.collectAsStateWithLifecycle(initialValue = null)
 
-    // Distinct on-chain transactions this wallet participates in — union
-    // of every TXO's creating and spending tx (WalletDetailView's
-    // transactionCount).
+    // What the transaction list shows (WalletDetailView's transactionCount).
     val transactionCount by remember(walletIdHex) {
-        container.database.txoDao().observeByWallet(walletId).map { txos ->
-            val seen = HashSet<String>()
-            txos.forEach { txo ->
-                txo.txid?.let { seen.add(it.toHexString()) }
-                txo.spendingTxid?.let { seen.add(it.toHexString()) }
-            }
-            seen.size
-        }
+        container.database.transactionDao().countWalletTransactions(walletId)
     }.collectAsStateWithLifecycle(initialValue = 0)
 
     var showReceiveSheet by remember { mutableStateOf(false) }
@@ -263,6 +308,8 @@ fun WalletDetailScreen(
                     (core?.unconfirmed ?: 0) == 0L &&
                     (core?.immature ?: 0) == 0L &&
                     platformBalance == 0L &&
+                    // An address no proof has spoken for may hold credits.
+                    postQuantum?.holdsNothing(ownRecipient) == true &&
                     shieldedKnownEmpty &&
                     hasShieldedNotes == false
                 if (allZero) {
@@ -278,6 +325,12 @@ fun WalletDetailScreen(
                         onClick = { navController.navigate(PlatformBalanceHistory(walletIdHex)) },
                         modifier = Modifier.testTag("balanceCard.platform.history"),
                     ) { Text("Balance History") }
+                    // From protocol version 16 a new wallet receives its
+                    // first credits at one of these (ADDR-13).
+                    TextButton(
+                        onClick = { navController.navigate(PostQuantumAddresses(walletIdHex)) },
+                        modifier = Modifier.testTag("balanceCard.platform.postQuantum"),
+                    ) { Text("Post-Quantum Addresses") }
                     // Tokens in watched token shielded pools are not part of
                     // these balances (Rust keeps them in the shielded store):
                     // a wallet holding only those must still reach them, and
@@ -303,7 +356,26 @@ fun WalletDetailScreen(
                     onTransfer = { navController.navigate(TransferPlatformAddress(walletIdHex)) },
                     onWithdraw = { navController.navigate(WithdrawPlatformAddress(walletIdHex)) },
                     onHistory = { navController.navigate(PlatformBalanceHistory(walletIdHex)) },
+                    onPostQuantum = { navController.navigate(PostQuantumAddresses(walletIdHex)) },
                 )
+                postQuantum?.takeIf { it.isShown(ownRecipient) }?.let { balance ->
+                    LabeledContent(
+                        "Post-Quantum Addresses",
+                        balance.shownAmount?.let(::formatCredits) ?: "—",
+                        modifier = Modifier.testTag("balanceCard.postQuantumBalance"),
+                    )
+                    Text(
+                        if (balance.isComplete) {
+                            "These credits are counted apart from the Platform Balance above. Transfer, " +
+                                "Withdraw, shielding and identity funding spend both."
+                        } else {
+                            "Some balances are unknown. Only proven credits are shown, apart from " +
+                                "the Platform Balance above."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (hasShielded) {
                     ShieldedBalanceRow(
                         value = shieldedBalance?.let { formatCredits(it) } ?: "—",
@@ -312,6 +384,19 @@ fun WalletDetailScreen(
                         onActivity = { navController.navigate(ShieldedActivity(walletIdHex)) },
                         onTokens = { navController.navigate(ShieldedTokens(walletIdHex)) },
                     )
+                    if (shieldedHeld > 0) {
+                        LabeledContent(
+                            "Shielded, Held",
+                            formatCredits(shieldedHeld),
+                            modifier = Modifier.testTag("balanceCard.shieldedHeld"),
+                        )
+                        Text(
+                            "Held by a payment that is not settled yet. The shielded sync settles " +
+                                "it. Do not pay it again.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
@@ -353,6 +438,29 @@ fun WalletDetailScreen(
                     if (transactionCount > 0) {
                         Spacer(Modifier.width(4.dp))
                         Text("($transactionCount)")
+                    }
+                }
+            }
+
+            // Pending Operations (← WalletDetailView's Pending Operations
+            // row): the operations Rust sent with an outcome it did not see.
+            // The count is of the open ones, "?" when they could not be read.
+            FormSection(title = "Pending Operations") {
+                TextButton(
+                    onClick = { navController.navigate(PendingOperations(walletIdHex)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("walletDetail.pendingOperations.link"),
+                ) {
+                    Icon(Icons.Default.History, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pending Operations")
+                    if (openPendingOperations != 0) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "(${openPendingOperations ?: "?"})",
+                            modifier = Modifier.testTag("walletDetail.pendingOperations.count"),
+                        )
                     }
                 }
             }
@@ -454,7 +562,21 @@ fun WalletDetailScreen(
             // footprint (CORE-17).
             FormSection(title = "Danger Zone") {
                 Button(
-                    onClick = { showDeleteConfirmation = true },
+                    onClick = {
+                        // An operation can have started since the count was read (a top-up
+                        // from another screen raises no event here). The confirmation keeps
+                        // its warning until the count is read again. Beginning a read here
+                        // also drops the answer of one still running from before the tap.
+                        val read = countReads.begin()
+                        openPendingOperations = null
+                        showDeleteConfirmation = true
+                        manager?.let { current ->
+                            scope.launch {
+                                val count = openPendingOperationCount(current, walletId)
+                                if (countReads.isLatest(read)) openPendingOperations = count
+                            }
+                        }
+                    },
                     enabled = !isDeleting,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -496,6 +618,7 @@ fun WalletDetailScreen(
     revealedMnemonic?.let { phrase ->
         SeedPhraseRevealSheet(
             mnemonic = phrase,
+            clipboardScope = container.applicationScope,
             onDismiss = { revealedMnemonic = null },
         )
     }
@@ -510,9 +633,8 @@ fun WalletDetailScreen(
             title = { Text("Delete Wallet") },
             text = {
                 Text(
-                    "This permanently removes the wallet, its mnemonic, and all " +
-                        "its identities/addresses from this device. This cannot be " +
-                        "undone unless you have backed up your recovery phrase.",
+                    PendingOperationText.deleteWalletMessage(openPendingOperations),
+                    modifier = Modifier.testTag("walletDetail.deleteWalletMessage"),
                 )
             },
             confirmButton = {
@@ -527,7 +649,11 @@ fun WalletDetailScreen(
                         }
                         scope.launch {
                             isDeleting = true
-                            val result = runCatching { mgr.removeWallet(walletId) }
+                            // Under the token-watch lock, so a refresh queued
+                            // now sees the wallet's identities gone.
+                            val result = runCatching {
+                                IdentityTokenSync.withWatchLock { mgr.removeWallet(walletId) }
+                            }
                             isDeleting = false
                             showDeleteConfirmation = false
                             result.fold(
@@ -567,6 +693,7 @@ private fun PlatformBalanceRow(
     onTransfer: () -> Unit,
     onWithdraw: () -> Unit,
     onHistory: () -> Unit,
+    onPostQuantum: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -635,6 +762,15 @@ private fun PlatformBalanceRow(
                         onHistory()
                     },
                     modifier = Modifier.testTag("balanceCard.platform.history"),
+                )
+                // The wallet's own post-quantum addresses (ADDR-13).
+                DropdownMenuItem(
+                    text = { Text("Post-Quantum Addresses") },
+                    onClick = {
+                        menuOpen = false
+                        onPostQuantum()
+                    },
+                    modifier = Modifier.testTag("balanceCard.platform.postQuantum"),
                 )
             }
         }
@@ -727,4 +863,30 @@ private fun ShieldedBalanceRow(
             }
         }
     }
+}
+
+/**
+ * How many of the wallet's pending operations Rust lists as open; null when they could not
+ * be listed, which is not the same as none.
+ */
+private suspend fun openPendingOperationCount(manager: PlatformWalletManager, walletId: ByteArray): Int? =
+    try {
+        manager.pendingOperations(walletId).count { it.isOpen }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+/**
+ * Tells the read started last from the ones before it. Used from the main thread only.
+ */
+internal class LatestRead {
+    private var latest = 0
+
+    /** A read starts; what it returns identifies it. */
+    fun begin(): Int = ++latest
+
+    /** Whether no read started after [read]. */
+    fun isLatest(read: Int): Boolean = read == latest
 }

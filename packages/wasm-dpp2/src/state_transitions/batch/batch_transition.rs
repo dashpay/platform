@@ -253,6 +253,7 @@ crate::impl_wasm_conversions_inner!(
     BatchTransition,
     BatchTransition,
     BatchTransitionObjectJs,
-    BatchTransitionJSONJs
+    BatchTransitionJSONJs;
+    holds property values
 );
 impl_wasm_type_info!(BatchTransitionWasm, BatchTransition);

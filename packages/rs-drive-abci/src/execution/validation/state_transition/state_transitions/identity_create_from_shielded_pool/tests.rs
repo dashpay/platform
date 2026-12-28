@@ -1130,22 +1130,54 @@ fn executed_transition_result_proof_roundtrips() {
     );
     assert_ne!(root_hash, [0u8; 32], "root hash should not be zeroed");
 
-    let StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(identity, statuses) =
-        result
+    // From protocol version 16 the proof holds the keys the create names, returned as those
+    // rather than as the whole identity
+    let StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+        created,
+        statuses,
+    ) = result
     else {
-        panic!("expected VerifiedIdentityWithShieldedNullifiers, got {result:?}");
+        panic!("expected the created identity's keys with its nullifiers, got {result:?}");
     };
 
     assert_eq!(
-        identity.id(),
-        expected_identity_id,
+        created.id, expected_identity_id,
         "the proven identity must be the one derived from the published nullifiers"
     );
     assert_eq!(
-        identity.public_keys().len(),
+        created.loaded_public_keys.len(),
         1,
         "the proven identity must hold exactly the transition's declared key"
     );
+
+    // A producer before protocol version 16 proves every key the identity holds, and its
+    // proof of the same create is still read as the whole identity
+    let before = PlatformVersion::get(15).expect("expected protocol version 15");
+    let whole_proof = platform
+        .drive
+        .prove_state_transition(&transition, None, before)
+        .expect("expected to generate the result proof")
+        .into_data()
+        .expect("expected proof data, not an error");
+    let (_, whole) = Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+        &transition,
+        &block_info,
+        &whole_proof,
+        &|_| Ok(None),
+        before,
+        platform_version,
+    )
+    .expect("the older producer's proof must verify");
+    let StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(
+        identity,
+        whole_statuses,
+    ) = whole.into_result()
+    else {
+        panic!("expected the whole identity from the older producer");
+    };
+    assert_eq!(identity.id(), expected_identity_id);
+    assert_eq!(identity.public_keys(), &created.loaded_public_keys);
+    assert_eq!(whole_statuses, statuses);
 
     assert_eq!(
         statuses.len(),
@@ -1292,6 +1324,66 @@ fn should_refuse_a_key_with_limits_before_verifying_the_proof() {
     assert_eq!(
         preimage(version_1_key(None, None).into()),
         preimage(version_0_key.into())
+    );
+}
+
+/// An identity created from the shielded pool is held to the same rule on its master key as any
+/// other: from protocol version 16 one that rests on ML-DSA alone is refused before the proofs of
+/// possession and the bundle are verified, so before any note is spent. One of an allowed type
+/// gets past the check and the transition fails later: on its missing proof of possession, or, for
+/// the hashed key, which has none to give, on the placeholder bundle.
+#[test]
+fn should_refuse_an_ml_dsa_master_key_before_verifying_the_proof() {
+    use crate::execution::validation::state_transition::processor::traits::shielded_proof::StateTransitionShieldedProofValidationV0;
+    use dpp::consensus::basic::BasicError;
+    use dpp::state_transition::StateTransition;
+
+    let version = PlatformVersion::latest();
+    let errors_for = |key_type: KeyType| {
+        let (key, _) = IdentityPublicKey::random_key_with_private_key_bytes(
+            0,
+            &mut rand::rngs::StdRng::seed_from_u64(61),
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            key_type,
+            None,
+            version,
+        )
+        .expect("expected a key");
+        let st: StateTransition = transition(vec![key.into()], vec![action(32)]).into();
+        st.validate_shielded_proof(version)
+            .expect("a refusal is a consensus error, not an internal one")
+            .errors
+    };
+
+    for key_type in [
+        KeyType::ML_DSA_65,
+        KeyType::ML_DSA_65_HASH256,
+        KeyType::ML_DSA_44,
+    ] {
+        let errors = errors_for(key_type);
+        assert_matches!(
+            errors.as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(error)
+            )] if error.key_type() == key_type,
+            "{key_type}"
+        );
+    }
+    for key_type in [KeyType::ML_DSA_65_ECDSA_P384, KeyType::SLH_DSA_SHA2_128S] {
+        let errors = errors_for(key_type);
+        assert_matches!(
+            errors.as_slice(),
+            [ConsensusError::SignatureError(_)],
+            "{key_type}"
+        );
+    }
+    let errors = errors_for(KeyType::ML_DSA_65_ECDSA_P384_HASH256);
+    assert_matches!(
+        errors.as_slice(),
+        [ConsensusError::StateError(
+            StateError::InvalidShieldedProofError(_)
+        )]
     );
 }
 

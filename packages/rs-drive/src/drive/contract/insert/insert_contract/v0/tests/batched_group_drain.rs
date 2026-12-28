@@ -29,8 +29,9 @@
 //! and the sequential controls drain correctly.
 //!
 //! The cap is not the only guard of its kind. `update_contract_keywords` builds
-//! its own multi-document blind batch over one shared index group and is kept
-//! correct by a guard in its caller rather than by this cap; see
+//! its own multi-document batch over one shared index group. Up to protocol
+//! version 15 its deletes are blind, and it is kept correct by a guard in its
+//! caller rather than by this cap; from 16 its deletes know each other. See
 //! `clearing_every_keyword_leaves_an_empty_by_contract_id_group_behind` in that
 //! module for what that guard is worth.
 //!

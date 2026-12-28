@@ -12,6 +12,10 @@ use thiserror::Error;
 /// the transition's first entry (protocol version 15). Every entry of a private document type
 /// takes exactly the type's `entrySize`, which only the contract states; this is the check that
 /// needs no contract.
+///
+/// A transition of version 1 (protocol version 16) may append to several stores, whose entries
+/// may differ in size from one store to the next: the rule holds within each target, and the
+/// index counts the entries of the target the entry is in.
 #[derive(
     Error,
     Debug,

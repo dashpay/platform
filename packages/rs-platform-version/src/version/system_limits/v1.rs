@@ -1,6 +1,7 @@
 use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 
 pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: None,
     max_document_revisions_erased_per_transition: None,
     max_enum_violation_listed_values: None,
     max_enum_violation_listed_bytes: None,
@@ -24,6 +25,7 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     private_document_store_min_chunk_power: None,
     private_document_store_max_chunk_power: None,
     max_private_document_entries_per_transition: None,
+    max_private_document_targets_per_transition: None,
     max_private_document_buckets: None,
     max_private_document_stores_per_contract: None,
     max_references_per_document: 256,
@@ -87,6 +89,13 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_contract_group_admins: 16,
     max_contract_group_name_length: 64,
     max_contract_group_description_length: 256,
+    max_contract_keywords: 50,
+    min_contract_keyword_length: 3,
+    max_contract_keyword_length: 50,
+    min_contract_description_length: 3,
+    max_contract_description_length: 100,
+    min_identity_credit_transfer_amount: 100_000,
+    max_keys_disabled_per_identity_update: 10,
     max_contract_moderators: 16,
     max_contract_suspension_until: 9_007_199_254_740_991,
     max_contract_moderation_reason_length: 1024,
@@ -143,6 +152,7 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_time_range_overlap_factor: None,
     max_time_range_ttl_seconds: None,
     min_time_range_ttl_drop_operations_per_write: None,
+    max_time_range_ttl_drops_per_block: None,
     min_document_ttl_seconds: None,
     max_document_ttl_seconds: None,
     max_document_expirations_per_block: 0,
@@ -164,4 +174,6 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_p2pqsh_keys: None,              // read only from protocol version 16
     max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
     max_temporary_classical_key_budget: None, // read only from protocol version 16
+    max_document_generated_bytes: None, // read only from protocol version 16
+    max_referenced_contracts_per_document: None, // read only from protocol version 16
 };

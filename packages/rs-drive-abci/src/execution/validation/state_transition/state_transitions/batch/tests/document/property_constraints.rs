@@ -1826,6 +1826,7 @@ mod property_constraints_tests {
                 data_contract: contract_fetch_info,
                 token_cost: None,
                 shielded_token_payment: None,
+                external_token_payment: None,
                 gas_fees_paid_by: GasFeesPaidBy::default(),
                 contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                 declared_action_fee: None,
@@ -1934,6 +1935,7 @@ mod property_constraints_tests {
                     data_contract: contract_fetch_info,
                     token_cost: None,
                     shielded_token_payment: None,
+                    external_token_payment: None,
                     gas_fees_paid_by: GasFeesPaidBy::default(),
                     contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                     declared_action_fee: None,
@@ -3085,7 +3087,7 @@ mod property_constraints_tests {
         });
 
         let mut fixture = stored_offer(rules.clone()).await;
-        let recipient = Identifier::new([9; 32]);
+        let recipient = fixture.other_identity(962).0.id();
         fixture.block_info = at_block(NOW + HOUR_MS, 21);
         expect_violated(
             fixture.transfer(recipient).await,

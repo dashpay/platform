@@ -116,6 +116,12 @@ enum DashSdkWalletMarshal {
         return DashSdkMarshal.hex(data)
     }
 
+    /// An account's identity id, or `null` when it has none: the Swift SDK
+    /// stores 32 zero bytes for such an account.
+    static func idOrNull(_ id: Data) -> Any {
+        id.contains { $0 != 0 } ? DashSdkMarshal.hex(id) : NSNull()
+    }
+
     static func keychainMetadata(_ metadata: WalletKeychainMetadata) -> [String: Any] {
         [
             "name": DashSdkMarshal.orNull(metadata.name),
@@ -148,8 +154,8 @@ enum DashSdkWalletMarshal {
             "standardTag": NSNumber(value: row.standardTag),
             "registrationIndex": NSNumber(value: row.registrationIndex),
             "keyClass": NSNumber(value: row.keyClass),
-            "userIdentityId": nonEmptyHex(row.userIdentityId),
-            "friendIdentityId": nonEmptyHex(row.friendIdentityId),
+            "userIdentityId": idOrNull(row.userIdentityId),
+            "friendIdentityId": idOrNull(row.friendIdentityId),
         ]
     }
 
@@ -207,11 +213,15 @@ enum DashSdkWalletMarshal {
         ]
     }
 
-    /// `StoredTransaction` from a `PersistentTransaction` row; `netAmount` is
-    /// signed. The txid and block hash are stored in wire order and written
-    /// in display order (`DashSdkMarshal.displayHex`).
-    static func storedTransaction(_ row: PersistentTransaction) -> [String: Any] {
-        [
+    /// `StoredTransaction` from one wallet's `WalletTransaction`: the shared
+    /// fields from its `PersistentTransaction` row (`entry.record`), and
+    /// `direction`, `netAmount` (signed) and `fee` from that wallet's own
+    /// accounting, each `null` when the `WalletTransaction` has none. The txid
+    /// and block hash are stored in wire order and written in display order
+    /// (`DashSdkMarshal.displayHex`).
+    static func storedTransaction(_ entry: WalletTransaction) -> [String: Any] {
+        let row = entry.record
+        return [
             "txid": DashSdkMarshal.displayHex(row.txid),
             "transactionData": DashSdkMarshal.hex(row.transactionData),
             "context": NSNumber(value: row.context),
@@ -219,11 +229,11 @@ enum DashSdkWalletMarshal {
             "blockHash": DashSdkMarshal.displayHexOrNull(row.blockHash),
             "blockTimestamp": NSNumber(value: row.blockTimestamp),
             "blockPosition": row.hasBlockPosition ? NSNumber(value: row.blockPosition) : NSNull(),
-            "direction": NSNumber(value: row.direction),
+            "direction": DashSdkMarshal.orNull(entry.direction.map { NSNumber(value: $0) }),
             "transactionType": row.transactionType,
             "transactionTypeKind": NSNumber(value: row.transactionTypeKind),
-            "netAmount": String(row.netAmount),
-            "fee": DashSdkMarshal.orNull(row.fee.map(DashSdkMarshal.decimal)),
+            "netAmount": DashSdkMarshal.orNull(entry.netAmount.map { String($0) }),
+            "fee": DashSdkMarshal.orNull(entry.fee.map(DashSdkMarshal.decimal)),
             "label": row.label,
             "firstSeen": DashSdkMarshal.decimal(row.firstSeen),
             "createdAtMs": millis(row.createdAt),

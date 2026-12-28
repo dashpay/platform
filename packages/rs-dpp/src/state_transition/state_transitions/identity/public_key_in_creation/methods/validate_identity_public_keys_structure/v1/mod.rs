@@ -28,12 +28,13 @@ const HASH_KEY_DATA_SIZE: usize = 20;
 impl IdentityPublicKeyInCreation {
     /// v1 runs the v0 checks, then decides which keys may carry a budget or an expiry, then
     /// refuses an ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_KEM_768, ML_KEM_1024,
-    /// ML_KEM_768_ECDH_P384 or ECDSA_P384 key for a purpose it cannot serve, then refuses an
-    /// ECDSA_P384 key above MEDIUM without an expiry, then checks the size of each hash key's,
-    /// each ML_DSA_65 key's, each SLH_DSA_SHA2_128S key's, each ECDSA_P384 key's, each ML-KEM
-    /// key's and each ML_KEM_768_ECDH_P384 key's data, that the data of an ML-KEM key is an
-    /// encapsulation key, that the data of an ECDSA_P384 key is a compressed point of the
-    /// curve, and that the data of an ML_KEM_768_ECDH_P384 key is both, one after the other.
+    /// ML_KEM_768_ECDH_P384, ML_DSA_65_ECDSA_P384, ML_DSA_65_ECDSA_P384_HASH256, ML_DSA_44 or
+    /// ECDSA_P384 key for a purpose it cannot serve, then refuses an ECDSA_P384 key above MEDIUM
+    /// without an expiry, then checks the size of each hash key's, each ML_DSA_65 key's, each
+    /// SLH_DSA_SHA2_128S key's, each ECDSA_P384 key's, each ML-KEM key's and each
+    /// ML_KEM_768_ECDH_P384 key's data, that the data of an ML-KEM key is an encapsulation key,
+    /// that the data of an ECDSA_P384 key is a compressed point of the curve, and that the data
+    /// of an ML_KEM_768_ECDH_P384 key is both, one after the other.
     ///
     /// Limits exist to hand an application a key that can only do so much, so they are only
     /// allowed on AUTHENTICATION keys below the MASTER security level: the master key is what
@@ -79,6 +80,10 @@ impl IdentityPublicKeyInCreation {
     /// rules: its data must be the 32 bytes of a SHA-256, and it is refused for ENCRYPTION and
     /// DECRYPTION. It also exists from protocol version 16 only.
     ///
+    /// An ML_DSA_65_ECDSA_P384_HASH256 key is the hash of an ML_DSA_65_ECDSA_P384 key and is held
+    /// to the rules of an ML_DSA_65_HASH256 key: 32 bytes of data, and refused for ENCRYPTION
+    /// and DECRYPTION. It also exists from protocol version 16 only.
+    ///
     /// An ML_DSA_44 key is the smaller parameter set of ML-DSA and is held to the two rules of
     /// an ML_DSA_65 key: its data must be the 1,312 bytes of an encoded public key, every string
     /// of that size being one, and it signs, so it is refused for ENCRYPTION and DECRYPTION. It
@@ -94,9 +99,9 @@ impl IdentityPublicKeyInCreation {
     /// from protocol version 16 only.
     ///
     /// Last, no two keys of types that are not unique may have the same hash. v0 refuses the
-    /// same key data twice; this refuses a hash key whose data is the hash of an ML-KEM key or
-    /// of an ML_DSA_65_HASH256 key of the same set, which is the same entry of the key hash
-    /// index under other data.
+    /// same key data twice; this refuses a hash key whose data is the hash of an ML-KEM key, of
+    /// an ML_DSA_65_HASH256 key or of an ML_DSA_65_ECDSA_P384_HASH256 key of the same set, which
+    /// is the same entry of the key hash index under other data.
     #[inline(always)]
     pub(super) fn validate_identity_public_keys_structure_v1(
         identity_public_keys_with_witness: &[IdentityPublicKeyInCreation],
@@ -151,12 +156,14 @@ impl IdentityPublicKeyInCreation {
                 );
                 match identity_public_key.key_type() {
                     // A key that signs cannot encrypt or decrypt, and neither can its hash. In
-                    // place for ML_DSA_65_ECDSA_P384 and ML_DSA_44, which no transition before
-                    // protocol version 16 can carry: they sign, as an ML_DSA_65 key does.
+                    // place for ML_DSA_65_ECDSA_P384, its hash and ML_DSA_44, which no
+                    // transition before protocol version 16 can carry: they sign, as an
+                    // ML_DSA_65 key does.
                     KeyType::ML_DSA_65
                     | KeyType::SLH_DSA_SHA2_128S
                     | KeyType::ML_DSA_65_HASH256
                     | KeyType::ML_DSA_65_ECDSA_P384
+                    | KeyType::ML_DSA_65_ECDSA_P384_HASH256
                     | KeyType::ML_DSA_44 => for_encryption_or_decryption,
                     // A classical key alone authenticates and does nothing else.
                     KeyType::ECDSA_P384 => identity_public_key.purpose() != Purpose::AUTHENTICATION,
@@ -241,6 +248,10 @@ impl IdentityPublicKeyInCreation {
                     // Unreachable before protocol version 16 in the same way.
                     KeyType::ML_DSA_65_ECDSA_P384 => ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE,
                     // Unreachable before protocol version 16 in the same way.
+                    KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                        ml_dsa_65_ecdsa_p384::PUBLIC_KEY_HASH_SIZE
+                    }
+                    // Unreachable before protocol version 16 in the same way.
                     KeyType::ML_DSA_44 => ml_dsa_44::PUBLIC_KEY_SIZE,
                     // Unreachable before protocol version 16 in the same way.
                     KeyType::ML_KEM_768_ECDH_P384 => ml_kem_768_ecdh_p384::ENCAPSULATION_KEY_SIZE,
@@ -299,11 +310,12 @@ impl IdentityPublicKeyInCreation {
 
         // No two keys of types that are not unique may have the same hash: an identity is
         // listed once under such a hash. The data of an ML-KEM key, of an ML_KEM_768_ECDH_P384
-        // key or of an ML_DSA_65_HASH256 key is not its hash, so a hash key whose data is the hash of such a key of the same
-        // set differs from it in data and is the same key to the key hash index. In place: before protocol version 16 the
-        // only types that are not unique are the hash key types, whose hash is their data, so
-        // two keys with one hash have the same data and v0 has refused them above. The sizes
-        // were checked above, so taking the hash of these keys cannot fail.
+        // key, of an ML_DSA_65_HASH256 key or of an ML_DSA_65_ECDSA_P384_HASH256 key is not its
+        // hash, so a hash key whose data is the hash of such a key of the same set differs from
+        // it in data and is the same key to the key hash index. In place: before protocol
+        // version 16 the only types that are not unique are the hash key types, whose hash is
+        // their data, so two keys with one hash have the same data and v0 has refused them
+        // above. The sizes were checked above, so taking the hash of these keys cannot fail.
         let mut seen_key_hashes = BTreeSet::new();
         let mut duplicated_key_ids = vec![];
         for identity_public_key in identity_public_keys_with_witness
@@ -840,6 +852,67 @@ mod tests {
             assert!(
                 result.is_valid(),
                 "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    /// The hash of a composite key is held to the rules of the hash of an ML_DSA_65 key: 32
+    /// bytes of data, every signing purpose and level, and neither ENCRYPTION nor DECRYPTION.
+    #[test]
+    fn should_hold_an_ml_dsa_65_ecdsa_p384_hash256_key_to_the_rules_of_a_hashed_signing_key() {
+        let key_type = KeyType::ML_DSA_65_ECDSA_P384_HASH256;
+        for data_len in [0, 20, 31, 33, 49, 2001] {
+            let result = validate(&[key_with_data(1, key_type, data_len)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(e)
+                    )] if e.public_key_id() == 1
+                ),
+                "{data_len} bytes: {:?}",
+                result.errors
+            );
+        }
+
+        let key = |purpose, security_level| -> IdentityPublicKeyInCreation {
+            IdentityPublicKeyInCreationV0 {
+                id: 1,
+                key_type,
+                purpose,
+                security_level,
+                contract_bounds: None,
+                read_only: false,
+                data: BinaryData::new(vec![3; 32]),
+                signature: BinaryData::default(),
+            }
+            .into()
+        };
+        for (purpose, security_level) in [
+            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        ] {
+            let result = validate(&[key(purpose, security_level)]);
+            assert!(
+                result.is_valid(),
+                "{purpose:?}/{security_level:?}: {:?}",
+                result.errors
+            );
+        }
+        for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+            let result = validate(&[key(purpose, SecurityLevel::MEDIUM)]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                    )] if e.key_type() == key_type && e.purpose() == purpose
+                ),
+                "{purpose:?}: {:?}",
                 result.errors
             );
         }
@@ -1957,6 +2030,62 @@ mod tests {
                 result.errors
             );
         }
+    }
+
+    /// The hash of a composite key meets the same rule: a 20 byte hash key carrying the hash it
+    /// is found by is the same entry of the key hash index. The full key of the same pair is
+    /// found by another hash, so both forms stand in one set, beside an ML_DSA_65_HASH256 key.
+    #[test]
+    fn should_reject_a_hash_key_whose_data_is_the_hash_of_an_ml_dsa_65_ecdsa_p384_hash256_key() {
+        let private_key = [7; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        let key = |id, key_type: KeyType, data: Vec<u8>| -> IdentityPublicKeyInCreation {
+            IdentityPublicKeyInCreationV0 {
+                id,
+                key_type,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: None,
+                read_only: false,
+                data: BinaryData::new(data),
+                signature: BinaryData::default(),
+            }
+            .into()
+        };
+        let hashed = key(
+            1,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&private_key)
+                .expect("expected the hash of the public key")
+                .to_vec(),
+        );
+        let hash = hashed.hash().expect("expected the key's hash");
+        for hash_key_type in HASH_KEY_TYPES {
+            let result = validate(&[hashed.clone(), key(2, hash_key_type, hash.to_vec())]);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::DuplicatedIdentityPublicKeyBasicError(e)
+                    )] if e.duplicated_public_keys_ids() == &vec![2]
+                ),
+                "{hash_key_type}: {:?}",
+                result.errors
+            );
+        }
+
+        let full = key(
+            2,
+            KeyType::ML_DSA_65_ECDSA_P384,
+            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&private_key)
+                .expect("expected a public key"),
+        );
+        let ml_dsa_65_hash = key(
+            3,
+            KeyType::ML_DSA_65_HASH256,
+            ml_dsa_65::public_key_hash_from_seed(&[7; 32]).to_vec(),
+        );
+        let result = validate(&[hashed, full, ml_dsa_65_hash]);
+        assert!(result.is_valid(), "{:?}", result.errors);
     }
 
     #[test]

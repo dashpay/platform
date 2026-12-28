@@ -2,6 +2,7 @@ import { Listr } from 'listr2';
 import fs from 'fs';
 import path from 'path';
 import chalk from 'chalk';
+import { utilityImage } from '../../../../update/images/direct.js';
 import {
   NETWORK_TESTNET,
 } from '../../../../constants.js';
@@ -37,7 +38,7 @@ function validateCoreDataDirectoryPathFactory(config) {
     try {
       fs.accessSync(configFilePath, fs.constants.R_OK);
       fs.accessSync(path.join(value, dataDirName), fs.constants.R_OK);
-    } catch (e) {
+    } catch {
       return 'directory must be readable and contain blockchain data with dash.conf';
     }
 
@@ -64,13 +65,13 @@ function validateCoreDataDirectoryPathFactory(config) {
 /**
  *
  * @param {Docker} docker
- * @param {dockerPull} dockerPull
+ * @param {prepareDockerImage} prepareDockerImage
  * @param {generateEnvs} generateEnvs
  * @return {importCoreDataTask}
  */
 export default function importCoreDataTaskFactory(
   docker,
-  dockerPull,
+  prepareDockerImage,
   generateEnvs,
 ) {
   /**
@@ -136,10 +137,8 @@ export default function importCoreDataTaskFactory(
 
           // Store values to fill in the configure node form
 
-          // eslint-disable-next-line prefer-destructuring
           ctx.importedP2pPort = configFileContent.match(/^port=([^ \n]+)/m)?.[1];
 
-          // eslint-disable-next-line prefer-destructuring
           ctx.importedExternalIp = configFileContent.match(/^externalip=([^ \n]+)/m)?.[1];
 
           // Copy data directory to docker a volume
@@ -157,10 +156,9 @@ export default function importCoreDataTaskFactory(
             throw new Error(`Volume ${volumeName} already exists. Please remove it first.`);
           }
 
+          const image = utilityImage('utility');
+          const platform = await prepareDockerImage(image);
           await docker.createVolume(volumeName);
-
-          // Pull image
-          await dockerPull('alpine');
 
           const commands = [
             `mkdir /${volumeName}/.dashcore/`,
@@ -172,7 +170,7 @@ export default function importCoreDataTaskFactory(
 
           // Copy data and set user dash
           const [result] = await docker.run(
-            'alpine',
+            image,
             [
               '/bin/sh',
               '-c',
@@ -180,6 +178,7 @@ export default function importCoreDataTaskFactory(
             ],
             task.stdout(),
             {
+              platform,
               HostConfig: {
                 AutoRemove: true,
                 Binds: [

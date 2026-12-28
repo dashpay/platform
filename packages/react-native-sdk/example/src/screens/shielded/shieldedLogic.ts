@@ -6,6 +6,37 @@
  * here only parses, lists and remembers.
  */
 import { useSyncExternalStore } from 'react';
+import type { IdentityKey, ShieldedIdentityKey } from '@dashevo/react-native-sdk';
+
+/**
+ * A key row as the identities calls give it, in the form a creation from the
+ * pool takes: the same key, with its unset fields left out and the bounds'
+ * fields under that call's names.
+ */
+export function shieldedIdentityKey(key: IdentityKey): ShieldedIdentityKey {
+  const { contractBounds: bounds, totalBudget, expiresAt, ...own } = key;
+  const row: ShieldedIdentityKey = { ...own };
+  if (bounds !== null) {
+    if (bounds.kind === 'singleContract') {
+      row.contractBounds = { kind: bounds.kind, contractId: bounds.id };
+    } else if (bounds.kind === 'singleContractDocumentType') {
+      row.contractBounds = {
+        kind: bounds.kind,
+        contractId: bounds.id,
+        documentType: bounds.documentTypeName,
+      };
+    } else {
+      row.contractBounds = { kind: bounds.kind, contractGroupId: bounds.id };
+    }
+  }
+  if (totalBudget !== null) {
+    row.totalBudget = totalBudget;
+  }
+  if (expiresAt !== null) {
+    row.expiresAt = expiresAt;
+  }
+  return row;
+}
 
 /**
  * A stored asset lock's key, `<txid in display order>:<vout>`, as the resume

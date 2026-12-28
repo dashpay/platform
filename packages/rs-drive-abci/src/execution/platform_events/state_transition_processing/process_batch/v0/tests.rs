@@ -30,10 +30,13 @@ use dpp::data_contract::associated_token::token_configuration_item::TokenConfigu
 use dpp::data_contract::change_control_rules::{
     authorized_action_takers::AuthorizedActionTakers, v0::ChangeControlRulesV0, ChangeControlRules,
 };
+use dpp::data_contract::DataContract;
 use dpp::decision_proposal::multiple_choice_proposal_processing_fee;
+use dpp::document::{Document, DocumentV0};
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::epoch::GENESIS_EPOCH_INDEX;
 use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
 use dpp::identifier::Identifier;
 use dpp::identity::PartialIdentity;
 use dpp::identity::{
@@ -45,13 +48,15 @@ use dpp::identity::{
     SecurityLevel,
 };
 use dpp::platform_value::string_encoding::{decode, Encoding};
+use dpp::platform_value::Value;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::batch_transition::batched_transition::{
     document_transition::DocumentTransitionV0Methods, BatchedTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::{
-    methods::v1::DocumentsBatchTransitionMethodsV1, BatchTransition,
+    methods::{v0::DocumentsBatchTransitionMethodsV0, v1::DocumentsBatchTransitionMethodsV1},
+    BatchTransition,
 };
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
@@ -59,12 +64,17 @@ use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::TryIntoPlatformVersioned;
 use drive::query::DriveDocumentQuery;
 use drive::state_transition_action::batch::ResolvedGasSponsor;
+use drive::util::object_size_info::{DocumentInfo::DocumentRefInfo, OwnedDocumentInfo};
+use drive::util::storage_flags::StorageFlags;
+use drive::util::test_helpers::setup_contract;
 use platform_version::version::fee::v4::FEE_VERSION4;
 use platform_version::version::fee::v5::FEE_VERSION5;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use tenderdash_abci::proto::abci::ExecTxResult;
 
 thread_local! {
@@ -74,6 +84,52 @@ thread_local! {
     pub(super) static FAIL_REFUSAL: Cell<bool> = const { Cell::new(false) };
     pub(super) static REPORT_POISON: Cell<bool> = const { Cell::new(false) };
     pub(super) static FAIL_INNER_REWIND: Cell<bool> = const { Cell::new(false) };
+    pub(super) static SKIP_FINISH: Cell<bool> = const { Cell::new(false) };
+    pub(super) static EXTRA_FINISH: Cell<bool> = const { Cell::new(false) };
+    /// Extra raw processing measured on the next applied batch member.
+    static BATCH_ITEM_PROCESSING_OVERRUN: Cell<Option<Credits>> = const { Cell::new(None) };
+}
+
+/// Scope the extra processing to the next applied member, even if the trial unwinds.
+pub(crate) fn with_batch_item_processing_overrun<T>(
+    processing: Credits,
+    execute: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            BATCH_ITEM_PROCESSING_OVERRUN.set(None);
+        }
+    }
+    assert!(
+        BATCH_ITEM_PROCESSING_OVERRUN.get().is_none(),
+        "nested batch overrun"
+    );
+    let _reset = Reset;
+    BATCH_ITEM_PROCESSING_OVERRUN.set(Some(processing));
+    let result = execute();
+    assert!(
+        BATCH_ITEM_PROCESSING_OVERRUN.get().is_none(),
+        "expected an applied batch item"
+    );
+    result
+}
+
+pub(crate) fn take_batch_item_processing_overrun() -> Credits {
+    BATCH_ITEM_PROCESSING_OVERRUN.take().unwrap_or_default()
+}
+
+#[test]
+fn should_disarm_a_process_batch_overrun_after_an_early_exit() {
+    for unwind in [false, true] {
+        let result = std::panic::catch_unwind(|| {
+            with_batch_item_processing_overrun(42, || {
+                assert!(!unwind, "exit before applying the item");
+            });
+        });
+        assert!(result.is_err());
+        assert_eq!(take_batch_item_processing_overrun(), 0);
+    }
 }
 
 pub(crate) fn version() -> PlatformVersion {
@@ -278,6 +334,26 @@ impl Fixture {
             )
             .unwrap()
             .unwrap_or_default()
+    }
+
+    fn trial<'a>(
+        &'a self,
+        tx: &'a Transaction<'a>,
+        rewinds: &'a mut BatchRewinds,
+        v: &PlatformVersion,
+    ) -> Trial<'a> {
+        Trial {
+            tx,
+            entry_depth: tx.undo_scope_depth(),
+            drive: &self.platform.drive,
+            proposer: false,
+            witness_budget_exceeded: false,
+            owner: self.owner,
+            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
+            rewinds,
+            inner: false,
+            clean: true,
+        }
     }
 
     fn run(
@@ -614,6 +690,77 @@ async fn should_abort_before_a_trial_when_the_transaction_reports_poison() {
 }
 
 #[tokio::test]
+async fn should_reject_excess_undo_scope_depth_after_a_missing_close() {
+    let f = Fixture::new();
+    let raw = [f.batch([1, 2], 2).await];
+    // On an apply error the proposer finishes its outer scope after rewinding the inner one.
+    for (proposer, fail_apply) in [(false, false), (true, false), (true, true)] {
+        let tx = f.platform.drive.grove.start_transaction();
+        FAIL_APPLY.set(fail_apply);
+        SKIP_FINISH.set(true);
+        let result = f.run(&raw, &tx, proposer.into(), &version());
+        assert_eq!(tx.undo_scope_depth(), 1);
+        assert!(!tx.is_poisoned());
+        assert!(
+            matches!(
+                result,
+                Err(Error::Execution(
+                    ExecutionError::CandidateStateUnrecoverable
+                ))
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_reject_reduced_undo_scope_depth_after_an_extra_close() {
+    let f = Fixture::new();
+    let raw = [f.batch([1, 2], 2).await];
+    for proposer in [false, true] {
+        let tx = f.platform.drive.grove.start_transaction();
+        f.trial(&tx, &mut BatchRewinds::default(), &version())
+            .begin()
+            .unwrap();
+        assert_eq!(tx.undo_scope_depth(), 1);
+        EXTRA_FINISH.set(true);
+        let result = f.run(&raw, &tx, proposer.into(), &version());
+        assert_eq!(tx.undo_scope_depth(), 0);
+        assert!(!tx.is_poisoned());
+        assert!(
+            matches!(
+                result,
+                Err(Error::Execution(
+                    ExecutionError::CandidateStateUnrecoverable
+                ))
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_the_callers_undo_scope_depth() {
+    let f = Fixture::new();
+    let raw = [f.batch([1, 2], 2).await];
+    for proposer in [false, true] {
+        let tx = f.platform.drive.grove.start_transaction();
+        let mut rewinds = BatchRewinds::default();
+        let outer = f.trial(&tx, &mut rewinds, &version());
+        outer.begin().unwrap();
+        assert_eq!(tx.undo_scope_depth(), 1);
+        let results = f.run(&raw, &tx, proposer.into(), &version()).unwrap();
+        assert!(matches!(
+            results.as_slice(),
+            [Outcome::SuccessfulExecution { .. }]
+        ));
+        assert_eq!(tx.undo_scope_depth(), 1);
+        assert!(!tx.is_poisoned());
+        outer.finish().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn should_abort_the_block_on_a_failed_journal_rewind() {
     let f = Fixture::new();
     let raw = [f.batch([1, 100_001], 2).await];
@@ -628,6 +775,76 @@ async fn should_abort_the_block_on_a_failed_journal_rewind() {
         ));
         assert_eq!(REWINDS.get(), 1);
     }
+}
+
+#[tokio::test]
+async fn should_filter_unregistered_storage_refunds_before_settling_a_batch_item() {
+    let f = Fixture::new();
+    let v = version();
+    let drive = &f.platform.drive;
+    let contract = setup_contract(
+        drive,
+        "tests/supporting_files/contract/delete-constraints/delete-constraints-billing-plain.json",
+        None,
+        Some(f.owner.to_buffer()),
+        None::<fn(&mut DataContract)>,
+        None,
+        Some(&v),
+    );
+    let holder = [42; 32];
+    let document = Document::V0(DocumentV0 {
+        id: Identifier::new([43; 32]),
+        owner_id: f.owner,
+        properties: BTreeMap::from([("level".into(), Value::U8(0))]),
+        ..Default::default()
+    });
+    drive
+        .add_document(
+            OwnedDocumentInfo {
+                document_info: DocumentRefInfo((
+                    &document,
+                    Some(Cow::Owned(StorageFlags::new_single_epoch(0, Some(holder)))),
+                )),
+                owner_id: Some(f.owner.to_buffer()),
+            },
+            contract.id(),
+            "entry",
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            &v,
+        )
+        .unwrap();
+    let delete = BatchTransition::new_document_deletion_transition_from_document(
+        document,
+        contract.document_type_for_name("entry").unwrap(),
+        &f.key,
+        1,
+        0,
+        None,
+        &f.signer,
+        &v,
+        None,
+    )
+    .await
+    .unwrap();
+    let batch = f
+        .pair(f.transfer(27, 2).await, delete)
+        .await
+        .serialize_to_bytes()
+        .unwrap();
+    let tx = drive.grove.start_transaction();
+    let results = f.run(&[batch], &tx, false.into(), &v).unwrap();
+    let [Outcome::SuccessfulExecution { fee_result, .. }] = results.as_slice() else {
+        panic!("expected a successful batch, got {results:?}");
+    };
+    assert!(fee_result.fee_refunds.0.is_empty());
+    assert_eq!(
+        drive.fetch_identity_balance(holder, Some(&tx), &v).unwrap(),
+        None
+    );
+    assert_eq!(f.received(&tx), 27);
 }
 
 #[tokio::test]
@@ -748,56 +965,43 @@ async fn should_execute_a_split_form_batch_identically_with_and_without_its_witn
         let split = RawStateTransition::split(&signed, None, &v).unwrap();
         let witnesses = [split.witness.unwrap()];
         let mut control = None;
-        let mut legacy = v.clone();
-        legacy
-            .drive_abci
-            .methods
-            .state_transition_processing
-            .process_raw_state_transitions = 0;
-        for version in [&legacy, &v] {
-            for phase in [
-                BatchPhase::PrepareProposal(&witnesses),
-                BatchPhase::ProcessProposal(&witnesses),
-                BatchPhase::FinalizeBlock(&witnesses),
-                BatchPhase::FinalizeBlock(&[]),
-                BatchPhase::ProcessProposalWithoutWitnesses,
-            ] {
-                let tx = f.platform.drive.grove.start_transaction();
-                let results = f
-                    .run(
-                        std::slice::from_ref(&split.transaction),
-                        &tx,
-                        phase,
-                        version,
-                    )
-                    .unwrap();
-                assert!(
-                    matches!(results.as_slice(), [Outcome::PaidConsensusError { item_index: Some(i), .. }] if *i as usize == index),
-                    "{results:?}"
-                );
-                let Outcome::PaidConsensusError { actual_fees, .. } = &results[0] else {
-                    panic!("expected paid refusal")
-                };
-                assert_eq!(
-                    actual_fees.archive_fee,
-                    archive_fee(
-                        ArchiveBytes {
-                            tx_bytes: split.transaction.len() as u64,
-                            declared_witness_bytes: 66,
-                        },
-                        version
-                    )
-                    .unwrap()
-                );
-                assert_eq!(f.received(&tx), 0);
-                assert_eq!(f.nonce(f.contract, &tx), 2);
-                assert_eq!(REWINDS.get(), u16::from(index > 0));
-                let outcome = (f.root(&tx), abci(results[0].clone()), results);
-                if let Some(expected) = &control {
-                    assert_eq!(expected, &outcome);
-                }
-                control = Some(outcome);
+        for phase in [
+            BatchPhase::PrepareProposal(&witnesses),
+            BatchPhase::ProcessProposal(&witnesses),
+            BatchPhase::FinalizeBlock(&witnesses),
+            BatchPhase::FinalizeBlock(&[]),
+            BatchPhase::ProcessProposalWithoutWitnesses,
+        ] {
+            let tx = f.platform.drive.grove.start_transaction();
+            let results = f
+                .run(std::slice::from_ref(&split.transaction), &tx, phase, &v)
+                .unwrap();
+            assert!(
+                matches!(results.as_slice(), [Outcome::PaidConsensusError { item_index: Some(i), .. }] if *i as usize == index),
+                "{results:?}"
+            );
+            let Outcome::PaidConsensusError { actual_fees, .. } = &results[0] else {
+                panic!("expected paid refusal")
+            };
+            assert_eq!(
+                actual_fees.archive_fee,
+                archive_fee(
+                    ArchiveBytes {
+                        tx_bytes: split.transaction.len() as u64,
+                        declared_witness_bytes: 66,
+                    },
+                    &v
+                )
+                .unwrap()
+            );
+            assert_eq!(f.received(&tx), 0);
+            assert_eq!(f.nonce(f.contract, &tx), 2);
+            assert_eq!(REWINDS.get(), u16::from(index > 0));
+            let outcome = (f.root(&tx), abci(results[0].clone()), results);
+            if let Some(expected) = &control {
+                assert_eq!(expected, &outcome);
             }
+            control = Some(outcome);
         }
     }
 }
@@ -1200,17 +1404,8 @@ async fn should_charge_shared_overhead_to_a_sole_sponsor_only_when_fully_covered
         };
         let opening = 2 * metered + overhead - shortfall;
         let tx = f.platform.drive.grove.start_transaction();
-        let mut trial = Trial {
-            tx: &tx,
-            drive: &f.platform.drive,
-            proposer: false,
-            witness_budget_exceeded: false,
-            owner: f.owner,
-            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
-            rewinds: &mut BatchRewinds::default(),
-            inner: false,
-            clean: true,
-        };
+        let mut rewinds = BatchRewinds::default();
+        let mut trial = f.trial(&tx, &mut rewinds, &v);
         let mut context =
             StateTransitionExecutionContext::default_for_platform_version(&v).unwrap();
         context.set_archive_bytes(bytes);
@@ -1286,17 +1481,8 @@ async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
     for (shortfall, fixed) in [(0, fixed), (1, fixed), (1, 0)] {
         let opening = fixed + 2 * metered - shortfall;
         let tx = f.platform.drive.grove.start_transaction();
-        let mut trial = Trial {
-            tx: &tx,
-            drive: &f.platform.drive,
-            proposer: false,
-            witness_budget_exceeded: false,
-            owner: f.owner,
-            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
-            rewinds: &mut BatchRewinds::default(),
-            inner: false,
-            clean: true,
-        };
+        let mut rewinds = BatchRewinds::default();
+        let mut trial = f.trial(&tx, &mut rewinds, &v);
         let first = item(opening, Some(fixed));
         let ExecutionEvent::Paid { identity, .. } = &first else {
             panic!()

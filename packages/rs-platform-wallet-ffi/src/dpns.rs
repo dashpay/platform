@@ -38,10 +38,12 @@ pub struct DpnsSearchResultFFI {
 /// `out_full_domain_name` — a heap-allocated C-string the caller must
 /// release with [`crate::platform_wallet_string_free`].
 ///
-/// On success the just-registered name is appended to
-/// `ManagedIdentity.dpns_names` on the Rust side and an identity
+/// On success the name is recorded on the Rust side and an identity
 /// changeset is queued so the Swift persister observes the update via
-/// `on_persist_identities_fn`. `signer_handle` must be a valid,
+/// `on_persist_identities_fn`: a name that joins no contest is appended to
+/// `ManagedIdentity.dpns_names`, and a contested one, not owned until its
+/// contest ends, to `ManagedIdentity.contested_dpns_names` by its
+/// normalized label. `signer_handle` must be a valid,
 /// non-destroyed handle produced by `dash_sdk_signer_create_with_ctx`
 /// (typically `KeychainSigner.handle`); the caller retains ownership.
 ///

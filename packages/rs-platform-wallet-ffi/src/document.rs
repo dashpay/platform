@@ -8,7 +8,7 @@ use std::slice;
 use dash_sdk::drive::query::document_history_drive_query::DocumentHistoryState;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::prelude::Identifier;
-use dpp::serialization::ValueConvertible;
+use dpp::serialization::JsonConvertible;
 use platform_wallet::wallet::identity::network::{
     DocumentEraseNotSubmittedReason, DocumentEraseOutcome, DocumentLifecycleObservation,
 };
@@ -37,13 +37,11 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// On success the confirmed document's 32-byte id is written to
 /// `out_document_id`, and a NUL-terminated, owned UTF-8 JSON string of
 /// the confirmed document is written to `*out_document_json`. The JSON
-/// is the canonical query-side representation — the same bytes a DOC-01
-/// list query (`dash_sdk_document_search`) returns, produced by
-/// re-serializing DPP's canonical value form (`to_object()`) through
-/// `serde_json`: `$id`/`$ownerId`/`$creatorId` as base58 strings, binary
-/// properties as base64, `$formatVersion` and unset system fields present.
-/// Swift persists this body verbatim so the local cache matches what a
-/// DOC-01 query would return, rather than the user's form input.
+/// matches a document entry in `dash_sdk_document_search`. System IDs and
+/// identifier properties are base58 strings, and other byte arrays are
+/// base64 strings. `$formatVersion` is present and unset system fields are
+/// `null`. Swift persists this body verbatim so the local cache matches a
+/// later search result.
 /// Ownership of the JSON transfers to the caller, who MUST release it
 /// with `platform_wallet_string_free`. On any error `*out_document_json`
 /// is left null.
@@ -153,25 +151,13 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
     PlatformWalletFFIResult::ok()
 }
 
-/// Serialize a confirmed `Document` to its canonical query-side JSON string —
-/// byte-for-byte the representation `dash_sdk_document_search` (the DOC-01 list
-/// query) returns. It re-serializes the canonical value form (`to_object()`)
-/// through `serde_json`, so `$id`/`$ownerId`/`$creatorId` render as base58
-/// strings, binary properties as base64, and `$formatVersion` plus unset system
-/// fields (as `null`) are present. Swift persists this verbatim so the local
-/// cache matches what a subsequent query returns.
-///
-/// Note: `dash_sdk_document_get_info` (single-document fetch) emits a different,
-/// per-field shape (bytes as hex); this parity is with the list-query path only.
+/// Serialize a confirmed document in the same form as a `dash_sdk_document_search`
+/// entry. DPP's human-readable JSON preserves base58 identifiers in system fields
+/// and properties, including inside objects and arrays. Other byte arrays use base64.
 pub(crate) fn confirmed_document_to_json(
     document: &Document,
 ) -> Result<String, PlatformWalletError> {
-    let document_value = document.to_object().map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "Failed to convert confirmed document to a value: {e}"
-        ))
-    })?;
-    let json_value = serde_json::to_value(&document_value).map_err(|e| {
+    let json_value = document.to_json().map_err(|e| {
         PlatformWalletError::InvalidIdentityData(format!(
             "Failed to convert confirmed document to JSON: {e}"
         ))
@@ -831,6 +817,7 @@ mod tests {
     use super::*;
     use crate::platform_wallet_ffi_result_free;
     use dpp::document::DocumentV0;
+    use dpp::platform_value::string_encoding::{encode, Encoding};
     use dpp::platform_value::Value;
     use std::collections::BTreeMap;
     use std::ffi::CString;
@@ -842,10 +829,25 @@ mod tests {
     // the legacy `to_json_with_identifiers_using_bytes` representation.
     #[test]
     fn confirmed_document_json_matches_canonical_query_shape() {
+        let contract_id = [0x33; 32];
+        let member_id = [0xa1; 32];
         let mut properties = BTreeMap::new();
         properties.insert(
             "blob".to_string(),
             Value::Bytes(vec![0xde, 0xad, 0xbe, 0xef]),
+        );
+        properties.insert("contractId".to_string(), Value::Identifier(contract_id));
+        properties.insert("hash".to_string(), Value::Bytes32(contract_id));
+        properties.insert(
+            "members".to_string(),
+            Value::Array(vec![Value::Identifier(member_id)]),
+        );
+        properties.insert(
+            "owner".to_string(),
+            Value::Map(vec![(
+                Value::Text("identity".to_string()),
+                Value::Identifier(member_id),
+            )]),
         );
 
         let document = Document::V0(DocumentV0 {
@@ -863,7 +865,7 @@ mod tests {
             created_at_core_block_height: None,
             updated_at_core_block_height: None,
             transferred_at_core_block_height: None,
-            creator_id: None,
+            creator_id: Some(Identifier::from([3u8; 32])),
             moderated_at: None,
             moderated_by: None,
             editor_id: None,
@@ -874,15 +876,17 @@ mod tests {
 
         // `$formatVersion` present (the legacy shape omitted it).
         assert_eq!(json["$formatVersion"], serde_json::json!("0"));
-        // Identifiers as base58 strings.
-        assert!(
-            json["$id"].is_string(),
-            "$id must be a base58 string, got {:?}",
-            json["$id"]
-        );
-        // The key differentiator from the legacy shape: binary property as a
-        // base64 string (not a u8-array). 0xdeadbeef -> "3q2+7w==".
+        assert_eq!(json["$id"], encode(&[1; 32], Encoding::Base58));
+        assert_eq!(json["$ownerId"], encode(&[2; 32], Encoding::Base58));
+        assert_eq!(json["$creatorId"], encode(&[3; 32], Encoding::Base58));
         assert_eq!(json["blob"], serde_json::json!("3q2+7w=="));
+        assert_eq!(json["hash"], encode(&contract_id, Encoding::Base64));
+        assert_eq!(json["contractId"], encode(&contract_id, Encoding::Base58));
+        assert_eq!(json["members"][0], encode(&member_id, Encoding::Base58));
+        assert_eq!(
+            json["owner"]["identity"],
+            encode(&member_id, Encoding::Base58)
+        );
         // Unset system fields are present as null (the legacy shape omitted them).
         assert!(
             json.get("$createdAt")

@@ -3971,7 +3971,10 @@ mod token_burn_tests {
             // bytes to reach
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+10_100 in fees).
-            4_414_940,
+            // One storage refund recipient balance read (+10_000).
+            // PROTOCOL_VERSION_16: +1_480: the queue of time range windows joins `Misc`
+            // below the token supplies tree the burn rewrites, whose node holds one link more.
+            4_426_420,
         )
         .await;
     }

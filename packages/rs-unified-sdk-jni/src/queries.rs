@@ -6,6 +6,7 @@
 //!
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.QueriesNative`.
 
+use crate::decision_proposals::read_optional_cstring;
 use crate::destinations::{decode_rows, parse_address_rows};
 use crate::narrow::{jint_u16, jint_u32, jint_u8};
 use crate::results::{
@@ -58,7 +59,11 @@ use std::ptr;
 /// null. An unreadable or malformed string, or one with an interior NUL,
 /// throws and returns `Err(())`, so a filter or cursor is never dropped or
 /// rewritten silently.
-fn opt_c_string(env: &mut JNIEnv, value: &JString, field: &str) -> Result<Option<CString>, ()> {
+pub(crate) fn opt_c_string(
+    env: &mut JNIEnv,
+    value: &JString,
+    field: &str,
+) -> Result<Option<CString>, ()> {
     if value.is_null() {
         return Ok(None);
     }
@@ -145,7 +150,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     })
 }
 
-/// Fetch an identity's balance in credits, as a decimal string.
+/// Fetch an identity's balance in credits, as a decimal string. Null if the
+/// identity does not exist.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identityFetchBalance(
     mut env: JNIEnv,
@@ -306,7 +312,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dpnsSea
     })
 }
 
-/// Fetch a data contract as JSON.
+/// Fetch a data contract as JSON. Null if the contract does not exist.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataContractFetchJson(
     mut env: JNIEnv,
@@ -725,7 +731,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
 
 // ── Identity: keys, revision, nonce, by-pubkey-hash, batch balances ──────
 
-/// Fetch an identity's public keys as a JSON array. Null if absent.
+/// Fetch an identity's public keys as a JSON object keyed by key id; `{}` for
+/// an identity Platform does not hold.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identityFetchPublicKeys(
     mut env: JNIEnv,
@@ -1059,7 +1066,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contest
     })
 }
 
-/// All contested-resource votes cast by an identity. Returns JSON, or null.
+/// One page of the contested-resource votes cast by an identity, starting after the vote poll
+/// `startAfter` (base58, null for the first page). Returns JSON, or null.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contestedResourceIdentityVotes(
     mut env: JNIEnv,
@@ -1067,17 +1075,20 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contest
     sdk: jlong,
     identity_id: JString,
     limit: jint,
-    offset: jint,
+    start_after: JString,
     order_ascending: jboolean,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let id = require_cstr!(env, identity_id, "identityId");
+        let Some(start_after) = read_optional_cstring(env, &start_after, "startAfter") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_contested_resource_get_identity_votes(
                 sdk as *const SDKHandle,
                 id.as_ptr(),
                 limit.max(0) as u32,
-                offset.max(0) as u32,
+                c_ptr(&start_after),
                 order_ascending != 0,
             )
         };
@@ -1100,7 +1111,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_votingV
     end_time_ms: jlong,
     end_time_included: jboolean,
     limit: jint,
-    offset: jint,
     ascending: jboolean,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -1112,7 +1122,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_votingV
                 end_time_ms.max(0) as u64,
                 end_time_included != 0,
                 limit.max(0) as u32,
-                offset.max(0) as u32,
                 ascending != 0,
             )
         };
@@ -1136,10 +1145,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_evonode
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let ids = require_cstr!(env, ids_json, "idsJson");
+        let Some(epoch) = jint_u32(env, epoch, "epoch") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_evonode_get_proposed_epoch_blocks_by_ids(
                 sdk as *const SDKHandle,
-                epoch.max(0) as u32,
+                epoch,
                 ids.as_ptr(),
             )
         };
@@ -1168,11 +1180,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_evonode
         let Ok(at) = opt_c_string(env, &start_at, "startAt") else {
             return ptr::null_mut();
         };
+        let Some(epoch) = jint_u32(env, epoch, "epoch") else {
+            return ptr::null_mut();
+        };
+        let Some(limit) = jint_u32(env, limit, "limit") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_evonode_get_proposed_epoch_blocks_by_range(
                 sdk as *const SDKHandle,
-                epoch.max(0) as u32,
-                limit.max(0) as u32,
+                epoch,
+                limit,
                 c_ptr(&after),
                 c_ptr(&at),
             )
@@ -1250,8 +1268,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_protoco
 // ── System ───────────────────────────────────────────────────────────────
 
 /// GroveDB path-elements query. `pathJson` is a JSON array of the path
-/// segments; `keysJson` (JSON array of keys) may be null. Returns a JSON
-/// array of elements, or null after throwing. Backs `GroveDBPathElementsView`.
+/// segments and `keysJson` a JSON array of keys, which the native call
+/// refuses to go without. Returns a JSON array of elements, or null after
+/// throwing. Backs `GroveDBPathElementsView`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetPathElements(
     mut env: JNIEnv,
@@ -1785,8 +1804,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
 /// Pre-load locally-stored data contracts into the SDK's context provider so
 /// proof verification resolves them without a network fetch —
 /// the JNI bridge over `dash_sdk_add_known_contracts` (Swift
-/// `SDK.loadKnownContracts`, called at SDK init from
-/// `AppState.loadKnownContractsIntoSDK`).
+/// `SDK.loadKnownContracts`). A host calls it when the SDK starts, before the
+/// SDK has learned its network's protocol version, and may call it again after:
+/// a contract the SDK's version cannot read is read at the first later version
+/// that can, and a held contract of a higher contract version is kept.
 ///
 /// * `contract_ids` — a comma-separated list of base58 contract ids.
 /// * `serialized_contracts` — a `byte[][]` of each contract's **versioned
@@ -1797,9 +1818,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
 /// Provider config keyed off the SDK handle (like
 /// `dataContractFetchWithSerialization`), not a per-query fetch. The FFI
 /// splits the ids CSV itself and rejects an id/contract count mismatch, so
-/// this must pass exactly one `byte[]` per id. Returns nothing on success
-/// (throws on error): a malformed contract or a count mismatch surfaces as a
-/// thrown `DashSDKException`. A provider that keeps no contracts ignores them.
+/// this must pass exactly one `byte[]` per id. Returns nothing on success and
+/// throws a `DashSDKException` on error. When contracts cannot be read, the
+/// others are registered all the same and the exception (`SerializationError`)
+/// names each one that was not. For any other error, such as a count mismatch,
+/// nothing is registered. A provider that keeps no contracts ignores them.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addKnownContracts(
     mut env: JNIEnv,
@@ -2020,4 +2043,37 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
             .map(|s| s.into_raw())
             .unwrap_or(ptr::null_mut())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::decision_proposals::tests::kotlin_signature_in;
+
+    const QUERIES_NATIVE_KT: &str = include_str!(
+        "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/QueriesNative.kt"
+    );
+
+    /// JNI binds an export by its name alone: a Kotlin declaration whose parameters drifted
+    /// from the export's would hand it the wrong JVM values at run time.
+    #[test]
+    fn should_declare_the_vote_queries_as_the_exports_take_them() {
+        assert_eq!(
+            kotlin_signature_in(QUERIES_NATIVE_KT, "contestedResourceIdentityVotes"),
+            (
+                ["Long", "String", "Int", "String?", "Boolean"]
+                    .map(String::from)
+                    .to_vec(),
+                "String?".to_string()
+            )
+        );
+        assert_eq!(
+            kotlin_signature_in(QUERIES_NATIVE_KT, "votingVotePollsByEndDate"),
+            (
+                ["Long", "Long", "Boolean", "Long", "Boolean", "Int", "Boolean"]
+                    .map(String::from)
+                    .to_vec(),
+                "String?".to_string()
+            )
+        );
+    }
 }

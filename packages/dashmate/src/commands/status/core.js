@@ -86,7 +86,7 @@ export default class CoreStatusCommand extends ConfigBaseCommand {
       plain['Docker Status'] = dockerStatus || 'n/a';
       plain['Service Status'] = serviceStatus || 'n/a';
       plain.Difficulty = difficulty || 'n/a';
-      plain['Latest version'] = network || 'n/a';
+      plain['Latest version'] = latestVersion || 'n/a';
       plain['Sync asset'] = syncAsset || 'n/a';
       plain['Peer count'] = peersCount || 'n/a';
       plain['P2P service'] = p2pService || 'n/a';

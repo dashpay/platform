@@ -175,6 +175,38 @@ class KeyLimitsFormattingTest {
     }
 
     @Test
+    fun shouldStartAtTheLatestExpiryTheNetworkTakes() {
+        val day = 24L * 60 * 60 * 1000
+        val now = 1_700_000_000_000L
+        val last = KeyLimitsFormatting.maxPickableMillis(TimeZone.getTimeZone("UTC"))
+        fun start(current: Long, latest: Long?) =
+            KeyLimitsFormatting.startingExpiry(current, latest?.toULong(), now, last)
+
+        assertEquals("no bound", now + 35 * day, start(now + 5 * day, null))
+        assertEquals("already expired", now + 30 * day, start(now - day, null))
+        assertEquals("a bound further away", now + 35 * day, start(now + 5 * day, now + 90 * day))
+        val latest = now + 14 * day + 59_999
+        assertEquals("the minute the picker shows", latest / 60_000 * 60_000, start(now + 5 * day, latest))
+        assertEquals("never before the current expiry", now + 20 * day, start(now + 20 * day, latest))
+        assertEquals("an absurd bound", now + 35 * day,
+            KeyLimitsFormatting.startingExpiry(now + 5 * day, ULong.MAX_VALUE, now, last))
+    }
+
+    @Test
+    fun shouldOfferNoDayAfterTheLatestExpiry() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val lateEvening = 1_700_002_800_000uL // 2023-11-14 23:00 UTC
+        val day14 = 1_699_920_000_000L
+        val day15 = day14 + 24L * 60 * 60 * 1000
+        assertTrue(KeyLimitsFormatting.isDayOffered(day14, lateEvening, utc))
+        assertFalse(KeyLimitsFormatting.isDayOffered(day15, lateEvening, utc))
+        assertTrue("already the 15th in Tokyo",
+            KeyLimitsFormatting.isDayOffered(day15, lateEvening, TimeZone.getTimeZone("Asia/Tokyo")))
+        assertTrue("no bound", KeyLimitsFormatting.isDayOffered(day15, null, utc))
+        assertTrue("a bound past the picker", KeyLimitsFormatting.isDayOffered(day15, ULong.MAX_VALUE, utc))
+    }
+
+    @Test
     fun shouldCountTheExpiryInstantAsExpired() {
         val expiresAt = 1_700_000_000_000uL
         assertFalse(KeyLimitsFormatting.isExpired(expiresAt, 1_699_999_999_999))

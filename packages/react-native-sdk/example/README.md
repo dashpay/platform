@@ -24,8 +24,16 @@ of screens. The screens so far, by tab:
   `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
   `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
 - **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
-  `syncContactRequests`, `syncPrivateContactRequests`, `contactLists`,
-  `acceptContactRequest`, `privateContact`, `reserveContactPaymentAddress`.
+  `syncContactRequests`, `syncContactRequestsReporting`,
+  `syncPrivateContactRequests`, `syncKeyExchangeContactRequests`,
+  `contactRequestRoute`,
+  `sendKeyExchangeContactRequest`, `acceptContactRequestThroughKeyExchange`,
+  `latestContactRequests`, `contactLists`,
+  `acceptContactRequest`, `acceptPublicContactRequest`, `privateContact`,
+  `reserveContactPaymentAddress`.
+- **DashPay > Add contact** (`dashpay-add-contact`): a first contact request the
+  way Rust says the contact is reached. See
+  [Requests through a key exchange](#requests-through-a-key-exchange).
 - **Wallets > Platform addresses** (`addresses`): Platform addresses
   (`platformAddresses`, `platformAddressBalances`,
   `platformAddressTotalCredits`, with a detail screen per stored row),
@@ -47,6 +55,14 @@ of screens. The screens so far, by tab:
   `getRecentAddressBalanceChanges`, `getCompactedAddressBalanceChanges`) and
   Address branch state (`addressBranchQueryDepth`, `getAddressBranchState`).
 
+- **Identities > Masternodes** (`trackedMasternodes`, `trackedMasternodeDetail`,
+  `trackedMasternodeCalls`): Tracked Masternodes and the masternode's own
+  screen follow the reference apps' screens (find a masternode by IP,
+  proTxHash or key, track it, refresh, rename, stop tracking, and withdraw an
+  evonode's credits with a typed owner or payout address key); Tracked
+  masternode calls holds the same ten calls one `Action` each. See
+  [Tracked masternodes](#tracked-masternodes).
+
 Each call's `Action` button makes exactly one call of the package with what
 the form holds and shows what came back, unchanged. It validates nothing,
 adds no defaults, retries nothing and caches nothing, so a wrong or missing
@@ -60,13 +76,169 @@ refuses inside a call's `run` only after an earlier result set it, so each
 call's own button still reaches the module once on a freshly opened screen,
 as `Coverage.test.tsx` checks.
 
+A screen that needs another area's call makes it the same way: from a flow
+button of its own (`Flow` in `src/screens/wallet/parts.tsx`; testIDs
+`<name>-button`, `<name>-status`, `<name>-output`) whose name is not a
+call's, while the call keeps its one `Action` on its own area's screen.
+Examples are the Start SPV shortcut (`src/screens/sync/StartSpv.tsx`) on the
+screens that spend Core funds, and the wallet masternode picker of the
+contest screen. What such a flow read for one manager, wallet or identity is
+not shown once the session names another (`useScoped`, `src/scoped.ts`).
+`__tests__/CrossArea.test.tsx` tests these flows.
+
+### Accepts that are paid for
+
+Every accept that is paid from the shielded balance asks "Accept privately?" first,
+whichever private kind the request is, on every screen
+(`src/screens/dashpay/AcceptQuestion.tsx`): **Accept** on a request's page,
+`acceptPrivateContactRequest`, `acceptContactRequestThroughKeyExchange`, and
+`acceptContactRequest` where the wallet answers privately. That last button asks the
+wallet first (`privateContact`). For a public request it asks nothing and calls
+`acceptPublicContactRequest`, which cannot pay from the shielded balance: where the
+wallet finds a private request only then, it sends nothing (`code` 68), and another
+press asks. The call is made once the user agrees. After Cancel, another
+press, or once the screen is left, none is made, and the output says so.
+
+### Requests through a key exchange
+
+Add contact, Add contact from a contact code, **Accept** on a request's page and
+**Send a new private address** on a contact's page send contact requests that are paid from the shielded balance
+(protocol version 16), with the rules and words of SwiftExampleApp and
+KotlinExampleApp. They are flows, not single calls: each reads the requests
+through key exchanges, asks `contactRequestRoute`, and only then makes the one
+call that pays.
+
+- **They outlive their screen.** What runs, how it ended and what the wallet
+  holds is kept in `src/screens/dashpay/contactRequests.ts`, outside the React
+  tree. One runs at a time for an identity and a contact, whatever its kind.
+  Meanwhile no screen offers another one, and the calls' own buttons for that pair
+  make no call: their output says so. A line on the DashPay tab's home, on
+  Contacts and requests and on Add contact says what runs and how it ended, until
+  it is dismissed.
+- **One that may be paid for is never sent anew.** After the call that pays was
+  made, only the wallet's own `notSent` says that nothing went out; an error with
+  no class counts as possibly paid. A first request or an accept can then only be
+  asked for again behind a confirmation, which makes the same call, and Rust
+  decides. That stays so, however often it fails, until one ended as sent, or the
+  wallet has the request or says that nothing is on its way. A rotation cannot be
+  asked for again. A new one is offered once the wallet says that one can follow
+  (`rotation` is `possible`), which **Check** and the sync on the contact's page ask
+  it for.
+- **A contact code** is pasted, as the app has no camera library. **Read the code**
+  has the wallet read it, looks its username up and checks how its owner is reached,
+  with the same form as Add contact (`FirstRequestForm.tsx`). The request is sent
+  from the code, and what is said of it is what the wallet says: whether it carries
+  the proof that it came from the code. The code stays in the store for **Ask the
+  wallet again**, and is never shown there.
+- **Requests that came from the identity's own code** stand first under Incoming
+  requests, marked **From your code**. The wallet is asked for them with every
+  Refresh and whenever the list is shown. A mark stays only on the row it was read
+  for: `dashPayContactRequests` alone does not ask the wallet, so it marks no new
+  one. They wait for a tap like any other.
+- **A reload loses the store**, as the end of the app does. Rust's saved payment
+  decides then.
+- **How far the requests were read** is kept in
+  `src/screens/dashpay/contactRequestReads.ts`. A list is called empty only after
+  a read that went to the end.
+
+The testIDs of these parts are the reference apps' own (`dashpay.addContact.send`,
+`dashpay.request.accept`, `dashpay.detail.rotate`, `dashpay.requests.read`).
+
+## Tracked masternodes
+
+Three screens, all under Identities > Masternodes. The Identities screen
+also links to the first (`identities.trackedMasternodes`).
+
+**Tracked Masternodes** (`trackedMasternodes`) and **Tracked Masternode**
+(`trackedMasternodeDetail`) are the reference apps' screens
+(`TrackedMasternodesView.swift`, `TrackedMasternodeDetailView.swift` and
+their Kotlin ports), and differ from every other screen of this app:
+
+- They call by themselves. The list reads the tracked set each time it is
+  shown; the masternode's screen reads its record, refreshes it once and,
+  for an evonode, reads its claimable balance when it opens. With no
+  `managerId` in the session they call nothing.
+- A button runs a flow, not one call, and is off while it cannot run. There
+  is no `<call>-output`: the screen shows the SDK's message.
+- Their testIDs are the reference apps' identifiers: `trackedMasternodes.…`
+  on the list, `trackedMasternode.…` on the masternode's screen,
+  `trackedMasternode.withdraw.…` on its withdrawal form. `<short>` in an id
+  is the proTxHash as explorers print it, first six and last six characters
+  with `…` between. On iOS a container is no element of its own, so drive
+  `trackedMasternode.withdraw.rolePicker.owner` and `.ownerPayout`, not
+  `trackedMasternode.withdraw.rolePicker`.
+- A question that the reference apps ask in a dialog (stop tracking, release
+  a held withdrawal) is asked in place, with `….confirm` and `….cancel`.
+- The amount of a withdrawal is typed in credits, where the reference apps
+  take DASH.
+
+**Tracked masternode calls** (`trackedMasternodeCalls`) holds the ten calls
+as every other screen does, one `Action` each with the raw result.
+
+What the screens decide by themselves is in
+`src/screens/sync/trackedMasternodeLogic.ts`:
+
+- **The search text and the key are secrets.** Both fields are masked. The
+  text lives in the screen's component state only: never in navigation
+  params (a row passes the proTxHash alone), a store, a log or the
+  clipboard. The search text is dropped once a search returned a result; the
+  key after every withdrawal attempt, whatever its outcome, and when the
+  form closes. Both are dropped when the session's manager changes and when
+  the screen is no longer the one shown (another tab, a screen pushed over
+  it, back). JavaScript cannot zero a string: see the package's README for
+  what each native side does with its copy.
+- **The key check.** Before the withdrawal the form calls
+  `verifyMasternodeKey` and uses only whether it throws (text that is not a
+  key, a WIF of another network): it then shows "Nothing was sent." with the
+  SDK's message, and holds nothing. Its verdict is not used, since it
+  prefers a loaded wallet's record over the tracked one; a key that does not
+  match is refused by the withdraw call itself, as not sent and not
+  retryable: the right key can be typed for a new attempt at once.
+- **A withdrawal that may have been sent holds the form.** Every failure of
+  the withdraw call holds, except one the wallet classed as not sent
+  (`delivery` `notSent`): wallet code 42, `maybeSent`, a failure with no
+  `delivery`, and anything thrown that is not an SDK error. While it holds,
+  no withdrawal of that masternode is submitted, from the form or from
+  `trackedMasternodeWithdraw`'s own button. Nothing releases it but the
+  user: "Withdrawal checked: release", then a confirmation. A balance read
+  only informs ("Balance when submitted: X. Balance now: Y."), and only a
+  read that began after the withdrawal was held is shown as "now". The hold
+  is kept per network and masternode and outlives the screen. Whether a
+  withdrawal may start, and what its end may change, is decided by the hold
+  store (`withdrawalHolds`), never from what a screen rendered: of two
+  submits in one tick one sends nothing, and an attempt's end touches only
+  its own hold.
+- **The hold lives in JavaScript memory only.** A JavaScript reload, the app
+  being killed or a crash drops it, a withdrawal that was still running
+  included. After any of those, check the last withdrawal (for example that
+  its payout arrived on Core) before submitting another: the app no longer
+  knows about it. The app has no storage dependency to keep it in.
+- **Where the rule comes from.** This follows the app's marketplace trade hold
+  (`src/screens/names/state.ts`: held on a payment that may have been sent,
+  released by the user only), with the Kotlin app's confirmation added and
+  without the trade hold's end when its screens close.
+- **A change of manager or network starts all three screens over**, the
+  calls screen included: what was typed is dropped (a key typed for one
+  manager is never sent with another), and an answer to a call made before
+  the change is not shown. A hold that such a late
+  answer leaves is kept for the network it belongs to.
+
+The wallet-owned masternode screen (`masternodeDetail`) is unchanged: its
+warning after a withdrawal that was not confirmed still ends with a
+successful balance read, as SwiftExampleApp's does.
+
+`__tests__/TrackedMasternodeLogic.test.ts` and
+`__tests__/TrackedMasternodeScreens.test.tsx` test all of it.
+
 ## Layout
 
 - **Tabs.** The bottom bar's five tabs (`src/navigation/tabs.ts`). Each tab
   keeps its own stack of screens while another tab is shown.
 - **Home.** A tab shows a home list: its sections and, in each, one row per
   screen. A row pushes its screen. The Sync tab's home also shows the event
-  log, so a subscription lasts while the app is used elsewhere.
+  log, so a subscription lasts while the app is used elsewhere, and the
+  DashPay tab's home the session wallet's unlock banner and what the session
+  identity received from contacts.
 - **Screens.** A pushed screen shows a back control in the bar above it.
   Screens can push further screens (detail views) with parameters
   (`useNavigation().push(key, params)`). Every screen of a stack stays
@@ -101,7 +273,12 @@ ten.
    each list holds every area's entries in one place.
 4. A call whose result is a secret (a mnemonic, a private key) passes
    `secret` to its `Action`, which masks the output until revealed.
-5. If a fill-in of the screen reads a result's shape (a list, an object),
+5. A call that another press pays for again passes `pays` to its `Action` (or
+   `Flow`): a press closes the keyboard, and the screen scrolls to what the
+   call came to. A text of the screen's own that answers such a press goes in
+   an `AnswerInView` (`src/components/answers.tsx`), or a user who does not see
+   it presses again.
+6. If a fill-in of the screen reads a result's shape (a list, an object),
    give `__tests__/Coverage.test.tsx` that result in
    `jest/results/<area>.ts`; every other call resolves `null` there.
 
@@ -127,6 +304,9 @@ fill in a handle or a field, which stays editable:
 | `loadWallets` | `walletId`, with the first id, when the list is not empty |
 | `walletIdentityIds`, `discoverIdentities` | `identityId`, with the first id, when the list is not empty |
 | `parseShieldedTipAmount` | `sendShieldedTip`'s `amount`, with the credits returned |
+| `provisionNewIdentity` | the registrations' `identityIndex` and keys on Create identity (not the resume's `keySet.identityIndex`) |
+| `prepareClassicalDashPayKeys`, `prepareKeyExchangeKeys` | `updateIdentity`'s `addPublicKeys` on Add or disable keys, unless the screen names another identity, wallet or manager by then |
+| `prepareShieldedIdentityKeys` (this app's step: one `provisionNewIdentity` call) | `shieldedIdentityCreateFromPool`'s `identityIndex` and `keys`. Changing `managerId` or `walletId` clears them, and so does a creation that succeeds or that sent nothing (`notSent`) |
 | `reviewShieldedTip` | `sendShieldedTip`'s `expectedRecipient`, with the JSON of the `recipient` returned |
 | `masternodeWithdrawalKeys` | `masternodeWithdraw`'s `signingKey`, with the result's `preferredSigningKey` (the Swift SDK's choice; `omitted` when it names none). Its `destinationAddress` stays empty, so the SDK pays the registered payout address unless one is typed. Changing `managerId`, `walletId`, `proTxHash` or `ownerKeyIndexHint` clears the keys, the key and the destination |
 
@@ -145,15 +325,32 @@ module refuses the call (`args.expectedRecipient is required`). A list of number
 `["a"]` reaches the module, and otherwise numbers separated by commas: `0, 1`
 is `[0, 1]`. `sendShieldedTip`'s `source` is `{ kind: 'account', account }`
 from its account field, or `{ kind: 'identity', identityId }` with the
-session's `identityId`.
+session's `identityId`; `reviewShieldedTip` passes the same `source`, so pick
+the payer before the review.
+
+**Devnets.** On Wallets > Manager and wallets, `openManager-network-devnet`
+shows two more fields: `openManager-devnetName-input` (for example `mezcal`)
+and `openManager-devnetQuorumUrl-input`, left out when empty. SPV needs no
+peers typed there. The testnet faucet is not shown for a manager on another
+network. All devnets share the app's stored rows: delete the wallets and clear
+the app's data before opening another one, and never use one phrase on two
+devnets.
 
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
 bridge as plain text. The `createWallet` and `unlockWalletWithMnemonic` fields
-mask it (single line, `secureTextEntry`, no autofill) and are cleared once the
-call succeeds; a failed call keeps it, to try again. `generateMnemonic` fills
-`createWallet`'s field with the phrase it returns, and masks its own output
-until `reveal` is pressed.
+mask it (single line, no autofill) and are cleared once the call succeeds; a
+failed call keeps it, to try again. `generateMnemonic` fills `createWallet`'s
+field with the phrase it returns, and masks its own output until `reveal` is
+pressed. On Android a masked field is a password field (`secureTextEntry`).
+On iOS the app masks it instead: the native field holds only bullets, whether
+the text was typed or filled in by the app, and its accessibility value is
+those bullets. iOS takes a secure field for a password, opens its strong
+password sheet on focus, and once that sheet is dismissed can show the field's
+text in clear (`src/masking.ts`). Unlike a secure field, an iOS masked field
+does not keep third-party keyboards out: such a keyboard receives what is
+typed. Type secrets with the system keyboard, and use disposable test
+mnemonics and keys only.
 
 `createWallet`'s `mnemonicStorage` choice is left out, `stored` or
 `hostHeld`. A `hostHeld` wallet has no stored mnemonic: after the app is
@@ -164,7 +361,7 @@ same phrase makes them work again. `lockWallet` wipes the phrase from memory.
 The suggested values are `configureShielded`'s `dbPath`,
 `<files folder>/shielded-<network>.db`, and `startSpv`'s `dataDir`,
 `<files folder>/SPV/<network>`, each following the network of the open
-manager until it is edited. The rescan buttons of `rescanSpvFilters` fill
+manager until it is edited. For a devnet `<network>` is `devnet-<name>`. The rescan buttons of `rescanSpvFilters` fill
 its `fromHeight` with a height counted back from the SPV progress shown, as
 SwiftExampleApp does. The files folder is the iOS Documents
 directory or Android's `Context.getFilesDir()`, passed by the native side at
@@ -183,7 +380,11 @@ resolves `nil`, which reaches JavaScript as `undefined`, so `value` is left
 out; the Android module resolves `null`, so the output shows `"value": null`.
 `call` numbers the presses of that button: every press makes a
 call, also while an earlier one is still running, and the output is that of
-the last call to end. A failure shows every field of the `DashSdkError`:
+the last call to end. `updateIdentity` is an exception: while an update of the
+same identity runs, a press makes no call and its output says so, as two
+updates at once would be given the same key ids. The calls that send a contact
+request or answer one are the other: see
+[Requests through a key exchange](#requests-through-a-key-exchange). A failure shows every field of the `DashSdkError`:
 
 ```json
 {
@@ -198,6 +399,7 @@ the last call to end. A failure shows every field of the `DashSdkError`:
     "delivery": null,
     "heldAssetLock": null,
     "retryable": false,
+    "platformRefusal": false,
     "message": "…"
   }
 }
@@ -234,11 +436,22 @@ Every element a test drives has a stable `testID`, the same on iOS
 | A call | `<call>-button`, `<call>-status` (`idle`, `running`, `ok`, `error`), `<call>-output`; `<call>-reveal-button` for a call whose result is a secret |
 | A call's field | `<call>-<field>-input`, for example `createWallet-mnemonic-input` |
 | A call's choice | `<call>-<field>-<option>`, for example `openManager-network-mainnet` or `sendShieldedTip-sourceKind-identity` |
-| Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-output` |
+| Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-types` (`types: <type> <n>, ...`), `events-output` |
 
 `<call>` is the package's function name, such as `openManager`. Each call on
 a screen is an `Action` (`src/components/Action.tsx`), which gives it these
 testIDs.
+
+On iOS a testID is an accessibility identifier only on an accessibility
+element, and a `Text` is not one: React Native gives the accessibility tree
+its own element for the text, without the identifier. A text a test reads is
+therefore an `IdText` and a list row or other leaf view an `IdView`
+(`src/components/identified.tsx`): on iOS the testID goes on an accessible
+view whose label is the text, on Android nothing changes.
+`__tests__/IdentifiedElements.test.tsx` fails when a screen renders a `Text`
+with a testID. iOS shows no element inside another, so a testID inside a
+button or a list row is part of that row's label there, and a screen, section
+or list is no element of its own: read its rows.
 
 ## Requirements
 
@@ -268,8 +481,7 @@ The package's pod compiles the Swift SDK sources and links
 `DashSDKFFI.xcframework`. Neither is in git: they go in
 `packages/react-native-sdk/ios/vendor/`, from this checkout.
 
-1. Build the xcframework (`packages/swift-sdk/BUILD_GUIDE_FOR_AI.md` has the
-   details):
+1. Build the xcframework (`packages/swift-sdk/README.md` has the details):
 
    ```bash
    cd packages/swift-sdk
@@ -332,7 +544,7 @@ repository (`mavenLocal()`, for the `org.dashj` group only, in
 `android/gradle.properties`, `5.2.0-local`.
 
 1. Build the Kotlin SDK's native library and publish the SDK under that
-   version (`packages/kotlin-sdk/BUILD_GUIDE_FOR_AI.md` has the details):
+   version (`packages/kotlin-sdk/README.md` has the details):
 
    ```bash
    cd packages/kotlin-sdk
@@ -496,4 +708,6 @@ dispatch can ask for the release profile. The Android profiles keep
 `panic = unwind`, so a debug assertion that fires fails its call instead of
 ending the app. The iOS job runs on the self-hosted macOS runner and builds
 the xcframework in the release profile: `dev-ios` aborts the app on a debug
-assertion.
+assertion. On a runner without CocoaPods it installs the versions pinned in
+`e2e/cocoapods/` with `e2e/install-cocoapods.sh`, which needs neither
+Homebrew nor administrator rights.

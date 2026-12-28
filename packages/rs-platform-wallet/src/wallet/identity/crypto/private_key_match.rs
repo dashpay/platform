@@ -41,13 +41,14 @@ pub(crate) fn identity_key_with_data(
 /// `public_key_data` (`IdentityPublicKey::data()`), without signing anything. The one rule the
 /// wallet's checked derive and the hosts' checks of a stored private key follow:
 ///
-/// - A key type a private key signs for (`KeyType::signs_with_private_key`: the ECDSA forms and
-///   the post-quantum signature types) is checked as the signer checks it
+/// - A key type a private key signs for (`KeyType::signs_with_private_key`: the secp256k1
+///   ECDSA forms, `ECDSA_P384` and the post-quantum signature types) is checked as the signer
+///   checks it
 ///   (`IdentityPublicKey::check_private_key`), so a key that matches here signs: an
 ///   `ECDSA_SECP256K1` key is matched by its point, held compressed (33 bytes) or uncompressed
 ///   (65 bytes).
-/// - Every other key type (EdDSA, BLS, ML-KEM, `ECDSA_P384` and `ML_DSA_65_ECDSA_P384`) is
-///   checked by computing its key from the private key
+/// - Every other key type (EdDSA, BLS and the ML-KEM types) is checked by computing its key
+///   from the private key
 ///   (`IdentityPublicKey::validate_private_key_slice`).
 ///
 /// A private key of the wrong size for the type does not match. A type dpp cannot compute a key

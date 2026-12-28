@@ -16,6 +16,7 @@ use crate::identity::state_transition::asset_lock_proof::AssetLockProof;
 use crate::prelude::AddressNonce;
 use crate::shielded::{serialized_actions_digest, SerializedAction};
 use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentEntriesTargetRef;
 use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::withdrawal::Pooling;
@@ -661,25 +662,20 @@ pub fn private_document_create_from_shielded_pool_extra_sighash_data_v0(
     data
 }
 
-/// Extra sighash data of a private document create of version 1, which names the bucket of the
-/// type its entries go to (protocol version 16): the version 0 data with the bucket bound in,
-/// so a relay can move the payment neither to other entries nor to another bucket.
-pub fn private_document_create_in_bucket_extra_sighash_data(
-    data_contract_id: &[u8; 32],
-    document_type_name: &str,
-    bucket: u16,
-    entries: &[BinaryData],
+/// Extra sighash data of a private document create of version 1, which names the stores its
+/// entries go to (protocol version 16): every target in order, with its contract, type name,
+/// bucket and every entry, so a relay can move the payment neither to other entries nor to
+/// another store, and can neither drop a target nor reorder them.
+pub fn private_document_create_targets_extra_sighash_data(
+    targets: &[PrivateDocumentEntriesTargetRef<'_>],
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
     match platform_version.dpp.methods.shielded_extra_sighash_data {
-        0 => Ok(private_document_create_in_bucket_extra_sighash_data_v0(
-            data_contract_id,
-            document_type_name,
-            bucket,
-            entries,
+        0 => Ok(private_document_create_targets_extra_sighash_data_v0(
+            targets,
         )),
         version => Err(ProtocolError::UnknownVersionMismatch {
-            method: "private_document_create_in_bucket_extra_sighash_data".to_string(),
+            method: "private_document_create_targets_extra_sighash_data".to_string(),
             known_versions: vec![0],
             received: version,
         }),
@@ -687,26 +683,28 @@ pub fn private_document_create_in_bucket_extra_sighash_data(
 }
 
 /// Version 0 layout: `state transition type (1, = 29) || transition version (1, = 1) ||
-/// SHA-256(data_contract_id (32) || type name length (4, LE) || type name || bucket (2, LE) ||
-/// entry count (4, LE) || for each entry, in order: its length (4, LE) || the entry)`, 34 bytes.
-/// The transition version byte makes it one byte longer than the data of a create of version 0
+/// SHA-256(target count (4, LE) || for each target, in order: data_contract_id (32) || type
+/// name length (4, LE) || type name || bucket (2, LE) || entry count (4, LE) || for each entry,
+/// in order: its length (4, LE) || the entry)`, 34 bytes. Every count and every variable-length
+/// part carries its length, so no two lists of targets share a preimage. The transition
+/// version byte makes it one byte longer than the data of a create of version 0
 /// (`private_document_create_from_shielded_pool_extra_sighash_data_v0`, 33 bytes), so the two
-/// never commit to the same bytes and neither can be passed off as the other. Frozen.
-pub fn private_document_create_in_bucket_extra_sighash_data_v0(
-    data_contract_id: &[u8; 32],
-    document_type_name: &str,
-    bucket: u16,
-    entries: &[BinaryData],
+/// never commit to the same bytes and neither can be passed off as the other.
+pub fn private_document_create_targets_extra_sighash_data_v0(
+    targets: &[PrivateDocumentEntriesTargetRef<'_>],
 ) -> Vec<u8> {
     let mut hasher = Sha256::new();
-    hasher.update(data_contract_id);
-    hasher.update((document_type_name.len() as u32).to_le_bytes());
-    hasher.update(document_type_name.as_bytes());
-    hasher.update(bucket.to_le_bytes());
-    hasher.update((entries.len() as u32).to_le_bytes());
-    for entry in entries {
-        hasher.update((entry.len() as u32).to_le_bytes());
-        hasher.update(entry.as_slice());
+    hasher.update((targets.len() as u32).to_le_bytes());
+    for target in targets {
+        hasher.update(target.data_contract_id.to_buffer());
+        hasher.update((target.document_type_name.len() as u32).to_le_bytes());
+        hasher.update(target.document_type_name.as_bytes());
+        hasher.update(target.bucket.to_le_bytes());
+        hasher.update((target.entries.len() as u32).to_le_bytes());
+        for entry in target.entries {
+            hasher.update((entry.len() as u32).to_le_bytes());
+            hasher.update(entry.as_slice());
+        }
     }
     let digest: [u8; 32] = hasher.finalize().into();
     let mut data = Vec::with_capacity(2 + 32);

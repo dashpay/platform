@@ -75,13 +75,13 @@ class ResultsTest {
     @Test
     fun shouldWriteABalanceUpdateWithItsAccountsInTheSdksOrder() {
         val accounts = linkedMapOf(
-            5 to ShieldedLocalAccountBalance(7, established = false, lastScannedIndex = null, ShieldedBalanceSource.NO_HISTORY),
+            5 to ShieldedLocalAccountBalance(7, established = false, lastScannedIndex = null, ShieldedBalanceSource.NO_HISTORY, reservedCredits = 3),
             0 to ShieldedLocalAccountBalance(-1, established = true, lastScannedIndex = 42, ShieldedBalanceSource.SCANNED_THIS_SESSION),
         )
         val update = ShieldedBalanceUpdate(
             walletId = ByteArray(32) { 0xaa.toByte() },
             revision = 3,
-            state = ShieldedLocalBalanceState.Ready(ShieldedLocalBalanceSnapshot(150_000_000_000, true, accounts)),
+            state = ShieldedLocalBalanceState.Ready(ShieldedLocalBalanceSnapshot(150_000_000_000, true, accounts, ordinaryReservedCredits = 9)),
         )
         assertEquals(
             mapOf(
@@ -90,11 +90,13 @@ class ResultsTest {
                 "state" to mapOf(
                     "kind" to "ready",
                     "ordinarySpendableCredits" to "150000000000",
+                    "ordinaryReservedCredits" to "9",
                     "ordinaryBalanceEstablished" to true,
                     "accounts" to listOf(
                         mapOf(
                             "account" to 5,
                             "spendableCredits" to "7",
+                            "reservedCredits" to "3",
                             "established" to false,
                             "lastScannedIndex" to null,
                             "source" to "noHistory",
@@ -102,6 +104,7 @@ class ResultsTest {
                         mapOf(
                             "account" to 0,
                             "spendableCredits" to "18446744073709551615",
+                            "reservedCredits" to "0",
                             "established" to true,
                             "lastScannedIndex" to "42",
                             "source" to "scannedThisSession",
@@ -145,6 +148,10 @@ class ResultsTest {
         assertEquals(
             mapOf("kind" to "unchanged"),
             Results.tipReview(ShieldedTipReview(recipient, ShieldedTipRecipientChange.Unchanged, false))["change"],
+        )
+        assertEquals(
+            mapOf("kind" to "maybePaid", "recipient" to expectedRecipient),
+            Results.tipReview(ShieldedTipReview(recipient, ShieldedTipRecipientChange.MaybePaid(recipient), false))["change"],
         )
     }
 
@@ -192,8 +199,9 @@ class ResultsTest {
                 "identityId" to null,
                 "counterparty" to null,
                 "memo" to null,
+                "memoText" to null,
             ),
-            Results.shieldedActivity(pending),
+            Results.shieldedActivity(pending, null),
         )
         val confirmed = pending.copy(
             status = 1,
@@ -203,12 +211,42 @@ class ResultsTest {
             counterparty = ByteArray(43) { 0x02 },
             memo = ByteArray(36) { 0x03 },
         )
-        val row = Results.shieldedActivity(confirmed)
+        val row = Results.shieldedActivity(confirmed, null)
         assertEquals("999", row["fee"])
         assertEquals("777", row["blockHeight"])
         assertEquals("01".repeat(32), row["identityId"])
         assertEquals("02".repeat(43), row["counterparty"])
         assertEquals("03".repeat(36), row["memo"])
+        assertEquals(null, row["memoText"])
+    }
+
+    /** The memo's bytes stay hex beside the text the wallet read from them, which is copied as given. */
+    @Test
+    fun shouldWriteTheMemoTextBesideTheMemoBytes() {
+        // A text memo "qa": kind 1 (little-endian), then the zero-padded text.
+        val memo = ByteArray(36).also {
+            it[0] = 0x01
+            it[4] = 'q'.code.toByte()
+            it[5] = 'a'.code.toByte()
+        }
+        val entry = ShieldedActivityEntity(
+            walletId = ByteArray(32),
+            accountIndex = 0,
+            entryId = ByteArray(32) { 0x0f },
+            kindTag = 2,
+            direction = 0,
+            status = 1,
+            amount = 1,
+            fee = 0,
+            hasFee = false,
+            blockHeight = 0,
+            hasBlockHeight = false,
+            createdAtMs = 0,
+            memo = memo,
+        )
+        val row = Results.shieldedActivity(entry, "qa")
+        assertEquals("01000000" + "7161" + "00".repeat(30), row["memo"])
+        assertEquals("qa", row["memoText"])
     }
 
     @Test
