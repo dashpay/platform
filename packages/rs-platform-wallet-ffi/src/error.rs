@@ -246,9 +246,11 @@ pub enum PlatformWalletFFIResultCode {
     /// addresses does not report it: an endpoint's nonce verdict on a shield
     /// that was dispatched reads as [`Self::ErrorShieldedSpendUnconfirmed`],
     /// as no proof backs it, and an identity top-up from Platform addresses
-    /// never reports it: its nonce verdict reads as
-    /// [`Self::ErrorTransactionBroadcastUnconfirmed`] (20) for the same
-    /// reason. The submitted and Platform-
+    /// never reports it for the same reason: a nonce verdict that is the
+    /// reason its send ended comes back as [`Self::ErrorUnknown`] (99) with
+    /// the result's `consensus_code` and `platform_refusal` set, and one that
+    /// follows a dispatch that may have been delivered reads as
+    /// [`Self::ErrorTransactionBroadcastUnconfirmed`] (20). The submitted and Platform-
     /// expected nonce values travel in the result `message` (the typed
     /// `Display`); they are not exposed as structured out-fields (that would
     /// require an ABI-breaking change to `PlatformWalletFFIResult`).

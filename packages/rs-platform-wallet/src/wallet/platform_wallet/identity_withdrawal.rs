@@ -300,7 +300,8 @@ impl PlatformWallet {
         };
         let withdrawal = match &record.kind {
             OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal,
-            // It spends address nonces, which the wallet reads from Platform for every spend.
+            // It spends address nonces, and there is no transition to give one to: while the
+            // record is open, its gates refuse every other spend from those addresses.
             OperationKind::IdentityTopUpFromAddresses(_) => return None,
             // Its asset lock pays, and it spends no nonce.
             OperationKind::IdentityCreateFromAssetLock(_) => return None,

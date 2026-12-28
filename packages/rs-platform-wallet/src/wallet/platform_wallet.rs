@@ -922,9 +922,17 @@ impl PlatformWallet {
     /// cached balance). Otherwise the proof does not prove this top-up executed: it is reported as
     /// `PlatformWalletError::Sdk` holding `dash_sdk::Error::StateTransitionResultUnconfirmed` (it
     /// may still execute, so do not submit it again), and neither the identity balance nor the
-    /// addresses are updated from it. So is a broadcast an endpoint refused once a dispatch may
-    /// have reached it, an address-nonce refusal included: such a refusal proves nothing, so the
-    /// top-up never reports [`PlatformWalletError::AddressNonceMismatch`].
+    /// addresses are updated from it. So is a broadcast an endpoint refused after an earlier
+    /// dispatch that may have been delivered: the refusal can be that dispatch's effect.
+    ///
+    /// A refusal by Platform's rules from the first node the top-up reached, with nothing
+    /// possibly delivered before it, is returned at once, without the result wait, as
+    /// `PlatformWalletError::Sdk` holding the consensus error
+    /// ([`PlatformWalletError::is_platform_refusal`]). It is that node's word and no proof: the
+    /// error is classed as possibly sent, the record described below stays open, and the same
+    /// bytes, which the wallet sends again, may still execute. So do not submit it again
+    /// either. An address-nonce refusal is no exception: the top-up never reports
+    /// [`PlatformWalletError::AddressNonceMismatch`].
     ///
     /// With segregated witnesses active, a top-up funded entirely by P2PKH inputs signs
     /// the split form. Other inputs use the legacy form because the signer supplies
