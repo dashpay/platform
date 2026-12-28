@@ -180,7 +180,8 @@ final class ContactRequestReads: ObservableObject {
     }
 
     /// Runs `read` for `identities`.
-    func read(for identities: Set<AnyHashable>, _ read: () async -> Outcome) async {
+    @discardableResult
+    func read(for identities: Set<AnyHashable>, _ read: () async -> Outcome) async -> Outcome {
         var numbers: [AnyHashable: Int] = [:]
         for identity in identities {
             reads[identity, default: Reads()].running += 1
@@ -197,6 +198,7 @@ final class ContactRequestReads: ObservableObject {
             }
             reads[identity] = read
         }
+        return outcome
     }
 }
 
@@ -268,13 +270,16 @@ struct ContactRequestReadCalls {
 }
 
 /// Reads what Requests and Contacts show, for every identity of `identity`'s
-/// wallet.
+/// wallet, and gives how far it came for `identity`.
 @MainActor
-func refreshContactRequests(of identity: PersistentIdentity, walletManager: PlatformWalletManager) async {
+@discardableResult
+func refreshContactRequests(
+    of identity: PersistentIdentity, walletManager: PlatformWalletManager
+) async -> ContactRequestReads.State {
     let walletId = identity.wallet?.walletId
     var identities: [AnyHashable: Data] = [identity.persistentModelID: identity.identityId]
     for other in identity.wallet?.identities ?? [] { identities[other.persistentModelID] = other.identityId }
-    await ContactRequestReads.shared.read(for: Set(identities.keys)) {
+    let outcome = await ContactRequestReads.shared.read(for: Set(identities.keys)) {
         guard let wallet = walletId.flatMap({ walletManager.wallet(for: $0) }) else {
             await attachOrStartSync(walletManager)
             return ContactRequestReads.Outcome(readFor: [], notice: ContactRequestReadNotice(
@@ -290,11 +295,13 @@ func refreshContactRequests(of identity: PersistentIdentity, walletManager: Plat
             syncPrivateRequests: { await privateContactRequestIssues(wallet) })
         let start = ContactRequestActivity.shared.moment
         let outcome = await calls.read(for: identities)
-        for (row, identityId) in identities where outcome.state(of: row) == .complete {
-            ContactRequestActivity.shared.endRefusals(of: identityId, readAt: start)
+        for (row, identityId) in identities {
+            ContactRequestActivity.shared.noteRead(
+                of: identityId, readAt: start, isComplete: outcome.state(of: row) == .complete)
         }
         return outcome
     }
+    return outcome.state(of: identity.persistentModelID)
 }
 
 /// Says at the top of a list that its requests are being read, or that some may

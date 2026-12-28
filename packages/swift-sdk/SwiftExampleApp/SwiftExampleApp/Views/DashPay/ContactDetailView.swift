@@ -169,8 +169,7 @@ struct ContactDetailView: View {
                     contactName: knownName ?? shortIdentityId(contactId),
                     lastSent: lastPrivateAddressSentText(
                         rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
-                    latest: latest, latestReads: $latestReads,
-                    holds: $rotationHolds)
+                    latest: latest, holds: $rotationHolds)
             }
             paymentsSection
             localSettingsSection
