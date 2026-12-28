@@ -41,7 +41,9 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    update may not change the range of a declared property, nor add one to an existing type.
 ///    A create prepays the draw (`prepay_random_document_draw` 0): the bytes the values add and
 ///    the entries the indexes holding them take, at Drive's estimate without reading state, and
-///    the draw's work and the seed at the fees of `random_draw` (`FEE_VERSION6`). The compiled
+///    the draw's work and the seed at the fees of `random_draw` (`FEE_VERSION6`). A change of a
+///    document that still waits prepays what its entries then take more
+///    (`prepay_random_document_draw_change` 0). The compiled
 ///    form of a contract (format version 2) stores the range with the declaration, and reading
 ///    one back refuses a range upside down or of more than 2^64 values.
 ///
@@ -58,7 +60,7 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    in `CONTRACT_VERSIONS_V9`, `None` in every earlier table. The call sites this extended in
 ///    place (the document create and replace transformers, the parser's read checks, the
 ///    reference validation's referenced side, the document check's stand-ins, the update rule
-///    of `generatedFrom`, the create's prepay) are inert at every earlier version, where no
+///    of `generatedFrom`, the prepay of a create and of a change) are inert at every earlier version, where no
 ///    type declares such a function.
 ///
 /// 2. **Draws in the next block**: a block stores the documents it creates with values to draw,
@@ -68,13 +70,15 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    committed. The next block carries that seed, and draws the values from it before it
 ///    changes anything else, a protocol change included, as the block that asked would have
 ///    (`block_start.draw_pending_random_requests` 0, selected by the version of the last block).
+///    A document whose values cannot be written stays without them, and the draw goes on.
 ///    A block carrying a seed nothing waits for, or lacking the one the requests wait for, is
 ///    refused. A block may ask for `max_random_draw_work_per_block` units of draw work (192,
 ///    `SYSTEM_LIMITS_V7`, `None` before), counted before a transition is executed: a proposer
 ///    keeps a create that does not fit for a later block, and a validator refuses a block holding
 ///    one. A batch that asks for more than that by itself is refused
-///    (`RandomDrawWorkExceededError`). It may ask for none when the next block could not carry its seed: under the Tenderdash
-///    consensus parameters of an earlier version, as the block that switches to this one runs,
+///    (`RandomDrawWorkExceededError`). It may ask for none when the next block could not carry
+///    its seed: under the Tenderdash consensus parameters of an earlier version, as the block
+///    that switches to this one runs,
 ///    and when it hands the chain over to another quorum. For the latter the next quorum is
 ///    decided before
 ///    the state transitions (`block_start.decide_validator_set_rotation` 0) and announced as

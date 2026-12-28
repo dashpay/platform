@@ -25,14 +25,33 @@ pub struct RandomDocumentRequest {
     pub document_id: Identifier,
 }
 
+/// What [`Drive::draw_random_document_properties`] did.
+#[derive(Debug, Default)]
+pub struct RandomDocumentDraws {
+    /// How many documents had properties drawn.
+    pub drawn: u32,
+    /// The documents whose drawn values could not be written, each with the error, in the order
+    /// of the requests. State holds them as they were, without the values.
+    pub undrawn: Vec<(RandomDocumentRequest, Error)>,
+}
+
 impl Drive {
     /// Writes the pending `sys.random` properties of the documents `requests` names
     /// (`DocumentTypeBasicMethods::pending_random_properties`), each with a value drawn from
     /// `seed`, the random seed of the block that created them. A document lacks such a
-    /// property until this draw, which rewrites the document in place: its primary storage, and
-    /// each index entry the value moves. A document deleted since its creation is skipped.
+    /// property until this draw, which rewrites the document in place: its primary storage, the
+    /// entries the value adds to the indexes, and a refresh of those it is in already. A
+    /// document deleted since its creation is skipped.
     /// Nobody pays: the document's creation prepaid the draw
     /// ([`Self::prepay_random_document_draw`]).
+    ///
+    /// Every block carries the draw the last one asked for, so nobody could refuse a write that
+    /// failed here. Each document is written on its own: when its values cannot be encoded, or
+    /// GroveDB refuses its batch, everything the write did is undone, the document stays without
+    /// them, and the draw goes on with the next one. Those errors follow from the state and the
+    /// request alone, so every node leaves out the same documents. Any other error ends the
+    /// draw, among them all that depend on the node: its storage, its version, its
+    /// configuration.
     ///
     /// The contracts are read without entering the block cache, so a draw at the protocol
     /// version of the last block leaves no definition parsed under it for a block at the next.
@@ -41,13 +60,14 @@ impl Drive {
     /// - `seed`: the random seed of the block that created the documents.
     /// - `requests`: the documents the block created, in the order the block created them.
     /// - `block_info`: the block that created them, whose epoch the draw writes in.
-    /// - `transaction`: the transaction to draw in.
+    /// - `transaction`: the transaction to draw in. Without one a write cannot be undone, so its
+    ///   error ends the draw.
     /// - `platform_version`: selects the method version, that of the block that created them;
     ///   `None` before protocol version 17, the first whose Drive draws a `sys.random`
     ///   property.
     ///
     /// # Returns
-    /// How many documents had properties drawn.
+    /// How many documents had properties drawn, and those left without them.
     pub fn draw_random_document_properties(
         &self,
         seed: &[u8],
@@ -55,7 +75,7 @@ impl Drive {
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<u32, Error> {
+    ) -> Result<RandomDocumentDraws, Error> {
         match platform_version
             .drive
             .methods

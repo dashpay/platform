@@ -1,5 +1,7 @@
 use crate::drive::contract::DataContractFetchInfo;
-use crate::drive::document::draw_random_document_properties::RandomDocumentRequest;
+use crate::drive::document::draw_random_document_properties::{
+    RandomDocumentDraws, RandomDocumentRequest,
+};
 use crate::drive::document::expiration::pricing::{
     document_expiration_cleanup_fee_for_bytes, document_remaining_lifetime_ms, document_ttl_pricing,
 };
@@ -27,6 +29,7 @@ use dpp::document::{Document, DocumentV0Getters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use grovedb::{Element, TransactionArg};
 use grovedb_costs::storage_cost::StorageCost;
 use grovedb_costs::OperationCost;
@@ -45,9 +48,9 @@ impl Drive {
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<u32, Error> {
+    ) -> Result<RandomDocumentDraws, Error> {
         let mut contracts: BTreeMap<Identifier, Arc<DataContractFetchInfo>> = BTreeMap::new();
-        let mut drawn = 0u32;
+        let mut draws = RandomDocumentDraws::default();
         for request in requests {
             let contract = match contracts.entry(request.contract_id) {
                 Entry::Occupied(entry) => entry.into_mut(),
@@ -65,18 +68,37 @@ impl Drive {
                     entry.insert(contract)
                 }
             };
-            if self.draw_random_document_v0(
-                seed,
+            let Some(waiting) = self.fetch_waiting_document_v0(
                 request,
                 &contract.contract,
+                transaction,
+                platform_version,
+            )?
+            else {
+                continue;
+            };
+            if let Some(transaction) = transaction {
+                transaction.set_savepoint();
+            }
+            let written = self.write_drawn_document_v0(
+                seed,
+                waiting,
                 block_info,
                 transaction,
                 platform_version,
-            )? {
-                drawn = drawn.saturating_add(1);
+            );
+            match (written, transaction) {
+                (Ok(()), _) => draws.drawn = draws.drawn.saturating_add(1),
+                (Err(error), Some(transaction)) if follows_from_the_document(&error) => {
+                    transaction
+                        .rollback_to_savepoint()
+                        .map_err(grovedb::Error::StorageError)?;
+                    draws.undrawn.push((request.clone(), error));
+                }
+                (Err(error), _) => return Err(error),
             }
         }
-        Ok(drawn)
+        Ok(draws)
     }
 
     /// Generation 0 of [`Self::prepay_random_document_draw`], priced on the document as if drawn
@@ -242,10 +264,11 @@ impl Drive {
     /// the type make (`entering_only_indexes`). The entries are gathered as the insert gathers a
     /// document's index entries in a dry run, with the layers above the type estimated as for
     /// any document insert and the storage flags the create writes them with.
-    /// As the insert, the dry run first completes the document with the values of the derived
-    /// index properties (`with_derived_index_values`), which a create's document does not carry
-    /// yet, estimated: nothing is read, and the reads are priced by their worst case. Adds
-    /// nothing when no index holds such a property.
+    /// As the insert, the dry run takes the values of the derived index properties from the
+    /// document, which carries them when a create or a change writes it, so their keys are priced
+    /// at their size. It completes a document without them (`with_derived_index_values`) with
+    /// values of the typical size, and prices the reads by their worst case: nothing is read.
+    /// Adds nothing when no index holds such a property.
     #[allow(clippy::too_many_arguments)]
     fn add_estimated_drawn_index_entries_v0(
         &self,
@@ -317,18 +340,17 @@ impl Drive {
         )
     }
 
-    /// Draws the pending `sys.random` properties of the document `request` names, of
-    /// `contract`, and rewrites it; `false` when there is nothing to draw: its type declares no
-    /// such property, or it was deleted since its creation.
-    fn draw_random_document_v0(
+    /// The document `request` names, of `contract`, when it waits for a value; `None` when it
+    /// was deleted since its creation, or waits for none. An error reading it is never one of
+    /// the document's ([`follows_from_the_document`]), so the document is read apart from its
+    /// write.
+    fn fetch_waiting_document_v0<'a>(
         &self,
-        seed: &[u8],
         request: &RandomDocumentRequest,
-        contract: &DataContract,
-        block_info: &BlockInfo,
+        contract: &'a DataContract,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<DocumentAndContractInfo<'a>>, Error> {
         let document_type = contract
             .document_type_for_name(&request.document_type_name)
             .map_err(|_| {
@@ -337,7 +359,7 @@ impl Drive {
                 ))
             })?;
         if document_type.random_draw_work() == 0 {
-            return Ok(false);
+            return Ok(None);
         }
 
         let primary_key_path = contract_documents_primary_key_path(
@@ -356,7 +378,7 @@ impl Drive {
             Some(Element::Item(serialized, flags))
             | Some(Element::ItemWithSumItem(serialized, _, flags)) => (serialized, flags),
             // Deleted since its creation
-            None => return Ok(false),
+            None => return Ok(None),
             Some(_) => {
                 return Err(Error::Drive(DriveError::CorruptedDocumentNotItem(
                     "a document the block created is stored as an item",
@@ -366,20 +388,23 @@ impl Drive {
         // The document is written again as it is, so an object without members, which a read drops
         // otherwise, stays in it
         let mut budget = DecodedValueBudget::new(usize::MAX).keeping_objects_without_members();
-        let mut document = Document::from_bytes_with_budget(
+        let document = Document::from_bytes_with_budget(
             &serialized,
             document_type,
             &mut budget,
             platform_version,
         )?;
         let storage_flags = StorageFlags::map_some_element_flags_ref(&element_flags)?;
-
-        if !document_type.draw_pending_random_properties(&mut document, seed, platform_version)? {
-            return Ok(false);
+        if document_type
+            .pending_random_properties(document.properties())
+            .is_empty()
+        {
+            return Ok(None);
         }
 
         let owner_id = document.owner_id().to_buffer();
-        let operations = self.update_stored_document_operations_v1(
+        // The update takes the derived values the document carries, so it reads no other document
+        self.with_derived_index_values(
             DocumentAndContractInfo {
                 owned_document_info: OwnedDocumentInfo {
                     document_info: DocumentOwnedInfo((document, storage_flags.map(Cow::Owned))),
@@ -388,6 +413,36 @@ impl Drive {
                 contract,
                 document_type,
             },
+            false,
+            transaction,
+            &mut vec![],
+            platform_version,
+        )
+        .map(Some)
+    }
+
+    /// Draws the pending `sys.random` properties of `waiting` and writes the document again.
+    fn write_drawn_document_v0(
+        &self,
+        seed: &[u8],
+        mut waiting: DocumentAndContractInfo,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let DocumentOwnedInfo((document, _)) = &mut waiting.owned_document_info.document_info
+        else {
+            return Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                "a document that waits for its draw is owned",
+            )));
+        };
+        #[cfg(test)]
+        let document_id = document.id();
+        waiting
+            .document_type
+            .draw_pending_random_properties(document, seed, platform_version)?;
+        let operations = self.update_stored_document_operations_v1(
+            waiting,
             true,
             false,
             block_info,
@@ -404,7 +459,29 @@ impl Drive {
             &mut vec![],
             &platform_version.drive,
         )?;
-        Ok(true)
+        #[cfg(test)]
+        failing_draw_tests::fail_written(document_id)?;
+        Ok(())
+    }
+}
+
+/// Whether `error`, of the write of a drawn document, follows from the document and the state
+/// alone, so that every node meets it: its values cannot be encoded, or GroveDB refuses its
+/// batch. Every other one stops the draw, an error this does not know included: it may come from
+/// the node's storage, its version or its configuration.
+fn follows_from_the_document(error: &Error) -> bool {
+    match error {
+        Error::Protocol(error) => matches!(
+            **error,
+            ProtocolError::DataContractError(_)
+                | ProtocolError::ValueError(_)
+                | ProtocolError::EncodingError(_)
+                | ProtocolError::DecodingError(_)
+                | ProtocolError::Overflow(_)
+                | ProtocolError::CorruptedCodeExecution(_)
+        ),
+        Error::GroveDB(error) => matches!(**error, grovedb::Error::InvalidBatchOperation(_)),
+        _ => false,
     }
 }
 
@@ -436,6 +513,8 @@ fn item_growth(from: usize, to: usize) -> u32 {
     u32::try_from(growth).unwrap_or(u32::MAX)
 }
 
+#[cfg(test)]
+mod failing_draw_tests;
 #[cfg(test)]
 mod random_block_tests;
 
@@ -858,7 +937,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw runs");
-        assert_eq!(drawn, 1);
+        assert_eq!(drawn.drawn, 1);
 
         let found = cards_with_rarity(&drive, &contract, expected, platform_version);
         assert_eq!(found.len(), 1);
@@ -884,7 +963,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw runs");
-        assert_eq!(drawn_again, 0);
+        assert_eq!(drawn_again.drawn, 0);
         assert_eq!(
             cards_with_rarity(&drive, &contract, expected, platform_version).len(),
             1
@@ -1071,7 +1150,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw applies");
-        assert_eq!(drawn, 1);
+        assert_eq!(drawn.drawn, 1);
 
         let found = cards_of_type_where(
             &drive,
@@ -1374,7 +1453,7 @@ mod tests {
                     platform_version,
                 )
                 .expect("the draw runs");
-            assert_eq!(drawn, 1);
+            assert_eq!(drawn.drawn, 1);
 
             // Stored as a creation with the drawn values stores it
             let mut expected = document.clone();
@@ -1420,7 +1499,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw runs");
-        assert_eq!(drawn, 0);
+        assert_eq!(drawn.drawn, 0);
     }
 
     #[test]
@@ -1451,7 +1530,7 @@ mod tests {
                 platform_version,
             )
             .expect("the draw runs");
-        assert_eq!(drawn, 0);
+        assert_eq!(drawn.drawn, 0);
         let expected = draw_v0(
             &SEED,
             &request(contract.id(), "card", id),

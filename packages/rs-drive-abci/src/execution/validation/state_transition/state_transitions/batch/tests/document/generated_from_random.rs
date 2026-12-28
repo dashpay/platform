@@ -520,7 +520,7 @@ mod generated_from_random_tests {
                     PlatformVersion::latest(),
                 )
                 .expect("expected the draw to run");
-            assert_eq!(drawn, 1);
+            assert_eq!(drawn.drawn, 1);
         }
 
         /// Proves the committed state `transition` wrote and verifies the proof as a client

@@ -836,8 +836,8 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             platform_version,
         )
         .expect("the draw succeeds");
-    assert_eq!(drawn as usize, documents.len(), "seed {seed}");
-    done.drawn += drawn;
+    assert_eq!(drawn.drawn as usize, documents.len(), "seed {seed}");
+    done.drawn += drawn.drawn;
 
     // The draw changes nothing of a document but the values it draws: without them, and written
     // under the contract it was last written under, it has the bytes it had
