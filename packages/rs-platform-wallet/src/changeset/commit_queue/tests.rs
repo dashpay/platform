@@ -148,6 +148,21 @@ fn confirmed(txid: Txid) -> PlatformWalletChangeSet {
     }
 }
 
+/// The status each stored round of [`confirmed`] gave the payment.
+fn statuses(backend: &RecordingPersister, txid: Txid) -> Vec<PaymentStatus> {
+    backend
+        .committed(&WALLET)
+        .into_iter()
+        .filter_map(|round| {
+            let snapshot = round.identities?.identities;
+            let snapshot = snapshot.values().next().unwrap().dashpay_payments.clone();
+            let overlay = round.dashpay_payments_overlay.unwrap();
+            assert_eq!(overlay.values().next(), Some(&snapshot));
+            Some(snapshot[&txid.to_string()].status)
+        })
+        .collect()
+}
+
 /// An identity is stored whole, payments included, by writers that know nothing of the fork. One
 /// that took its snapshot before the fork must not store the payment as confirmed after it, and
 /// neither must one that itself makes the store take the fork.
@@ -175,19 +190,8 @@ fn should_store_no_confirmation_a_fork_took_until_the_wallet_follows() {
         commits.forget_unmined(&BTreeSet::from([txid]));
         commits.commit(confirmed(txid)).unwrap();
 
-        let stored: Vec<_> = backend
-            .committed(&WALLET)
-            .into_iter()
-            .map(|round| {
-                let snapshot = round.identities.unwrap().identities;
-                let snapshot = snapshot.values().next().unwrap().dashpay_payments.clone();
-                let overlay = round.dashpay_payments_overlay.unwrap();
-                assert_eq!(overlay.values().next(), Some(&snapshot));
-                snapshot[&txid.to_string()].status
-            })
-            .collect();
         assert_eq!(
-            stored,
+            statuses(&backend, txid),
             [
                 PaymentStatus::Pending,
                 PaymentStatus::Pending,
@@ -428,4 +432,58 @@ fn should_keep_a_removed_wallets_running_store_in_order_and_in_sight() {
     next.join().unwrap().unwrap();
     assert_eq!(heights(backend.inner(), &WALLET), [1, 2]);
     assert_eq!(queue.settle_all(), Settlement::Stored);
+}
+
+/// A snapshot from before the wallet followed the fork can still be owed after it did. It is stored
+/// without the confirmation all the same, whether it was owed before or after the store took the
+/// fork.
+#[test]
+fn should_owe_no_confirmation_a_fork_took() {
+    const BUSY: Option<PersistenceErrorKind> = Some(PersistenceErrorKind::Transient);
+    let txid = Txid::from_byte_array([7; 32]);
+    let fork = ChainTruncation {
+        height: 10,
+        ..Default::default()
+    };
+    for owed_before in [false, true] {
+        let backend = Arc::new(RecordingPersister::new().following_forks(vec![txid]));
+        let queue = CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+        let commits = on(&queue, WALLET);
+        if owed_before {
+            backend.answer_next_writes([BUSY, BUSY, BUSY, None, BUSY]);
+            commits.commit_or_owe_truncation(fork.clone()).unwrap_err();
+        } else {
+            backend.answer_next_writes([None, BUSY, BUSY]);
+            commits.commit_or_owe_truncation(fork.clone()).unwrap();
+        }
+        commits.commit_or_owe(at(11)).unwrap_err();
+        commits.commit_or_owe(confirmed(txid)).unwrap_err();
+        if owed_before {
+            commits.settle().unwrap_err();
+        }
+
+        commits.forget_unmined(&BTreeSet::from([txid]));
+        commits.settle().unwrap();
+
+        assert_eq!(
+            statuses(&backend, txid),
+            [PaymentStatus::Pending],
+            "owed before the store took the fork: {owed_before}"
+        );
+    }
+}
+
+/// The store keeps the replaced blocks for good, so its records prove nothing any more.
+#[test]
+fn should_call_the_store_behind_once_it_refused_a_fork_for_good() {
+    let backend = Arc::new(RecordingPersister::new().following_forks(Vec::new()));
+    let queue = CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+    let commits = on(&queue, WALLET);
+    backend.fail_next_store(PersistenceErrorKind::Fatal);
+    commits
+        .commit_or_owe_truncation(ChainTruncation::default())
+        .unwrap_err();
+
+    commits.settle().unwrap_err();
+    assert_eq!(queue.settle_all(), Settlement::Lost);
 }

@@ -38,6 +38,29 @@ fn fork(wallet_id: WalletId, txids: Vec<Txid>) -> WalletEvent {
     }
 }
 
+/// Start the adapter with `events` queued, and no more to come.
+fn start<P: RoundStore + Send + Sync + 'static>(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    store: &Arc<P>,
+    durable_cursors: &DurableCursors,
+    events: Vec<WalletEvent>,
+    fault: &Arc<AtomicBool>,
+    cancel: &CancellationToken,
+) -> JoinHandle<()> {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    for event in events {
+        sender.send(event).unwrap();
+    }
+    spawn_wallet_event_adapter_with_durable_cursors(
+        Arc::clone(wallet_manager),
+        Arc::downgrade(store),
+        receiver,
+        Arc::clone(fault),
+        Arc::clone(durable_cursors),
+        cancel.clone(),
+    )
+}
+
 /// What the adapter did with `events`, all queued before it wakes: whether it latched a fault.
 async fn adapt<P: RoundStore + Send + Sync + 'static>(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -45,19 +68,15 @@ async fn adapt<P: RoundStore + Send + Sync + 'static>(
     durable_cursors: &DurableCursors,
     events: Vec<WalletEvent>,
 ) -> bool {
-    let (sender, receiver) = mpsc::unbounded_channel();
-    for event in events {
-        sender.send(event).unwrap();
-    }
-    drop(sender);
     let fault = Arc::new(AtomicBool::new(false));
-    spawn_wallet_event_adapter_with_durable_cursors(
-        Arc::clone(wallet_manager),
-        Arc::downgrade(store),
-        receiver,
-        Arc::clone(&fault),
-        Arc::clone(durable_cursors),
-        CancellationToken::new(),
+    let cancel = CancellationToken::new();
+    start(
+        wallet_manager,
+        store,
+        durable_cursors,
+        events,
+        &fault,
+        &cancel,
     )
     .await
     .unwrap();
@@ -113,7 +132,7 @@ async fn should_store_a_fork_between_what_came_before_it_and_after() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn should_store_a_refused_fork_before_anything_later() {
     let (wallet_manager, wallet_id, _) =
         wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Pending).await;
@@ -200,10 +219,10 @@ async fn should_return_a_payment_to_pending_when_a_fork_drops_its_block() {
     }
 }
 
-/// The store takes a refused fork behind the wallet's back, with whatever is written next. The
-/// payment follows then, and not before.
-#[tokio::test]
-async fn should_return_a_payment_to_pending_once_the_store_takes_a_refused_fork() {
+/// Another writer of the wallet makes the store take the refused fork. Until it does, the payment
+/// keeps its confirmation, no later event is looked at and a wallet can be registered.
+#[tokio::test(start_paused = true)]
+async fn should_look_at_nothing_later_until_the_store_takes_a_refused_fork() {
     let payment = sent_transaction().txid();
     let (wallet_manager, wallet_id, txid) =
         wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Confirmed).await;
@@ -213,34 +232,90 @@ async fn should_return_a_payment_to_pending_once_the_store_takes_a_refused_fork(
     ));
     let commits = queue.register(wallet_id);
     let cursors = DurableCursors::default();
-
     store.refuse_stores(Some(PersistenceErrorKind::Transient));
-    adapt(
+    let adapter = start(
         &wallet_manager,
         &queue,
         &cursors,
-        vec![fork(wallet_id, vec![])],
-    )
-    .await;
+        vec![fork(wallet_id, vec![]), block(wallet_id, FORK + 1)],
+        &Arc::default(),
+        &CancellationToken::new(),
+    );
+
+    tokio::time::sleep(REFUSED_FORK_RETRY_INTERVAL * 5 / 2).await;
+    assert!(order(&store).is_empty());
     assert_eq!(
         stored_status(&wallet_manager, &wallet_id, &txid).await,
         PaymentStatus::Confirmed
     );
+    let free = tokio::time::timeout(REFUSED_FORK_RETRY_INTERVAL / 10, cursors.lock()).await;
+    drop(free.expect("the cursors are free between two offers"));
 
     store.refuse_stores(None);
     commits.settle().unwrap();
-    adapt(
-        &wallet_manager,
-        &queue,
-        &cursors,
-        vec![block(wallet_id, FORK + 1)],
-    )
-    .await;
+    assert_eq!(order(&store), ["fork 100"]);
+    adapter.await.unwrap();
+    assert_eq!(order(&store), ["fork 100", "101"]);
     assert_eq!(
         stored_status(&wallet_manager, &wallet_id, &txid).await,
         PaymentStatus::Pending
     );
-    assert!(queue.unmined().is_empty());
+    assert!(commits.unmined().is_empty());
+}
+
+/// A sweep that read a record before the store took the fork, and writes its verdict after the wallet
+/// has followed, must see that its evidence is old.
+#[tokio::test]
+async fn should_count_a_fork_again_once_it_took_transactions_out_of_the_store() {
+    let payment = sent_transaction().txid();
+    for (removed, counted) in [(vec![payment], 1), (Vec::new(), 0)] {
+        let (wallet_manager, wallet_id, _) =
+            wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Pending).await;
+        let store = Arc::new(RecordingPersister::new().following_forks(removed));
+
+        adapt(
+            &wallet_manager,
+            &store,
+            &DurableCursors::default(),
+            vec![fork(wallet_id, Vec::new())],
+        )
+        .await;
+
+        let wm = wallet_manager.read().await;
+        let info = wm.get_wallet_info(&wallet_id).unwrap();
+        assert_eq!(info.rewind_barrier.truncations(), counted);
+    }
+}
+
+/// A shutdown does not wait for the store. What is still queued is owed behind the fork, for the
+/// last settlement.
+#[tokio::test(start_paused = true)]
+async fn should_stop_waiting_for_the_store_at_shutdown() {
+    let (wallet_manager, wallet_id, _) =
+        wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Pending).await;
+    let store = Arc::new(RecordingPersister::new().following_forks(Vec::new()));
+    let queue = Arc::new(CommitQueue::new(
+        Arc::clone(&store) as Arc<dyn PlatformWalletPersistence>
+    ));
+    let commits = queue.register(wallet_id);
+    store.refuse_stores(Some(PersistenceErrorKind::Transient));
+    let cancel = CancellationToken::new();
+    let adapter = start(
+        &wallet_manager,
+        &queue,
+        &DurableCursors::default(),
+        vec![fork(wallet_id, Vec::new()), block(wallet_id, FORK + 1)],
+        &Arc::default(),
+        &cancel,
+    );
+    tokio::time::sleep(REFUSED_FORK_RETRY_INTERVAL * 5 / 2).await;
+
+    cancel.cancel();
+    adapter.await.unwrap();
+
+    store.refuse_stores(None);
+    commits.settle().unwrap();
+    assert_eq!(order(&store), ["fork 100", "101"]);
 }
 
 /// The store still holds the payment's block, and the next pass over its records would confirm the
@@ -259,51 +334,66 @@ async fn should_leave_a_payment_confirmed_when_the_store_keeps_its_block() {
     }
 }
 
-/// The new branch mines the payment again while the store still owes the fork. The fork takes the
-/// old confirmation first, then the block gives the new one, in the wallet and in the store.
-#[tokio::test]
-async fn should_keep_a_payment_confirmed_that_is_mined_again_before_a_refused_fork_is_stored() {
+/// The status a reopened store would give the payment `txid`, confirmed before the first write.
+fn reopened_status(store: &RecordingPersister, removed: &[Txid], txid: &str) -> PaymentStatus {
+    let mut status = PaymentStatus::Confirmed;
+    for write in store.writes() {
+        match write {
+            RecordedWrite::Truncation(_) => {
+                if removed.iter().any(|removed| removed.to_string() == txid) {
+                    status = PaymentStatus::Pending;
+                }
+            }
+            RecordedWrite::Changes(round) => {
+                let overlay = round.dashpay_payments_overlay.unwrap_or_default();
+                if let Some(payment) = overlay.get(&owner()).and_then(|rows| rows.get(txid)) {
+                    status = payment.status;
+                }
+            }
+        }
+    }
+    status
+}
+
+/// The new branch mines the payment again while the store still refuses the fork, however often it
+/// does. The fork takes the old confirmation first, then the block gives the new one, in the wallet
+/// and in the store.
+#[tokio::test(start_paused = true)]
+async fn should_keep_a_payment_confirmed_that_is_mined_again_while_the_store_refuses_the_fork() {
     let payment = sent_transaction().txid();
-    let (wallet_manager, wallet_id, txid) =
-        wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Confirmed).await;
-    let store = Arc::new(
-        RecordingPersister::new()
-            .following_forks(vec![payment])
-            .attesting(PersistenceCapabilities::DASHPAY_PAYMENTS),
-    );
-    let queue = Arc::new(CommitQueue::new(
-        Arc::clone(&store) as Arc<dyn PlatformWalletPersistence>
-    ));
-    queue.register(wallet_id);
-    store.fail_next_store(PersistenceErrorKind::Transient);
+    for refusals in 0..=6 {
+        let (wallet_manager, wallet_id, txid) =
+            wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Confirmed).await;
+        let store = Arc::new(
+            RecordingPersister::new()
+                .following_forks(vec![payment])
+                .attesting(PersistenceCapabilities::DASHPAY_PAYMENTS),
+        );
+        let queue = Arc::new(CommitQueue::new(
+            Arc::clone(&store) as Arc<dyn PlatformWalletPersistence>
+        ));
+        queue.register(wallet_id);
+        store.answer_next_writes(vec![Some(PersistenceErrorKind::Transient); refusals]);
 
-    adapt(
-        &wallet_manager,
-        &queue,
-        &DurableCursors::default(),
-        vec![
-            fork(wallet_id, vec![payment]),
-            chainlocked_reinstatement(wallet_id),
-        ],
-    )
-    .await;
+        adapt(
+            &wallet_manager,
+            &queue,
+            &DurableCursors::default(),
+            vec![
+                fork(wallet_id, vec![payment]),
+                chainlocked_reinstatement(wallet_id),
+                block(wallet_id, 1_499_061),
+            ],
+        )
+        .await;
 
-    assert_eq!(
-        stored_status(&wallet_manager, &wallet_id, &txid).await,
-        PaymentStatus::Confirmed
-    );
-    assert!(!queue.owes_fork() && queue.unmined().is_empty());
-    let after_the_fork = store
-        .writes()
-        .into_iter()
-        .skip_while(|write| !matches!(write, RecordedWrite::Truncation(_)))
-        .find_map(|write| match write {
-            RecordedWrite::Changes(round) => round.dashpay_payments_overlay,
-            RecordedWrite::Truncation(_) => None,
-        })
-        .expect("the new confirmation is stored after the fork");
-    assert_eq!(
-        after_the_fork[&owner()][&txid].status,
-        PaymentStatus::Confirmed
-    );
+        assert_eq!(
+            (
+                stored_status(&wallet_manager, &wallet_id, &txid).await,
+                reopened_status(&store, &[payment], &txid),
+            ),
+            (PaymentStatus::Confirmed, PaymentStatus::Confirmed),
+            "(live, reopened) after {refusals} refusals"
+        );
+    }
 }

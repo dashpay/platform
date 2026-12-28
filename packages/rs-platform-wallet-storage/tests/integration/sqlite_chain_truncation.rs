@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dashcore::{
     address::Payload,
@@ -21,6 +22,7 @@ use dashcore::{
     Address, Block, BlockHash, CompactTarget, Network, OutPoint, PubkeyHash, Transaction, TxIn,
     TxMerkleNode, TxOut, Txid,
 };
+use dpp::identity::{Identity, IdentityV0};
 use dpp::prelude::Identifier;
 use key_wallet::{
     bip32::ChildIndex,
@@ -36,8 +38,10 @@ use platform_wallet::{
     key_wallet_manager::{WalletEvent, WalletInterface, WalletManager},
     wallet::{
         identity::{IdentityStatus, PaymentEntry, PaymentStatus},
+        persister::WalletPersister,
         platform_wallet::{PlatformWalletInfo, WalletId},
     },
+    PlatformEventHandler, PlatformWalletManager,
 };
 use platform_wallet_storage::sqlite::schema::blob;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
@@ -302,33 +306,46 @@ impl Chain {
         let wallet_id = manager
             .create_wallet_from_mnemonic(MNEMONIC, 0, WalletAccountCreationOptions::Default)
             .unwrap();
-        let wallet = manager.get_wallet(&wallet_id).unwrap();
-        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
-        let registrations = wallet
-            .accounts
-            .all_accounts()
-            .into_iter()
-            .map(|account| AccountRegistrationEntry {
-                account_type: account.account_type,
-                account_xpub: account.account_xpub,
-            })
-            .collect();
-        let ours = manager
-            .get_wallet_info_mut(&wallet_id)
-            .unwrap()
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&ChildIndex::ZERO)
-            .unwrap()
-            .next_receive_address(Some(&xpub))
-            .unwrap();
+        Self::funding(Arc::new(RwLock::new(manager)), wallet_id, events).await
+    }
+
+    /// Fund the wallet `wallet_id` that `manager` already holds.
+    async fn funding(
+        manager: Manager,
+        wallet_id: WalletId,
+        events: mpsc::UnboundedReceiver<WalletEvent>,
+    ) -> Self {
+        let (registrations, ours) = {
+            let mut manager = manager.write().await;
+            let wallet = manager.get_wallet(&wallet_id).unwrap();
+            let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+            let registrations = wallet
+                .accounts
+                .all_accounts()
+                .into_iter()
+                .map(|account| AccountRegistrationEntry {
+                    account_type: account.account_type,
+                    account_xpub: account.account_xpub,
+                })
+                .collect();
+            let ours = manager
+                .get_wallet_info_mut(&wallet_id)
+                .unwrap()
+                .core_wallet
+                .accounts
+                .standard_bip44_accounts
+                .get_mut(&ChildIndex::ZERO)
+                .unwrap()
+                .next_receive_address(Some(&xpub))
+                .unwrap();
+            (registrations, ours)
+        };
         let funding = transaction(
             &[OutPoint::new(Txid::from_byte_array([13; 32]), 0)],
             &[(&ours, FUNDING)],
         );
         let mut chain = Self {
-            manager: Arc::new(RwLock::new(manager)),
+            manager,
             wallet_id,
             events,
             registrations,
@@ -716,6 +733,141 @@ fn stored_payment(store: &Store, wallet_id: WalletId, txid: &Txid) -> PaymentSta
         .dashpay()
         .payments[&txid.to_string()]
         .status
+}
+
+struct Noop;
+impl platform_wallet::events::EventHandler for Noop {}
+impl PlatformEventHandler for Noop {}
+
+async fn until(what: &str, holds: impl AsyncFn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !holds().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+}
+
+/// Another connection writes to the database when the fork comes, and SQLite refuses the fork until
+/// the new branch has mined one of the two dropped payments again. That one ends up confirmed and
+/// the other one pending, in the running wallet and in the reopened one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_settle_payments_when_a_busy_database_takes_the_fork_after_the_new_block() {
+    let dir = common::secure_tempdir().unwrap();
+    let path = dir.path().join("wallet.db");
+    let persister = SqlitePersister::open(SqlitePersisterConfig {
+        busy_timeout: Duration::from_millis(10),
+        ..SqlitePersisterConfig::new(&path)
+    })
+    .unwrap();
+    let mut store = Store {
+        persister: Some(Arc::new(persister)),
+        path: path.clone(),
+        _dir: dir,
+    };
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .build()
+        .unwrap();
+    let wallets =
+        PlatformWalletManager::new(Arc::new(sdk), Arc::clone(store.persister()), Arc::new(Noop));
+    let wallet_id = wallets
+        .create_wallet_from_mnemonic(
+            MNEMONIC,
+            "",
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap()
+        .wallet_id();
+    let (_, no_events) = mpsc::unbounded_channel();
+    let mut chain = Chain::funding(wallets.wallet_manager_arc(), wallet_id, no_events).await;
+
+    let mined_again = chain.spend(chain.funding, FUNDING);
+    let left_out = chain.spend(OutPoint::new(mined_again.txid(), 0), FUNDING / 2);
+    let payments = [mined_again.txid(), left_out.txid()];
+    let owner = Identifier::from([0xA1; 32]);
+    {
+        let writer = WalletPersister::new(wallet_id, Arc::clone(store.persister()) as _);
+        let mut manager = chain.manager.write().await;
+        let identities = &mut manager
+            .get_wallet_info_mut(&wallet_id)
+            .unwrap()
+            .identity_manager;
+        let identity = Identity::V0(IdentityV0 {
+            id: owner,
+            public_keys: BTreeMap::new(),
+            balance: 0,
+            revision: 0,
+        });
+        identities
+            .add_identity(identity, 0, wallet_id, &writer)
+            .unwrap();
+        for txid in payments {
+            identities
+                .managed_identity_mut(&owner)
+                .unwrap()
+                .record_dashpay_payment(
+                    txid.to_string(),
+                    PaymentEntry::new_sent(Identifier::from([0xB1; 32]), 1, None),
+                    &writer,
+                )
+                .unwrap();
+        }
+    }
+    let live = async |manager: &Manager| {
+        let manager = manager.read().await;
+        let info = manager.get_wallet_info(&wallet_id).unwrap();
+        let sent = &info
+            .identity_manager
+            .managed_identity(&owner)
+            .unwrap()
+            .dashpay()
+            .payments;
+        payments.map(|txid| sent[&txid.to_string()].status)
+    };
+    let stored = |store: &Store| payments.map(|txid| stored_payment(store, wallet_id, &txid));
+
+    chain.mine(vec![mined_again.clone(), left_out]).await;
+    chain.sync().await;
+    let both = [PaymentStatus::Confirmed; 2];
+    until("both payments are confirmed", async || {
+        live(&chain.manager).await == both && stored(&store) == both
+    })
+    .await;
+
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    chain.fork_at(BASE).await;
+    chain.mine(vec![mined_again.clone()]).await;
+    until("the store has refused the fork", async || {
+        wallets.sync_fault_detected()
+    })
+    .await;
+    assert_eq!(stored(&store), both, "the store still has the old branch");
+    other.execute_batch("ROLLBACK").unwrap();
+
+    let settled = [PaymentStatus::Confirmed, PaymentStatus::Pending];
+    until("the fork and the new block are followed", async || {
+        live(&chain.manager).await == settled && stored(&store) == settled
+    })
+    .await;
+
+    assert!(wallets.shutdown().await.all_clean());
+    drop(wallets);
+    let restored = store.restored_view(wallet_id);
+    assert_eq!(
+        restored.history,
+        BTreeMap::from([
+            (chain.funding.txid, Some(BASE)),
+            (mined_again.txid(), Some(BASE + 1))
+        ])
+    );
+    restored.follows(&chain.memory().await).unwrap();
+    assert_eq!(stored(&store), settled);
 }
 
 /// A restart hands the wallet its coins without the transactions behind them, so a fork that

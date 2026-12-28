@@ -391,10 +391,10 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// same truncation twice in a row changes nothing more.
     ///
     /// `Ok(Some(removed))` means the store follows the fork, and names every transaction it
-    /// removed, the wallet's own list included: after a restart the wallet cannot name them. `Ok(None)` means this backend cannot
-    /// follow forks and keeps the replaced blocks until a rescan, which is the default. Otherwise
-    /// the contract of [`store`](Self::store) holds: for `Err` and its kinds, for the order of a
-    /// wallet's writes and for reentrancy.
+    /// removed, the wallet's own list included: after a restart the wallet cannot name them.
+    /// `Ok(None)` means this backend cannot follow forks and keeps the replaced blocks until a
+    /// rescan, which is the default. Otherwise the contract of [`store`](Self::store) holds: for
+    /// `Err` and its kinds, for the order of a wallet's writes and for reentrancy.
     fn store_chain_truncation(
         &self,
         wallet_id: WalletId,

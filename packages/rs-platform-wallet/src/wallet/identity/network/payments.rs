@@ -403,7 +403,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             key_source: KeySource,
         }
 
-        let contact_digests: Vec<(Identifier, Identifier, Option<[u8; 32]>)> = {
+        let (contact_digests, truncations): (Vec<(Identifier, Identifier, Option<[u8; 32]>)>, u64) = {
             let info = match self.core.ledger().read().await {
                 Ok(info) => info,
                 Err(_) => return Ok(0),
@@ -422,9 +422,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     .copied();
                 out.push((owner, contact, stored));
             }
-            out
+            (out, info.rewind_barrier.truncations())
         };
         if contact_digests.is_empty() {
+            return Ok(0);
+        }
+        // As in `reconcile_sent_payments`.
+        if let Err(error) = self.persister.settle() {
+            tracing::debug!(%error, "the sent history waits: the store is behind the wallet");
             return Ok(0);
         }
 
@@ -645,6 +650,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             return Ok(0);
         };
         let info = &mut *info;
+        // A fork since then may have taken the block a record stands on. The next sweep reads again.
+        if info.rewind_barrier.truncations() != truncations {
+            return Ok(0);
+        }
 
         let mut recorded = 0usize;
         let mut write_failed_for: BTreeSet<(Identifier, Identifier)> = BTreeSet::new();

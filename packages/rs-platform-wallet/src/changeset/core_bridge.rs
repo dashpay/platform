@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use dashcore::blockdata::transaction::{txout::TxOut, OutPoint};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
@@ -17,7 +18,7 @@ use key_wallet::Utxo;
 use key_wallet_manager::{WalletEvent, WalletId, WalletManager};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedMutexGuard, RwLock};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -40,6 +41,9 @@ use crate::wallet::identity::types::dashpay::payment::{
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 const ADAPTER_STORE_BATCH_LIMIT: usize = 512;
+
+/// How long the adapter waits before it offers the store a fork it refused again.
+const REFUSED_FORK_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Session fault state for the durable-watermark guard.
 #[derive(Default)]
@@ -125,6 +129,9 @@ pub(crate) enum ForkRound {
     Stored(Vec<Txid>),
     /// The store cannot follow forks and keeps the replaced blocks.
     Unsupported,
+    /// Refused for now. It is stored before anything later of the wallet.
+    Owed(PersistenceError),
+    /// Refused, and dropped.
     Refused(PersistenceError),
     WalletRemoved,
 }
@@ -145,17 +152,15 @@ pub(crate) trait RoundStore {
 
     fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> ForkRound;
 
-    /// Whether a fork the store refused waits to be offered again.
-    fn owes_fork(&self) -> bool {
+    /// Offer the store the fork it still owes `wallet_id` again. Whether it still refuses it.
+    fn still_owes_a_fork(&self, _wallet_id: &WalletId) -> bool {
         false
     }
 
-    fn retry_forks(&self) {}
-
-    /// Transactions a fork removed from the store that the wallet has not followed yet, also by a
-    /// fork the store took after refusing it.
-    fn unmined(&self) -> Vec<(WalletId, BTreeSet<Txid>)> {
-        Vec::new()
+    /// Transactions a fork removed from the store, also one it took after refusing it, that
+    /// `wallet_id` has not followed yet.
+    fn unmined(&self, _wallet_id: &WalletId) -> BTreeSet<Txid> {
+        BTreeSet::new()
     }
 
     /// The wallet has followed `txids`. Called with the wallet manager held.
@@ -209,20 +214,20 @@ impl RoundStore for CommitQueue {
         };
         match commits.commit_or_owe_truncation(truncation) {
             Err(_) if commits.is_retired() => ForkRound::WalletRemoved,
+            Err(error) if error.is_reissuable() => ForkRound::Owed(error),
             answer => answer.into(),
         }
     }
 
-    fn owes_fork(&self) -> bool {
-        self.owes_fork()
+    fn still_owes_a_fork(&self, wallet_id: &WalletId) -> bool {
+        self.registered(wallet_id)
+            .is_some_and(|commits| commits.still_owes_a_fork())
     }
 
-    fn retry_forks(&self) {
-        self.retry_forks();
-    }
-
-    fn unmined(&self) -> Vec<(WalletId, BTreeSet<Txid>)> {
-        self.unmined()
+    fn unmined(&self, wallet_id: &WalletId) -> BTreeSet<Txid> {
+        self.registered(wallet_id)
+            .map(|commits| commits.unmined())
+            .unwrap_or_default()
     }
 
     fn forget_unmined(&self, wallet_id: &WalletId, txids: &BTreeSet<Txid>) {
@@ -401,7 +406,9 @@ impl RewindBarrier {
         self.generation_base
     }
 
-    /// Counts the forks the wallet followed, whether or not one lowered its scan cursor.
+    /// Counts the forks the wallet followed, whether or not one lowered its scan cursor. One that
+    /// takes transactions out of the store counts again once it has: what was read there until then
+    /// may be of a block that is gone.
     pub(crate) fn note_truncated(&mut self) {
         self.truncations = self.truncations.wrapping_add(1);
     }
@@ -649,16 +656,8 @@ async fn run_wallet_event_adapter<P>(
         // Registering a wallet takes this lock too, so what is projected for a wallet removed
         // meanwhile is not committed to one registered again under its id.
         let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
-        // Before the events are looked at: one may confirm on the new branch what the fork took.
-        if persister_for_commit.owes_fork() {
-            let store = Arc::clone(&persister_for_commit);
-            if let Err(panic) = tokio::task::spawn_blocking(move || store.retry_forks()).await {
-                tracing::error!(error = %panic, "the store panicked on a fork it had refused");
-            }
-        }
-        let mut unmined = Vec::new();
         if let Some((wallet_id, truncation)) = chain_truncation(&event) {
-            let removed = commit_truncation(
+            let round = commit_truncation(
                 &persister_for_commit,
                 wallet_id,
                 truncation,
@@ -668,18 +667,28 @@ async fn run_wallet_event_adapter<P>(
                 &mut cursors,
             )
             .await;
-            unmined.push((wallet_id, removed));
+            if matches!(round, ForkRound::Owed(_)) {
+                cursors = wait_for_the_store_to_take_a_fork(
+                    &persister_for_commit,
+                    wallet_id,
+                    &durable_cursors,
+                    cursors,
+                    &cancel,
+                )
+                .await;
+            }
+            let mut unmined = persister_for_commit.unmined(&wallet_id);
+            if let ForkRound::Stored(removed) = round {
+                unmined.extend(removed);
+            }
+            unconfirm_sent_payments(&wallet_manager, &*persister_for_commit, wallet_id, unmined)
+                .await;
         }
-        unmined.extend(persister_for_commit.unmined());
-        unconfirm_sent_payments(&wallet_manager, &*persister_for_commit, unmined).await;
         let mut batch: BTreeMap<WalletId, WalletBatch> = BTreeMap::new();
         let mut closed = false;
         project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch).await;
         let mut folded = 1usize;
-        // A fork refused just now is offered again before the next event.
-        let refused =
-            matches!(event, WalletEvent::ChainTruncated { .. }) && persister_for_commit.owes_fork();
-        while !refused && folded < ADAPTER_STORE_BATCH_LIMIT {
+        while folded < ADAPTER_STORE_BATCH_LIMIT {
             match receiver.try_recv() {
                 Ok(fork @ WalletEvent::ChainTruncated { .. }) => {
                     next_fork = Some(fork);
@@ -837,36 +846,34 @@ fn lower_durable_cursor(
 async fn unconfirm_sent_payments<P: RoundStore + ?Sized>(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     store: &P,
-    unmined: Vec<(WalletId, BTreeSet<Txid>)>,
+    wallet_id: WalletId,
+    unmined: BTreeSet<Txid>,
 ) {
-    if unmined.iter().all(|(_, txids)| txids.is_empty()) {
+    if unmined.is_empty() {
         return;
     }
     let mut wm = wallet_manager.write().await;
-    for (wallet_id, txids) in unmined {
-        if let Some(info) = wm.get_wallet_info_mut(&wallet_id) {
-            for owner in info.identity_manager.identity_ids() {
-                let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
-                    continue;
-                };
-                for txid in &txids {
-                    let payment = managed.dashpay_payments_mut().get_mut(&txid.to_string());
-                    if payment.is_some_and(PaymentEntry::unconfirm) {
-                        tracing::info!(%owner, %txid, "a fork dropped a sent payment's block");
-                    }
+    if let Some(info) = wm.get_wallet_info_mut(&wallet_id) {
+        info.rewind_barrier.note_truncated();
+        for owner in info.identity_manager.identity_ids() {
+            let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
+                continue;
+            };
+            for txid in &unmined {
+                let payment = managed.dashpay_payments_mut().get_mut(&txid.to_string());
+                if payment.is_some_and(PaymentEntry::unconfirm) {
+                    tracing::info!(%owner, %txid, "a fork dropped a sent payment's block");
                 }
             }
         }
-        store.forget_unmined(&wallet_id, &txids);
     }
+    store.forget_unmined(&wallet_id, &unmined);
 }
 
 /// Have the store follow a fork, in a write of its own.
 ///
 /// A refusal is treated as for a round of changes: the wallet's sync height is held back, and the
 /// commit queue writes a truncation that may still land before anything later of the wallet.
-///
-/// Returns the transactions the store removed.
 async fn commit_truncation<P>(
     persister: &Arc<P>,
     wallet_id: WalletId,
@@ -875,7 +882,7 @@ async fn commit_truncation<P>(
     sync_fault: &AtomicBool,
     freeze_logged: &AtomicBool,
     cursors: &mut BTreeMap<WalletId, DurableCursor>,
-) -> BTreeSet<Txid>
+) -> ForkRound
 where
     P: RoundStore + Send + Sync + 'static,
 {
@@ -889,34 +896,26 @@ where
         "storing a chain fork"
     );
     let store = Arc::clone(persister);
-    let failure =
-        match tokio::task::spawn_blocking(move || store.commit_truncation(wallet_id, truncation))
-            .await
-        {
-            Ok(ForkRound::Stored(removed)) => {
-                lower_durable_cursor(cursors, wallet_id, height);
-                return removed.into_iter().collect();
-            }
-            Ok(ForkRound::Unsupported) => {
-                tracing::warn!(
-                    wallet_id = %hex::encode(wallet_id),
-                    height,
-                    "the store cannot follow a chain fork; it keeps the replaced blocks until a \
-                     rescan"
-                );
-                return BTreeSet::new();
-            }
-            Ok(ForkRound::WalletRemoved) => return BTreeSet::new(),
-            Ok(ForkRound::Refused(error)) => {
-                if error.is_reissuable() {
-                    // It is written before anything later of the wallet, so this is what the store
-                    // holds by the time anyone builds on the cursor.
-                    lower_durable_cursor(cursors, wallet_id, height);
-                }
-                error.to_string()
-            }
-            Err(panic) => panic.to_string(),
-        };
+    let round = tokio::task::spawn_blocking(move || store.commit_truncation(wallet_id, truncation))
+        .await
+        .unwrap_or_else(|panic| ForkRound::Refused(PersistenceError::backend(panic)));
+    // An owed fork is written before anything later of the wallet, so this is what the store holds
+    // by the time anyone builds on the cursor.
+    if matches!(round, ForkRound::Stored(_) | ForkRound::Owed(_)) {
+        lower_durable_cursor(cursors, wallet_id, height);
+    }
+    let failure = match &round {
+        ForkRound::Stored(_) | ForkRound::WalletRemoved => return round,
+        ForkRound::Unsupported => {
+            tracing::warn!(
+                wallet_id = %hex::encode(wallet_id),
+                height,
+                "the store cannot follow a chain fork; it keeps the replaced blocks until a rescan"
+            );
+            return round;
+        }
+        ForkRound::Owed(error) | ForkRound::Refused(error) => error,
+    };
     fault
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -937,7 +936,51 @@ where
         error = %failure,
         "the store did not follow a chain fork"
     );
-    BTreeSet::new()
+    round
+}
+
+/// Offer the store a fork it refused for now until it takes it or refuses it for good, or until
+/// `cancel`.
+///
+/// The adapter looks at no later event before that. One may report that the new branch mined a
+/// payment of the replaced blocks again. If it were read first, the fork would then take that new
+/// confirmation for the old one. Little is lost by waiting: the commit queue stores nothing later
+/// of this wallet before the fork either.
+///
+/// The cursors are free in between: registering a wallet needs them.
+async fn wait_for_the_store_to_take_a_fork<P>(
+    store: &Arc<P>,
+    wallet_id: WalletId,
+    durable_cursors: &DurableCursors,
+    mut cursors: OwnedMutexGuard<BTreeMap<WalletId, DurableCursor>>,
+    cancel: &CancellationToken,
+) -> OwnedMutexGuard<BTreeMap<WalletId, DurableCursor>>
+where
+    P: RoundStore + Send + Sync + 'static,
+{
+    loop {
+        drop(cursors);
+        let cancelled = tokio::select! {
+            _ = cancel.cancelled() => true,
+            _ = tokio::time::sleep(REFUSED_FORK_RETRY_INTERVAL) => false,
+        };
+        cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
+        if cancelled {
+            // What is left is stored behind the fork, if the store takes it before the end. A
+            // payment mined again is then stored as pending, and the first sweep after the next
+            // load confirms it from its record.
+            return cursors;
+        }
+        let retried = Arc::clone(store);
+        match tokio::task::spawn_blocking(move || retried.still_owes_a_fork(&wallet_id)).await {
+            Ok(true) => {}
+            Ok(false) => return cursors,
+            Err(panic) => {
+                tracing::error!(error = %panic, "the store panicked on a fork it had refused");
+                return cursors;
+            }
+        }
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]

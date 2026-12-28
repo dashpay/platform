@@ -346,6 +346,7 @@ struct RecordStorePersister {
     store_failure_kind: Mutex<Option<PersistenceErrorKind>>,
     list_wallet_core_txids_calls: Mutex<usize>,
     get_core_tx_record_calls: Mutex<usize>,
+    during_next_record_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl PlatformWalletPersistence for RecordStorePersister {
@@ -380,6 +381,9 @@ impl PlatformWalletPersistence for RecordStorePersister {
         PersistenceError,
     > {
         *self.get_core_tx_record_calls.lock().unwrap() += 1;
+        if let Some(meanwhile) = self.during_next_record_read.lock().unwrap().take() {
+            meanwhile();
+        }
         if let Some(kind) = *self.read_error_kind.lock().unwrap() {
             return Err(PersistenceError::backend_with_kind(
                 kind,
@@ -5744,6 +5748,70 @@ async fn reconcile_sent_payments_from_tx_history_keeps_mempool_entries_pending()
             .status,
         PaymentStatus::Pending
     );
+}
+
+/// The records are read before the wallet is locked. A fork in between may have dropped the block one
+/// stands on, so nothing is rebuilt from them, and the next sweep reads them again.
+#[tokio::test]
+async fn reconcile_sent_payments_from_tx_history_rebuilds_nothing_from_before_a_fork() {
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+
+    let history = History::new().await;
+    let iw = history.wallet.identity();
+    let contact_address = history.install_account().await.remove(0);
+    history.store(tx_record_with_outputs(
+        TransactionContext::InBlock(BlockInfo::new(101, BlockHash::all_zeros(), 0)),
+        vec![(contact_address, 11_000, OutputRole::Sent)],
+    ));
+    let (wallet_manager, wallet_id) = (Arc::clone(&iw.core.wallet_manager), history.wallet_id);
+    let fork = move || {
+        let mut wm = wallet_manager.try_write().unwrap();
+        let metadata = &mut wm.info_mut(&wallet_id).core_wallet.metadata;
+        metadata.last_processed_height = 101;
+        key_wallet_manager::WalletInterface::truncate_above(&mut *wm, 100).unwrap();
+    };
+    *history.persister.during_next_record_read.lock().unwrap() = Some(Box::new(fork));
+
+    assert_eq!(reconcile_history(iw).await, 0);
+    assert_eq!(reconcile_history(iw).await, 1);
+}
+
+/// While the store owes a write it may still hold the blocks a fork replaced.
+#[tokio::test]
+async fn reconcile_sent_payments_from_tx_history_waits_for_a_store_that_is_behind_the_wallet() {
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+
+    let history = History::new().await;
+    let iw = history.wallet.identity();
+    let contact_address = history.install_account().await.remove(0);
+    history.store(tx_record_with_outputs(
+        TransactionContext::InBlock(BlockInfo::new(101, BlockHash::all_zeros(), 0)),
+        vec![(contact_address, 11_000, OutputRole::Sent)],
+    ));
+    *history.persister.store_failure_kind.lock().unwrap() = Some(PersistenceErrorKind::Transient);
+    *history.persister.allow_stores_then_fail.lock().unwrap() = Some(0);
+    history
+        .wallet
+        .persister()
+        .store_or_owe(PlatformWalletChangeSet {
+            core: Some(crate::changeset::CoreChangeSet {
+                last_processed_height: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+
+    assert_eq!(reconcile_history(iw).await, 0);
+    let listings = *history
+        .persister
+        .list_wallet_core_txids_calls
+        .lock()
+        .unwrap();
+    assert_eq!(listings, 0);
+
+    *history.persister.allow_stores_then_fail.lock().unwrap() = None;
+    assert_eq!(reconcile_history(iw).await, 1);
 }
 
 #[tokio::test]

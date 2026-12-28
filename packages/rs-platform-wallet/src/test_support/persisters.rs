@@ -2,7 +2,7 @@
 //! it commits, and one that holds another
 //! persister's writes at a gate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use dashcore::{Network, Txid};
@@ -67,7 +67,7 @@ pub struct RecordingPersister {
     tracked_masternodes: Vec<TrackedMasternode>,
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
     writes: Mutex<Vec<RecordedWrite>>,
-    next_store_failure: Mutex<Option<PersistenceErrorKind>>,
+    next_answers: Mutex<VecDeque<Option<PersistenceErrorKind>>>,
     store_refusal: Mutex<Option<PersistenceErrorKind>>,
     next_load_failure: Mutex<Option<PersistenceErrorKind>>,
 }
@@ -95,7 +95,7 @@ impl RecordingPersister {
             tracked_masternodes: Vec::new(),
             stored: Mutex::default(),
             writes: Mutex::default(),
-            next_store_failure: Mutex::default(),
+            next_answers: Mutex::default(),
             store_refusal: Mutex::default(),
             next_load_failure: Mutex::default(),
         }
@@ -126,9 +126,10 @@ impl RecordingPersister {
     }
 
     fn refusal(&self) -> Option<PersistenceErrorKind> {
-        locked(&self.next_store_failure)
-            .take()
-            .or(*locked(&self.store_refusal))
+        match locked(&self.next_answers).pop_front() {
+            Some(answer) => answer,
+            None => *locked(&self.store_refusal),
+        }
     }
 
     /// Hand back what `start_state` builds from every `load`.
@@ -177,7 +178,16 @@ impl RecordingPersister {
 
     /// Refuse the next `store` with `kind`.
     pub fn fail_next_store(&self, kind: PersistenceErrorKind) {
-        *locked(&self.next_store_failure) = Some(kind);
+        self.answer_next_writes([Some(kind)]);
+    }
+
+    /// Answer the next writes, truncations included, in this order: refuse one with the kind given,
+    /// or take it when given `None`.
+    pub fn answer_next_writes(
+        &self,
+        answers: impl IntoIterator<Item = Option<PersistenceErrorKind>>,
+    ) {
+        *locked(&self.next_answers) = answers.into_iter().collect();
     }
 
     /// Refuse every `store` from now on with the kind given, or take them
