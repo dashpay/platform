@@ -11,7 +11,9 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use std::future::Future;
 use std::sync::Mutex;
 use tokio::sync::{watch, Notify, RwLock};
-use AssetLockFundingType::{AssetLockShieldedAddressTopUp, IdentityRegistration};
+use AssetLockFundingType::{
+    AssetLockAddressTopUp, AssetLockShieldedAddressTopUp, IdentityRegistration,
+};
 use AssetLockStatus::{Broadcast, Built, InstantSendLocked};
 
 const POLICY: ResumePolicy = ResumePolicy::DEFAULT;
@@ -432,6 +434,26 @@ async fn should_back_off_when_the_network_version_cannot_be_read() {
         wallet.reason(out_point).await,
         Some(AssetLockStuckReason::Other)
     );
+}
+
+/// What Platform credits decides about a send, and this lock needs none.
+#[tokio::test(start_paused = true)]
+async fn should_wait_for_the_proof_of_a_sent_lock_without_asking_what_platform_credits() {
+    let (sdk, _port) = cold_sdk_refusing_connections();
+    let wallet = Restarted::wallet_on(sdk).await;
+    let out_point = wallet.track(AssetLockAddressTopUp, Broadcast, 1).await;
+    wallet.manager.catch_up_on(BTreeSet::from([out_point]));
+    let locks = &wallet.manager.operations.interrupted_locks;
+    let sent_in = wallet.network.sending_run();
+    locks.ledger().open.get_mut(&out_point).unwrap().sent_in = sent_in;
+
+    tokio::join!(wallet.pass_at(START), async {
+        seconds(20).await;
+        wallet.instant_lock_arrives(out_point).await;
+    });
+
+    assert_eq!(wallet.status(out_point).await, InstantSendLocked);
+    assert!(wallet.network.sent().is_empty());
 }
 
 /// A shutdown drops the pass wherever it is.

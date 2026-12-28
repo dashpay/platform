@@ -60,6 +60,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// wallets missing from that slice get a fresh
     /// [`PlatformAddressWallet::initialize`](crate::wallet::platform_addresses::PlatformAddressWallet::initialize).
     ///
+    /// A load that succeeds starts the manager's own work on what an earlier process left: it
+    /// looks for the outcome of pending operations, and finishes asset locks that have no proof.
+    /// That work needs a multi-thread Tokio runtime. On any other runtime the load succeeds and
+    /// none of it runs: such a lock then waits for
+    /// [`resume_asset_lock`](crate::wallet::asset_lock::manager::AssetLockManager::resume_asset_lock).
+    ///
     /// # Errors
     ///
     /// Returns [`PersisterLoad`](PlatformWalletError::PersisterLoad) when the persister cannot

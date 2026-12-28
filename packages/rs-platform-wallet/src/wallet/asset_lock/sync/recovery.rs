@@ -680,10 +680,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .wait_for_proof(out_point, Some(Duration::ZERO))
             .await
             .is_ok();
-        if !already_final {
-            if !connected().await {
-                return CatchUpAttempt::NotConnected;
-            }
+        if !already_final && !connected().await {
+            return CatchUpAttempt::NotConnected;
+        }
+        // Read before the send: a run that begins meanwhile is then not taken for the one that has
+        // the transaction.
+        let run = self.core.broadcaster.sending_run();
+        let already_out = run.is_some() && *sent_in == run;
+        if !already_final && !already_out {
             match self.catch_up_send(out_point).await {
                 Ok(CatchUpSend::Allowed) => {}
                 Ok(CatchUpSend::NotCredited(refusal)) => {
@@ -698,11 +702,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 Err(error) => return CatchUpAttempt::Failed(error),
             }
         }
-        // Read before the send: a run that begins meanwhile is then not taken for the one that has
-        // the transaction.
-        let run = self.core.broadcaster.sending_run();
         let mut send = ResumeSend {
-            already_out: run.is_some() && *sent_in == run,
+            already_out,
             ..Default::default()
         };
         let result = self
@@ -776,7 +777,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             PlatformWallet::check_drain_minimum(actions, amount, minimum, version)?;
             PlatformWallet::checked_lock_floor_fee(actions, Some(amount), version)?;
         }
-        let (timeout, ready, delivery) = if send.already_out && !built {
+        let (timeout, ready, delivery) = if send.already_out {
             (timeout, true, Ok(transaction.txid()))
         } else {
             let (timeout, ready) = self.await_broadcast_ready(out_point, timeout).await;

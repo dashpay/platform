@@ -38,6 +38,7 @@ use crate::wallet::asset_lock::registration_slot::{refuse_a_used_slot, registrat
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
 use crate::wallet::asset_lock::unfinished::LockReconciliation;
 use crate::wallet::asset_lock::AssetLockOperationContext;
+use crate::wallet::platform_addresses::funds_address_type;
 use crate::PaymentDelivery;
 
 use super::build::{AssetLockBuildAmount, AssetLockBuiltObserver};
@@ -275,12 +276,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// protocol version the network, asked afresh, runs. An error says that this could not be
     /// learnt.
     pub(super) async fn catch_up_send(&self, out_point: &OutPoint) -> WalletResult<CatchUpSend> {
-        let Some(TrackedResumeMetadata { funding_type, .. }) =
-            self.tracked_resume_metadata(out_point).await
-        else {
+        let Some(row) = self.tracked_resume_metadata(out_point).await else {
             return Ok(CatchUpSend::Allowed);
         };
-        let credits = TrackedLockCredits::of(funding_type);
+        let credits = TrackedLockCredits::of(row);
         if matches!(credits, TrackedLockCredits::NoAddress) {
             return Ok(CatchUpSend::Allowed);
         }
@@ -302,14 +301,15 @@ pub(super) enum CatchUpSend {
 
 /// The platform addresses the payment a tracked asset lock funds can credit, as far as its row
 /// ([`TrackedAssetLock`](crate::wallet::asset_lock::tracked::TrackedAssetLock)) and the flow that
-/// built it say. The row records the funding type and, for a shielded funding, its Orchard
-/// recipient, which is no platform address; it records no platform address the payment credits.
+/// built it say.
 enum TrackedLockCredits {
     /// None: an identity's registration, top-up or invitation funds an identity.
     NoAddress,
-    /// An address of one of these types (one address of each): a platform-address funding's
-    /// recipients, read as P2PKH addresses.
-    OfTheseTypes(Vec<PlatformAddress>),
+    /// Each of these: the recipients an external platform-address funding recorded.
+    Recorded(PlatformAddressRecipients),
+    /// Addresses the resume will name. The row of an owned platform-address funding records none,
+    /// so the resume can name an address of the wallet of any type such a funding pays.
+    NamedByTheResume,
     /// An address of any type: a shielded funding's surplus output, which neither the row
     /// records nor its flow restricts. Every type must exist and be accepted, which no
     /// protocol version this build knows satisfies (before 16 the post-quantum types do not
@@ -320,36 +320,50 @@ enum TrackedLockCredits {
 }
 
 impl TrackedLockCredits {
-    fn of(funding_type: AssetLockFundingType) -> Self {
-        match funding_type {
+    fn of(row: TrackedResumeMetadata) -> Self {
+        match row.funding_type {
             AssetLockFundingType::IdentityRegistration
             | AssetLockFundingType::IdentityTopUp
             | AssetLockFundingType::IdentityTopUpNotBound
             | AssetLockFundingType::IdentityInvitation => Self::NoAddress,
-            AssetLockFundingType::AssetLockAddressTopUp => Self::OfTheseTypes(
-                PlatformAddress::one_of_each_type()
-                    .into_iter()
-                    .filter(PlatformAddress::is_p2pkh)
-                    .collect(),
-            ),
+            AssetLockFundingType::AssetLockAddressTopUp => row
+                .platform_address_recipients
+                .map_or(Self::NamedByTheResume, Self::Recorded),
             AssetLockFundingType::AssetLockShieldedAddressTopUp => Self::AnyType,
         }
     }
 
-    /// What Platform at `platform_version` answers the payment, whichever of these it credits:
-    /// each address type it may credit must exist at that version and dpp's rule must accept
-    /// it ([`credited_addresses_at`]). For a lock that may credit any type, that is every type
-    /// this build has ([`PlatformAddress::one_of_each_type`]), as the row does not say which
-    /// one, if any, its surplus is: a row written by older software may name a type its
-    /// network did not have yet.
+    /// What Platform at `platform_version` answers the payment: each address type it may credit
+    /// must exist at that version and dpp's rule must accept it ([`credited_addresses_at`]).
+    /// Where the resume still names the address, one such type is enough. For a lock that may
+    /// credit any type, that is every type this build has
+    /// ([`PlatformAddress::one_of_each_type`]), as the row does not say which one, if any, its
+    /// surplus is: a row written by older software may name a type its network did not have yet.
     fn at(&self, platform_version: &PlatformVersion) -> SimpleConsensusValidationResult {
         match self {
             Self::NoAddress => SimpleConsensusValidationResult::new(),
-            Self::OfTheseTypes(each) => credited_addresses_at(
-                &each.iter().collect::<Vec<_>>(),
+            Self::Recorded(recipients) => credited_addresses_at(
+                &recipients.as_map().keys().collect::<Vec<_>>(),
                 StateTransitionType::AddressFundingFromAssetLock,
                 platform_version,
             ),
+            Self::NamedByTheResume => {
+                let mut answer = SimpleConsensusValidationResult::new();
+                for address in PlatformAddress::one_of_each_type() {
+                    if !funds_address_type(&address) {
+                        continue;
+                    }
+                    answer = credited_addresses_at(
+                        &[&address],
+                        StateTransitionType::AddressFundingFromAssetLock,
+                        platform_version,
+                    );
+                    if answer.is_valid() {
+                        break;
+                    }
+                }
+                answer
+            }
             Self::AnyType => credited_addresses_at(
                 &PlatformAddress::one_of_each_type()
                     .iter()

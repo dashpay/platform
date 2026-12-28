@@ -1880,8 +1880,27 @@ async fn catch_up_lock_with(
     status: AssetLockStatus,
     locally_final: bool,
 ) -> CaughtUp {
+    catch_up_lock_paying(sdk, funding_type, status, locally_final, None).await
+}
+
+/// [`catch_up_lock_with`] for a lock whose row records `recipients`.
+async fn catch_up_lock_paying(
+    sdk: dash_sdk::Sdk,
+    funding_type: AssetLockFundingType,
+    status: AssetLockStatus,
+    locally_final: bool,
+    recipients: Option<PlatformAddressRecipients>,
+) -> CaughtUp {
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let fixture = tracked_lock_with(sdk, broadcaster.clone(), funding_type, status).await;
+    {
+        let mut wm = fixture.wallet_manager.write().await;
+        let locks = &mut wm.info_mut(&fixture.wallet_id).tracked_asset_locks;
+        locks
+            .get_mut(&fixture.out_point)
+            .unwrap()
+            .platform_address_recipients = recipients;
+    }
     if locally_final {
         let mut wm = fixture.wallet_manager.write().await;
         let info = wm.info_mut(&fixture.wallet_id);
@@ -1956,28 +1975,56 @@ fn assert_left(caught_up: &CaughtUp, status: AssetLockStatus, context: &str) {
 }
 
 #[tokio::test]
-async fn should_send_a_platform_address_lock_on_catch_up_only_while_the_network_credits_its_recipient_type(
+async fn should_send_an_external_platform_address_lock_on_catch_up_only_while_the_network_credits_its_recipients(
 ) {
-    let funding_type = AssetLockFundingType::AssetLockAddressTopUp;
-    let at_15 = catch_up_lock_with(
-        cold_mock_sdk_on_network_at(15),
-        funding_type,
-        AssetLockStatus::Built,
-        false,
-    )
-    .await;
-    assert_sent(&at_15, "Built on 15");
+    let p2pkh = PlatformAddress::P2pkh([1; 20]);
+    let p2pqkh = PlatformAddress::P2pqkh([2; 32]);
+    let to = |recipients: &[PlatformAddress]| {
+        let explicit = recipients.iter().map(|address| (*address, Some(1_000)));
+        let remainder = PlatformAddress::P2pqkh([3; 32]);
+        PlatformAddressRecipients::new(explicit.chain([(remainder, None)]).collect()).unwrap()
+    };
+    let old = PlatformAddressRecipients::new([(p2pkh, None)].into()).unwrap();
+    for (network, recipients, credited) in [
+        (15, old.clone(), true),
+        (15, to(&[p2pqkh]), false),
+        (16, old, false),
+        (16, to(&[p2pqkh]), true),
+        (16, to(&[p2pkh, p2pqkh]), false),
+    ] {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            let context = format!("{status:?} on {network} to {recipients:?}");
+            let caught_up = catch_up_lock_paying(
+                cold_mock_sdk_on_network_at(network),
+                AssetLockFundingType::AssetLockAddressTopUp,
+                status.clone(),
+                false,
+                Some(recipients.clone()),
+            )
+            .await;
+            if credited {
+                assert_sent(&caught_up, &context);
+            } else {
+                assert_matches!(caught_up.attempt, CatchUpAttempt::NotCredited, "{context}");
+                assert_left(&caught_up, status, &context);
+            }
+        }
+    }
+}
 
-    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
-        let at_16 = catch_up_lock_with(
-            cold_mock_sdk_on_network_at(16),
-            funding_type,
-            status.clone(),
+/// Its row names no address: the resume pays one of the wallet, of a type the network credits.
+#[tokio::test]
+async fn should_send_an_owned_platform_address_lock_on_catch_up_before_and_after_the_address_types_change(
+) {
+    for network in [15, 16] {
+        let caught_up = catch_up_lock_with(
+            cold_mock_sdk_on_network_at(network),
+            AssetLockFundingType::AssetLockAddressTopUp,
+            AssetLockStatus::Built,
             false,
         )
         .await;
-        assert_matches!(at_16.attempt, CatchUpAttempt::NotCredited);
-        assert_left(&at_16, status.clone(), &format!("{status:?} on 16"));
+        assert_sent(&caught_up, &format!("on {network}"));
     }
 }
 
