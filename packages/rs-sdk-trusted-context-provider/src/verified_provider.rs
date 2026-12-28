@@ -3151,7 +3151,7 @@ mod tests {
         })
     }
 
-    /// The token market contract does not exist before protocol version 18: no contract is
+    /// The token market contract does not exist before protocol version 19: no contract is
     /// served under its id then, not even one preloaded into the known contracts, whichever
     /// contract features the build has. From 15 the preloaded one is.
     #[test]
@@ -3166,7 +3166,7 @@ mod tests {
             .is_none());
         assert!(provider
             .get_data_contract(&id, token_marketplace_version())
-            .expect("the lookup succeeds at protocol version 18")
+            .expect("the lookup succeeds at protocol version 19")
             .is_some());
     }
 
@@ -3190,7 +3190,7 @@ mod tests {
     }
 
     /// A build loading the token market contract, with none preloaded, serves none before
-    /// protocol version 18, without an error, and the system contract from 18.
+    /// protocol version 19, without an error, and the system contract from 19.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]
     fn should_load_the_token_market_contract_only_from_protocol_18() {
@@ -3203,8 +3203,8 @@ mod tests {
             .is_none());
         let contract = provider
             .get_data_contract(&id, token_marketplace_version())
-            .expect("the lookup succeeds at protocol version 18")
-            .expect("the token market contract is served at protocol version 18");
+            .expect("the lookup succeeds at protocol version 19")
+            .expect("the token market contract is served at protocol version 19");
         assert_eq!(contract.id(), id);
     }
 }

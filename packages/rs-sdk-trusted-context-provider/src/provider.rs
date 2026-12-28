@@ -2776,8 +2776,8 @@ pub(crate) mod tests {
 
         let contract = provider
             .get_data_contract(&id, token_marketplace_version())
-            .expect("the lookup must succeed at protocol version 18")
-            .expect("the token market contract must be served at protocol version 18");
+            .expect("the lookup must succeed at protocol version 19")
+            .expect("the token market contract must be served at protocol version 19");
         assert_eq!(contract.id(), id);
 
         // A copy preloaded into the known contracts is not served before activation either.
@@ -2788,12 +2788,12 @@ pub(crate) mod tests {
             .is_none());
         assert!(provider
             .get_data_contract(&id, token_marketplace_version())
-            .expect("the lookup must succeed at protocol version 18")
+            .expect("the lookup must succeed at protocol version 19")
             .is_some());
     }
 
     /// A build without the token market feature still refuses a contract preloaded under the
-    /// token market's id before protocol version 18, and serves it from 18.
+    /// token market's id before protocol version 19, and serves it from 19.
     #[test]
     fn should_refuse_a_preloaded_token_market_id_before_protocol_18_in_any_build() {
         use dpp::data_contract::config::DataContractConfig;
@@ -2837,7 +2837,7 @@ pub(crate) mod tests {
             .is_none());
         assert!(provider
             .get_data_contract(&id, platform_version)
-            .expect("the lookup must succeed from protocol version 18")
+            .expect("the lookup must succeed from protocol version 19")
             .is_some());
     }
 
@@ -2956,7 +2956,7 @@ pub(crate) mod tests {
             .is_some());
     }
 
-    /// The token market contract does not exist before protocol version 18,
+    /// The token market contract does not exist before protocol version 19,
     /// so no source may serve one under its id there: a fallback provider
     /// asked after the local contracts must not be able to supply it either.
     #[test]
@@ -2989,7 +2989,7 @@ pub(crate) mod tests {
             .is_none());
         assert!(provider
             .get_data_contract(&token_market, token_marketplace_version())
-            .expect("the lookup must succeed from protocol version 18")
+            .expect("the lookup must succeed from protocol version 19")
             .is_some());
     }
 

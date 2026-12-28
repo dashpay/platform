@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(resolver.token_configuration(&token_id), Some(config));
     }
 
-    /// The token market contract does not exist before protocol version 18.
+    /// The token market contract does not exist before protocol version 19.
     /// The SPV and adaptive providers read contracts only from the resolver,
     /// so it must refuse a contract preloaded under that id there itself.
     #[test]

@@ -5409,11 +5409,11 @@ mod tests {
         );
     }
 
-    /// The token marketplace starts with protocol version 18: protocol versions 15, 16 and 17
+    /// The token marketplace starts with protocol version 19: protocol versions 15 to 18
     /// create neither of its escrow trees nor the token market contract, at genesis or on the
     /// upgrade to them.
     #[test]
-    fn should_not_create_the_token_marketplace_at_genesis_or_on_the_upgrade_before_protocol_18() {
+    fn should_not_create_the_token_marketplace_at_genesis_or_on_the_upgrade_before_protocol_19() {
         use drive::drive::prefunded_specialized_balances::PREFUNDED_BALANCES_FOR_TOKEN_ORDERS;
         use drive::drive::tokens::paths::TOKEN_ORDER_ESCROW_KEY;
 

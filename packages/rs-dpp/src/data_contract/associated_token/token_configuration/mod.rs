@@ -156,7 +156,7 @@ impl TokenConfiguration {
     }
 
     /// A tradeable token (`marketplaceRules.tradeMode` `Tradeable`) is admitted from protocol
-    /// version 18 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`): below it the mode is
+    /// version 19 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`): below it the mode is
     /// refused as not active. Software that predates protocol version 15 gives that refusal by
     /// failing to decode the mode; protocol versions 15, 16 and 17 decode it and refuse it here, as
     /// they have no way to trade a token. A tradeable token must also be transferable, since filling a

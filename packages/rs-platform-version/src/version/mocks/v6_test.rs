@@ -16,7 +16,7 @@ use crate::version::v16::PLATFORM_V16;
 
 pub const TEST_PROTOCOL_VERSION_6: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 6;
 
-/// Single-item protocol version 16 with the token marketplace, which starts with protocol version 18
+/// Single-item protocol version 16 with the token marketplace, which starts with protocol version 19
 /// (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`). No network runs this version: it exercises
 /// the marketplace where no protocol version selects it. Its number is above the marketplace's
 /// initial version, so genesis creates the escrow trees and registers the token market contract,

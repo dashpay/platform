@@ -112,7 +112,7 @@ impl<C> Platform<C> {
         }
 
         // The token market contract activates with the token marketplace, at protocol version
-        // 18: a chain born at that version or later registers it at genesis, an older chain
+        // 19: a chain born at that version or later registers it at genesis, an older chain
         // gets it from the upgrade to it.
         if platform_version.protocol_version >= TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION {
             system_data_contract_types.insert(
@@ -391,7 +391,7 @@ mod tests {
             }
         }
 
-        /// The token market contract joins the genesis state at protocol version 18, with the
+        /// The token market contract joins the genesis state at protocol version 19, with the
         /// token marketplace. No protocol version of this release reaches it: the mock version
         /// with the marketplace does.
         #[test]

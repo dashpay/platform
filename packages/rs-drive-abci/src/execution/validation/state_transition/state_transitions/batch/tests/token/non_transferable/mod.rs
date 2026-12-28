@@ -721,10 +721,10 @@ mod tradeable {
         (check_tx_errors, result, is_tradeable)
     }
 
-    /// Before protocol version 18 nothing can trade a token, so an update that makes one tradeable
+    /// Before protocol version 19 nothing can trade a token, so an update that makes one tradeable
     /// is refused unpaid as not active, in the mempool and in a block, whether or not the token
     /// is transferable: the refusal comes before the transferable rule (10281), which the update
-    /// first reaches at protocol version 18.
+    /// first reaches at protocol version 19.
     #[tokio::test]
     async fn should_refuse_making_a_token_tradeable_unpaid_as_not_active_at_protocol_versions_15_16_and_17(
     ) {

@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 /// Whether `id` names a system data contract that does not exist yet at
 /// `platform_version`: the key exchange contract before protocol version 16 and the
-/// token market contract before protocol version 18. A provider serves no contract
+/// token market contract before protocol version 19. A provider serves no contract
 /// under such an id, neither one preloaded into its known contracts nor one its build
 /// loads, whichever contract features it has, so each provider asks this before its
 /// known contracts.
@@ -259,7 +259,7 @@ pub(crate) fn system_data_contract(
         }
 
         #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
-        // Below protocol version 18 the token market contract is absent
+        // Below protocol version 19 the token market contract is absent
         // (`is_inactive_system_contract`).
         if *id == SystemDataContract::TokenMarket.id()
             && !is_inactive_system_contract(id, platform_version)
@@ -288,7 +288,7 @@ mod tests {
 
     use super::*;
 
-    /// The shared loader serves the token market contract only from protocol version 18,
+    /// The shared loader serves the token market contract only from protocol version 19,
     /// whatever its caller checked: before, none, without an error.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]
@@ -300,7 +300,7 @@ mod tests {
                 .is_none()
         );
         assert!(system_data_contract(&id, token_marketplace_version())
-            .expect("the load succeeds at protocol version 18")
+            .expect("the load succeeds at protocol version 19")
             .is_some());
     }
 

@@ -70,8 +70,8 @@ pub enum SystemDataContract {
     /// vote poll it funds (protocol version 15). Registered from protocol version 15 on:
     /// registered at genesis by chains born at 15 and inserted by the upgrade to 15.
     DecisionProposals = 11,
-    /// The open listings and offers of the token marketplace (protocol version 18). Registered
-    /// from protocol version 18 on: registered at genesis by chains born at 18 and inserted by
+    /// The open listings and offers of the token marketplace (protocol version 19). Registered
+    /// from protocol version 19 on: registered at genesis by chains born at 19 and inserted by
     /// the upgrade to 18.
     TokenMarket = 12,
     /// One secret shared by two identities, for any application to use (protocol version 16).
