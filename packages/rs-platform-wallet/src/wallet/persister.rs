@@ -10,8 +10,8 @@ use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 
 use crate::changeset::{
-    ClientStartState, CommitQueue, DpnsNameStateEntry, PersistenceCapabilities, PersistenceError,
-    PlatformWalletChangeSet, PlatformWalletPersistence, WalletCommits,
+    AssetLockEntry, ClientStartState, CommitQueue, DpnsNameStateEntry, PersistenceCapabilities,
+    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, WalletCommits,
 };
 use crate::wallet::platform_wallet::WalletId;
 #[cfg(feature = "shielded")]
@@ -363,6 +363,14 @@ impl WalletPersister {
     /// disk, now or later, but for the exception of [`WalletCommits::commit`].
     pub(crate) fn store(&self, changeset: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
         self.commits.commit(self.as_the_backend_keeps_it(changeset))
+    }
+
+    /// [`WalletCommits::commit_registration_slot`].
+    pub(crate) fn store_registration_slot(
+        &self,
+        lock: AssetLockEntry,
+    ) -> Result<(), PersistenceError> {
+        self.commits.commit_registration_slot(lock)
     }
 
     /// Commit `changeset`, for a caller whose memory already holds it and keeps it: after a

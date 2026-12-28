@@ -89,7 +89,9 @@ public final class PersistentAssetLock {
     /// `RegistrationProgressView`. Stored as `Int32` so `#Predicate`
     /// can compare against a Swift-side `UInt32` lossily-cast value
     /// without overflow surprises (identity indices stay well under
-    /// `Int32.max`).
+    /// `Int32.max`). `-1` (Rust's `u32::MAX`) on a registration lock rebuilt
+    /// from the chain, whose slot is not known, until a resume records the
+    /// slot it takes.
     public var identityIndexRaw: Int32
 
     /// BIP44 account index the asset-lock funding tx was built from.

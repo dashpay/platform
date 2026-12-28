@@ -251,6 +251,10 @@ async fn should_name_the_contact_each_payment_s_address_was_given_to() {
         "without the seed's proof only what a contact's address proves is listed"
     );
     assert_eq!(unproved.unspent_from_contacts, LARGE + 13 + 12);
+    assert!(
+        !unproved.is_every_contact_known,
+        "it is not listed, so nothing else tells of it"
+    );
     assert_eq!(
         unproved.movable_credits, 0,
         "whose notes they are is not proved"
@@ -259,6 +263,7 @@ async fn should_name_the_contact_each_payment_s_address_was_given_to() {
     receiver.prepare(&owner).await;
     let received = receiver.received().await;
     assert!(received.is_account_proved);
+    assert!(!received.is_every_contact_known);
     assert_eq!(
         paid_to(&received),
         vec![
@@ -290,6 +295,33 @@ async fn should_name_the_contact_each_payment_s_address_was_given_to() {
 }
 
 /// A payment that holds exactly the fee leaves nothing to send, and one credit more does.
+/// As after a restart: the payments are restored, and the earlier requests, whose addresses they
+/// were paid to, are read later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_know_every_contact_once_the_requests_were_read() {
+    let (seed, owner) = seed_and_owner().await;
+    let account = views(&seed, account_of(SLOT));
+    let earlier = account.contact_address(owner.as_bytes(), &CAROL, through_key_exchange(1));
+    let receiver =
+        Receiver::over(&[note_to(earlier, 12), note_to(account.default_address, 11)]).await;
+    receiver.scan().await;
+    let unread = receiver.received().await;
+    assert_eq!(unread.payments, vec![]);
+    assert!(!unread.is_every_contact_known);
+
+    receiver
+        .with_identity(|managed| {
+            keep_requests_through_key_exchange(managed, owner, Identifier::from(CAROL), &[1, 2]);
+        })
+        .await;
+    let read = receiver.received().await;
+    assert_eq!(
+        paid_to(&read),
+        vec![(PaidShieldedAddress::OfContact(Identifier::from(CAROL)), 12)]
+    );
+    assert!(read.is_every_contact_known, "a tip is of no contact");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_tell_a_payment_that_cannot_be_spent_alone_as_the_spend_plan_does() {
     let (seed, owner) = seed_and_owner().await;

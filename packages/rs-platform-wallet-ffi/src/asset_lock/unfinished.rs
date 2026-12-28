@@ -22,7 +22,10 @@ pub enum UnfinishedAssetLockActionFFI {
     /// Resume the registration at `identity_index` with
     /// `platform_wallet_resume_identity_with_existing_asset_lock_signer`. When
     /// the lock already registered its identity, held by the wallet or not, the
-    /// resume returns that one and sends nothing.
+    /// resume returns that one and sends nothing. For a lock rebuilt from the
+    /// chain, whose slot is not known, `identity_index` is the lowest slot the
+    /// wallet has free, the same for several such locks: read the list again
+    /// after each resume.
     RegisterIdentity = 0,
     /// Nothing: another identity is at `identity_index`, the slot the lock
     /// registers. Do not resume it: Platform would refuse the registration and

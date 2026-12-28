@@ -128,6 +128,12 @@ pub struct ReceivedShieldedPaymentsFFI {
     /// Until it did, only the payments to a known contact's address are
     /// listed.
     pub is_account_proved: bool,
+    /// Whether the wallet can name the contact of every payment it found to an
+    /// address given to one. While it cannot, a contact may have paid more than
+    /// the payments listed as theirs: the others are listed as
+    /// `PaidShieldedAddressFFI::OfUnknownContact`, and left out while the account
+    /// is not proved. So do not say then that a contact paid nothing.
+    pub is_every_contact_known: bool,
 }
 
 impl ReceivedShieldedPaymentsFFI {
@@ -140,6 +146,7 @@ impl ReceivedShieldedPaymentsFFI {
         unspent_from_contacts: 0,
         is_established: false,
         is_account_proved: false,
+        is_every_contact_known: false,
     };
 
     /// Flatten `received`. Allocates `payments`.
@@ -150,6 +157,7 @@ impl ReceivedShieldedPaymentsFFI {
             unspent_from_contacts: received.unspent_from_contacts,
             is_established: received.is_established,
             is_account_proved: received.is_account_proved,
+            is_every_contact_known: received.is_every_contact_known,
             ..Self::EMPTY
         };
         let rows: Vec<ReceivedShieldedPaymentFFI> =
@@ -270,6 +278,7 @@ mod tests {
         let mut flat = ReceivedShieldedPaymentsFFI::from_received(ReceivedShieldedPayments {
             is_established: true,
             is_account_proved: true,
+            is_every_contact_known: true,
             lone_transfer_fee: 5,
             movable_credits: 6,
             unspent_from_contacts: 7,
@@ -281,7 +290,7 @@ mod tests {
         });
         assert_eq!((flat.count, flat.lone_transfer_fee), (3, 5));
         assert_eq!((flat.movable_credits, flat.unspent_from_contacts), (6, 7));
-        assert!(flat.is_established && flat.is_account_proved);
+        assert!(flat.is_established && flat.is_account_proved && flat.is_every_contact_known);
         let rows = unsafe { std::slice::from_raw_parts(flat.payments, flat.count) };
         let expected = ReceivedShieldedPaymentFFI {
             note_commitment: [0xC1; 32],

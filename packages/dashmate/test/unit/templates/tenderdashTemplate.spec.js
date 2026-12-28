@@ -196,11 +196,10 @@ describe('Tenderdash config template', () => {
     }
 
     const { configs: migrated } = migrate({ configs }, '5.2.0-dev.3', '5.2.0-dev.4');
-    for (const name of ['local', 'devnet']) {
-      expect(migrated[name].platform.drive.tenderdash.initialProtocolVersion).to.equal(16);
-    }
+    expect(migrated.local.platform.drive.tenderdash.initialProtocolVersion).to.equal(16);
+    expect(migrated.devnet.platform.drive.tenderdash.initialProtocolVersion).to.equal(15);
     expect(migrated.custom.platform.drive.tenderdash.initialProtocolVersion).to.equal(12);
-    for (const [legacy, expected = 16] of legacyVersions) {
+    for (const [legacy, expected = 15] of legacyVersions) {
       expect(migrated[legacy].platform.drive.tenderdash.initialProtocolVersion, legacy)
         .to.equal(expected);
     }

@@ -8,6 +8,7 @@ import {
   NETWORK_LOCAL,
   NETWORK_MAINNET,
   NETWORK_TESTNET,
+  PRESET_LOCAL,
   SSL_PROVIDERS,
 } from '../src/constants.js';
 import {
@@ -2096,13 +2097,17 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       '5.2.0-dev.3': (configFile) => configFile,
       // Pin the genesis version when upgrading private networks so a later
       // change to the default cannot silently change their starting state.
+      // Their chains were started by a Drive whose latest protocol version was 15,
+      // and a node that replays one from another version stops at height 0. The
+      // `local` preset runs no chain: setup copies it into new groups, which
+      // start at 16.
       '5.2.0-dev.4': (configFile) => {
-        for (const options of Object.values(configFile.configs)) {
+        for (const [name, options] of Object.entries(configFile.configs)) {
           const tenderdash = options.platform?.drive?.tenderdash;
           if (tenderdash && [NETWORK_LOCAL, NETWORK_DEVNET].includes(options.network)) {
             const legacy = Number(tenderdash.genesis?.consensus_params?.version?.app_version);
             const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
-            tenderdash.initialProtocolVersion ??= legacyVersion ?? 16;
+            tenderdash.initialProtocolVersion ??= legacyVersion ?? (name === PRESET_LOCAL ? 16 : 15);
           }
         }
 

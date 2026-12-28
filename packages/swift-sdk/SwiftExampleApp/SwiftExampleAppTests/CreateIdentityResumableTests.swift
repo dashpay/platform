@@ -252,6 +252,70 @@ final class CreateIdentityResumableTests: XCTestCase {
         XCTAssertEqual(kept, [lock])
     }
 
+    // MARK: - slot given by Rust
+
+    /// A registration lock rebuilt from the chain records no slot (`-1`). It is
+    /// listed at the free slot Rust gives, and also while Rust has given none.
+    func testLockWithUnknownSlotIsListed() {
+        let lock = FakeAssetLockRow(walletId: walletA, statusRaw: 5, identityIndexRaw: -1)
+        let usedSlots: Set<IdentitiesContentView.UsedSlot> = [
+            IdentitiesContentView.UsedSlot(walletId: walletA, slot: 0)
+        ]
+        XCTAssertEqual(
+            IdentitiesContentView.crossWalletResumableLocks(in: [lock], usedSlots: usedSlots),
+            [lock]
+        )
+        XCTAssertEqual(
+            IdentitiesContentView.crossWalletResumableLocks(
+                in: [lock], usedSlots: usedSlots, slot: { _ in 1 }
+            ),
+            [lock]
+        )
+    }
+
+    /// A rebuilt lock may record slot 0 while another identity is there. It is
+    /// listed when Rust gives it a free slot, and hidden when Rust keeps it at
+    /// slot 0, which is then its own identity's.
+    func testLockRecordedAtAnotherIdentitysSlotIsListedAtTheSlotRustGives() {
+        let lock = FakeAssetLockRow(walletId: walletA, statusRaw: 5, identityIndexRaw: 0)
+        let usedSlots: Set<IdentitiesContentView.UsedSlot> = [
+            IdentitiesContentView.UsedSlot(walletId: walletA, slot: 0)
+        ]
+        XCTAssertEqual(
+            IdentitiesContentView.crossWalletResumableLocks(
+                in: [lock], usedSlots: usedSlots, slot: { _ in 1 }
+            ),
+            [lock]
+        )
+        XCTAssertTrue(
+            IdentitiesContentView.crossWalletResumableLocks(
+                in: [lock], usedSlots: usedSlots, slot: { _ in 0 }
+            ).isEmpty
+        )
+    }
+
+    /// While a resume runs at the slot Rust gave, its controller holds that
+    /// slot, so the lock is hidden before Rust has recorded the slot on it.
+    func testLockBeingResumedAtTheSlotRustGaveIsHidden() {
+        for recorded: Int32 in [-1, 0] {
+            let lock = FakeAssetLockRow(walletId: walletA, statusRaw: 5, identityIndexRaw: recorded)
+            let result = IdentitiesContentView.crossWalletResumableLocks(
+                in: [lock],
+                usedSlots: [
+                    IdentitiesContentView.UsedSlot(walletId: walletA, slot: 0),
+                    IdentitiesContentView.UsedSlot(walletId: walletA, slot: 1),
+                ],
+                slot: { _ in 1 }
+            )
+            XCTAssertTrue(result.isEmpty, "recorded slot \(recorded)")
+        }
+    }
+
+    func testIdentitySlotLabelNamesAnUnknownSlot() {
+        XCTAssertEqual(PersistentAssetLock.identitySlotLabel(3), "#3")
+        XCTAssertEqual(PersistentAssetLock.identitySlotLabel(UInt32(bitPattern: -1)), "unknown")
+    }
+
     // MARK: - empty inputs
 
     func testEmptyLocksReturnsEmpty() {
