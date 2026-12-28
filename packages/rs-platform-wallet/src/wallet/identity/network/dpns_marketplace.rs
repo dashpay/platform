@@ -78,7 +78,7 @@ pub struct DpnsDomainState {
     /// `records.identity` — the identity the name points at. The
     /// protocol rewrites this to the new owner on purchase/transfer.
     pub records_identity_id: Option<Identifier>,
-    /// The document's raw `$price` in credits. The name is for sale only when it is above 0.
+    /// Listed sale price in credits (`$price`). `None` = not for sale.
     pub price: Option<Credits>,
     /// Document `$createdAt` in ms, when carried.
     pub created_at_ms: Option<u64>,
@@ -955,8 +955,9 @@ impl IdentityWallet {
     {
         if price == 0 {
             return Err(PlatformWalletError::InvalidParameter(format!(
-                "DPNS name {name:?} cannot be listed at 0 credits: a zero price is not a \
-                 sale. Use delist_dpns_name to take it off sale, or list at a non-zero price."
+                "DPNS name {name:?} cannot be listed at 0 credits — a zero price is not a \
+                 sale, it lets anyone take the name for free. Use transfer_dpns_name to \
+                 hand it over deliberately, or list at a non-zero price."
             )));
         }
         let _operation = self.operations.dpns_operation_gate.lock().await;

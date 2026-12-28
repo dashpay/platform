@@ -1288,12 +1288,10 @@ export interface DocumentSetPriceOptions {
 
   /**
    * The price in credits.
-   * From protocol version 16 a price of 0 takes the document off sale: it
-   * keeps a `$price` of 0, and a purchase is refused with code 40108. Do not
-   * use 0 for that on earlier versions, where such a document can still be
-   * bought for 0 credits if its type charges the buyer an action fee. At every
-   * version, a transfer to the current owner with `documentTransfer` removes
-   * the price, if the type is transferable and no unique index refuses it.
+   * A price of 0 does not take the document off sale: it stays listed, and
+   * from protocol version 16 anyone may buy it for 0 credits. To take it off
+   * sale, transfer it to its current owner with `documentTransfer`, which
+   * clears the price, if its type is transferable.
    */
   price: bigint;
 

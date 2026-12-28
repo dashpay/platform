@@ -281,8 +281,8 @@ fun DocumentWithPriceScreen(
                         label = { Text("New price (credits)") },
                         supportingText = {
                             Text(
-                                "From protocol 16, 0 takes it off sale. " +
-                                    "On earlier versions, do not use 0 to delist.",
+                                "0 lists the document for free purchase (PV16+); " +
+                                    "transfer to current owner to take it off sale",
                             )
                         },
                         singleLine = true,
