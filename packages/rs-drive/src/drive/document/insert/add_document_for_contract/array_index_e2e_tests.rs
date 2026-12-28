@@ -1952,7 +1952,7 @@ fn should_enter_a_post_per_window_and_element_across_overlapping_windows() {
 /// An expiring window over an indexed array, with a property below the array.
 /// Sustained writes, each copied into 24 windows under 4 distinct elements,
 /// have every expired window drained as they go, by the end of each one's
-/// block: a block's limit covers the window that expires each second. A replace and a delete of a post whose oldest windows the drain
+/// second: the limits of its blocks cover the window that expires. A replace and a delete of a post whose oldest windows the drain
 /// took neither rebuild them nor fail on the entries it removed, and the
 /// live windows keep exactly the post's current elements.
 #[test]
@@ -2012,10 +2012,13 @@ fn should_drain_expired_windows_of_an_indexed_array() {
             .collect::<Vec<_>>()
     };
     // A block: the write, then the block end, which from protocol version 16 is what drops
-    // expired windows.
+    // expired windows. From protocol version 18 a block drops fewer trees than expire here in a
+    // second, and several come in that time.
     let write = |document: &Document, time_ms: u64| {
         create_in(&drive, &contract, document, block(time_ms), true, Some(&tx));
-        drive.end_block_for_expired_time_range_windows(time_ms, Some(&tx), platform_version);
+        for _ in 0..2 {
+            drive.end_block_for_expired_time_range_windows(time_ms, Some(&tx), platform_version);
+        }
     };
     // How far the oldest window standing lags behind the expiry horizon at
     // `time_ms`: 0 when every expired window is gone.

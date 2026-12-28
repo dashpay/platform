@@ -83,10 +83,6 @@ impl Drops {
     }
 }
 
-/// So many contracts a block loads for entries from before protocol version 18. The others wait. These
-/// entries are gone a week after its activation at the latest, when the blocks keep up.
-const MOST_CONTRACTS: usize = 4;
-
 /// What an entry of the queue says about its grid.
 enum Lifetime {
     /// Its windows live so many milliseconds.
@@ -211,9 +207,13 @@ impl Drive {
         let Some(entry) = TimeRangeTtlWindowEntry::from_key(key) else {
             return Ok(Lifetime::None("the key names no grid"));
         };
+        let limits = &platform_version.system_limits;
+        let most = limits.max_time_range_ttl_contract_loads_per_block.ok_or(
+            DriveError::CorruptedCodeExecution("no limit for the contracts that a block may load"),
+        )?;
         let contract = match contracts.get(&entry.contract_id) {
             Some(known) => known.clone(),
-            None if contracts.len() >= MOST_CONTRACTS => return Ok(Lifetime::Unknown),
+            None if contracts.len() >= usize::from(most) => return Ok(Lifetime::Unknown),
             None => {
                 let contract = self.get_contract_with_fetch_info(
                     entry.contract_id,

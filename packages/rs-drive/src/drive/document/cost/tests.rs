@@ -1694,7 +1694,8 @@ fn should_price_a_time_window_with_a_ttl_without_flags_as_processing() {
         .all(|part| part.code != "timeWindowCleanup"));
     // From protocol version 16 each of the four windows also writes its queue entry: a key
     // of the expiry time, the contract id, `ping`, a zero byte and the index's level key,
-    // and an empty item, priced like the windows' other elements.
+    // and an item with the index's time to live, empty before protocol version 18, priced like the
+    // windows' other elements.
     let window_bytes = |cost: &DocumentCreateCost| {
         cost.processing
             .iter()
@@ -1708,7 +1709,7 @@ fn should_price_a_time_window_with_a_ttl_without_flags_as_processing() {
         .expect("a window")
         .storage_key("$createdAt");
     let entry_key_len = (8 + 32 + "ping".len() + 1 + level_key.len()) as u32;
-    let entry_value_len = grovedb::Element::Item(vec![], None)
+    let entry_value_len = grovedb::Element::Item(vec![0; 8], None)
         .serialized_size(&platform_version.drive.grove_version)
         .expect("expected the entry's size") as u32;
     let entry_bytes = u64::from(new_element_bytes(

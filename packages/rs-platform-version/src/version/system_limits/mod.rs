@@ -675,6 +675,12 @@ pub struct SystemLimits {
     /// How long after its time an expired window is late, see
     /// `max_time_range_ttl_drops_per_late_block`.
     pub late_time_range_ttl_window_ms: Option<u64>,
+    /// How many contracts the end of a block loads at most for entries of the queue of time range
+    /// windows that do not say how long their grid keeps its windows, which only those from before
+    /// protocol version 18 lack. The entries of further contracts wait for the next block. Read by
+    /// `drain_due_time_range_windows` 1; `None` before protocol version 18, where every entry loads
+    /// its contract.
+    pub max_time_range_ttl_contract_loads_per_block: Option<u16>,
     /// The most trees and entries of the queue of windows that one state transition may create under
     /// `timeRange` indexes with a `ttl`, by what its document types allow. No single document can
     /// create more, so this only keeps a batch from creating many times as much. `None` before

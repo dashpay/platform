@@ -32,7 +32,8 @@ use crate::drive::document::expiration::pricing::{
 use crate::drive::document::layout::LayoutRole;
 use crate::drive::document::sdk_value::{map, number, text, texts};
 use crate::drive::document::time_range_ttl_windows::paths::{
-    time_range_ttl_window_key_len, window_start_of_key, TIME_RANGE_TTL_WINDOWS_PATH_LEVELS,
+    time_range_ttl_window_key_len, time_range_ttl_window_value, window_start_of_key,
+    TIME_RANGE_TTL_WINDOWS_PATH_LEVELS,
 };
 use crate::drive::document::uses_current_document_history_layout;
 use crate::error::drive::DriveError;
@@ -482,7 +483,8 @@ fn time_window_start(write: &Write) -> Option<u64> {
 
 /// The bytes the entry of a new time window adds to the queue of windows: its key, the time
 /// the window expires, the contract id, the document type name, a zero byte and the key of
-/// the index's level, and an empty item. Priced like the window's other elements.
+/// the index's level, and an item with the time to live of that level, or an empty one before
+/// protocol version 18. Priced like the window's other elements.
 fn time_window_queue_entry_bytes(
     document_type_name: &str,
     write: &Write,
@@ -492,7 +494,8 @@ fn time_window_queue_entry_bytes(
         return Ok(0);
     };
     let key_len = time_range_ttl_window_key_len(document_type_name, level_key);
-    let entry = grovedb::Element::Item(vec![], None)
+    let value = time_range_ttl_window_value(0, platform_version);
+    let entry = grovedb::Element::Item(value, None)
         .serialized_size(&platform_version.drive.grove_version)?;
     Ok(u64::from(new_element_bytes(
         key_len as u32,

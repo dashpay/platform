@@ -1,6 +1,7 @@
 use crate::drive::RootTree;
 use dpp::data_contract::document_type::DocumentPropertyType;
 use dpp::prelude::TimestampMillis;
+use dpp::version::PlatformVersion;
 
 /// The key of the queue of windows under `Misc`. Protocol version 16.
 pub const TIME_RANGE_TTL_WINDOWS_KEY: &[u8; 1] = b"W";
@@ -40,6 +41,17 @@ pub fn window_start_of_key(key: &[u8]) -> Option<TimestampMillis> {
     (key.len() == 8)
         .then(|| DocumentPropertyType::decode_date_timestamp(key))
         .flatten()
+}
+
+/// What the entry of a window in the queue holds: how long the windows of its grid live, in
+/// milliseconds as a big endian `u64`, from generation 1 of `add_time_range_ttl_write_operations` on.
+/// Before that it holds nothing.
+pub fn time_range_ttl_window_value(ttl_ms: u64, platform_version: &PlatformVersion) -> Vec<u8> {
+    let methods = &platform_version.drive.methods.document.time_range_ttl;
+    match methods.add_time_range_ttl_write_operations {
+        None | Some(0) => vec![],
+        Some(_) => ttl_ms.to_be_bytes().to_vec(),
+    }
 }
 
 /// The length of the queue key of a window of the grid at `grid_level_key` of the document

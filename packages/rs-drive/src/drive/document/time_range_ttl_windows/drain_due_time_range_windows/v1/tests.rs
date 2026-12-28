@@ -281,7 +281,7 @@ impl Notes<'_> {
         let flags = StorageFlags::optional_default_as_cow();
         let owned_document_info = OwnedDocumentInfo {
             document_info: DocumentRefInfo((note, flags)),
-            owner_id: Some(OWNER),
+            owner_id: Some(note.owner_id().to_buffer()),
         };
         let info = DocumentAndContractInfo {
             owned_document_info,
@@ -335,6 +335,7 @@ impl Notes<'_> {
         let levels = document_type.index_structure().sub_levels().iter();
         let path = |name: &String| below(&self.type_path(), name.as_bytes());
         levels
+            .filter(|(_, level)| level.time_range().is_some())
             .map(|(name, level)| (path(name), level.clone()))
             .collect()
     }
@@ -622,6 +623,83 @@ fn should_leave_the_same_as_one_drop_after_the_other() {
     }
 }
 
+/// The same for a type whose documents are nothing but entries, with an index that outlives deletes.
+#[test]
+fn should_leave_the_same_of_a_type_without_documents() {
+    let version = PlatformVersion::latest();
+    let text =
+        |position: u8| platform_value!({ "type": "string", "maxLength": 40, "position": position });
+    let window = |properties: Value, outlives: bool| {
+        let name = if outlives { "b" } else { "a" };
+        platform_value!({
+            "name": name, "properties": properties, "terminal": "$ownerId", "timeRange": window(),
+            "countable": "countable", "rangeCountable": true, "rankedCountable": true,
+            "outlivesDelete": outlives,
+        })
+    };
+    let schemas = platform_value!({ "note": {
+        "type": "object", "indexOnly": true, "documentsMutable": false, "canBeDeleted": true,
+        "properties": { "tag": text(0), "group": text(1) },
+        "required": ["$createdAt", "tag", "group"],
+        "indices": [
+            { "name": "c", "properties": [{ "group": "asc" }, { "tag": "asc" }], "terminal": "$ownerId" },
+            window(platform_value!([{ "$createdAt": "asc" }, { "tag": "asc" }, { "group": "asc" }]), false),
+            window(platform_value!([{ "$createdAt": "asc" }, { "group": "asc" }, { "tag": "asc" }]), true),
+        ],
+        "additionalProperties": false,
+    } });
+    let factory = DataContractFactory::new(version.protocol_version).unwrap();
+    let created = factory.create_with_value_config([9; 32].into(), 0, schemas, None, None);
+    let contract = created.unwrap().data_contract_owned();
+    let [one, both] = [(), ()].map(|_| Notes {
+        drive: drive_with(&contract),
+        contract: &contract,
+        version,
+    });
+    let mut random = StdRng::seed_from_u64(5);
+    let mut dropped = 0;
+    for number in 0..60 {
+        let time_ms = START + number * SECOND / 2;
+        let note = Document::V0(DocumentV0 {
+            id: Identifier::from([number as u8; 32]),
+            owner_id: Identifier::from([number as u8; 32]),
+            properties: BTreeMap::from([
+                (
+                    "tag".to_string(),
+                    Value::Text(format!("t{}", random.gen_range(0..3))),
+                ),
+                (
+                    "group".to_string(),
+                    Value::Text(format!("g{}", random.gen_range(0..3))),
+                ),
+            ]),
+            created_at: Some(time_ms),
+            revision: Some(1),
+            ..Default::default()
+        });
+        let most = [1, 3, 9, 400][random.gen_range(0..4)];
+        let blocks = [&one, &both].map(|to| to.drive.grove.start_transaction());
+        one.drop_one_by_one(time_ms, most, &blocks[0]);
+        dropped += both.drop_in_a_batch(time_ms, most, &blocks[1]);
+        for (to, block) in [&one, &both].into_iter().zip(&blocks) {
+            to.insert(&note, time_ms, block);
+        }
+        let of_type = one.contents(one.type_path(), &blocks[0]);
+        assert_eq!(of_type, both.contents(both.type_path(), &blocks[1]));
+        both.check(Some(&blocks[1]));
+        let grove_version = &version.drive.grove_version;
+        for (to, block) in [&one, &both].into_iter().zip(blocks) {
+            to.drive.grove.commit_transaction(block).unwrap().unwrap();
+            to.drive
+                .grove
+                .flush_pending_prefix_drops(grove_version)
+                .unwrap();
+        }
+        assert_eq!(one.stored_keys(), both.stored_keys());
+    }
+    assert!(dropped > 100, "only {dropped} drops");
+}
+
 /// Nobody can create more than is counted, and with full lists of which nothing exists yet it is just as
 /// much.
 #[test]
@@ -667,76 +745,154 @@ fn should_count_the_trees_and_entries_that_a_document_creates() {
     }
 }
 
-/// The next block files a document anew under a value that it draws, and nobody has counted that but
-/// the creation.
+/// The next block files a document anew under a value that it draws, and an index that leaves out
+/// what has no value gets its windows only then, with their entries in the queue. The creation counts
+/// all of it.
 #[test]
 fn should_count_the_trees_that_the_draw_of_a_value_creates() {
     let version = PlatformVersion::latest();
-    let drawn = platform_value!({
-        "type": "integer", "minimum": 1, "maximum": 1_000_000, "position": 0,
-        "generatedFrom": { "function": "sys.random.uniform", "params": [] },
-    });
-    let schemas = platform_value!({ "note": {
-        "type": "object",
-        "properties": {
-            "drawn": drawn, "tag": { "type": "string", "maxLength": 40, "position": 1 },
-        },
-        "required": ["$createdAt", "tag"],
-        "indices": [
-            {
-                "name": "first", "timeRange": window(),
-                "properties": [{ "$createdAt": "asc" }, { "drawn": "asc" }, { "tag": "asc" }],
+    let index = |name: &str, windows: u32, properties: [&str; 2], skips: bool| {
+        let properties = properties.map(|property| platform_value!({ property: "asc" }));
+        let [first, second] = properties;
+        let mut index = platform_value!({
+            "name": name,
+            "timeRange": {
+                "on": "$createdAt", "range": windows, "step": 1, "ttl": windows,
             },
-            {
-                "name": "last", "timeRange": window(),
-                "properties": [{ "$createdAt": "asc" }, { "tag": "asc" }, { "drawn": "asc" }],
-            },
-        ],
-        "additionalProperties": false,
-    } });
-    let factory = DataContractFactory::new(version.protocol_version).unwrap();
-    let id = Identifier::from([9; 32]);
-    let contract = factory.create_with_value_config(id, 0, schemas, None, None);
-    let contract = contract.unwrap().data_contract_owned();
-    let document_type = contract.document_type_for_name("note").unwrap();
-    let notes = Notes {
-        drive: drive_with(&contract),
-        contract: &contract,
-        version,
+            "properties": [{ "$createdAt": "asc" }, first, second],
+        });
+        if skips {
+            index
+                .insert("skipIfAbsent".to_string(), true.into())
+                .unwrap();
+        }
+        index
     };
-    let block = notes.drive.grove.start_transaction();
-    let count_all = || (notes.count_trees(&block) + notes.queue(&block).len()) as u64;
-    let note = Document::V0(DocumentV0 {
-        id: Identifier::from([1; 32]),
-        owner_id: Identifier::from(OWNER),
-        properties: BTreeMap::from([("tag".to_string(), Value::Text("a".to_string()))]),
-        created_at: Some(START),
-        ..Default::default()
+    let least = platform_value!({
+        "name": "least", "skipIfAbsent": true,
+        "timeRange": { "on": "$createdAt", "range": 1, "step": 1, "ttl": 1 },
+        "properties": [{ "$createdAt": "asc" }, { "drawn": "asc" }],
     });
-    notes.insert(&note, START, &block);
-    let created = count_all();
-    let request = RandomDocumentRequest {
-        contract_id: contract.id(),
-        document_type_name: "note".to_string(),
-        document_id: note.id(),
-    };
-    let info = BlockInfo::default_with_time(START);
-    let drawn = notes.drive.draw_random_document_properties(
-        &[7; 32],
-        &[request],
-        &info,
-        Some(&block),
-        version,
-    );
-    assert_eq!(drawn.unwrap(), 1);
-    // At worst none of the first ones is of use any more.
-    let most = expiring_trees_of_document(document_type, |_| None);
-    let work = u64::from(document_type.random_draw_work());
-    assert!(
-        work > 0 && created + count_all() <= most,
-        "{created} of {most}"
-    );
-    assert!(created <= most - 2 * work);
+    let cases = [
+        (
+            "drawn first",
+            vec![index("a", 3, ["drawn", "tag"], false)],
+            false,
+        ),
+        (
+            "drawn last",
+            vec![index("a", 3, ["tag", "drawn"], false)],
+            false,
+        ),
+        (
+            "left out",
+            vec![index("a", 3, ["drawn", "tag"], true)],
+            true,
+        ),
+        ("the least one", vec![least], true),
+        (
+            "all of them, with a grid that two share",
+            vec![
+                index("a", 3, ["drawn", "tag"], false),
+                index("b", 3, ["tag", "drawn"], true),
+                index("c", 1, ["drawn", "tag"], true),
+            ],
+            false,
+        ),
+    ];
+    for (kind, indices, is_left_out) in cases {
+        let schemas = platform_value!({ "note": {
+            "type": "object",
+            "properties": {
+                "drawn": {
+                    "type": "integer", "minimum": 1, "maximum": 1_000_000, "position": 0,
+                    "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+                },
+                "tag": { "type": "string", "maxLength": 40, "position": 1 },
+            },
+            "required": ["$createdAt", "tag"],
+            "indices": indices,
+            "additionalProperties": false,
+        } });
+        let factory = DataContractFactory::new(version.protocol_version).unwrap();
+        let id = Identifier::from([9; 32]);
+        let contract = factory.create_with_value_config(id, 0, schemas, None, None);
+        let contract = contract.unwrap().data_contract_owned();
+        let document_type = contract.document_type_for_name("note").unwrap();
+        let notes = Notes {
+            drive: drive_with(&contract),
+            contract: &contract,
+            version,
+        };
+        let block = notes.drive.grove.start_transaction();
+        let count_all = || (notes.count_trees(&block) + notes.queue(&block).len()) as u64;
+        let note = Document::V0(DocumentV0 {
+            id: Identifier::from([1; 32]),
+            owner_id: Identifier::from(OWNER),
+            properties: BTreeMap::from([("tag".to_string(), Value::Text("a".to_string()))]),
+            created_at: Some(START),
+            ..Default::default()
+        });
+        notes.insert(&note, START, &block);
+        let created = count_all();
+        assert_eq!(created == 0, is_left_out, "{kind}");
+        let request = RandomDocumentRequest {
+            contract_id: contract.id(),
+            document_type_name: "note".to_string(),
+            document_id: note.id(),
+        };
+        let info = BlockInfo::default_with_time(START);
+        let drawn = notes.drive.draw_random_document_properties(
+            &[7; 32],
+            &[request],
+            &info,
+            Some(&block),
+            version,
+        );
+        assert_eq!(drawn.unwrap(), 1);
+        // At worst none of the first ones is of use any more.
+        let most = expiring_trees_of_document(document_type, |_| None);
+        let work = u64::from(document_type.random_draw_work());
+        assert!(created + count_all() <= most, "{kind}: {created} of {most}");
+        assert!(created <= most - 2 * work, "{kind}");
+        // The draw alone creates no more than counts for it.
+        assert!(!is_left_out || count_all() <= 2 * work, "{kind}");
+
+        // Each window has its entry, with the lifetime, so it goes without the contract.
+        let windows: BTreeSet<_> = notes
+            .levels()
+            .iter()
+            .flat_map(|(path, _)| {
+                let all = Query::new_range_full();
+                let found = notes
+                    .drive
+                    .elements_at(path, all, None, Some(&block), version);
+                let found = found.unwrap().into_iter();
+                found.map(|(key, _)| below(path, &key)).collect::<Vec<_>>()
+            })
+            .collect();
+        let queue = time_range_ttl_windows_path_vec();
+        let entries = notes
+            .drive
+            .elements_at(&queue, Query::new_range_full(), None, Some(&block), version)
+            .unwrap();
+        assert_eq!(entries.len(), windows.len(), "{kind}");
+        for (key, entry) in &entries {
+            let Element::Item(value, _) = entry else {
+                panic!("{kind}: {entry:?}");
+            };
+            assert_eq!(value.len(), 8, "{kind}");
+            let mut contracts = BTreeMap::new();
+            let lifetime =
+                notes
+                    .drive
+                    .lifetime_of_entry((key, entry), &mut contracts, Some(&block), version);
+            assert!(matches!(lifetime, Ok(Lifetime::Is(_))) && contracts.is_empty());
+        }
+        let end = notes.end_block(START + 100 * SECOND, &block);
+        assert_eq!(end.removed_entries as usize, entries.len(), "{kind}");
+        assert_eq!(count_all(), 0, "{kind}");
+    }
 }
 
 /// The version with other limits for what a block drops.
@@ -931,7 +1087,7 @@ fn should_load_few_contracts_for_entries_from_before() {
         rounds.push(drained.removed_entries);
     }
     // Three windows of each, by the time they expire.
-    assert_eq!(rounds, [MOST_CONTRACTS as u32; 6]);
+    assert_eq!(rounds, [4; 6]);
     notes.check(Some(&block));
 }
 

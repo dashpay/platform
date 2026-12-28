@@ -1,8 +1,8 @@
 use crate::drive::document::index_level_tree_types::index_level_tree_types_with_continuation_demotion;
 use crate::drive::document::time_range_ttl::entry_key_bucket_start;
 use crate::drive::document::time_range_ttl_windows::paths::{
-    time_range_ttl_grid_key, time_range_ttl_windows_path, time_range_ttl_windows_path_vec,
-    TimeRangeTtlWindowEntry, MAX_TIME_RANGE_TTL_WINDOW_KEY_SIZE,
+    time_range_ttl_grid_key, time_range_ttl_window_value, time_range_ttl_windows_path,
+    time_range_ttl_windows_path_vec, TimeRangeTtlWindowEntry, MAX_TIME_RANGE_TTL_WINDOW_KEY_SIZE,
     TIME_RANGE_TTL_WINDOWS_PATH_LEVELS,
 };
 use crate::drive::system::misc_path_vec;
@@ -74,14 +74,6 @@ fn is_ranked_tree(
     }
 }
 
-/// What an entry of the queue holds beside its key.
-pub(super) enum EntryValue {
-    /// Nothing.
-    Empty,
-    /// How long the windows of its grid live, in milliseconds as a big endian u64.
-    Lifetime,
-}
-
 impl Drive {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
@@ -95,7 +87,6 @@ impl Drive {
         grid_operations: &mut Vec<LowLevelDriveOperation>,
         previous_batch_operations: &Option<&mut Vec<LowLevelDriveOperation>>,
         estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
-        value: EntryValue,
         transaction: TransactionArg,
         batch_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
@@ -105,10 +96,7 @@ impl Drive {
             .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
                 "only a grid that declares a time to live has its removal prepared",
             )))?;
-        let value = match value {
-            EntryValue::Empty => vec![],
-            EntryValue::Lifetime => ttl_ms.to_be_bytes().to_vec(),
-        };
+        let value = time_range_ttl_window_value(ttl_ms, platform_version);
         let schedule = &platform_version.fee_version.time_range_ttl;
         let overflow = || Error::Fee(FeeError::Overflow("overflow pricing the removal of trees"));
         // What the removal of one tree or queue entry with `levels` trees above it costs.
