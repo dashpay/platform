@@ -65,8 +65,9 @@ impl PlatformWallet {
     /// Whether `evidence` shows that the transfer `record` holds executed.
     ///
     /// A transfer leaves nothing on Platform that names it: what executed is told by its hash,
-    /// which the engine looks up itself. When that lookup gives no answer, what is left is the
-    /// nonce. Another operation of this wallet proved to have used it leaves this one none.
+    /// which the engine looks up itself, or has from the receipt of the result wait. When
+    /// neither gives an answer, what is left is the nonce. Another operation of this wallet
+    /// proved to have used it leaves this one none.
     /// Without such an operation the nonce may have been used by this transfer or by a
     /// transition the wallet keeps no record of, and nothing tells which.
     ///

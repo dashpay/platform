@@ -2,6 +2,7 @@
 //! scripted proved reads. What it shares with a withdrawal is tested there.
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
 use dpp::version::v15::PROTOCOL_VERSION_15;
@@ -42,6 +43,7 @@ fn waited_for_transfer(
             protocol_version,
             ..Default::default()
         },
+        receipt: None,
     }
 }
 
@@ -161,6 +163,44 @@ async fn should_keep_an_unconfirmed_transfer_recorded_with_its_signed_bytes() {
     assert_eq!(shown.stored_tag(), 16);
 }
 
+/// Where the protocol has a separate witness, the signature is there and not in the
+/// transaction, which makes the transfer cheaper to send. Below it the signature is in the
+/// transaction. Either way the stored bytes are the transfer, signed once.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_signature_out_of_the_transaction_where_the_protocol_has_a_witness() {
+    let rates = &PlatformVersion::latest().fee_version.archive;
+    let mut archive_fees = Vec::new();
+    for (protocol_version, separate) in [
+        (PROTOCOL_VERSION_15, false),
+        (PlatformVersion::latest().protocol_version, true),
+    ] {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(protocol_version).expect("a version"))
+            .build()
+            .expect("a mock sdk");
+        let fixture = Fixture::on(sdk).await;
+
+        fixture.transfer().await.unwrap_err();
+
+        let record = fixture.wallet.pending_operation();
+        let [attempt] = record.attempts.as_slice() else {
+            panic!("one attempt: {:?}", record.attempts);
+        };
+        assert_eq!(attempt.witness.is_some(), separate);
+        assert_eq!(fixture.signer.asked().len(), 1);
+        let signed = signed_credit_transfer(&record).expect("the stored bytes are the transfer");
+        assert_eq!(signed.recipient_id(), RECIPIENT);
+        assert_eq!(signed.nonce(), FIRST_NONCE);
+        assert_eq!(signed.amount(), AMOUNT);
+        let witness_bytes = attempt.witness.as_ref().map_or(0, Vec::len);
+        archive_fees.push(
+            attempt.bytes.len() as u64 * rates.transaction_credit_per_byte
+                + witness_bytes as u64 * rates.witness_credit_per_byte,
+        );
+    }
+    assert!(archive_fees[1] < archive_fees[0], "{archive_fees:?}");
+}
+
 /// One transfer of a sender is in flight at a time, whoever it is to. A withdrawal of the same
 /// identity is another payment, and is not held.
 #[tokio::test(flavor = "multi_thread")]
@@ -204,6 +244,33 @@ async fn should_succeed_when_a_proved_block_holds_the_transfer() {
 
     fixture
         .transfer_with(&ScriptedReads::in_block(0, 0), Err(timed_out()))
+        .await
+        .expect("the transfer executed");
+
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// The result wait can bring the verified block result itself. It is all the proof there is to
+/// have: the transfer succeeds though no node answers another read of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_succeed_on_the_receipt_of_the_result_wait_when_no_node_answers_a_lookup() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+    let latest = PlatformVersion::latest().protocol_version;
+
+    fixture
+        .transfer_with(
+            &ScriptedReads::unreachable(),
+            Ok(WaitedResult {
+                receipt: Some(VerifiedTransactionReceipt {
+                    block_height: 0,
+                    code: 0,
+                    gas_used: 0,
+                }),
+                ..waited_for_transfer(&fixture, RECIPIENT, latest)
+            }),
+        )
         .await
         .expect("the transfer executed");
 
@@ -422,7 +489,7 @@ async fn should_take_the_result_wait_where_the_network_serves_no_lookup_by_hash(
 }
 
 /// A signer that does not sign leaves nothing sent, and its record is withdrawn: the next
-/// transfer is free to go.
+/// transfer is free to go, on the same nonce, so a refusal leaves no gap.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_leave_no_record_when_the_signer_does_not_sign() {
     let fixture = Fixture::new().await;
@@ -445,6 +512,7 @@ async fn should_leave_no_record_when_the_signer_does_not_sign() {
         "{error:?}"
     );
     assert!(fixture.wallet.open_operations().is_empty());
+    assert_eq!(fixture.next_transition_nonce().await, FIRST_NONCE);
 }
 
 /// After a restart the SDK hands out the nonce the open transfer was signed with. The next

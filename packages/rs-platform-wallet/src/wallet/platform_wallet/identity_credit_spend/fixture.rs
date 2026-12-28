@@ -31,7 +31,7 @@ use crate::test_support::fixtures::core_address;
 use crate::test_support::outbox::ScriptedReads;
 use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
-use crate::test_support::signing::MismatchedStoredKeys;
+use crate::test_support::signing::{transfer_public_key, MismatchedStoredKeys};
 use crate::wallet::identity::network::{CreditSpend, SentCreditSpend, WaitedResult};
 use crate::wallet::platform_wallet::identity_withdrawal::withdrawal_document_id;
 
@@ -124,7 +124,7 @@ impl Fixture {
                 purpose: Purpose::TRANSFER,
                 security_level: SecurityLevel::CRITICAL,
                 key_type: KeyType::ECDSA_SECP256K1,
-                data: vec![1; KeyType::ECDSA_SECP256K1.default_size()].into(),
+                data: transfer_public_key(1).to_vec().into(),
                 ..Default::default()
             }
             .into(),
@@ -196,6 +196,7 @@ impl Fixture {
                 balance,
             )),
             metadata: metadata.unwrap_or_default(),
+            receipt: None,
         }
     }
 

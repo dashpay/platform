@@ -637,6 +637,7 @@ async fn should_close_from_the_wait_proof_the_handler_recognises_without_another
             Some(WaitProof {
                 result: &result,
                 metadata: &metadata,
+                receipt: None,
             }),
         )
         .await
@@ -658,11 +659,53 @@ async fn should_close_from_the_wait_proof_the_handler_recognises_without_another
             Some(WaitProof {
                 result: &result,
                 metadata: &metadata,
+                receipt: None,
             }),
         )
         .await
         .expect("resolved");
     assert!(matches!(resolution, Resolution::StillPossible));
+}
+
+/// The wait's own receipt is the proof the lookup by hash would give, so an operation it shows
+/// in a block is closed though no node answers a read. One with an error decides nothing here:
+/// the wait reports such a refusal as its error, and the reads say what became of it.
+#[tokio::test]
+async fn should_close_from_the_receipt_of_the_wait_without_another_read() {
+    let result = StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::default());
+    let metadata = ResponseMetadata::default();
+    let wait = |code| WaitProof {
+        result: &result,
+        metadata: &metadata,
+        receipt: in_block(33, code),
+    };
+
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    let source = ScriptedSource::answering(unreachable_read, unreachable_read);
+    let landed = OperationState::Landed {
+        height: 33,
+        by: LandedBy::Hash,
+    };
+    let resolution = fixture
+        .outbox
+        .resolve(&source, &fixture.wallet, id, Some(wait(0)))
+        .await
+        .expect("resolved");
+    assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
+    assert!(fixture.is_closed_as(id, landed));
+    assert_eq!((source.status_reads(), source.outcome_reads()), (0, 0));
+
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    let source = ScriptedSource::inputs(still_possible);
+    let resolution = fixture
+        .outbox
+        .resolve(&source, &fixture.wallet, id, Some(wait(40_000)))
+        .await
+        .expect("resolved");
+    assert!(matches!(resolution, Resolution::StillPossible));
+    assert_eq!(source.status_reads(), 1);
 }
 
 #[tokio::test]

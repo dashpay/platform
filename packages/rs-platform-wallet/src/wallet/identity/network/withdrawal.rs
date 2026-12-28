@@ -26,7 +26,7 @@ use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use crate::outbox::kind::IdentityWithdrawal;
 use crate::WalletResult;
 
-use super::credit_spend::{CreditSpend, SignedCreditSpend};
+use super::credit_spend::{legacy_form, CreditSpend, SignedCreditSpend};
 use super::key_selection::{
     check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
 };
@@ -77,7 +77,7 @@ impl IdentityWallet {
             settings,
             &unsigned,
             |signing_key, nonce, version| async move {
-                IdentityCreditWithdrawalTransition::try_from_identity(
+                let signed = IdentityCreditWithdrawalTransition::try_from_identity(
                     identity,
                     Some(output_script.clone()),
                     amount,
@@ -91,7 +91,8 @@ impl IdentityWallet {
                     version,
                     None,
                 )
-                .await
+                .await?;
+                legacy_form(&signed, version)
             },
         )
         .await

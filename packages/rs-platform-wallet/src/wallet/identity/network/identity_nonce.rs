@@ -3,6 +3,9 @@
 //! Platform executes one transition per identity nonce. The SDK hands the nonces out, and keeps
 //! what it handed out in memory only: after a restart it can hand out the number an open
 //! operation was signed with. [`IdentityWallet::next_identity_nonce`] passes such a number over.
+//! A transition that takes its nonce from the SDK directly (an identity update, a transfer to
+//! Platform addresses) does not: Platform then refuses whichever of the two comes second, without
+//! a fee.
 //! In the other direction, the nonce of an operation no node admitted is offered to the
 //! identity's next transition ([`IdentityWallet::offer_nonce_to_next_transition`]), because
 //! nothing else ends that operation's hold.

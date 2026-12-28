@@ -6,6 +6,7 @@ use std::future::{ready, Future};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::dashcore::Network;
@@ -19,7 +20,6 @@ use dpp::state_transition::proof_result::{
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::{StateTransition, StateTransitionBaseStructureValidation};
 use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
 
 use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
 use super::*;
@@ -160,6 +160,8 @@ pub(crate) struct SentCreditSpend {
 pub(crate) struct WaitedResult {
     pub(crate) result: StateTransitionProofResult,
     pub(crate) metadata: ResponseMetadata,
+    /// The verified block result of the transition, when the node's answer carried it.
+    pub(crate) receipt: Option<VerifiedTransactionReceipt>,
 }
 
 impl WaitedResult {
@@ -182,10 +184,11 @@ impl IdentityWallet {
     /// ([`Self::send_signed_credit_spend`]). It takes the identity's next nonce, once, whichever
     /// key ends up signing. `unsigned` is the transition with neither nonce nor signature, for
     /// the structure rules, and `build` signs it with the key, the nonce and the protocol
-    /// version it is given.
+    /// version it is given, in the form a node at that version takes.
     ///
     /// From the record until it is closed, a second spend of the same intent is refused. Dropped
     /// unsent (the signer refused, the caller went away), the reservation withdraws the record.
+    /// When nothing was signed, the identity's next transition is offered the nonce.
     pub(super) async fn sign_credit_spend<S, Built>(
         &self,
         spend: CreditSpend,
@@ -197,7 +200,7 @@ impl IdentityWallet {
     ) -> WalletResult<SignedCreditSpend>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
-        Built: Future<Output = Result<StateTransition, ProtocolError>>,
+        Built: Future<Output = Result<RawStateTransition, dash_sdk::Error>>,
     {
         let stopped = &self.core.sdk.stopped_key_types();
         let select = || {
@@ -221,28 +224,30 @@ impl IdentityWallet {
         // newer protocol version, whose rules then apply. Nothing was signed or sent yet: the
         // reservation withdraws the record as it drops.
         let version = self.core.sdk.version();
-        if version.protocol_version != checked.protocol_version {
-            spend.ensure_the_network_takes(unsigned, self.core.sdk.network, version)?;
-        }
         let build = &build;
-        let state_transition = signer
-            .sign_with_a_usable_key_after(first_key, select, |signing_key| async move {
-                let state_transition = build(signing_key, nonce, version)
-                    .await
-                    .map_err(|error| spend.failure(error.into()))?;
-                ensure_valid_state_transition_structure(&state_transition, version)
-                    .map_err(|error| spend.failure(error.into()))?;
-                Ok::<_, PlatformWalletError>(state_transition)
-            })
-            .await?;
-        let request = checked_broadcast_request(&state_transition, version)
-            .map_err(|error| spend.failure(error))?;
+        let signed = async {
+            if version.protocol_version != checked.protocol_version {
+                spend.ensure_the_network_takes(unsigned, self.core.sdk.network, version)?;
+            }
+            signer
+                .sign_with_a_usable_key_after(first_key, select, |signing_key| async move {
+                    build(signing_key, nonce, version)
+                        .await
+                        .map_err(|error| spend.failure(error))
+                })
+                .await
+        }
+        .await;
+        let raw = signed.inspect_err(|_| {
+            // Nothing that holds the nonce left the wallet. Without this each refusal of the
+            // host's signer would leave a gap, and Platform takes a limited number of them.
+            self.core
+                .sdk
+                .reuse_identity_nonce(*spend.identity_id(), nonce);
+        })?;
         Ok(SignedCreditSpend {
             spend,
-            raw: RawStateTransition {
-                transaction: request.state_transition,
-                witness: (!request.witness.is_empty()).then_some(request.witness),
-            },
+            raw,
             version,
             settings,
             reservation,
@@ -268,12 +273,17 @@ impl IdentityWallet {
         // verified answer has shown this SDK stands in; with none, the refusal stays.
         let runs = match self.network_platform_version_now().await {
             Ok(runs) => Some(runs),
-            Err(_) => self
-                .core
-                .sdk
-                .protocol_version_info()
-                .verified_version
-                .and_then(|verified| PlatformVersion::get(verified).ok()),
+            Err(error) => {
+                tracing::debug!(%error,
+                    "the network's protocol version could not be read; judging a refused {} by \
+                     the newest version a verified answer has shown",
+                    spend.noun());
+                self.core
+                    .sdk
+                    .protocol_version_info()
+                    .verified_version
+                    .and_then(|verified| PlatformVersion::get(verified).ok())
+            }
         };
         match runs {
             Some(runs) if runs.protocol_version != checked.protocol_version => {
@@ -314,8 +324,8 @@ impl IdentityWallet {
     /// caller must not hold it.
     ///
     /// What the wait answered is returned, not judged: the result proof shows the balance of the
-    /// identity that paid, not that this transition executed, so only
-    /// [`crate::outbox::Outbox::resolve`] closes the record. A node that refused the transition
+    /// identity that paid, not that this transition executed, which only the receipt that may
+    /// come with it does. [`crate::outbox::Outbox::resolve`] alone closes the record. A node that refused the transition
     /// outright is not waited on.
     pub(crate) async fn send_signed_credit_spend(
         &self,
@@ -397,11 +407,25 @@ impl IdentityWallet {
                     .map(|wait| WaitedResult {
                         result: wait.outcome.into_result(),
                         metadata: wait.metadata,
+                        receipt: wait.receipt,
                     })
             }
         };
         Ok(SentCreditSpend { operation, waited })
     }
+}
+
+/// The bytes to send of `signed`, which carries its signature in its body, checked as a node at
+/// `version` checks them on arrival.
+pub(super) fn legacy_form(
+    signed: &StateTransition,
+    version: &PlatformVersion,
+) -> Result<RawStateTransition, dash_sdk::Error> {
+    ensure_valid_state_transition_structure(signed, version)?;
+    Ok(RawStateTransition {
+        transaction: checked_broadcast_request(signed, version)?.state_transition,
+        witness: None,
+    })
 }
 
 /// A transition that was handed to the network and whose outcome is not known.

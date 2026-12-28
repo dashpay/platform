@@ -6,10 +6,10 @@ use dpp::identity::signer::Signer;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
-use dpp::state_transition::identity_credit_transfer_transition::methods::IdentityCreditTransferTransitionMethodsV0;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 
+use dash_sdk::platform::transition::broadcast_request::sign_identity_transition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::transfer::TransferToIdentity;
 
@@ -24,6 +24,11 @@ impl IdentityWallet {
     /// Build and sign a transfer of `amount` credits of the identity `from_id` to the identity
     /// `to_id`, and record it as a pending operation before the host is asked to sign
     /// ([`Self::sign_credit_spend`]).
+    ///
+    /// Where the protocol has a separate witness (from version 16), the signature goes there: a
+    /// byte of it costs an eighth of one in the transaction. It is signed once, in one form. In
+    /// the first blocks of such a protocol version a node may still refuse a witness; the record
+    /// then stays open, and the same bytes are sent again.
     pub(crate) async fn sign_credit_transfer<S>(
         &self,
         from_id: &Identifier,
@@ -59,18 +64,17 @@ impl IdentityWallet {
             settings,
             &unsigned,
             |signing_key, nonce, version| async move {
-                IdentityCreditTransferTransition::try_from_identity(
+                let (unsigned, key) = IdentityCreditTransferTransition::prepare_transfer(
                     identity,
                     *to_id,
                     amount,
                     user_fee_increase,
-                    SignerRef(signer),
+                    signer,
                     Some(&signing_key),
                     nonce,
                     version,
-                    None,
-                )
-                .await
+                )?;
+                sign_identity_transition(unsigned, key, signer, None, version).await
             },
         )
         .await

@@ -50,10 +50,12 @@ impl PlatformWallet {
 
         // The same proved reads a restart resolves the record from. The proof of the result
         // wait shows the identity's balance, not that this transition executed: the kind says
-        // whether it decides anything all the same.
+        // whether it decides anything all the same. The receipt that can come with it does
+        // show that.
         let proof = waited.as_ref().ok().map(|waited| WaitProof {
             result: &waited.result,
             metadata: &waited.metadata,
+            receipt: waited.receipt,
         });
         let resolved = self.outbox().resolve(source, self, operation, proof).await;
         let nonce_proved_unused = matches!(resolved, Ok(Resolution::StillPossible));
