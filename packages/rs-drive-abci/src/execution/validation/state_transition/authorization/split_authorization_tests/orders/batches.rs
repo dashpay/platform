@@ -5,15 +5,22 @@ use dpp::consensus::basic::state_transition::StateTransitionMaxExpiringTreesExce
 use dpp::document::DocumentV0Getters;
 use dpp::ProtocolError;
 use drive::drive::RootTree;
+use tenderdash_abci::proto::google::protobuf::Timestamp;
 
 /// An index over 24 windows with nine properties below creates 504 trees and entries.
 fn wide(p: &Platform, indexes: u32, expires: bool) -> DataContract {
+    wide_over(p, indexes, 24, expires)
+}
+
+/// The same over so many windows.
+fn wide_over(p: &Platform, indexes: u32, windows: u32, expires: bool) -> DataContract {
+    let range = 100 * windows;
     let index = |place: u32| {
         let below = (0..9).map(|word| json!({ format!("word{word}"): "asc" }));
         let properties = [json!({ "$createdAt": "asc" })].into_iter().chain(below);
-        let mut window = json!({ "on": "$createdAt", "range": 2_400, "step": 100, "phase": place });
+        let mut window = json!({ "on": "$createdAt", "range": range, "step": 100, "phase": place });
         if expires {
-            window["ttl"] = 2_400.into();
+            window["ttl"] = range.into();
         }
         json!({
             "name": format!("index{place}"),
@@ -28,7 +35,7 @@ fn wide(p: &Platform, indexes: u32, expires: bool) -> DataContract {
     let words = (0..9).map(|word| format!("word{word}"));
     let mut content = json!({
         "$formatVersion": "1",
-        "id": Identifier::from([1; 32]),
+        "id": Identifier::from([2; 32]),
         "ownerId": Identifier::from([1; 32]),
         "version": 1,
         "documentSchemas": { "note": {
@@ -102,9 +109,14 @@ async fn creation(contract: &DataContract, who: &Sender, number: u8) -> Vec<Batc
 }
 
 async fn signed(who: &Sender, items: Vec<BatchedTransition>) -> Vec<u8> {
+    signed_with(who, items, 0).await
+}
+
+async fn signed_with(who: &Sender, items: Vec<BatchedTransition>, increase: u16) -> Vec<u8> {
     let batch = BatchTransitionV1 {
         owner_id: who.identity.id(),
         transitions: items,
+        user_fee_increase: increase,
         ..Default::default()
     };
     let mut batch = StateTransition::from(BatchTransition::V1(batch));
@@ -182,11 +194,19 @@ async fn should_not_order_a_batch_again_that_blocks_left_out_too_often() {
 
 /// Posts with these names in one batch.
 async fn posts(contract: &DataContract, who: &Sender, names: &[String]) -> Vec<u8> {
+    signed(who, post_items(contract, who, names, 1).await).await
+}
+
+async fn post_items(
+    contract: &DataContract,
+    who: &Sender,
+    names: &[String],
+    first: u8,
+) -> Vec<BatchedTransition> {
     let version = PlatformVersion::latest();
     let document_type = contract.document_type_for_name("post").unwrap();
     let mut items = Vec::new();
-    for (place, name) in names.iter().enumerate() {
-        let number = place as u8 + 1;
+    for (number, name) in (first..).zip(names) {
         let mut document: Document = DocumentV0 {
             owner_id: who.identity.id(),
             properties: BTreeMap::from([("name".to_string(), Value::Text(name.clone()))]),
@@ -211,7 +231,7 @@ async fn posts(contract: &DataContract, who: &Sender, names: &[String]) -> Vec<u
         );
         items.extend(items_of(create.await));
     }
-    signed(who, items).await
+    items
 }
 
 /// So many batches of two posts with the same name. The second one always fails, which only the block
@@ -247,6 +267,14 @@ async fn should_blame_nobody_for_a_batch_after_those_a_block_had_to_undo() {
     assert!(results.iter().all(|code| *code != Some(0)));
     results.resize(all.len(), None);
     assert_eq!(crowded_out_after(&p, 2, &all, &results), [4, 5, 6, 7, 8, 9]);
+    // The next block has room, and those that got away pay there.
+    drop(app);
+    let order = order_of(&mut p, &all[4..]);
+    let app = ConsensusAbciApplication::new(&p.platform);
+    let next = complete(&app, &order, &NOTHING, &go_on).unwrap();
+    let codes: Vec<_> = next.tx_results.iter().map(|one| one.code == 0).collect();
+    assert_eq!(kept(&next), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(codes, [false, false, false, true, true, true]);
 
     // Fewer that failed are no reason, nor are those that come after it, or run.
     let mut fewer = results.clone();
@@ -569,4 +597,223 @@ async fn should_judge_items_that_depend_on_each_other_by_the_last_state() {
     );
     assert_eq!(count, 0);
     assert!(left < balance && balance - left <= asked(&p, &conflicts));
+}
+
+/// A batch whose second item fails pays only for what ran, whatever the items behind it would have
+/// taken. So one that takes more than the part for batches goes only into one order in eight, unless
+/// there is room to spare.
+#[tokio::test]
+async fn should_take_a_large_batch_into_few_orders_while_others_wait() {
+    let mut p = platform_with_lock();
+    let contract = forum(&p);
+    let who = sender(&mut p, 45, dash_to_credits!(50.0));
+    let costs = PlatformVersion::latest().consensus.ordering.unwrap().costs;
+    // What names these posts have takes none of the time, and their size does.
+    let other = wide_over(&p, 1, 12, false);
+    let mut items = post_items(&contract, &who, &["x".to_string(), "x".to_string()], 1).await;
+    items.extend(creation(&other, &who, 1).await);
+    let large = signed(&who, items).await;
+    let own = run_cost(&p, &large);
+    assert!(
+        !own.is_long(&costs) && own.total() > cost_limit() / 3,
+        "{own:?}"
+    );
+    assert_eq!(check_transaction(&p, &large, false), (0, 0));
+    let to = sender(&mut p, 900, dash_to_credits!(1.0)).identity.id();
+    let mut all = vec![large.clone()];
+    for seed in 0..100 {
+        let who = sender(&mut p, 1_000 + 15 * seed, dash_to_credits!(5.0));
+        all.push(payment(&who, to, 1_000_000, 1).await.transaction);
+    }
+    for one in &all[1..] {
+        assert_eq!(check_transaction(&p, one, false), (0, 0));
+    }
+    let waiting: Vec<_> = all.iter().map(Vec::as_slice).collect();
+    let taken = |height, waiting: &[&[u8]]| {
+        let chosen = choose_for(&p, height, ENDLESS, waiting, EarlierOrders::default());
+        (chosen.contains(&0), chosen.len())
+    };
+    for height in 9..=16 {
+        let (is_in, count) = taken(height, &waiting);
+        assert_eq!(is_in, height == 12, "{height}");
+        assert!(is_in || count > 80, "{count}");
+        assert_eq!(taken(height, &waiting[..1]), (true, 1));
+    }
+
+    // A small one in front does not take the turn, and a second large one waits for the next.
+    let other_sender = sender(&mut p, 60, dash_to_credits!(50.0));
+    let small = posts(
+        &contract,
+        &other_sender,
+        &["y".to_string(), "z".to_string()],
+    )
+    .await;
+    let mut items = post_items(&contract, &other_sender, &["v".to_string()], 1).await;
+    items.extend(creation(&other, &other_sender, 1).await);
+    let second = signed(&other_sender, items).await;
+    for one in [&small, &second] {
+        assert_eq!(check_transaction(&p, one, false), (0, 0));
+    }
+    let both = [vec![&small[..], &large[..]], waiting.clone()].concat();
+    let chosen = choose_for(&p, 12, ENDLESS, &both, EarlierOrders::default());
+    assert!(chosen.starts_with(&[0, 1]), "{chosen:?}");
+    let both = [vec![&large[..], &second[..]], waiting[1..].to_vec()].concat();
+    let chosen = choose_for(&p, 12, ENDLESS, &both, EarlierOrders::default());
+    assert!(chosen.contains(&0) && !chosen.contains(&1), "{chosen:?}");
+    // Nobody waits longer because it is not sure that somebody pays.
+    let least = asked(&p, &large);
+    let poor = sender(&mut p, 75, least);
+    let mut items = post_items(&contract, &poor, &["x".to_string(), "x".to_string()], 1).await;
+    items.extend(creation(&other, &poor, 1).await);
+    let doubtful = signed(&poor, items).await;
+    assert_eq!(check_transaction(&p, &doubtful, false), (0, i64::MIN));
+    for height in 9..=16 {
+        let chosen = choose_for(&p, height, ENDLESS, &[&doubtful], EarlierOrders::default());
+        assert_eq!(chosen, [0], "{height}");
+    }
+
+    // The block undoes it, and its sender pays little.
+    let before = dash_to_credits!(50.0);
+    let (results, _, left) = after_a_block(&p, &contract, &who, std::slice::from_ref(&large), &[]);
+    assert_matches!(
+        results.as_slice(),
+        [StateTransitionExecutionResult::PaidConsensusError { .. }]
+    );
+    println!(
+        "LARGE {own:?} pays {} of {}",
+        before - left,
+        asked(&p, &large)
+    );
+}
+
+/// What ten blocks brought in which seven identities always had a failing batch waiting.
+#[derive(Debug, Default)]
+struct TenBlocks {
+    /// How many blocks each batch of others waited, or nothing when it is waiting still.
+    waited: Vec<Option<u64>>,
+    /// The payments in the smallest order.
+    fewest_payments: usize,
+    /// What the seven paid.
+    paid: Credits,
+    refused: usize,
+}
+
+/// Ten orders and their blocks. Each time all seven come back at once, and somebody else sends a batch
+/// and a hundred payments wait. Whoever bids more goes first, then whoever came first.
+async fn ten_blocks(bid: u16) -> TenBlocks {
+    let mut p = platform_with_lock();
+    let contract = forum(&p);
+    let mut bad = Vec::new();
+    for seed in 0..7 {
+        bad.push(sender(&mut p, 45 + 15 * seed, dash_to_credits!(5.0)));
+    }
+    let to = sender(&mut p, 900, dash_to_credits!(1.0)).identity.id();
+    let (mut honest, mut payers) = (Vec::new(), Vec::new());
+    for seed in 0..10 {
+        let who = sender(&mut p, 300 + 15 * seed, dash_to_credits!(5.0));
+        let names = [format!("a{seed}"), format!("b{seed}")];
+        honest.push(posts(&contract, &who, &names).await);
+    }
+    for seed in 0..100 {
+        payers.push(sender(&mut p, 1_000 + 15 * seed, dash_to_credits!(5.0)));
+    }
+    ready(&mut p, PlatformVersion::latest());
+    let balances = |p: &Platform| -> Credits {
+        let each = bad.iter().map(|who| {
+            let id = who.identity.id().to_buffer();
+            let balance = p.drive.fetch_identity_balance(id, None, VERSION);
+            balance.unwrap().unwrap()
+        });
+        each.sum()
+    };
+    let before = balances(&p);
+    let mut result = TenBlocks {
+        waited: vec![None; honest.len()],
+        fewest_payments: usize::MAX,
+        ..Default::default()
+    };
+    // With each one that waits: what it bids, when it came, and whose it is.
+    let mut waiting: Vec<(u16, u64, Option<usize>, Vec<u8>)> = Vec::new();
+    let mut left_out = Vec::new();
+    for round in 0..10 {
+        for (place, who) in bad.iter().enumerate() {
+            if waiting.iter().all(|one| one.2 != Some(place)) {
+                let name = format!("x{place}");
+                let first = 2 * round as u8 + 1;
+                let items = post_items(&contract, who, &[name.clone(), name], first).await;
+                waiting.push((bid, round, Some(place), signed_with(who, items, bid).await));
+            }
+        }
+        waiting.push((0, round, None, honest[round as usize].clone()));
+        waiting.sort_by_key(|(bid, came, ..)| (u16::MAX - bid, *came));
+        let batches = waiting.len();
+        let mut all: Vec<_> = waiting.iter().map(|one| one.3.clone()).collect();
+        for who in &payers {
+            let one = payment(who, to, 1_000_000, round + 1).await;
+            all.push(one.transaction);
+        }
+        let picked = picks(&p, &all, &[], &left_out);
+        let payments = picked[batches..].iter().filter(|one| **one).count();
+        result.fewest_payments = result.fewest_payments.min(payments);
+        let ordered = all.iter().zip(picked).filter(|(_, one)| *one);
+        let ordered: Vec<_> = ordered.map(|(one, _)| one.clone()).collect();
+
+        let raw = ordered.iter().map(|one| RawStateTransition {
+            transaction: one.clone(),
+            witness: None,
+        });
+        let mut order = process_at(&raw.collect::<Vec<_>>(), PlatformVersion::latest());
+        order.height = 3 + round as i64;
+        order.time = Some(Timestamp {
+            seconds: 1_006 + round as i64,
+            nanos: 0,
+        });
+        let app = ConsensusAbciApplication::new(&p.platform);
+        let built = complete(&app, &order, &NOTHING, &go_on).unwrap();
+        let block = only(&order, &kept(&built));
+        app.adopt_block(&block).unwrap();
+        let vote = RequestExtendVote {
+            hash: block.hash.clone(),
+            height: block.height,
+            round: 0,
+        };
+        app.extend_vote(vote).unwrap();
+        app.finalize_block(finalize(&p, &block, built.app_hash.clone()))
+            .unwrap();
+
+        let mut results = vec![None; ordered.len()];
+        for (place, ran) in kept(&built).into_iter().zip(&built.tx_results) {
+            results[place] = Some(ran.code);
+            result.refused += usize::from(ran.code != 0);
+            let at = honest.iter().position(|one| *one == ordered[place]);
+            if let Some(at) = at {
+                assert_eq!(ran.code, 0);
+                result.waited[at] = Some(round - at as u64);
+            }
+            waiting.retain(|one| one.3 != ordered[place]);
+        }
+        let crowded = crowded_out_after(&p, order.height as u64, &ordered, &results);
+        let missing = (0..ordered.len()).filter(|place| results[*place].is_none());
+        let blamed = missing.filter(|place| !crowded.contains(place));
+        left_out.extend(blamed.map(|place| ordered[place].clone()));
+        assert!(left_out.is_empty());
+    }
+    result.paid = before - balances(&p);
+    result
+}
+
+/// Whoever comes back with a failing batch each time stands behind the others who came before, so these
+/// wait for one block. With a higher bid the others wait, unless they bid more too, for as long as
+/// somebody pays for four refusals in each block. The payments go on either way.
+#[tokio::test]
+async fn should_let_failing_batches_delay_others_only_for_as_long_as_they_pay() {
+    let same = ten_blocks(0).await;
+    let higher = ten_blocks(100).await;
+    // The last one has come too late.
+    let (last, others) = same.waited.split_last().unwrap();
+    assert!(others.iter().all(|waited| *waited == Some(1)), "{same:?}");
+    assert!(last.is_none() && higher.waited.iter().all(Option::is_none));
+    assert_eq!((same.refused, higher.refused), (40, 40));
+    assert!(same.paid > 0 && higher.paid > same.paid, "{higher:?}");
+    assert!(same.fewest_payments.min(higher.fewest_payments) > 50);
 }

@@ -42,7 +42,9 @@ const KEPT_SHARE: u64 = 24;
 const SIGNER_SHARE: u64 = 8;
 
 /// The part of an order, one of so many, that batches of several items get while others wait. After a
-/// block had to undo some of them it runs no more, and their time is lost.
+/// block had to undo some of them it runs no more, and their time is lost. One of more than that waits
+/// for one order in so many as a long transition does, halfway between two of theirs. When its second
+/// item fails its sender pays only for what ran, and the time that was counted for the others is lost.
 const BATCH_SHARE: u64 = 3;
 
 /// A transition that was left out so often lately waits before it is ordered again.
@@ -154,7 +156,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let mut draw_work = 0;
         let mut choices = vec![OrderChoice::Later; draft.waiting.len()];
         let mut cost = 0_u64;
-        let mut batches_cost = 0_u64;
+        let (mut batches_cost, mut has_large) = (0_u64, false);
         let mut shares: BTreeMap<_, u64> = BTreeMap::new();
         let (mut crowded, mut doubtful) = (Vec::new(), Vec::new());
         // It costs nothing to send more of these, so everybody takes turns: signers, and among those
@@ -257,19 +259,25 @@ impl<C: CoreRPCLike> Platform<C> {
             let has_share =
                 share.is_none_or(|share| share + own.room(&costs) <= limit / SIGNER_SHARE);
             let is_batch = eligible(&transition, platform_version);
-            let is_too_much = is_batch
-                && batches_cost > 0
-                && batches_cost + own.room(&costs) > limit / BATCH_SHARE;
-            if !has_share || is_too_much {
+            if !has_share {
                 crowded.push((index, transition, own, bill, draws));
                 continue;
             }
+            let part = limit / BATCH_SHARE;
+            let is_large = is_batch && own.room(&costs) > part;
+            let is_too_much = match is_large {
+                true => has_large || draft.height % LONG_TURNS != LONG_TURNS / 2,
+                false => is_batch && batches_cost + own.room(&costs) > part,
+            };
             match judge(&mut ledger, &transition, bill.as_deref())? {
                 Verdict::Refused => choices[index] = OrderChoice::Refused,
                 Verdict::Doubtful(_) => {
                     let is_blamed = is_blamed(&mut ledger, &transition)?;
                     let rank = rank(&transition, bill.as_deref(), is_blamed);
                     doubtful.push((rank, (index, transition, own, bill, draws)));
+                }
+                Verdict::Funded(_) if is_too_much => {
+                    crowded.push((index, transition, own, bill, draws));
                 }
                 Verdict::Funded(booking) => {
                     let own = own.room(&costs);
@@ -278,6 +286,7 @@ impl<C: CoreRPCLike> Platform<C> {
                         cost += own;
                         draw_work += draws;
                         choices[index] = OrderChoice::Taken;
+                        has_large |= is_large;
                         if is_batch {
                             batches_cost += own;
                         }

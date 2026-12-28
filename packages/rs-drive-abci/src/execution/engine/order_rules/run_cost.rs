@@ -782,7 +782,8 @@ impl<C> Reads<'_, C> {
 impl<C> Platform<C> {
     /// Which transactions of an order, by their places, its block had no room for. That is no fault
     /// of whoever sent them. A batch of several items also counts when the block had undone as many
-    /// before it as may pay for that, or one of the same owner.
+    /// before it as may pay for that, or one of the same owner. One that failed with its first item
+    /// was not undone and counts all the same: to fail with the second costs no more.
     pub(super) fn crowded_out_v0(
         &self,
         ran: &RanOrder<'_>,
@@ -1896,7 +1897,8 @@ mod tests {
         let go = version.system_limits.max_time_range_ttl_drops_per_block;
         assert!(usual <= go.unwrap().into(), "{usual}");
         // The next block files a document anew under a value that it draws. The least such index has
-        // two levels, whose five trees may all be new again, and one more counts.
+        // two levels, whose five trees may all be new again, and one more counts. An index that leaves
+        // out what has no value gets those five only from the draw, and the creation counts all eleven.
         let come = u64::from(in_an_order(2, 11)) + most_trees(version).div_ceil(LONG_TURNS);
         let go = version
             .system_limits
