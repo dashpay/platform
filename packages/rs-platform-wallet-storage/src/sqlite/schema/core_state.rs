@@ -551,8 +551,9 @@ pub fn apply_truncation(
     Ok(removed.into_iter().collect())
 }
 
-/// Store a transaction whose block is gone as unconfirmed, in the context the wallet gives it: its
-/// lock is a row of its own.
+/// Store a transaction whose block is gone as unconfirmed, with the InstantSend lock the store
+/// holds of it: a record that says it is locked is what settles a payment and keeps its inputs
+/// claimed.
 fn unconfirm_transaction(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
@@ -572,7 +573,21 @@ fn unconfirm_transaction(
                     "core_transactions.txid disagrees with the kept record's txid",
                 ));
             }
-            record.update_context(TransactionContext::Mempool);
+            let lock: Option<(i64, Vec<u8>)> = tx
+                .query_row(
+                    "SELECT length(islock_blob), islock_blob FROM core_instant_locks \
+                     WHERE wallet_id = ?1 AND txid = ?2",
+                    params![wallet_id.as_slice(), key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            record.update_context(match lock {
+                Some((len, lock)) => {
+                    blob::check_size(len)?;
+                    TransactionContext::InstantSend(blob::decode(&lock)?)
+                }
+                None => TransactionContext::Mempool,
+            });
             Some(blob::encode(&record)?)
         }
         // A row that only gave its coins a height.

@@ -389,6 +389,11 @@ impl WalletPersister {
         self.commits.settle()
     }
 
+    /// Write what is owed, so a read finds the store as the wallet left it.
+    pub(crate) fn write_owed(&self) -> Result<(), PersistenceError> {
+        self.commits.in_order(|_| Ok(()))
+    }
+
     /// Whether everything this wallet holds in memory is on disk, for a caller about to drop the
     /// other record of it: a private payment's journal record goes only once the request that
     /// settles it is stored.

@@ -752,6 +752,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             (out, info.rewind_barrier.truncations())
         };
 
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        // A fork the store still owes would leave records of blocks that are gone.
+        if let Err(error) = self.persister.write_owed() {
+            tracing::debug!(%error, "sent payments wait: the store is behind the wallet");
+            return Ok(0);
+        }
+
         let mut confirmed = 0usize;
         let mut transient_misses = crate::wallet::persister::TransientMissTally::default();
         let mut permanent_read_failure: Option<crate::changeset::PersistenceError> = None;

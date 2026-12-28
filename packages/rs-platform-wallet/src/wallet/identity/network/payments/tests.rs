@@ -343,6 +343,7 @@ struct RecordStorePersister {
     not_wallet_funded: Mutex<BTreeSet<dashcore::Txid>>,
     allow_stores_then_fail: Mutex<Option<usize>>,
     enumeration_unsupported: Mutex<bool>,
+    store_failure_kind: Mutex<Option<PersistenceErrorKind>>,
     list_wallet_core_txids_calls: Mutex<usize>,
     get_core_tx_record_calls: Mutex<usize>,
 }
@@ -355,7 +356,13 @@ impl PlatformWalletPersistence for RecordStorePersister {
     ) -> Result<(), PersistenceError> {
         let mut budget = self.allow_stores_then_fail.lock().unwrap();
         match budget.as_mut() {
-            Some(0) => Err(PersistenceError::backend("injected store failure")),
+            Some(0) => Err(PersistenceError::backend_with_kind(
+                self.store_failure_kind
+                    .lock()
+                    .unwrap()
+                    .unwrap_or(PersistenceErrorKind::Fatal),
+                "injected store failure",
+            )),
             Some(remaining) => {
                 *remaining -= 1;
                 Ok(())
@@ -4920,6 +4927,67 @@ async fn confirm_flips_sent_payment_pending_to_confirmed() {
         read_entry(iw, &wallet_id, &owner, &txid).await.status,
         PaymentStatus::Confirmed
     );
+}
+
+/// The records of a store that is behind the wallet may be of blocks a fork has dropped.
+#[tokio::test]
+async fn should_read_no_payment_evidence_from_a_store_that_owes_a_write() {
+    use crate::wallet::identity::types::dashpay::payment::PaymentEntry;
+    use key_wallet::managed_account::transaction_record::{
+        TransactionDirection, TransactionRecord,
+    };
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+
+    let persister = Arc::new(RecordStorePersister::default());
+    let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let iw = wallet.identity();
+    let p = fixtures::writer(wallet_id, &persister);
+    let record = TransactionRecord::new(
+        fixtures::transaction(2, Vec::new(), Vec::new()),
+        fixtures::BIP44,
+        TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0)),
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        Vec::new(),
+        Vec::new(),
+        0,
+    );
+    {
+        let mut wm = iw.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.add_owner(identifier(0xAA), wallet_id, &p);
+        info.managed_mut(&identifier(0xAA))
+            .record_dashpay_payment(
+                record.txid.to_string(),
+                PaymentEntry::new_sent(identifier(0xBB), 1, None),
+                &p,
+            )
+            .unwrap();
+    }
+    persister
+        .records
+        .lock()
+        .unwrap()
+        .insert(record.txid, record);
+
+    *persister.store_failure_kind.lock().unwrap() = Some(PersistenceErrorKind::Transient);
+    *persister.allow_stores_then_fail.lock().unwrap() = Some(0);
+    wallet
+        .persister()
+        .store_or_owe(PlatformWalletChangeSet {
+            core: Some(crate::changeset::CoreChangeSet {
+                last_processed_height: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 0);
+    assert_eq!(*persister.get_core_tx_record_calls.lock().unwrap(), 0);
+
+    *persister.allow_stores_then_fail.lock().unwrap() = None;
+    assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 1);
 }
 
 /// The evidence for a confirmation is read before the wallet is locked. A fork in between may have

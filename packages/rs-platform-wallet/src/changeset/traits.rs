@@ -380,6 +380,9 @@ pub trait PlatformWalletPersistence: Send + Sync {
     ///   lock of it, because the wallet has taken back the coins it spent.
     /// - [`ChainTruncation::restored_outpoints`] become unspent. No other coin does: the wallet
     ///   does not hold it, so it would not see it spent again.
+    /// - A sent DashPay payment stored as confirmed is pending again when its transaction goes
+    ///   ([`PaymentEntry::unconfirm`](crate::wallet::identity::PaymentEntry::unconfirm)): nothing
+    ///   later would tell that its confirmation is gone.
     /// - The stored `synced_height` and `last_processed_height` come down to the height when they
     ///   are above it.
     ///

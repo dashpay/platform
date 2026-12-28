@@ -1,8 +1,6 @@
 //! A fork reaches the store as a write of its own, between the rounds around it.
 
-use super::sent_payment_verdict_tests::{
-    owner, sent_transaction, stored_status, wallet_with_payment,
-};
+use super::sent_payment_verdict_tests::{sent_transaction, stored_status, wallet_with_payment};
 use super::*;
 use crate::changeset::PersistenceErrorKind;
 use crate::test_support::{RecordedWrite, RecordingPersister};
@@ -123,17 +121,26 @@ async fn should_store_a_refused_fork_before_anything_later() {
     ));
     queue.register(wallet_id);
     store.fail_next_store(PersistenceErrorKind::Transient);
+    let cursors = DurableCursors::default();
+    cursors
+        .lock()
+        .await
+        .insert(wallet_id, DurableCursor::at(FORK + 2));
 
     let faulted = adapt(
         &wallet_manager,
         &queue,
-        &DurableCursors::default(),
+        &cursors,
         vec![fork(wallet_id, Vec::new()), block(wallet_id, FORK + 1)],
     )
     .await;
 
     assert!(faulted, "a refused fork holds the sync height back");
     assert_eq!(order(&store), ["fork 100", "101"]);
+    assert_eq!(
+        cursors.lock().await.get(&wallet_id),
+        Some(&DurableCursor::at(FORK))
+    );
 }
 
 #[tokio::test]
@@ -154,32 +161,22 @@ async fn should_not_offer_a_fork_to_a_store_that_cannot_follow_one() {
     assert_eq!(order(&store), ["101"]);
 }
 
-/// The payment's status in memory after a fork, and in the round stored after it.
+/// The payment's status in memory once the adapter has handled a fork.
 async fn payment_after_a_fork(
     before: PaymentStatus,
     store: RecordingPersister,
     named: Vec<Txid>,
-) -> (PaymentStatus, Option<PaymentStatus>) {
+) -> PaymentStatus {
     let (wallet_manager, wallet_id, txid) =
         wallet_with_payment(PaymentDirection::Sent, before).await;
-    let store = Arc::new(store.attesting(PersistenceCapabilities::DASHPAY_PAYMENTS));
-
     adapt(
         &wallet_manager,
-        &store,
+        &Arc::new(store),
         &DurableCursors::default(),
         vec![fork(wallet_id, named)],
     )
     .await;
-
-    let stored = store.writes().into_iter().find_map(|write| match write {
-        RecordedWrite::Changes(round) => round.dashpay_payments_overlay,
-        RecordedWrite::Truncation(_) => None,
-    });
-    (
-        stored_status(&wallet_manager, &wallet_id, &txid).await,
-        stored.map(|overlay| overlay[&owner()][&txid].status),
-    )
+    stored_status(&wallet_manager, &wallet_id, &txid).await
 }
 
 #[tokio::test]
@@ -194,12 +191,12 @@ async fn should_return_a_payment_to_pending_when_a_fork_drops_its_block() {
     ] {
         assert_eq!(
             payment_after_a_fork(PaymentStatus::Confirmed, follower(removed), named).await,
-            (PaymentStatus::Pending, Some(PaymentStatus::Pending))
+            PaymentStatus::Pending
         );
     }
     assert_eq!(
         payment_after_a_fork(PaymentStatus::Failed, follower(vec![]), vec![payment]).await,
-        (PaymentStatus::Failed, None)
+        PaymentStatus::Failed
     );
 }
 
@@ -214,7 +211,7 @@ async fn should_leave_a_payment_confirmed_when_the_store_keeps_its_block() {
     for store in [RecordingPersister::new(), refusing] {
         assert_eq!(
             payment_after_a_fork(PaymentStatus::Confirmed, store, named.clone()).await,
-            (PaymentStatus::Confirmed, None)
+            PaymentStatus::Confirmed
         );
     }
 }

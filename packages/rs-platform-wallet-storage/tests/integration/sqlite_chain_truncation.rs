@@ -21,18 +21,23 @@ use dashcore::{
     Address, Block, BlockHash, CompactTarget, Network, OutPoint, PubkeyHash, Transaction, TxIn,
     TxMerkleNode, TxOut, Txid,
 };
+use dpp::prelude::Identifier;
 use key_wallet::{
     bip32::ChildIndex,
+    transaction_checking::TransactionContext,
     wallet::{initialization::WalletAccountCreationOptions, ManagedWalletInfo},
     WalletCoreBalance,
 };
 use platform_wallet::{
     changeset::{
-        spawn_wallet_event_adapter, AccountRegistrationEntry, ChainTruncation,
-        PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
+        spawn_wallet_event_adapter, AccountRegistrationEntry, ChainTruncation, IdentityChangeSet,
+        IdentityEntry, PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
     },
     key_wallet_manager::{WalletEvent, WalletInterface, WalletManager},
-    wallet::platform_wallet::{PlatformWalletInfo, WalletId},
+    wallet::{
+        identity::{IdentityStatus, PaymentEntry, PaymentStatus},
+        platform_wallet::{PlatformWalletInfo, WalletId},
+    },
 };
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use proptest::prelude::*;
@@ -658,6 +663,57 @@ fn reported_truncation(events: Vec<WalletEvent>) -> ChainTruncation {
         .expect("the fork is reported")
 }
 
+/// Store an identity of `wallet_id` that sent each of `payments`, all confirmed.
+fn store_confirmed_payments(store: &Store, wallet_id: WalletId, payments: &[Txid]) {
+    let id = Identifier::from([0xA1; 32]);
+    let entry = IdentityEntry {
+        id,
+        balance: 0,
+        revision: 1,
+        identity_index: Some(0),
+        last_updated_balance_block_time: None,
+        last_synced_keys_block_time: None,
+        dpns_names: Vec::new(),
+        contested_dpns_names: Vec::new(),
+        status: IdentityStatus::Active,
+        wallet_id: Some(wallet_id),
+        dashpay_profile: None,
+        dashpay_payments: payments
+            .iter()
+            .map(|txid| {
+                let mut payment = PaymentEntry::new_sent(Identifier::from([0xB1; 32]), 1, None);
+                payment.status = PaymentStatus::Confirmed;
+                (txid.to_string(), payment)
+            })
+            .collect(),
+        contact_profiles: Default::default(),
+        ignored_senders: Default::default(),
+    };
+    store
+        .persister()
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                identities: Some(IdentityChangeSet {
+                    identities: [(id, entry)].into_iter().collect(),
+                    removed: Default::default(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+fn stored_payment(store: &Store, wallet_id: WalletId, txid: &Txid) -> PaymentStatus {
+    let loaded = store.persister().load().unwrap();
+    loaded.wallets[&wallet_id]
+        .identity_manager
+        .wallet_identities[&wallet_id][&0]
+        .dashpay()
+        .payments[&txid.to_string()]
+        .status
+}
+
 /// A restart hands the wallet its coins without the transactions behind them, so a fork that
 /// follows it names none: the store finds the replaced blocks by their height.
 #[tokio::test]
@@ -675,6 +731,7 @@ async fn should_follow_a_fork_that_names_no_transaction() {
         .await;
     session.chain.sync().await;
     session.step().await;
+    store_confirmed_payments(&session.store, wallet_id, &[kept.txid(), removed.txid()]);
     session.store.restart(wallet_id);
 
     let truncation = ChainTruncation {
@@ -688,6 +745,28 @@ async fn should_follow_a_fork_that_names_no_transaction() {
             .store_chain_truncation(wallet_id, &truncation)
             .unwrap();
         assert_eq!(answer, Some(gone), "{delivery}");
+        // In the same write: no later one would tell that the confirmation is gone.
+        assert_eq!(
+            stored_payment(&session.store, wallet_id, &removed.txid()),
+            PaymentStatus::Pending,
+            "{delivery}"
+        );
+        assert_eq!(
+            stored_payment(&session.store, wallet_id, &kept.txid()),
+            PaymentStatus::Confirmed,
+            "{delivery}"
+        );
+        let record = session
+            .store
+            .persister()
+            .get_core_tx_record(wallet_id, &kept.txid())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            record.context,
+            TransactionContext::InstantSend(instant_lock(&kept)),
+            "{delivery}"
+        );
 
         let restored = session.store.restored_view(wallet_id);
         assert_eq!(

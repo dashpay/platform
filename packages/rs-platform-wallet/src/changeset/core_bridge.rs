@@ -613,36 +613,22 @@ async fn run_wallet_event_adapter<P>(
         // Registering a wallet takes this lock too, so what is projected for a wallet removed
         // meanwhile is not committed to one registered again under its id.
         let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
-        let unmined = match chain_truncation(&event) {
-            Some((wallet_id, truncation)) => {
-                commit_truncation(
-                    &persister_for_commit,
-                    wallet_id,
-                    truncation,
-                    &fault,
-                    &sync_fault,
-                    &freeze_logged,
-                    &mut cursors,
-                )
-                .await
-            }
-            None => Vec::new(),
-        };
+        if let Some((wallet_id, truncation)) = chain_truncation(&event) {
+            let unmined = commit_truncation(
+                &persister_for_commit,
+                wallet_id,
+                truncation,
+                &fault,
+                &sync_fault,
+                &freeze_logged,
+                &mut cursors,
+            )
+            .await;
+            unconfirm_sent_payments(&wallet_manager, &wallet_id, &unmined).await;
+        }
         let mut batch: BTreeMap<WalletId, WalletBatch> = BTreeMap::new();
         let mut closed = false;
         project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch).await;
-        if !unmined.is_empty() {
-            // Once the store no longer holds their blocks, or no pass over its records could leave
-            // them pending.
-            let wallet_id = event.wallet_id();
-            let evidence = unmined
-                .iter()
-                .map(|txid| (txid.to_string(), SentPaymentEvidence::Unmined))
-                .collect();
-            let payments = apply_sent_payment_evidence(&wallet_manager, wallet_id, evidence).await;
-            merge_payment_overlays(&mut batch.entry(wallet_id).or_default().payments, payments);
-        }
-
         let mut folded = 1usize;
         while folded < ADAPTER_STORE_BATCH_LIMIT {
             match receiver.try_recv() {
@@ -785,6 +771,46 @@ fn chain_truncation(event: &WalletEvent) -> Option<(WalletId, ChainTruncation)> 
     }
 }
 
+fn lower_durable_cursor(
+    cursors: &mut BTreeMap<WalletId, DurableCursor>,
+    wallet_id: WalletId,
+    height: u32,
+) {
+    if let Some(cursor) = cursors.get_mut(&wallet_id) {
+        if cursor.height > height {
+            *cursor = DurableCursor::at(height);
+        }
+    }
+}
+
+/// Follow in memory what the store did, or will do, to the wallet's sent payments when it gave up
+/// the blocks of `unmined`.
+async fn unconfirm_sent_payments(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: &WalletId,
+    unmined: &[Txid],
+) {
+    if unmined.is_empty() {
+        return;
+    }
+    let mut wm = wallet_manager.write().await;
+    let Some(info) = wm.get_wallet_info_mut(wallet_id) else {
+        return;
+    };
+    for owner in info.identity_manager.identity_ids() {
+        let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
+            continue;
+        };
+        for txid in unmined {
+            if let Some(payment) = managed.dashpay_payments_mut().get_mut(&txid.to_string()) {
+                if payment.unconfirm() {
+                    tracing::info!(%owner, %txid, "a chain fork dropped a sent DashPay payment's block");
+                }
+            }
+        }
+    }
+}
+
 /// Have the store follow a fork, in a write of its own.
 ///
 /// A refusal is treated as for a round of changes: the wallet's sync height is held back, and the
@@ -820,11 +846,7 @@ where
             .await
         {
             Ok(ForkRound::Stored(removed)) => {
-                if let Some(cursor) = cursors.get_mut(&wallet_id) {
-                    if cursor.height > height {
-                        *cursor = DurableCursor::at(height);
-                    }
-                }
+                lower_durable_cursor(cursors, wallet_id, height);
                 unmined.extend(removed);
                 return unmined;
             }
@@ -839,7 +861,11 @@ where
             }
             Ok(ForkRound::WalletRemoved) => return Vec::new(),
             Ok(ForkRound::Refused(error)) => {
-                if !error.is_reissuable() {
+                if error.is_reissuable() {
+                    // It is written before anything later of the wallet, so this is what the store
+                    // holds by the time anyone builds on the cursor.
+                    lower_durable_cursor(cursors, wallet_id, height);
+                } else {
                     unmined.clear();
                 }
                 error.to_string()
@@ -1499,15 +1525,13 @@ enum SentPaymentEvidence {
     /// The transaction reached a context that is final for DashPay display —
     /// mined, or InstantSend-locked.
     Final,
-    /// A fork took the block that held the transaction, and no InstantSend lock keeps it.
-    Unmined,
 }
 
 fn next_sent_payment_status(
     current: PaymentStatus,
     evidence: SentPaymentEvidence,
 ) -> Option<PaymentStatus> {
-    use SentPaymentEvidence::{Final, Swept, Unmined};
+    use SentPaymentEvidence::{Final, Swept};
     match (current, evidence) {
         (PaymentStatus::Pending, Swept) => Some(PaymentStatus::Failed),
         (PaymentStatus::Confirmed, Swept) => Some(PaymentStatus::Failed),
@@ -1515,8 +1539,6 @@ fn next_sent_payment_status(
         (PaymentStatus::Pending, Final) => Some(PaymentStatus::Confirmed),
         (PaymentStatus::Failed, Final) => Some(PaymentStatus::Confirmed),
         (PaymentStatus::Confirmed, Final) => None,
-        (PaymentStatus::Confirmed, Unmined) => Some(PaymentStatus::Pending),
-        (PaymentStatus::Pending | PaymentStatus::Failed, Unmined) => None,
     }
 }
 
@@ -1547,7 +1569,7 @@ fn sent_payment_evidence(event: &WalletEvent) -> Vec<(String, SentPaymentEvidenc
         WalletEvent::BlockProcessed {
             inserted, updated, ..
         } => finality(inserted.iter().chain(updated.iter())),
-        // What a fork unmined is for the store to say (`commit_truncation`).
+        // What a fork unmined is for the store to say (`unconfirm_sent_payments`).
         WalletEvent::SyncHeightAdvanced { .. }
         | WalletEvent::ChainLockProcessed { .. }
         | WalletEvent::ChainTruncated { .. } => Vec::new(),
@@ -1558,24 +1580,12 @@ pub(crate) async fn sent_payment_verdicts(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     event: &WalletEvent,
 ) -> PaymentOverlay {
-    apply_sent_payment_evidence(
-        wallet_manager,
-        event.wallet_id(),
-        sent_payment_evidence(event),
-    )
-    .await
-}
-
-/// Move the sent payments of `wallet_id` that `evidence` names, and return the ones that moved.
-async fn apply_sent_payment_evidence(
-    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    wallet_id: WalletId,
-    evidence: Vec<(String, SentPaymentEvidence)>,
-) -> PaymentOverlay {
     let mut overlay = PaymentOverlay::default();
+    let evidence = sent_payment_evidence(event);
     if evidence.is_empty() {
         return overlay;
     }
+    let wallet_id = event.wallet_id();
 
     {
         let wm = wallet_manager.read().await;

@@ -115,6 +115,42 @@ pub fn apply(
     Ok(())
 }
 
+/// Take back the confirmation of the wallet's sent payments among `unmined`, transactions a chain
+/// fork removed. Returns whether a payment moved.
+pub fn unconfirm_payments(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    unmined: &[dashcore::Txid],
+) -> Result<bool, WalletStorageError> {
+    if unmined.is_empty() {
+        return Ok(false);
+    }
+    let mut moved: BTreeMap<Identifier, BTreeMap<String, PaymentEntry>> = BTreeMap::new();
+    {
+        let mut stmt = tx.prepare_cached(
+            "SELECT length(entry_blob), entry_blob, entry_format FROM identities \
+             WHERE wallet_id IS ?1",
+        )?;
+        let mut rows = stmt.query(params![super::wallet_id_to_param(wallet_id)])?;
+        while let Some(row) = rows.next()? {
+            blob::check_size(row.get(0)?)?;
+            let payload: Vec<u8> = row.get(1)?;
+            let entry: IdentityEntry = decode_identity(&payload, row.get(2)?)?;
+            for txid in unmined {
+                let txid = txid.to_string();
+                let Some(mut payment) = entry.dashpay_payments.get(&txid).cloned() else {
+                    continue;
+                };
+                if payment.unconfirm() {
+                    moved.entry(entry.id).or_default().insert(txid, payment);
+                }
+            }
+        }
+    }
+    apply(tx, wallet_id, None, Some(&moved))?;
+    Ok(!moved.is_empty())
+}
+
 /// Fold the overlay's rows into each owning identity's authoritative
 /// `entry_blob`, one identity at a time, inside the caller's transaction.
 ///

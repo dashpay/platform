@@ -1855,6 +1855,10 @@ fn truncate_chain_in_one_tx(
     let tx = conn.transaction()?;
     let removed = schema::core_state::apply_truncation(&tx, wallet_id, truncation)?;
     schema::versions::bump_domain(&tx, wallet_id, schema::versions::Domain::Core)?;
+    if schema::dashpay::unconfirm_payments(&tx, wallet_id, &removed)? {
+        let domain = schema::versions::Domain::DashpayPaymentsOverlay;
+        schema::versions::bump_domain(&tx, wallet_id, domain)?;
+    }
     tx.commit().map_err(WalletStorageError::from_commit)?;
     Ok(removed)
 }
