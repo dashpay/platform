@@ -1507,9 +1507,10 @@ pub enum PlatformWalletFFIResultCode {
     /// with what takes it further. The host shows them and lets the user
     /// resume one, or pay with a new lock after a warning that both may be
     /// paid: it then passes each lock to
-    /// `platform_wallet_acknowledge_unfinished_asset_lock` and calls again.
-    /// That call is a new payment. It is refused again for a lock that became
-    /// unfinished meanwhile.
+    /// `platform_wallet_acknowledge_unfinished_asset_lock` and calls again,
+    /// unless a lock turns out to be used (24): see there. That call is a new
+    /// payment. It is refused again for a lock that became unfinished
+    /// meanwhile.
     ///
     /// Returned by `platform_wallet_register_identity_with_funding_signer`,
     /// `platform_wallet_top_up_identity_with_funding_signer` and
