@@ -30,12 +30,21 @@ export function imageKeyFingerprint(key) {
 export const PLATFORM_COSIGN_SIGNERS = Object.freeze([{
   id: 'shumkov',
   keys: [{
-    file: 'shumkov.pub',
-    primary: '19E460D55429A91B40E9E7C5EDBC0AA6BC1AA13C',
+    file: 'shumkov-yk42009000.pub',
+    primary: '5EBA22DCDA73CCA5A7ACA6CAB9EC412AD49AF8A0',
     pem: `-----BEGIN PUBLIC KEY-----
-MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEjUeuO7SsERaqTFul/eg2vh4/SObsWeoq
-eHL9cOCq/JPVgmluhqiuF/XSt7fYvmGq1amYl4nAH1zNgfUDHFBQIgCe1IZDnHPB
-q0F2FkZpG2kEnGvsposxKKO8EASJi472
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAERF0ceAfFqVH1Cie5DUES+o5ZGaIMWxmO
+fIs1T4F18GoKLhj1BH2vFwpeugU8LD7NmYseBJbP2TyZKc8uifR2wr4Z/rGb+NZP
+dt4wIofU4rLRY8rhNqtpBnm1BHZBcjAR
+-----END PUBLIC KEY-----
+`,
+  }, {
+    file: 'shumkov-yk42009003.pub',
+    primary: '5EBA22DCDA73CCA5A7ACA6CAB9EC412AD49AF8A0',
+    pem: `-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEbIeyOMxVOlYCay46GkMh3RSP5P6F1Z8h
+KUPDjG5FBSot+oE5FHh3RHsjAPGVgfk4bQPxP1odEhIHCEkhSp+ZEts676B2R4mB
+y0AuMzw8U8ijxviLyAUuQezL87vln0U/
 -----END PUBLIC KEY-----
 `,
   }],
