@@ -145,6 +145,13 @@ pub(crate) trait RoundStore {
 
     fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> ForkRound;
 
+    /// Whether a fork the store refused waits to be offered again.
+    fn owes_fork(&self) -> bool {
+        false
+    }
+
+    fn retry_forks(&self) {}
+
     /// Transactions a fork removed from the store that the wallet has not followed yet, also by a
     /// fork the store took after refusing it.
     fn unmined(&self) -> Vec<(WalletId, BTreeSet<Txid>)> {
@@ -204,6 +211,14 @@ impl RoundStore for CommitQueue {
             Err(_) if commits.is_retired() => ForkRound::WalletRemoved,
             answer => answer.into(),
         }
+    }
+
+    fn owes_fork(&self) -> bool {
+        self.owes_fork()
+    }
+
+    fn retry_forks(&self) {
+        self.retry_forks();
     }
 
     fn unmined(&self) -> Vec<(WalletId, BTreeSet<Txid>)> {
@@ -634,6 +649,13 @@ async fn run_wallet_event_adapter<P>(
         // Registering a wallet takes this lock too, so what is projected for a wallet removed
         // meanwhile is not committed to one registered again under its id.
         let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
+        // Before the events are looked at: one may confirm on the new branch what the fork took.
+        if persister_for_commit.owes_fork() {
+            let store = Arc::clone(&persister_for_commit);
+            if let Err(panic) = tokio::task::spawn_blocking(move || store.retry_forks()).await {
+                tracing::error!(error = %panic, "the store panicked on a fork it had refused");
+            }
+        }
         let mut unmined = Vec::new();
         if let Some((wallet_id, truncation)) = chain_truncation(&event) {
             let removed = commit_truncation(
@@ -654,7 +676,10 @@ async fn run_wallet_event_adapter<P>(
         let mut closed = false;
         project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch).await;
         let mut folded = 1usize;
-        while folded < ADAPTER_STORE_BATCH_LIMIT {
+        // A fork refused just now is offered again before the next event.
+        let refused =
+            matches!(event, WalletEvent::ChainTruncated { .. }) && persister_for_commit.owes_fork();
+        while !refused && folded < ADAPTER_STORE_BATCH_LIMIT {
             match receiver.try_recv() {
                 Ok(fork @ WalletEvent::ChainTruncated { .. }) => {
                     next_fork = Some(fork);

@@ -1,6 +1,8 @@
 //! A fork reaches the store as a write of its own, between the rounds around it.
 
-use super::sent_payment_verdict_tests::{sent_transaction, stored_status, wallet_with_payment};
+use super::sent_payment_verdict_tests::{
+    chainlocked_reinstatement, owner, sent_transaction, stored_status, wallet_with_payment,
+};
 use super::*;
 use crate::changeset::PersistenceErrorKind;
 use crate::test_support::{RecordedWrite, RecordingPersister};
@@ -255,4 +257,53 @@ async fn should_leave_a_payment_confirmed_when_the_store_keeps_its_block() {
             PaymentStatus::Confirmed
         );
     }
+}
+
+/// The new branch mines the payment again while the store still owes the fork. The fork takes the
+/// old confirmation first, then the block gives the new one, in the wallet and in the store.
+#[tokio::test]
+async fn should_keep_a_payment_confirmed_that_is_mined_again_before_a_refused_fork_is_stored() {
+    let payment = sent_transaction().txid();
+    let (wallet_manager, wallet_id, txid) =
+        wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Confirmed).await;
+    let store = Arc::new(
+        RecordingPersister::new()
+            .following_forks(vec![payment])
+            .attesting(PersistenceCapabilities::DASHPAY_PAYMENTS),
+    );
+    let queue = Arc::new(CommitQueue::new(
+        Arc::clone(&store) as Arc<dyn PlatformWalletPersistence>
+    ));
+    queue.register(wallet_id);
+    store.fail_next_store(PersistenceErrorKind::Transient);
+
+    adapt(
+        &wallet_manager,
+        &queue,
+        &DurableCursors::default(),
+        vec![
+            fork(wallet_id, vec![payment]),
+            chainlocked_reinstatement(wallet_id),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        stored_status(&wallet_manager, &wallet_id, &txid).await,
+        PaymentStatus::Confirmed
+    );
+    assert!(!queue.owes_fork() && queue.unmined().is_empty());
+    let after_the_fork = store
+        .writes()
+        .into_iter()
+        .skip_while(|write| !matches!(write, RecordedWrite::Truncation(_)))
+        .find_map(|write| match write {
+            RecordedWrite::Changes(round) => round.dashpay_payments_overlay,
+            RecordedWrite::Truncation(_) => None,
+        })
+        .expect("the new confirmation is stored after the fork");
+    assert_eq!(
+        after_the_fork[&owner()][&txid].status,
+        PaymentStatus::Confirmed
+    );
 }

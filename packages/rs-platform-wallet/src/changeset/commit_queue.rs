@@ -59,6 +59,8 @@ pub(crate) struct WalletCommits {
     /// before then would store a payment as confirmed again, so every change is stored without
     /// those confirmations.
     unmined: Mutex<BTreeSet<Txid>>,
+    /// Whether [`Self::owed`] holds a fork.
+    owes_fork: AtomicBool,
 }
 
 /// A write a wallet owes its backend.
@@ -123,6 +125,7 @@ impl CommitQueue {
             lost: AtomicBool::new(false),
             registration_slots: Mutex::default(),
             unmined: Mutex::default(),
+            owes_fork: AtomicBool::new(false),
         }
     }
 
@@ -133,6 +136,25 @@ impl CommitQueue {
             .map(|(wallet_id, commits)| (*wallet_id, commits.unmined()))
             .filter(|(_, unmined)| !unmined.is_empty())
             .collect()
+    }
+
+    /// Whether a wallet's backend has yet to take a fork it refused.
+    pub(crate) fn owes_fork(&self) -> bool {
+        locked(&self.wallets)
+            .values()
+            .any(|commits| commits.owes_fork.load(Ordering::SeqCst))
+    }
+
+    /// Offer the owed forks to the backend again, each behind what its wallet owed before it.
+    pub(crate) fn retry_forks(&self) {
+        let owing: Vec<_> = locked(&self.wallets)
+            .values()
+            .filter(|commits| commits.owes_fork.load(Ordering::SeqCst))
+            .map(Arc::clone)
+            .collect();
+        for commits in owing {
+            commits.try_settle();
+        }
     }
 
     /// [`WalletCommits::try_settle`] every wallet, and answer with the worst outcome. A store of a
@@ -318,6 +340,7 @@ impl WalletCommits {
         let answer = self.write_after_owed(&mut owed, |_| self.write(&mut fork));
         if answer.as_ref().is_err_and(PersistenceError::is_reissuable) {
             owed.push_back(fork);
+            self.owes_fork.store(true, Ordering::SeqCst);
         }
         answer
     }
@@ -411,6 +434,15 @@ impl WalletCommits {
     }
 
     fn write_owed(&self, owed: &mut VecDeque<Owed>) -> Result<(), PersistenceError> {
+        let written = self.write_each_owed(owed);
+        let owes_fork = owed
+            .iter()
+            .any(|write| matches!(write, Owed::Truncation(_)));
+        self.owes_fork.store(owes_fork, Ordering::SeqCst);
+        written
+    }
+
+    fn write_each_owed(&self, owed: &mut VecDeque<Owed>) -> Result<(), PersistenceError> {
         // Taken out while it is written, so one whose store panics is not tried again.
         while let Some(mut write) = owed.pop_front() {
             if let Err(retired) = self.refuse_once_retired() {
