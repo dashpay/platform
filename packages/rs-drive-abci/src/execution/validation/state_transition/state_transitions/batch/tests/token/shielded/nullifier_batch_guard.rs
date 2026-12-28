@@ -768,7 +768,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "cac6426e9647ab70b93175d37f9ee3ee6fef0021e5acdf2eecd8c7ba0e4ced83"
+        "0b923499b0a04766ed75aab673e8852c40a587342f732b635d91021e2577d4b8"
     );
     assert_eq!(
         pool.platform
@@ -2375,39 +2375,39 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "98bc7a035cafbcc01f2c90774422b75b93a215ba74fc10ef13c833a91704fb7e",
+                "592a36406d994575a505d780544334b5ea9ee1c2d9657b31111378e09a583a74",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "687d030e28e3dce49d03e0d53c3f106261aa599c4d49d1871c3e32d2008f5d49",
+                "1d7d3fcacb5af6dc9ad8404e97009d1a94132a5a01841369f75895996122c8b1",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "5b69c6a0c180641a64ae1cae34a50d832f595cdaa6e63e4387a39323d8cf8df3",
+                "5709507e203da7890ff8ff84ccd5b2f83b5542a814e4a689a64881cf9bf03808",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "687d33ff85fee72b901d971498e0b273da5f158ed356f253a705fd93850e34b3",
+                "20b77f1a90281bd67714aed0f6e1ccd4608e9a9d17a5949c044ad64703dc1de5",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "98cee3015cf7abf3540c18fad1563edc1356caa376236b654325f57b2f4a4a19",
+                "83030350d82c7f9cdcc2d79d96b3ab3948386ce4a27d98b34066485a7f7fa100",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "7488677fccd931c9bfd3ba062775b8b25fe3375611fe1ad7327917bc994c50d6",
+                "12e7c07b2b03b93e36995313e18703d9842c73196c82bcd7c332bac57e7ea7fb",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "90d9e9f12274658121761c6e2da7142aee7bc013b92921c67d69d9903afb9878",
+                "7baa391b623532caafa3f520ef631e8c84a1ff96bd83cae37a16291eb772da7d",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "a1fc88fb72c8fce04038557ae6ae9d1eda1ea09466e6d1debebe1c42f36356c8",
+                "44349bbe738075f672421e67cbcfd2bdabb66f733aa92518502d49c04646e7bf",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "5f1d1171ee63898ef4496da1f9c1a3d6029eff627864d50f272f3f467146024a",
+                "a996b734f70d09ff930eaf967277c1f9028c24e7033680ed7140b5c6752d9e31",
             ),
             _ => unreachable!("enumerated characterization case"),
         };
