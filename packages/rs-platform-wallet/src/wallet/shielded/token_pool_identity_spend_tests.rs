@@ -33,6 +33,7 @@ use crate::{
             tests::{RecordingHook, SilentHook, StopDuringAdmit},
             DispatchedNote, DispatchedTokenSpend, ShieldedDispatchKind, ShieldedDispatchPayload,
         },
+        rebroadcast_pace::{MAX_REBROADCASTS, REBROADCAST_REFILL_BLOCKS},
         token_pool::{
             insert_note_for_test, orphaned_reservations, purge_subwallet, purge_wallet,
             restart_scans,
@@ -895,11 +896,17 @@ async fn should_send_a_spend_once_for_the_blocks_it_missed_after_its_first_tries
     open_spend(&store).await;
     let spend = records(&store).await.remove(0);
     assert_eq!(
-        rebroadcasts_allowed(&spend, ANCHOR_HEIGHT + REBROADCAST_REFILL_BLOCKS - 1),
+        rebroadcasts_allowed(
+            Some(spend.anchor_height),
+            ANCHOR_HEIGHT + REBROADCAST_REFILL_BLOCKS - 1
+        ),
         MAX_REBROADCASTS,
         "nothing more before the first stretch of blocks has passed"
     );
-    let allowed = rebroadcasts_allowed(&spend, ANCHOR_HEIGHT + 50 * REBROADCAST_REFILL_BLOCKS);
+    let allowed = rebroadcasts_allowed(
+        Some(spend.anchor_height),
+        ANCHOR_HEIGHT + 50 * REBROADCAST_REFILL_BLOCKS,
+    );
     assert_eq!(allowed, MAX_REBROADCASTS + 50);
 
     let mut claims = 0;

@@ -130,6 +130,12 @@ impl IdentityWallet {
                         lookup.unverified[0]
                     )))
                 }
+                None if lookup.too_many_holders => {
+                    Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "more identities hold a master key of identity index {identity_index} \
+                         than the wallet reads, and none of those it read is the wallet's"
+                    )))
+                }
                 None => {
                     self.ensure_current_generation().await?;
                     Ok(None)

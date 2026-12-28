@@ -86,7 +86,8 @@ private const val NO_WALLET_MESSAGE = "No wallet available for this identity"
  * read when they are picked, for the form to show, and again right before a
  * send. Where the older requests go out, "Send privately" sends a private one
  * paid from the wallet's shielded balance (`sendPrivateContactRequest`) and
- * makes the collision accept reply privately too ([CollisionAccept]). Where it
+ * makes the collision accept reply privately too, as a request that came privately
+ * is answered anyway ([CollisionAccept]). Where it
  * is a key exchange, the request is private and paid for anyway: the form says
  * so, and it goes out as a first request, so one already sent is found and not
  * paid for again. Every request and reply runs in [ContactRequestCoordinator],
@@ -680,6 +681,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     fun attemptSend() {
         val recipient = resolvedRecipient ?: return
         val route = loadedRoute ?: return
+        val w = wallet ?: return
         if (isSending) return
         // Closes the keyboard, which covers what is said under the button.
         focusManager.clearFocus()
@@ -703,6 +705,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         .filter { it.contactIdentityId.contentEquals(recipient) }
                         .let { pair -> pair.any { !it.isOutgoing } && pair.none { it.isOutgoing } }
                 },
+                repliesPrivately = { walletRepliesPrivately(w, idBytes, recipient) },
                 send = {
                     looks.sends(look, hex)
                     send(it)

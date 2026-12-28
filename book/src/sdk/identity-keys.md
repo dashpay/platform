@@ -361,10 +361,11 @@ Checking one signature costs 505,000 credits, the 500,000 of the composite and o
 the carried key. Registering the hash stores far less than the full key and checks no proof of
 possession, while every signature carries 2,001 bytes more, so it suits a key that seldom signs.
 
-The wallets do not derive a key of this type from the recovery phrase: key-wallet has no branch
-for it, and it is not derived in the branch of `ML_DSA_65_ECDSA_P384` instead. A new identity
-registers the full composite key as its master key. That key is unique, so the identity can be
-found by it from the recovery phrase alone, where anyone may register the hash of a key.
+The wallets derive a key of this type from the recovery phrase, in a branch of its own (`14'`), so
+it is never the key pair of an `ML_DSA_65_ECDSA_P384` key. A new identity still registers the full
+composite key as its master key: that key is unique, so nobody else can register it. Anyone may
+register the hash of a key, so an identity found by a hash is taken for the wallet's only when the
+recovery phrase gives every key that can sign for it.
 
 An `ML_DSA_44` key is the smaller parameter set of the same scheme as `ML_DSA_65`: ML-DSA-44
 of FIPS 204, at security category 2 where ML-DSA-65 is at category 3. Its public key is 1,312

@@ -113,9 +113,13 @@ test('contact reads, accept and the payment address use the session identity as 
   await press('contactLists-button');
   await type('acceptContactRequest-senderIdentityId-input', 's');
   await type('acceptContactRequest-account-input', '2');
+  nativeModule.privateContact.mockResolvedValue({ receivedPrivately: true });
   await press('acceptContactRequest-button');
+  await press('acceptContactRequest-question.accept');
   await type('acceptContactRequest-account-input', '');
   await press('acceptContactRequest-button');
+  await press('acceptContactRequest-question.accept');
+  nativeModule.privateContact.mockResolvedValue(null);
   await type('privateContact-contactIdentityId-input', 'c');
   await press('privateContact-button');
   await type('reserveContactPaymentAddress-toContactIdentityId-input', 't');
@@ -127,7 +131,12 @@ test('contact reads, accept and the payment address use the session identity as 
       ['m', 'w', 'i', 's', 2],
       ['m', 'w', 'i', 's', undefined],
     ],
-    privateContact: [['m', 'w', 'i', 'c']],
+    // Each accept asks first whether the wallet would pay for the answer.
+    privateContact: [
+      ['m', 'w', 'i', 's'],
+      ['m', 'w', 'i', 's'],
+      ['m', 'w', 'i', 'c'],
+    ],
     reserveContactPaymentAddress: [['m', 'w', 'i', 't']],
   });
   expect(output('contactLists')).toStrictEqual({
@@ -148,7 +157,7 @@ test('contact reads, accept and the payment address use the session identity as 
 });
 
 test('accepting a request the wallet does not hold shows the bridge error raw', async () => {
-  nativeModule.acceptContactRequest.mockRejectedValue(
+  nativeModule.acceptPublicContactRequest.mockRejectedValue(
     Object.assign(new Error('no incoming contact request from s'), {
       code: NATIVE_ERROR_CODE,
       userInfo: {

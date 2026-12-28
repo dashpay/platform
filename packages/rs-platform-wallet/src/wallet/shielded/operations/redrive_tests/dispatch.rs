@@ -243,6 +243,7 @@ impl ShieldedDispatch for RedriveDuringHook {
             Some(self),
             self.id,
             &recorded,
+            SPEND_ANCHOR_HEIGHT,
             &CancellationToken::new(),
         )
         .await;
@@ -412,7 +413,15 @@ async fn should_send_nothing_once_a_pass_is_stopped_during_admit() {
         let recorded = [SPEND_ANCHOR].into_iter().collect();
         tokio::time::timeout(
             Duration::from_secs(30),
-            redrive_pending_spends(&sdk, &store, Some(&hook), id, &recorded, &cancel),
+            redrive_pending_spends(
+                &sdk,
+                &store,
+                Some(&hook),
+                id,
+                &recorded,
+                SPEND_ANCHOR_HEIGHT,
+                &cancel,
+            ),
         )
         .await
         .expect("the pass ends");
@@ -470,14 +479,20 @@ async fn should_keep_a_refused_spend_whose_record_cannot_be_retired() {
     let (spendable, _) = spendable_and_status(&store, id, &activity_id).await;
     assert_eq!(spendable, 0, "the notes stay reserved");
     assert_eq!(
-        redrive_once_with(&store, &SilentHook, id).await,
+        redrive_once_with(&store, &SilentHook, id, SPEND_ANCHOR_HEIGHT).await,
         0,
         "a pass whose hook doesn't admit it never sends it"
     );
     let (spendable, _) = spendable_and_status(&store, id, &activity_id).await;
     assert_eq!(spendable, 0, "the notes stay reserved");
     assert_eq!(
-        redrive_once_with(&store, &RecordingHook::new(&path, id, false), id).await,
+        redrive_once_with(
+            &store,
+            &RecordingHook::new(&path, id, false),
+            id,
+            SPEND_ANCHOR_HEIGHT
+        )
+        .await,
         1,
         "a pass whose hook admits it re-sends it"
     );
@@ -541,7 +556,7 @@ async fn should_keep_the_notes_and_record_of_a_send_dropped_mid_hook() {
         "the record is on the file"
     );
     assert_eq!(
-        redrive_once_with(&store, &SilentHook, id).await,
+        redrive_once_with(&store, &SilentHook, id, SPEND_ANCHOR_HEIGHT).await,
         0,
         "a pass whose hook doesn't admit it never sends it"
     );
@@ -556,7 +571,7 @@ async fn should_keep_the_notes_and_record_of_a_send_dropped_mid_hook() {
     );
     let admitting = RecordingHook::new(&path, id, false);
     assert_eq!(
-        redrive_once_with(&store, &admitting, id).await,
+        redrive_once_with(&store, &admitting, id, SPEND_ANCHOR_HEIGHT).await,
         1,
         "a pass whose hook admits it re-sends it"
     );
@@ -574,12 +589,13 @@ async fn should_keep_the_notes_and_record_of_a_send_dropped_mid_hook() {
 }
 
 /// Run one sync pass's redrive of `id` over `store` with `hook`, the
-/// tests' spend anchor still recorded, and return the attempt count of
-/// its one saved record.
+/// tests' spend anchor still recorded at `proven_height`, and return the
+/// attempt count of its one saved record.
 async fn redrive_once_with<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     hook: &dyn ShieldedDispatch,
     id: SubwalletId,
+    proven_height: u64,
 ) -> u32 {
     let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
     let recorded = [SPEND_ANCHOR].into_iter().collect();
@@ -590,6 +606,7 @@ async fn redrive_once_with<S: ShieldedStore>(
         Some(hook),
         id,
         &recorded,
+        proven_height,
         &CancellationToken::new(),
     )
     .await;
@@ -637,7 +654,7 @@ async fn should_re_broadcast_a_saved_spend_only_once_the_hook_admits_it() {
             )
             .expect("saved");
         let hook = RecordingHook::new(Path::new("unused"), id, refuse);
-        let attempts = redrive_once_with(&store, &hook, id).await;
+        let attempts = redrive_once_with(&store, &hook, id, SPEND_ANCHOR_HEIGHT).await;
         assert_eq!(
             *hook.admitted.lock().unwrap(),
             [(
@@ -652,6 +669,58 @@ async fn should_re_broadcast_a_saved_spend_only_once_the_hook_admits_it() {
             attempts,
             if refuse { 0 } else { 1 },
             "refuse={refuse}: an attempt is claimed only once admitted"
+        );
+    }
+}
+
+/// A spend whose first re-broadcasts are used up is put to the hook only
+/// once the chain has moved on far enough for another one. A refusal does
+/// not use that one up: the next pass asks again.
+#[tokio::test]
+async fn should_ask_the_hook_about_a_paced_spend_only_when_a_re_broadcast_is_due() {
+    use crate::wallet::shielded::rebroadcast_pace::{MAX_REBROADCASTS, REBROADCAST_REFILL_BLOCKS};
+
+    let id = SubwalletId::new([0x76; 32], 3);
+    let st_bytes = SpendPath::Shared
+        .transition()
+        .serialize_to_bytes()
+        .expect("serializes");
+    let used_up = u32::try_from(MAX_REBROADCASTS).expect("fits");
+    let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+    store
+        .write()
+        .await
+        .arm_redrive(
+            id,
+            PendingRedrive {
+                anchor_height: Some(SPEND_ANCHOR_HEIGHT),
+                attempts: used_up,
+                ..fixtures::redrive(
+                    [0x7F; 32],
+                    SPEND_ANCHOR,
+                    vec![spend_note().nullifier],
+                    st_bytes,
+                )
+            },
+        )
+        .expect("saved");
+    let due = SPEND_ANCHOR_HEIGHT + REBROADCAST_REFILL_BLOCKS;
+    for (height, refuse, asked, attempts) in [
+        (due - 1, false, 0, used_up),
+        (due, true, 1, used_up),
+        (due, false, 1, used_up + 1),
+        (due, false, 0, used_up + 1),
+    ] {
+        let hook = RecordingHook::new(Path::new("unused"), id, refuse);
+        assert_eq!(
+            redrive_once_with(&store, &hook, id, height).await,
+            attempts,
+            "height={height} refuse={refuse}"
+        );
+        assert_eq!(
+            hook.admitted.lock().unwrap().len(),
+            asked,
+            "height={height} refuse={refuse}"
         );
     }
 }
