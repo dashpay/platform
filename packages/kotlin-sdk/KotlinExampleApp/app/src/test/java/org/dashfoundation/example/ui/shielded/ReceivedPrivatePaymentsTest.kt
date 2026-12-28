@@ -131,7 +131,7 @@ class ReceivedPrivatePaymentsTest {
         // A row an older version made of several receipts
         assertEquals("At the private address alice gave Bob", origins.of(row(KIND_RECEIVED, 99, 12))?.text)
         assertEquals(
-            "At a private address alice gave a contact. Read the contact requests to see which.",
+            "At a private address alice gave a contact. The contact requests read so far do not say which.",
             origins.of(row(KIND_RECEIVED, 13))?.text,
         )
         assertEquals("At the private address of alice", origins.of(row(KIND_RECEIVED, 14))?.text)

@@ -132,7 +132,7 @@ internal data class PrivatePaymentOrigin(
         get() = when (paidTo) {
             is PaidShieldedAddress.OfContact -> "At the private address $identityName gave $contactName"
             PaidShieldedAddress.OfUnknownContact ->
-                "At a private address $identityName gave a contact. Read the contact requests to see which."
+                "At a private address $identityName gave a contact. The contact requests read so far do not say which."
             PaidShieldedAddress.Other -> "At the private address of $identityName"
         }
 }

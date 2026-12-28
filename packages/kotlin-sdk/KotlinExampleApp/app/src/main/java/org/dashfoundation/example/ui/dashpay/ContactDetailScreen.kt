@@ -465,11 +465,15 @@ fun ContactDetailScreen(
                     }
                 }
                 if (allPayments.isEmpty()) {
-                    Text(
-                        if (isRefreshingPayments) "Loading payments…" else "No payments yet",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    // Not said while the private ones are not known, which the note below says
+                    val isPrivateKnown = received.received?.isEstablished != false
+                    if (isRefreshingPayments || isPrivateKnown) {
+                        Text(
+                            if (isRefreshingPayments) "Loading payments…" else "No payments yet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
                     allPayments.forEach { payment ->
                         when (payment) {
@@ -653,7 +657,10 @@ internal fun PrivatePaymentRow(payment: ReceivedShieldedPayment) {
     }
 }
 
-/** What the list does not have: private payments not read yet, and those that were sent. */
+/**
+ * What the list does not have: private payments not read yet, and those that were sent. The latter is
+ * said also while the contact's address was not read since the start: an earlier run can have paid it.
+ */
 @Composable
 internal fun PrivatePaymentsNotes(received: ReceivedPaymentsRead, payPrivately: PayPrivatelyState?) {
     received.note?.let {
@@ -668,7 +675,7 @@ internal fun PrivatePaymentsNotes(received: ReceivedPaymentsRead, payPrivately: 
             modifier = Modifier.testTag("dashpay.detail.privatePayments.note"),
         )
     }
-    if (payPrivately == PayPrivatelyState.Payable) {
+    if (payPrivately is PayPrivatelyState.Payable || payPrivately is PayPrivatelyState.NotRead) {
         Text(
             SENT_PRIVATELY_NOTE,
             style = MaterialTheme.typography.bodySmall,
