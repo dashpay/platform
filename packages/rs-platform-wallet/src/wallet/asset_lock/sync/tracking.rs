@@ -4,7 +4,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
 use dashcore::OutPoint;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
@@ -266,6 +266,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut cs = AssetLockChangeSet::default();
         if let Ok(info) = state.as_mut() {
             let out_point = lock.out_point;
+            // A build can recreate the outpoint of a lock that rejection cleanup removed, for
+            // another recipient. The user agreed to pay beside that one, not beside this one.
+            self.operations
+                .acknowledged_locks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&out_point);
             cs.asset_locks.insert(out_point, (&lock).into());
             info.tracked_asset_locks.insert(out_point, lock);
         }

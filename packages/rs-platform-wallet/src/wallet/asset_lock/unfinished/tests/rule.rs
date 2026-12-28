@@ -392,6 +392,31 @@ async fn should_ask_about_an_acknowledged_lock_again_once_the_wallet_is_loaded_a
     );
 }
 
+/// Rejection cleanup removes a lock, and a build for another identity can recreate its outpoint.
+#[tokio::test]
+async fn should_ask_about_a_lock_built_again_at_the_outpoint_of_an_acknowledged_one() {
+    let tracking = Tracking::lock(Platform::default(), IdentityTopUpNotBound, Built).await;
+    tracking.record_recipient(another_identity().id()).await;
+    tracking.acknowledge(out_point()).await.unwrap();
+    assert_eq!(
+        tracking.refusal_of(top_up_of(&another_identity())).await,
+        None
+    );
+
+    let mut rebuilt = tracking.row().await;
+    rebuilt.identity_recipient = Some(registered_identity().id());
+    let asset_locks = tracking.wallet.asset_locks();
+    asset_locks.untrack_asset_lock(&out_point()).await;
+    assert_eq!(tracking.listed().await, []);
+    asset_locks.track_asset_lock(rebuilt).await;
+
+    assert!(!tracking.listed().await[0].acknowledged);
+    assert_eq!(
+        tracking.refusal_of(top_up_of(&registered_identity())).await,
+        refused_for(out_point())
+    );
+}
+
 #[tokio::test]
 async fn should_acknowledge_only_an_unfinished_lock_of_a_registration_or_top_up() {
     let tracking = Tracking::lock(Platform::default(), IdentityRegistration, ChainLocked).await;

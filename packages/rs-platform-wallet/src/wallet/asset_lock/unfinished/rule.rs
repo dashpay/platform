@@ -139,8 +139,9 @@ impl IdentityWallet {
     /// unfinished: it no longer stands against a new registration or top-up. When it executes after
     /// all, both pay, so ask the user with a warning that names this lock.
     ///
-    /// Holds for this lock only, until the wallet is loaded again. The lock stays in
-    /// [`Self::unfinished_locks`] and can still be resumed.
+    /// Holds for this lock only, until the wallet is loaded again: a lock built later at the same
+    /// outpoint is another one. The lock stays in [`Self::unfinished_locks`] and can still be
+    /// resumed.
     ///
     /// # Errors
     ///
